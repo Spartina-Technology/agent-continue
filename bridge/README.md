@@ -114,6 +114,29 @@ that a process stopped. The command never activates or rolls back a release.
 If you see `review-profile`, verify the intended account and tunnel locally
 before any switch. Startup registration alone is not a reboot test.
 
+**What the connection page checks.** Before pairing, check the local Bridge
+or expand **First install**. After pairing, the official channel shows the
+next step and keeps the channel selection, diagnostics, pause and revocation
+controls under **Settings, diagnostics and pause**. The four signals are
+independent. A connected tunnel does not mean the client has read a file.
+
+| Next step | What to do |
+| --- | --- |
+| Paused, account changed or tunnel uncertain | Review the connection on the PC. Do not change trust, resume or create a second tunnel just to test it. |
+| No fresh observation or delayed poll | Refresh status. This does not start a new pairing. |
+| Review workspace or version | Check the selected build, saved directory and effective scope locally. Older Bridges without the check cannot authorize the shortcut. |
+| Verify client read | Open the local panel. Creating a test file is a separate, explicit action. |
+
+The authenticated `/ext/status` and local `/api/status` may include
+`clientReadPreflight: {v:1, observedAt, code}`. The added object contains
+only a millisecond timestamp, schema version and fixed reason. Both the
+observation and the tunnel sample must be at most 35 seconds old to offer
+the shortcut. A successful check here is advisory, not a grant or a client
+receipt. Status does not run package integrity verification, expose a
+challenge or create files. The local action rechecks the current settings
+and managed launcher before use. A profile, scope or installation change
+can invalidate a previously displayed action.
+
 1. Check the running package against the selected package. For the default
    managed installation, use the read-only command below. A registration is
    not evidence of a successful restart. Respect pause and review a changed

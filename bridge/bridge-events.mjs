@@ -8,6 +8,28 @@ export const DAEMON_LOG_FILENAME = 'daemon.log';
 export const INSTALL_LOG_FILENAME = 'install.log';
 export const TRAY_LOG_FILENAME = 'tray.log';
 
+// Status may carry a decision, never a workspace, profile or challenge binding.
+const READ_STEPS = Object.freeze({
+  'bridge-paused': 'Bridge paused. Resume only when you intend to reconnect.',
+  'official-not-selected': 'Official tunnel not selected. Local availability does not verify client access.',
+  'review-profile': 'Configuration changed. Review the official profile and account before reconnecting. Do not reset trust automatically.',
+  'check-pause': 'Check the official profile and pause state in the local panel before connecting.',
+  'refresh-observation': 'No recent tunnel observation. Refresh status before testing.',
+  'resolve-ambiguity': 'Confirm which tunnel belongs to this account. Do not start a duplicate.',
+  'wait-for-poll': 'Control poll delayed. Check network and wait for a fresh poll before retrying.',
+  'check-tunnel': 'Tunnel not ready. Check diagnostics in the local panel.',
+  'review-workspace': 'Check one restricted directory with status --workspace <directory> before testing client access.',
+  'review-upgrade': 'Confirm the running Bridge supports the check and matches the selected release.',
+  'context-changed': 'Configuration changed during the check. Refresh the local status.',
+  'not-ready': 'No current local verification result. Review the local Bridge.',
+  'verify-client-read': 'Verify access with a read-only call from the intended client and match its local receipt.',
+});
+
+export function clientReadStep(value) {
+  const code = typeof value === 'string' && Object.hasOwn(READ_STEPS,value) ? value : 'not-ready';
+  return {code, guidance:READ_STEPS[code]};
+}
+
 // The official stdio worker appends to the same disk audit, not to the HTTP
 // guard's in-memory counters. Never read history predating this challenge.
 function probeStat(file, directory = false) {

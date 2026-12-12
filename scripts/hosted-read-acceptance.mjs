@@ -17,27 +17,32 @@ class CanaryError extends Error {}
 
 export function localReadPreflight(status, now = Date.now()) {
   const blockers = [];
-  if (status?.paused !== false) blockers.push('pause-not-cleared');
-  if (status?.profileHold) blockers.push('profile-held');
-  if (status?.scopeCheck !== 'matched' || ![status.workspace, status.startupWorkspace].every(
+  const step = status?.nextStep?.code;
+  if (status?.paused !== false || step === 'bridge-paused') blockers.push('pause-not-cleared');
+  if (status?.profileHold || step === 'review-profile' || step === 'check-pause') blockers.push('profile-held');
+  const pathStep = ['official-not-selected','check-tunnel','resolve-ambiguity','wait-for-poll','refresh-observation'].includes(step);
+  if (pathStep) blockers.push('official-path-unverified');
+  if (step === 'review-workspace' || status?.scopeCheck !== 'matched' || ![status.workspace, status.startupWorkspace].every(
     s => s?.mode === 'restricted' && s.matchesRequested === true && s.rootCount === 1
   )) blockers.push('workspace-not-matched');
-  if (status?.releaseMatches !== true || !status.runningReleaseId ||
+  if (step === 'review-upgrade' || status?.releaseMatches !== true || !status.runningReleaseId ||
       status.runningReleaseId !== status.selectedReleaseId) blockers.push('release-not-matched');
   const t = status?.tunnelObservation;
-  if (status?.tunnelMode !== 'openai' || status.nextStep?.code !== 'verify-client-read' ||
-      !Number.isSafeInteger(t?.checkedAt) || t.checkedAt > now || now - t.checkedAt > 35000 ||
+  if (!pathStep && (status?.tunnelMode !== 'openai' ||
+      !Number.isSafeInteger(t?.checkedAt) || t.checkedAt <= 0 || t.checkedAt > now || now - t.checkedAt > 35000 ||
       t.paused || t.ambiguous || t.stale || t.ready !== true || t.healthy !== true ||
-      t.reachable === false || t.pollOverdue || t.pollRetrying)
+      t.reachable === false || t.pollOverdue || t.pollRetrying))
     blockers.push('official-path-unverified');
-  if (status?.ok !== true && !blockers.length) blockers.push('status-unverified');
+  // A scope or release veto is not evidence of a tunnel outage. An absent
+  // or unknown instruction still prevents the caller from starting a check.
+  if ((status?.ok !== true || step !== 'verify-client-read') && !blockers.length) blockers.push('status-unverified');
   // Never echo launcher-provided free text or local identifiers.
   const actions = {
     'pause-not-cleared': 'check-pause',
-    'profile-held': status?.profileHold === 'profile_changed' ? 'review-profile' : 'check-pause',
+    'profile-held': status?.profileHold === 'profile_changed' || step === 'review-profile' ? 'review-profile' : 'check-pause',
     'workspace-not-matched': 'review-workspace',
     'release-not-matched': 'review-upgrade',
-    'official-path-unverified': 'check-tunnel',
+    'official-path-unverified': pathStep ? step : 'check-tunnel',
     'status-unverified': 'refresh-observation'
   };
   return { localPrerequisitesMet: !blockers.length, blockers,

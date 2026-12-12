@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { createClientReadCheck } from '../bridge/bridge-events.mjs';
-import { clientReadContext, clientReadNextStep } from '../bridge/windows-bridge-cli.mjs';
+import { clientReadContext, clientReadNextStep, clientReadPreflightCode } from '../bridge/windows-bridge-cli.mjs';
 import { createStreamableHttpBridge } from '../bridge/streamable-http-server.mjs';
 import { createWindowsFullMcpRuntime } from '../native/desktop-commander/windows-full-mcp.mjs';
 
@@ -141,6 +141,70 @@ test('operator controls the one local check; a pause discards it', async t => {
   assert.equal((await (await send(start)).json()).code,'bridge-paused');
 });
 
+test('read preflight on a live loopback Bridge is advisory and never creates or resumes work', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-live-preflight-')));
+  const dataDir = fs.mkdtempSync(path.join(dir,'control-'));
+  const workspace = fs.mkdtempSync(path.join(dir,'test-'));
+  const changed = fs.mkdtempSync(path.join(dir,'other-'));
+  const settings = {fullAccess:false, workspaceRoots:[workspace], workspaceReadOnly:true};
+  const config = path.join(dataDir,'bridge-config.json');
+  persistStartupConfig(config,settings);
+  const releaseId = '5.9.2-0123456789ab';
+  fs.writeFileSync(path.join(dataDir,'current-release.json'),JSON.stringify({schemaVersion:1,releaseId,
+    relativeRoot:'releases/'+releaseId,version:'5.9.2',manifestSha256:'0'.repeat(64)}));
+  fs.writeFileSync(path.join(dataDir,'test.yaml'),JSON.stringify({config_version:1,
+    control_plane:{tunnel_id:'test-tunnel',api_key:'env:LOCAL_TEST_ONLY'}}));
+  let hold = null, managedChecks = 0;
+  const bridge = createStreamableHttpBridge({...settings, dataDir, port:0, profileDir:dataDir, openaiProfile:'test',
+    tunnelMode:'openai',version:'5.9.2',releaseId,
+    getTunnelHealth:()=>({profile:'test',ready:true,healthy:true,reachable:true,checkedAt:Date.now()}),
+    getStartupRegistrationVerified:()=>false,
+    getClientReadPreflight:status=>clientReadPreflightCode(status,dataDir,hold),
+    getClientReadContext:status=>clientReadContext(status,dataDir,hold,()=>{managedChecks++;return true;})});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const {port,localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const headers = {'X-Bridge-Local-Token':localControlToken};
+  const get = async () => (await fetch(url+'/api/status',{headers})).json();
+  const post = async body => (await fetch(url+'/api/client-read',{headers,method:'POST',body:JSON.stringify(body)})).json();
+  const view = await (await fetch(url+'/ui')).text();
+  const {runInNewContext} = await import('node:vm');
+  const block = runInNewContext(view.slice(view.indexOf('function readBlocker('),
+    view.indexOf('function renderClientRead('))+'readBlocker');
+  const ready = await get();
+  assert.equal(ready.clientReadPreflight.code,'verify-client-read');
+  assert.equal(ready.startupRegistrationVerified,false);
+  assert.equal(block(ready),'');
+  assert.equal(block({...ready,clientReadPreflight:undefined}),'review-upgrade');
+  assert.equal(block({...ready,clientReadPreflight:{...ready.clientReadPreflight,observedAt:Date.now()-36000}}),'refresh-observation');
+  assert.equal(clientReadNextStep(ready,null,'request-required',releaseId).code,'review-workspace');
+  assert.equal(clientReadNextStep(ready,null,'matched',releaseId).code,'verify-client-read');
+  assert.equal(managedChecks,0);
+  assert.deepEqual(fs.readdirSync(workspace),[]);
+  const request = {action:'start',surface:'chatgpt'};
+  persistStartupConfig(config,{...settings,workspaceRoots:[changed]});
+  assert.equal((await post(request)).code,'review-workspace');
+  assert.equal(block(await get()),'review-workspace');
+  hold = 'profile_changed';
+  assert.equal(block(await get()),'review-profile');
+  assert.equal((await post(request)).code,'review-profile');
+  assert.equal(managedChecks,0);
+  for (const root of [workspace,changed]) assert.deepEqual(fs.readdirSync(root),[]);
+  hold = null;
+  persistStartupConfig(config,settings);
+  const active = await post(request);
+  assert.equal(active.ok,true);
+  assert.ok(managedChecks>0);
+  const before = managedChecks;
+  assert.equal(block(await get()),'');
+  assert.equal(managedChecks,before);
+  assert.equal(fs.existsSync(active.file),true);
+  assert.equal((await post({action:'cancel',id:active.id})).cleaned,true);
+  assert.deepEqual(fs.readdirSync(workspace),[]);
+  bridge.security.setPaused(true);
+  assert.equal(block(await get()),'bridge-paused');
+});
+
 test('a single matching workspace and current managed release are required for a client read', t => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-context-')));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -152,8 +216,17 @@ test('a single matching workspace and current managed release are required for a
     officialProfile:{valid:true,alias:'test',tunnelId:'fixture'},
     tunnelHealth:{profile:'test',checkedAt:Date.now(),ready:true,healthy:true,reachable:true}};
   const check = (changes={})=>clientReadContext({...status,...changes},dir,null,()=>true);
-  const current = {...status, clientReadCheckSupported:true};
+  const preflight = {v:1,observedAt:Date.now(),code:'verify-client-read'};
+  const current = {...status, clientReadCheckSupported:true, clientReadPreflight:preflight};
   assert.equal(clientReadNextStep(status,null,'matched',releaseId).code,'review-upgrade');
+  assert.equal(clientReadNextStep({...current,clientReadPreflight:undefined},null,'matched',releaseId).code,'review-upgrade');
+  for (const [p,code] of [
+    [{v:2},'not-ready'], [{code:'__proto__'},'not-ready'], [{code:'review-workspace'},'review-workspace'],
+    [{observedAt:Date.now()-36000},'refresh-observation'], [{observedAt:Date.now()+60000},'refresh-observation'],
+    [{code:'bridge-paused'},'bridge-paused']
+  ]) {
+    assert.equal(clientReadNextStep({...current,clientReadPreflight:{...preflight,...p}},null,'matched',releaseId).code,code);
+  }
   assert.equal(clientReadNextStep(current,'profile_changed','matched',null).code,'review-profile');
   assert.equal(clientReadNextStep(current,null,'matched','5.9.2-ffffffffffff').code,'review-upgrade');
   assert.equal(clientReadNextStep(current,null,'mismatch',releaseId).code,'review-workspace');
@@ -166,6 +239,27 @@ test('a single matching workspace and current managed release are required for a
   fs.writeFileSync(path.join(dir,'current-release.json'), JSON.stringify({schemaVersion:1,releaseId,
     relativeRoot:'releases/'+releaseId, version:'5.9.2', manifestSha256:'0'.repeat(64)}));
   assert.equal(check().root,root);
+  const otherBuild = {runningReleaseId:'5.9.2-ffffffffffff'};
+  const compare = (diff,code) => {
+    assert.equal(clientReadPreflightCode({...status,...diff},dir,null),code);
+    assert.equal(check(diff).code ?? 'verify-client-read',code);
+  };
+  compare({},'verify-client-read');
+  compare(otherBuild,'review-upgrade');
+  assert.equal(clientReadContext(status,dir,null,()=>{
+    persistStartupConfig(cfg, {...scope,workspaceRoots:[dir]});
+    return true;
+  }).code,'review-workspace');
+  compare(otherBuild,'review-workspace');
+  persistStartupConfig(cfg, scope);
+  assert.equal(clientReadContext(status,dir,null,()=>{
+    persistStartupConfig(cfg, scope);
+    return true;
+  }).code,'context-changed');
+  persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:true});
+  compare(otherBuild,'bridge-paused');
+  persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:false});
+  compare({},'verify-client-read');
   persistStartupConfig(cfg, {...scope,workspaceReadOnly:true});
   assert.equal(check().code,'review-workspace');
   persistStartupConfig(cfg, scope);

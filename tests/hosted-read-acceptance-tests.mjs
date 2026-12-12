@@ -24,6 +24,21 @@ test('local readiness never certifies a hosted read', () => {
   for (const now of [49999, 85001])
     assert.deepEqual(localReadPreflight(status, now).blockers, ['official-path-unverified']);
   assert.equal(localReadPreflight(null).localPrerequisitesMet, false);
+  for (const [code,blocker,action=code] of [
+    ['bridge-paused','pause-not-cleared','check-pause'], ['review-profile','profile-held'],
+    ['review-workspace','workspace-not-matched'], ['review-upgrade','release-not-matched'],
+    ['wait-for-poll','official-path-unverified'], ['resolve-ambiguity','official-path-unverified'],
+    ['refresh-observation','official-path-unverified'], ['official-not-selected','official-path-unverified'],
+    ['context-changed','status-unverified','refresh-observation'],
+    ['unexpected private text','status-unverified','refresh-observation'],
+    [undefined,'status-unverified','refresh-observation']
+  ]) {
+    const input = {...status,nextStep:{code}};
+    assert.deepEqual(localReadPreflight(input,50000),{
+      localPrerequisitesMet:false,blockers:[blocker],nextAction:action,clientRead:'not-tested'
+    });
+    assert.equal(localReadPreflight({...input,paused:true},50000).nextAction,'check-pause');
+  }
   for (const flag of ['paused', 'ambiguous', 'stale']) {
     const tunnelObservation = {...status.tunnelObservation, [flag]:true};
     assert.equal(localReadPreflight({...status, tunnelObservation}, 50000).nextAction, 'check-tunnel');

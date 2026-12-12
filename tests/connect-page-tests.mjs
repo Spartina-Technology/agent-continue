@@ -15,6 +15,7 @@ import {
   buildCmdInstallerScript,
   buildInstallCommand,
   clientHandoff,
+  clientReadDecision,
   clientReadLink,
   clientReadNotice,
   currentToolCount,
@@ -141,6 +142,7 @@ test('cached page resumes requested polling once and respects cancellation', () 
   const ctx = { window: target, document: target, $: () => target,
     setInterval(fn, ms) { timers.set(id, ms); return id++; }, clearInterval(key) { timers.delete(key); },
     pageSuspended: false, pollingRequested: false, pollTimer: null, diagPollTimer: null,
+    readDeadline:null, lastStatus:null, clearTimeout(key) { timers.delete(key); },
     diagFlight: {}, statusRevision: 0, lastLogsData: null, renderDiagLogs() {}, fetchDiagLogs() {}, refreshExtensionLine() {} };
   runInNewContext([
     section('function startPolling()', 'async function copyPairInstallCommand'),
@@ -196,9 +198,25 @@ test('client read link needs an authenticated scoped status and the discovered l
   const origin = 'http://127.0.0.1:39142';
   const security = {fullAccess:false,workspaceRoots:['private'],paused:false};
   const health = {ready:true, healthy:true, reachable:true, checkedAt:Date.now(), profile:'fixture'};
+  const preflight = {v:1,observedAt:health.checkedAt,code:'verify-client-read'};
   const status = {ok:true, port:39142, tunnelMode:'openai', officialProfile:{valid:true,alias:'fixture',tunnelId:'example'},
-    tunnelHealth:health, capabilities:{activeTools:2}, security, clientReadCheckSupported:true};
+    tunnelHealth:health, capabilities:{activeTools:2}, security, clientReadCheckSupported:true,clientReadPreflight:preflight};
   assert.equal(clientReadLink(status, origin), origin+'/ui#client-read');
+  assert.equal(clientReadDecision(status,origin,health.checkedAt+35000),'verify-client-read');
+  assert.equal(clientReadDecision(status,origin,health.checkedAt+35001),'refresh-observation');
+  for (const [p,code] of [
+    [undefined,'review-upgrade'], [null,'not-ready'], [{...preflight,v:2},'not-ready'],
+    [{...preflight,code:'__proto__'},'not-ready'], [{...preflight,code:'constructor'},'not-ready'],
+    [{...preflight,observedAt:health.checkedAt-36000},'refresh-observation'],
+    [{...preflight,observedAt:health.checkedAt+60000},'refresh-observation'],
+    ...['review-upgrade','review-workspace','review-profile','resolve-ambiguity','context-changed',
+      'check-pause','bridge-paused','check-tunnel','wait-for-poll','not-ready'].map(code=>[{...preflight,code},code]),
+  ]) {
+    const observed = {...status,clientReadPreflight:p};
+    assert.equal(clientReadDecision(observed,origin),code);
+    assert.equal(clientReadLink(observed,origin),'');
+    assert.equal(clientReadDecision({...observed,paused:true},origin),'bridge-paused');
+  }
   const readOnly = {...status, security:{...security,workspaceReadOnly:true},
     capabilities:{activeTools:1,workspaceTools:['read_file']},
     workspaceAccess:{version:1,mode:'read-only',rootCount:1,canRead:true,canCreate:false,canOverwrite:false}};
@@ -897,6 +915,11 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     assert.equal(await page.locator('#cmdPreviewCode').textContent(), '');
 
     // Step 2a: Project key only -> reveals #tunnelIdRow
+    assert.equal(await page.locator('#connectionDetails').isHidden(),true);
+    assert.equal(await page.locator('#readAction').getAttribute('data-action'),'setup');
+    assert.equal(await page.locator('#clientReadLink').getAttribute('href'),null);
+    await page.click('#readAction');
+    assert.equal(await page.locator('#readMore').getAttribute('aria-expanded'),'true');
     await page.fill('#apiKeyInput', 'sk-proj-test-never-stored');
     await page.click('#configureBtn');
     await page.waitForSelector('#tunnelIdRow:not([hidden])', { timeout: 5000 });
@@ -1198,6 +1221,9 @@ test('connect.html checks an existing Bridge first, requires explicit pairing an
     assert.equal(savedHealth.acBridgeHealth?.state, 'ok');
 
     // 4. Open #diagDrawer -> fetches /ext/logs on toggle, renders Doctor, Fleet (PID 22740), Install/Daemon Logs, Filters & exports non-secret JSON
+    assert.equal(await page.locator('#connectionDetails').isHidden(),true);
+    await page.click('#readMore');
+    assert.equal(await page.locator('#connectionDetails').isVisible(),true);
     const hitsBeforeToggle = extLogsHits;
     await Promise.all([
       page.waitForResponse(res => res.url().includes('/ext/logs') && res.status() === 200, { timeout: 5000 }),
@@ -1504,7 +1530,8 @@ test('connect.html post-reboot ladder keeps OpenAI readiness separate from relay
         if (scenario === 'status-unavailable') {
           return route.fulfill({ status: 503, headers: corsHeaders, contentType: 'application/json', body: '{"ok":false}' });
         }
-        const openaiReady = ['openai-ready', 'legacy-ready', 'paused'].includes(scenario);
+        const withPreflight = scenario.startsWith('preflight-');
+        const openaiReady = withPreflight || ['openai-ready', 'legacy-ready', 'paused'].includes(scenario);
         const relayReady = scenario === 'relay-only';
         const localOnly = scenario === 'local-only';
         const legacy = scenario.startsWith('legacy-');
@@ -1516,12 +1543,23 @@ test('connect.html post-reboot ladder keeps OpenAI readiness separate from relay
           body: JSON.stringify({
             ok: true,
             ...(scenario !== 'legacy-ready' ? { version: '5.9.0' } : {}),
+            port:39140,
             tunnelMode: localOnly ? 'local' : 'openai',
             officialProfile: { valid: true, tunnelId: 'tunnel_reboot_check' },
             ...(scenario !== 'legacy-unknown' ? { tunnelHealth: { ready: openaiReady } } : {}),
             ...(relayReady ? { publicEndpoint: { enabled: true, state: 'running', mcpUrl: 'https://relay.example.invalid/mcp' } } : {}),
             capabilities: { activeTools: 26, paused: false },
             security: { paused },
+            ...(withPreflight ? {
+              clientReadCheckSupported:true,
+              clientReadPreflight:{v:1,observedAt:Date.now()-(scenario === 'preflight-stale'? 40000:0),
+                code:scenario === 'preflight-drift'?'review-workspace':'verify-client-read'},
+              officialProfile:{valid:true,alias:'fixture',tunnelId:'tunnel_reboot_check'},
+              tunnelHealth:{profile:'fixture',ready:true,healthy:true,checkedAt:Date.now()},
+              capabilities:{workspaceTools:['read_file'],activeTools:1},
+              security:{paused:false,fullAccess:false,workspaceRoots:['test-folder'],workspaceReadOnly:true},
+              workspaceAccess:{version:1,rootCount:1,mode:'read-only',canRead:true,canCreate:false,canOverwrite:false},
+            } : {}),
             ...(!legacy ? { layers: {
               L2_device: { state: 'ok', version: '5.9.0', port: 39140, startupRegistrationVerified: true },
               L3_transport: { state: openaiReady || relayReady || localOnly ? 'ok' : 'error', anyChannelReady: openaiReady || relayReady || localOnly, mode: localOnly ? 'local' : 'openai', openaiTunnel: { configured: true, ready: openaiReady || localOnly }, publicEndpoint: { active: relayReady }, localLoopback: { ready: true } },
@@ -1559,7 +1597,14 @@ test('connect.html post-reboot ladder keeps OpenAI readiness separate from relay
       chrome.permissions.contains = async () => true;
       chrome.permissions.request = async () => true;
     });
-    await page.click('#detectBridgeBtn');
+    const inspectPaired = async () => {
+      if (await page.locator('#detectBridgeBtn').isVisible()) await page.click('#detectBridgeBtn');
+      await page.waitForSelector('#readGuide', {timeout:5000});
+      assert.equal(await page.locator('#connectionDetails').isHidden(),true);
+      await page.click('#readMore');
+      assert.equal(await page.locator('#connectionDetails').isVisible(),true);
+    };
+    await inspectPaired();
     await page.waitForFunction(() => (document.getElementById('offlineTitle')?.textContent || '').includes('L3 Tunnel Down'), null, { timeout: 5000 });
     assert.equal(await page.locator('#ladderHealTunnelBtn').isVisible(), true);
 
@@ -1584,8 +1629,20 @@ test('connect.html post-reboot ladder keeps OpenAI readiness separate from relay
         chrome.permissions.contains = async () => true;
         chrome.permissions.request = async () => true;
       });
-      await page.click('#detectBridgeBtn');
+      await inspectPaired();
     };
+
+    for (const [mode,reason] of [['ready','verify-client-read'],['drift','review-workspace'],['stale','refresh-observation']]) {
+      await reloadWith('preflight-'+mode);
+      assert.equal(await page.locator('#readGuide').getAttribute('data-reason'),reason);
+      assert.equal(await page.locator('#clientReadLink').getAttribute('href'),
+        mode === 'ready' ? 'http://127.0.0.1:39140/ui#client-read' : null);
+      assert.equal(await page.locator('#readReview').getAttribute('href'),
+        mode === 'drift' ? 'http://127.0.0.1:39140/ui#connection-review' : null);
+      assert.equal(await page.locator('#readHost').textContent(),'Not verified');
+      assert.equal(await page.locator('#readGuide a:visible, #readAction:visible').count(),1);
+    }
+    assert.equal(repairRequests,0);
 
     // A live fallback does not prove the selected OpenAI transport or a hosted call.
     await reloadWith('relay-only');

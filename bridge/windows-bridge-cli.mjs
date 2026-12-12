@@ -26,6 +26,7 @@ import {
   DAEMON_LOG_FILENAME,
   INSTALL_LOG_FILENAME,
   appendSanitizedDaemonLog,
+  clientReadStep,
   createBridgeEventLog,
   readSanitizedLogTail,
 } from './bridge-events.mjs';
@@ -383,18 +384,23 @@ export function bridgeRuntimeSnapshot(status, now = Date.now(), selectedId = nul
 }
 
 export function setupDecision(status, hold, now = Date.now()) {
-  if (status.security?.paused) return { code: 'bridge-paused', guidance: 'Bridge paused. Resume only when you intend to reconnect.' };
-  if (status.tunnelMode !== 'openai') return { code: 'official-not-selected', guidance: 'Official tunnel not selected. Local availability does not verify client access.' };
+  if (status.security?.paused || status.paused || status.layers?.L6_revocation?.paused ||
+      status.capabilities?.paused) return clientReadStep('bridge-paused');
+  if (status.tunnelMode !== 'openai') return clientReadStep('official-not-selected');
   const t = bridgeRuntimeSnapshot(status, now, null, hold).tunnelObservation;
-  if (hold === 'profile_changed' || status.tunnelHealth?.profileHold === 'profile_changed') {
-    return { code: 'review-profile', guidance: 'Configuration changed. Review the official profile and account before reconnecting. Do not reset trust automatically.' };
+  if ([hold, status.profileHold, status.tunnelHealth?.profileHold].includes('profile_changed')) {
+    return clientReadStep('review-profile');
   }
-  if (hold || status.tunnelHealth?.profileHold || status.tunnelHealth?.paused) return { code: 'check-pause', guidance: 'Check the official profile and pause state in the local panel before connecting.' };
-  if (!t || t.stale) return { code: 'refresh-observation', guidance: 'No recent tunnel observation. Refresh status before testing.' };
-  if (t.ambiguous) return { code: 'resolve-ambiguity', guidance: 'Confirm which tunnel belongs to this account. Do not start a duplicate.' };
-  if (t.pollOverdue || t.pollRetrying) return { code: 'wait-for-poll', guidance: 'Control poll delayed. Check network and wait for a fresh poll before retrying.' };
-  if (t.ready !== true || t.healthy !== true || t.reachable === false) return { code: 'check-tunnel', guidance: 'Tunnel not ready. Check diagnostics in the local panel.' };
-  return { code: 'verify-client-read', guidance: 'Verify access with a read-only call from the intended client and match its local receipt.' };
+  if (hold === 'unknown' && !status.tunnelHealth?.profile && !status.officialProfile?.valid &&
+      !status.profileHold && !status.tunnelHealth?.profileHold && !status.tunnelHealth?.paused) {
+    return clientReadStep('check-tunnel');
+  }
+  if (hold || status.profileHold || status.tunnelHealth?.profileHold || status.tunnelHealth?.paused) return clientReadStep('check-pause');
+  if (!t || t.stale) return clientReadStep('refresh-observation');
+  if (t.ambiguous) return clientReadStep('resolve-ambiguity');
+  if (t.pollOverdue || t.pollRetrying) return clientReadStep('wait-for-poll');
+  if (t.ready !== true || t.healthy !== true || t.reachable === false) return clientReadStep('check-tunnel');
+  return clientReadStep('verify-client-read');
 }
 
 export function setupGuidance(status, hold, now = Date.now()) {
@@ -414,14 +420,19 @@ function allowsClientRead(status) {
 
 export function clientReadNextStep(status, hold, scopeCheck, selectedId) {
   const next = setupDecision(status, hold);
+  const preflight = status.clientReadPreflight;
+  if (preflight?.v === 1 && preflight.code === 'bridge-paused') return clientReadStep('bridge-paused');
   if (next.code !== 'verify-client-read') return next;
-  if (status.clientReadCheckSupported !== true ||
-      bridgeRuntimeSnapshot(status, Date.now(), selectedId).releaseMatches !== true) {
-    return {code:'review-upgrade', guidance:'Confirm the running Bridge supports the check and matches the selected release.'};
-  }
-  if (scopeCheck !== 'matched' || !allowsClientRead(status)) {
-    return {code:'review-workspace', guidance:'Check one restricted directory with status --workspace <directory> before testing client access.'};
-  }
+  if (status.clientReadCheckSupported !== true || preflight === undefined) return clientReadStep('review-upgrade');
+  if (preflight?.v !== 1) return clientReadStep('not-ready');
+  if (!Number.isSafeInteger(preflight.observedAt) || preflight.observedAt <= 0 ||
+      preflight.observedAt > Date.now() || Date.now() - preflight.observedAt > 35000) return clientReadStep('refresh-observation');
+  if (preflight.code !== 'verify-client-read') return clientReadStep(preflight.code);
+  if (scopeCheck === 'mismatch' || !allowsClientRead(status)) return clientReadStep('review-workspace');
+  if (bridgeRuntimeSnapshot(status, Date.now(), selectedId).releaseMatches !== true) return clientReadStep('review-upgrade');
+  if (scopeCheck === 'request-required') return {code:'review-workspace',guidance:
+    'No target directory was supplied for comparison. Use status --workspace <directory> to check your intended workspace.'};
+  if (scopeCheck !== 'matched') return clientReadStep('review-workspace');
   return next;
 }
 
@@ -435,17 +446,18 @@ function clientReadGeneration(dataDir) {
   }));
 }
 
-// Resolve the path from the live allowlist, never from browser-supplied input.
-export function clientReadContext(status, dataDir, hold, managed = observeManagedCommand) {
+// Consult the same live and saved scope for both navigation and actual reads.
+// The inexpensive projection is never accepted in place of an execution check.
+function inspectReadEnvironment(status, dataDir, hold) {
+  if (status.security?.paused !== false || readBridgePausedFailClosed(dataDir)) return {code:'bridge-paused'};
   const decision = setupDecision(status, hold);
   if (decision.code !== 'verify-client-read') return {code:decision.code};
   const profile = status.officialProfile;
-  if (status.security?.paused !== false) return {code:'bridge-paused'};
+  if (profile?.valid !== true || !profile.tunnelId || !profile.alias || profile.alias !== status.tunnelHealth.profile ||
+      (status.oneClick?.tunnelId && status.oneClick.tunnelId !== profile.tunnelId)) return {code:'review-profile'};
   const roots = status.security.workspaceRoots;
   const runtime = workspaceSnapshot(status.security);
   if (runtime.mode !== 'restricted' || !allowsClientRead(status)) return {code:'review-workspace'};
-  if (!profile?.valid || !profile.tunnelId || !profile.alias || profile.alias !== status.tunnelHealth.profile ||
-      managed(profile.alias, dataDir) !== true) return {code:'review-profile'};
   try {
     const generation = clientReadGeneration(dataDir);
     if (readBridgePausedFailClosed(dataDir)) return {code:'bridge-paused'};
@@ -454,11 +466,26 @@ export function clientReadContext(status, dataDir, hold, managed = observeManage
     if (saved.rootCount !== 1 || saved.matchesRequested !== true ||
         saved.workspaceReadOnly !== runtime.workspaceReadOnly) return {code:'review-workspace'};
     const release = readReleasePointer(dataDir);
-    if (!release.valid || release.pointer.releaseId !== status.runningReleaseId) return {code:'review-upgrade'};
+    if (!release.valid || release.pointer.releaseId !== status.runningReleaseId ||
+        (status.version && release.pointer.version !== status.version)) return {code:'review-upgrade'};
     if (generation !== clientReadGeneration(dataDir)) return {code:'context-changed'};
     return {root:path.resolve(roots[0]), binding:JSON.stringify([profile.alias, profile.tunnelId,
       release.pointer.releaseId, release.pointer.manifestSha256, generation])};
   } catch { return {code:'not-ready'}; }
+}
+
+export function clientReadPreflightCode(status, dataDir, hold) {
+  return inspectReadEnvironment(status, dataDir, hold).code ?? 'verify-client-read';
+}
+
+export function clientReadContext(status, dataDir, hold, managed = observeManagedCommand) {
+  const before = inspectReadEnvironment(status, dataDir, hold);
+  if (before.code) return before;
+  // Full managed launcher verification is deliberately not run by status polling.
+  if (managed(status.officialProfile.alias, dataDir) !== true) return {code:'review-profile'};
+  const after = inspectReadEnvironment(status, dataDir, hold);
+  if (after.code) return after;
+  return after.binding === before.binding ? after : {code:'context-changed'};
 }
 
 export async function inspectSetupStatus(raw, readHold = observeProfileHold, checkPoll = withLegacyPollCheck) {
@@ -601,11 +628,14 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
 
   if (opts.command === 'print-setup') {
     const { status, profileHold } = await inspectSetupStatus(await localControlRequest(opts.dataDir, controlPort, 'GET', '/api/status'));
+    const scopeCheck = workspaceCheck(workspaceSnapshot(status.security, opts.workspaceRoots),
+      defaultStartupWorkspace(configFile, opts.workspaceRoots));
+    const selectedId = readReleasePointer(opts.dataDir).pointer?.releaseId ?? null;
     console.log('=== Agent Continue Windows Bridge Setup ===');
     console.log('Default Mode:        OpenAI Official Managed Tunnel (OS Watchdog Supervised)');
     console.log('Local Control Panel: http://127.0.0.1:' + status.port + '/ui');
     console.log('Tunnel Mode:         ' + status.tunnelMode);
-    console.log('Next step:           ' + setupGuidance(status, profileHold));
+    console.log('Next step:           ' + clientReadNextStep(status, profileHold, scopeCheck, selectedId).guidance);
     console.log('MCP Endpoint URL:    ' + status.mcpUrl);
     console.log('Operator PIN file:   ' + path.join(opts.dataDir, 'operator-pin.txt'));
     return;
@@ -836,6 +866,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     deferLocalTokenWrite: true,
     requireExactPort: runtimeOpts.requireExactPort === true,
     releaseId: activeReleaseId,
+    getClientReadPreflight: status => clientReadPreflightCode(status, opts.dataDir, observeOfficialHold(status)),
     getClientReadContext: status => clientReadContext(status, opts.dataDir, observeOfficialHold(status)),
     publicBaseUrl: opts.publicBaseUrl || savedConfig.publicBaseUrl || '',
     tunnelMode: effectiveMode,

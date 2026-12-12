@@ -43,6 +43,9 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
   let runnerCalls = [];
   let holdRunner = null;
   let startupRegistration = null;
+  let checks = 0, actions = 0;
+  let choice = 'review-workspace';
+  const observed = [];
 
   const bridge = createStreamableHttpBridge({
     dataDir,
@@ -51,6 +54,13 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
     port: 0,
     now: () => clock,
     getStartupRegistrationVerified: () => startupRegistration,
+    getClientReadContext() { actions++; return {code:'review-workspace'}; },
+    getClientReadPreflight(status) {
+      checks++;
+      observed.push(['operatorPin','staticBearerToken','clients'].some(key => key in status));
+      if (choice === 'throw') throw Error('private fixture detail');
+      return choice;
+    },
     onRunOneClick: async opts => {
       runnerCalls.push(opts);
       if (holdRunner) await holdRunner;
@@ -74,7 +84,7 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
     },
   });
 
-  const { port } = await bridge.start();
+  const { port, localControlToken } = await bridge.start();
   const base = `http://127.0.0.1:${port}`;
   const devOrigin = `chrome-extension://${DEV_EXTENSION_ID}`;
   const cwsOrigin = `chrome-extension://${CWS_EXTENSION_ID}`;
@@ -168,6 +178,8 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
       headers: { Origin: cwsOrigin, 'X-Agent-Continue-Ext-Token': token },
     });
     assert.equal(wrongOriginTokenStatus.status, 403);
+    assert.equal((await fetch(base+'/api/status')).status,403);
+    assert.equal(checks,0);
 
     const statusRes = await fetch(`${base}/ext/status`, {
       headers: { Origin: devOrigin, 'X-Agent-Continue-Ext-Token': token },
@@ -181,6 +193,29 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
     assert.equal(statusJson.capabilities.activeTools, 26);
     assert.equal(statusJson.capabilities.computerUseEnabled, true);
     assert.ok(statusJson.dotPrompt.includes('windows_powershell'));
+    assert.deepEqual(statusJson.clientReadPreflight,{v:1,observedAt:clock,code:'review-workspace'});
+    assert.equal(checks,1);
+    const localHeaders = {'X-Bridge-Local-Token':localControlToken};
+    const extHeaders = {Origin:devOrigin,'X-Agent-Continue-Ext-Token':token};
+    for (const [endpoint,headers] of [['api',localHeaders],['ext',extHeaders]]) {
+      assert.equal((await fetch(base+'/'+endpoint+'/logs',{headers})).status,200);
+      assert.equal(checks,1);
+    }
+    for (const result of ['verify-client-read','__proto__','throw',{code:'verify-client-read',root:'private fixture detail'}]) {
+      choice = result;
+      clock++;
+      const expected = {v:1,observedAt:clock,code:result === 'verify-client-read' ? result : 'not-ready'};
+      for (const [endpoint,headers] of [['api',localHeaders],['ext',extHeaders]]) {
+        const res = await fetch(base+'/'+endpoint+'/status',{headers});
+        const state = await res.json();
+        assert.deepEqual(state.clientReadPreflight,expected);
+        assert.equal(JSON.stringify(state).includes('private fixture detail'),false);
+      }
+    }
+    assert.equal(checks,9);
+    assert.ok(observed.every(hasSecrets => !hasSecrets));
+    assert.equal(actions,0, 'status never validates, starts or resumes a read challenge');
+    choice = 'review-workspace';
 
     // 6. /ext/repair ignores client input and always selects background policy.
     const ocRes = await fetch(`${base}/ext/one-click`, {

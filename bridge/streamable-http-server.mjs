@@ -14,6 +14,7 @@ import {
   appendSanitizedDaemonLog,
   createBridgeEventLog,
   createClientReadCheck,
+  clientReadStep,
   getLogFileMeta,
   readSanitizedLogTail,
 } from './bridge-events.mjs';
@@ -579,7 +580,7 @@ export function createStreamableHttpBridge(options = {}) {
     };
   }
 
-  function buildStatusPayload({ includeSecrets = false } = {}) {
+  function buildStatusPayload({ includeSecrets = false, includePreflight = false } = {}) {
     const endpoint = getPublicEndpointPayload();
     const localOrigin = `http://127.0.0.1:${boundPort}`;
     const baseOrigin = publicBaseUrl || localOrigin;
@@ -768,6 +769,17 @@ export function createStreamableHttpBridge(options = {}) {
       dotPromptZh: secState.fullAccess ? buildDotMaintenancePrompt(`${origin}/mcp`, 'zh_CN') :
         '仅使用 read_file 读取指定的工作区测试文件，不可用时停止。',
     };
+    // Only the two authenticated status views need this extra read. Neither
+    // audit polling nor the check itself should recursively inspect the setup.
+    if (includePreflight && typeof options.getClientReadPreflight === 'function') {
+      const observedAt = now();
+      let code = 'not-ready';
+      try {
+        if (secState.paused) code = 'bridge-paused';
+        else if (payload.clientReadCheckSupported) code = clientReadStep(options.getClientReadPreflight(payload)).code;
+      } catch { /* An unobserved preflight must not be reported as eligible. */ }
+      payload.clientReadPreflight = {v:1, observedAt, code};
+    }
     if (includeSecrets) {
       payload.operatorPin = oauth.getOperatorPin();
       payload.staticBearerToken = oauth.getStaticBearerToken();
@@ -2302,7 +2314,7 @@ export function createStreamableHttpBridge(options = {}) {
           <div class="cta-row">
             <label for="readClient" data-i18n="readClient">Client</label>
             <select id="readClient"><option value="chatgpt">ChatGPT</option><option value="dot">Dot</option></select>
-            <button id="readStart" type="button" data-i18n="readStart">Create test file</button>
+            <button id="readStart" type="button" data-i18n="readStart" disabled>Create test file</button>
           </div>
           <div id="readStep" hidden>
             <code id="readPrompt"></code>
@@ -3117,14 +3129,20 @@ export function createStreamableHttpBridge(options = {}) {
       return lines.join('\\n');
     }
 
+    let refreshRevision = 0;
     async function refresh() {
+      const revision = ++refreshRevision;
       try {
         const [status, logsData] = await Promise.all([api('GET', '/api/status'), api('GET', '/api/logs?limit=150')]);
+        if (revision !== refreshRevision) return;
         currentStatus = status;
         currentLogs = logsData;
         renderStatus(status);
         renderLogsSection(logsData);
       } catch (err) {
+        if (revision !== refreshRevision) return;
+        currentStatus = null;
+        renderClientRead(null);
         setFeedback('Refresh error: ' + err.message);
       }
     }
@@ -3312,6 +3330,19 @@ export function createStreamableHttpBridge(options = {}) {
     const readEl = name => document.getElementById('read' + name);
     const readPanel = document.getElementById('clientReadPanel');
     let readRun = null, readBusy = false, readResult = null, readRestored = false;
+    function readBlocker(status) {
+      if (!status?.ok) return 'not-ready';
+      const p = status.clientReadPreflight;
+      if (status.security?.paused || p?.code === 'bridge-paused') return 'bridge-paused';
+      if (status.clientReadCheckSupported !== true || !p) return 'review-upgrade';
+      if (p.v !== 1 || typeof p.code !== 'string' || !p.code) return 'not-ready';
+      const now = Date.now();
+      const expired = at => !Number.isSafeInteger(at) || at <= 0 || now < at || now - at > 35000;
+      if (expired(p.observedAt)) return 'refresh-observation';
+      if (p.code !== 'verify-client-read') return p.code;
+      if (expired(status.tunnelHealth?.checkedAt)) return 'refresh-observation';
+      return '';
+    }
     function renderClientRead(status) {
       if (readPanel.hidden) return;
       const zh = lang === 'zh';
@@ -3319,8 +3350,8 @@ export function createStreamableHttpBridge(options = {}) {
       const roots = security?.workspaceRoots;
       const scoped = security?.fullAccess === false && Array.isArray(roots) && roots.length === 1 &&
         status.workspaceAccess?.canRead === true && status.capabilities?.workspaceTools?.includes('read_file');
-      const paused = security?.paused === true || status?.tunnelHealth?.paused === true;
-      const held = status?.profileHold || status?.tunnelHealth?.profileHold || status?.tunnelHealth?.ambiguous;
+      const blocker = readBlocker(status);
+      const paused = blocker === 'bridge-paused';
       if (readRun && (paused || Date.now() >= readRun.expiresAt)) {
         readRun = null;
         readResult = {code:paused ? 'bridge-paused' : 'expired'};
@@ -3328,7 +3359,10 @@ export function createStreamableHttpBridge(options = {}) {
       const messages = {
         'review-workspace': zh ? '需要单一受限工作区，且启动目录与当前目录一致。' : 'Use one restricted workspace matching the startup directory.',
         'review-profile': zh ? '请先核对官方隧道配置和账号。' : 'Review the official tunnel profile and account first.',
-        'review-upgrade': zh ? '运行版本与安装版本不一致。' : 'Running and selected releases differ.',
+        'review-upgrade': zh ? '请核对运行版本与选中的安装是否都支持读回核验。' : 'Check the running build and selected installation for read verification support.',
+        'official-not-selected': zh ? '当前未选择官方隧道。' : 'The official tunnel is not selected.',
+        'check-tunnel': zh ? '官方隧道尚未就绪。' : 'The official tunnel is not ready.',
+        'not-ready': zh ? '本机检查结果暂不可用。' : 'Local check unavailable.',
         'bridge-paused': zh ? '已暂停。' : 'Bridge paused.',
         'canceled': zh ? '本次核验已取消。' : 'Check canceled.',
         'busy': zh ? '正在运行自检或配置，请稍后再试。' : 'Setup or self-test is running.',
@@ -3345,20 +3379,21 @@ export function createStreamableHttpBridge(options = {}) {
         'failed': zh ? '未收到本机回复，请先核对状态。' : 'No local response. Check the Bridge status.',
       };
       const mode = security?.workspaceReadOnly ? (zh ? '只读' : 'Read only') : (zh ? '可读写' : 'Read and write');
-      readEl('Root').textContent = paused ? messages['bridge-paused'] : held ? messages['review-profile'] :
+      readEl('Root').textContent = blocker ? (Object.hasOwn(messages,blocker) ? messages[blocker] : messages['not-ready']) :
         scoped ? mode + ' · ' + roots[0] : messages['review-workspace'];
       readEl('Start').hidden = Boolean(readRun);
-      readEl('Start').disabled = readBusy || !scoped || paused || Boolean(held) || security?.paused !== false || status?.clientReadCheckSupported !== true;
+      readEl('Start').disabled = readBusy || !scoped || Boolean(blocker) || security?.paused !== false;
       readEl('Client').disabled = readBusy || Boolean(readRun);
       readEl('Step').hidden = !readRun;
-      readEl('Finish').disabled = readBusy || !readEl('Answer').value.trim();
+      readEl('Finish').disabled = readBusy || Boolean(blocker) || !readEl('Answer').value.trim();
+      readEl('Copy').disabled = readBusy || Boolean(blocker);
       readEl('Cancel').disabled = readBusy;
       if (!readRun) readEl('Answer').value = '';
-      readEl('Prompt').textContent = readRun ? (zh
+      readEl('Prompt').textContent = readRun && !blocker ? (zh
         ? '仅用已选插件的 read_file 读取一次下列文件，只返回文件里的测试标记。工具不可用就停止。'
         : 'Use only read_file on the selected plugin once. Return only the marker. Stop if unavailable.') +
         '\\n' + JSON.stringify(readRun.file) : '';
-      const code = paused ? 'bridge-paused' : readResult?.code;
+      const code = blocker ? null : readResult?.code;
       const label = readRun ? (zh ? '有效至 ' : 'Expires at ') + new Date(readRun.expiresAt).toLocaleTimeString() :
         code === 'read-correlated' ? readResult.client + ' · ' + readResult.time + ' · ' : '';
       readEl('Outcome').textContent = label + (code ? messages[code] ||
@@ -3367,6 +3402,10 @@ export function createStreamableHttpBridge(options = {}) {
     }
     async function submitRead(action) {
       if (readBusy) return;
+      if ((action === 'start' || action === 'finish') && readBlocker(currentStatus)) {
+        renderClientRead(currentStatus);
+        return;
+      }
       readBusy = true;
       const body = action === 'current' ? {action} : action === 'start' ? {action,surface:readEl('Client').value} :
         {action,id:readRun?.id,answer:action === 'finish' ? readEl('Answer').value.trim() : undefined};
@@ -3389,12 +3428,12 @@ export function createStreamableHttpBridge(options = {}) {
         renderClientRead(currentStatus);
       }
     }
-    function toggleRead(open) {
+    function toggleRead(open, restore = true) {
       readPanel.hidden = !open;
       readEl('Toggle').setAttribute('aria-expanded', String(open));
       if (open) {
         renderClientRead(currentStatus);
-        if (!readRestored) {
+        if (restore && !readRestored) {
           readRestored = true;
           return submitRead('current');
         }
@@ -3405,10 +3444,15 @@ export function createStreamableHttpBridge(options = {}) {
     readEl('Start').onclick = () => submitRead('start');
     readEl('Finish').onclick = () => submitRead('finish');
     readEl('Cancel').onclick = () => submitRead('cancel');
-    readEl('Answer').oninput = () => { readEl('Finish').disabled = readBusy || !readEl('Answer').value.trim(); };
-    readEl('Copy').onclick = () => copyText(readEl('Prompt').textContent, t('readTitle'));
+    readEl('Answer').oninput = () => renderClientRead(currentStatus);
+    readEl('Copy').onclick = () => {
+      renderClientRead(currentStatus);
+      if (readEl('Prompt').textContent && !readEl('Copy').disabled) copyText(readEl('Prompt').textContent, t('readTitle'));
+    };
+    const readHash = location.hash;
     const openCheck = location.hash === '#client-read';
-    if (openCheck) history.scrollRestoration = 'manual';
+    const reviewOnly = readHash === '#connection-review';
+    if (openCheck || reviewOnly) history.scrollRestoration = 'manual';
     document.getElementById('selfTestBtn').addEventListener('click', async () => {
       const btn = document.getElementById('selfTestBtn');
       btn.disabled = true;
@@ -3522,13 +3566,14 @@ export function createStreamableHttpBridge(options = {}) {
     applyLocale();
     drawCapabilityCanvases();
     const initialStatus = refresh();
-    if (openCheck) {
+    if (openCheck || reviewOnly) {
       const alignRead = () => requestAnimationFrame(() => {
-        if (readPanel.hidden || location.hash !== '#client-read') return;
+        if (readPanel.hidden || location.hash !== readHash) return;
         if (document.activeElement !== document.body && !readPanel.contains(document.activeElement)) return;
         readPanel.scrollIntoView({block:'center'});
       });
-      Promise.all([initialStatus, toggleRead(true)]).then(alignRead);
+      // Following a review link must not restore or clean up another tab's check.
+      Promise.all([initialStatus, toggleRead(true, openCheck)]).then(alignRead);
       // The navigation rail moves above the form on narrow windows. Only
       // follow a visible check; never pull the operator back from another section.
       let visibleRead = false;
@@ -3616,7 +3661,7 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 403, { ok: false, error: 'invalid_extension_token' }, extCors);
         }
         if (req.method === 'GET' && pathname === '/ext/status') {
-          return sendJson(res, 200, buildStatusPayload({ includeSecrets: false }), extCors);
+          return sendJson(res, 200, buildStatusPayload({ includePreflight: true }), extCors);
         }
         if (req.method === 'GET' && pathname === '/ext/logs') {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
@@ -3827,7 +3872,7 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if (req.method === 'GET' && pathname === '/api/status') {
           return sendJson(res, 200, {
-            ...buildStatusPayload({ includeSecrets: true }),
+            ...buildStatusPayload({ includeSecrets: true, includePreflight: true }),
             upgradeBlockers: upgradeBlockers(1),
           });
         }

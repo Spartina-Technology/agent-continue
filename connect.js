@@ -5,6 +5,7 @@ import {
   getDeclaredBridgeHostPattern,
   getDeclaredBridgeHostPatterns,
   getSupportedBridgePorts,
+  normalizeBridgePort,
   originForPort,
 } from './bridge-origin.mjs';
 import { reportedBridgeVersion } from './bridge-origin.mjs';
@@ -76,8 +77,10 @@ function publicDiscoveryIdentity(pe) {
 }
 
 function officialHold(status) {
+  const blocked = ['bridge-paused', 'check-pause', 'review-profile', 'resolve-ambiguity']
+    .includes(status?.clientReadPreflight?.code);
   return status?.tunnelMode === 'openai' &&
-    (status.tunnelHealth?.paused === true || status.tunnelHealth?.ambiguous === true || Boolean(status.tunnelHealth?.profileHold || status.profileHold));
+    (blocked || status.tunnelHealth?.paused === true || status.tunnelHealth?.ambiguous === true || Boolean(status.tunnelHealth?.profileHold || status.profileHold));
 }
 
 export function isBridgeStatusReady(status) {
@@ -111,7 +114,7 @@ export function readOpenAiTunnelReadiness(status) {
 }
 
 function isBridgePaused(status) {
-  return status?.paused === true || status?.capabilities?.paused === true || status?.security?.paused === true
+  return status?.clientReadPreflight?.code === 'bridge-paused' || status?.paused === true || status?.capabilities?.paused === true || status?.security?.paused === true
     || status?.layers?.L6_revocation?.paused === true;
 }
 
@@ -177,7 +180,7 @@ export function sanitizeConnectDiagString(value, maxLen = 180) {
 
 const I18N = {
   zh_CN: {
-    connectEyebrow: '本地接入 · 03 步',
+    connectEyebrow: 'Windows 本地接入',
     layerMatrixTitle: '连接诊断',
     layerCodeL1: 'L1 · 浏览器',
     layerCodeL2: 'L2 · 本机进程',
@@ -420,7 +423,7 @@ const I18N = {
     copiedTunnelId: '已复制 Tunnel ID。',
     conflictingTunnelId: 'Tunnel ID 不一致，请刷新状态。',
     copiedPrompt: '已复制交接提示词，尚未验证客户端连接。',
-    statusPaused: '已急停暂停',
+    statusPaused: '已暂停',
     scopeTitle: '授权范围与本机安全控制',
     scopeDesc: '严格以当前登录的 Windows 用户身份运行（无静默提权），可随时按类别关闭 Computer Use、急停暂停或立即撤销全部授权。',
     badgeScopeAuthorized: '完整访问',
@@ -489,7 +492,7 @@ const I18N = {
     stepStatus: { pass: '通过', fixed: '已修复', action_needed: '待输入', warn: '注意', fail: '失败' },
   },
   en: {
-    connectEyebrow: 'CONNECT · 03 STEPS',
+    connectEyebrow: 'WINDOWS',
     layerMatrixTitle: 'Connection diagnostics',
     layerCodeL1: 'L1 · Browser',
     layerCodeL2: 'L2 · Device',
@@ -879,39 +882,116 @@ export function currentToolCount(status) {
   return count;
 }
 
-// Capability is optional. The extension can open the local panel but cannot
-// create a test file, see its value, or assert a successful hosted invocation.
-export function clientReadLink(status, origin) {
+const READ_COPY = {
+  'bridge-paused': {
+    zh_CN: ['这台电脑已暂停连接', '保留现有配置，等待你在本机恢复。'],
+    en: ['Connection paused', 'Your settings are unchanged. Resume from this computer when ready.'],
+  },
+  'check-pause': {
+    zh_CN: ['核对隧道暂停状态', '当前无法确认是否允许恢复连接。'],
+    en: ['Check the paused tunnel', 'The Bridge cannot confirm whether it should reconnect.'],
+  },
+  'review-profile': {
+    zh_CN: ['先核对账户与隧道', '当前连接与保存的配置不一致。核对前保留原连接。'],
+    en: ['Review the account and tunnel', 'The current connection does not match the saved profile. Your connection is unchanged.'],
+  },
+  'resolve-ambiguity': {
+    zh_CN: ['确认当前隧道的归属', '暂时无法确认哪条隧道属于此连接。'],
+    en: ['Confirm the active tunnel', 'The Bridge cannot identify which tunnel belongs to this connection.'],
+  },
+  'official-not-selected': {
+    zh_CN: ['本机已连接', '还没有选择用于 ChatGPT 的官方隧道。'],
+    en: ['This computer is connected', 'An official tunnel for ChatGPT has not been selected.'],
+  },
+  'refresh-observation': {
+    zh_CN: ['等待新的连接记录', '暂时没有有效的检查结果，当前是否在线尚未确认。'],
+    en: ['Refresh the connection status', 'No recent observation is available. The current connection is unknown.'],
+  },
+  'wait-for-poll': {
+    zh_CN: ['等待隧道回应', '上一次轮询尚未恢复。现有连接已保留。'],
+    en: ['Waiting for the tunnel', 'The latest poll is delayed. The existing connection is unchanged.'],
+  },
+  'check-tunnel': {
+    zh_CN: ['检查官方隧道', '本机连接正常，官方隧道还未就绪。'],
+    en: ['Check the official tunnel', 'The local Bridge is connected. The tunnel is not ready.'],
+  },
+  'review-upgrade': {
+    zh_CN: ['核对本机安装版本', '运行中的 Bridge 需要与选中的安装包一致，并支持工作区核验。'],
+    en: ['Check the installed version', 'The running and selected builds must match and support a workspace check.'],
+  },
+  'review-workspace': {
+    zh_CN: ['核对工作目录', '只选一个受限目录。当前路径和权限应与开机时使用的设置一致。'],
+    en: ['Review the workspace', 'Use one restricted folder with the same path and permissions at startup.'],
+  },
+  'context-changed': {
+    zh_CN: ['配置已经变化', '上次检查已失效，需要重新确认当前状态。'],
+    en: ['Settings changed', 'The previous check is no longer valid. Refresh the current status.'],
+  },
+  'not-ready': {
+    zh_CN: ['本机状态待核对', '没有取得有效的本机检查结果。'],
+    en: ['Local status unavailable', 'The Bridge did not return a valid check.'],
+  },
+  'verify-client-read': {
+    zh_CN: ['验证客户端能否读到文件', '工作目录已核对。下一步在本机生成测试文件，核对 ChatGPT 或 Dot 返回的标记。'],
+    en: ['Verify a client read', 'The workspace matches. Create a test file locally, then compare the marker returned by ChatGPT or Dot.'],
+  },
+};
+
+function matchesLocalBridge(status, origin) {
+  return status?.ok === true && Number.isInteger(status.port) &&
+    normalizeBridgePort(status.port) === status.port && origin === originForPort(status.port);
+}
+
+// Only a fresh decision from the paired Bridge can offer a read check.
+// Existing transport and scope evidence can veto it, never promote it.
+function freshReadObservation(at, now) {
+  return Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= 35000;
+}
+
+export function clientReadDecision(status, origin, now = Date.now()) {
+  if (isBridgePaused(status)) return 'bridge-paused';
+  if (!matchesLocalBridge(status,origin)) return 'not-ready';
+  if (status.tunnelMode !== 'openai') return 'official-not-selected';
   const sec = status?.security;
   const health = status?.tunnelHealth;
-  const age = Date.now() - health?.checkedAt;
-  if (status?.ok !== true || status.clientReadCheckSupported !== true ||
-      sec?.paused !== false || sec.fullAccess !== false || !Array.isArray(sec.workspaceRoots) ||
-      sec.workspaceRoots.length !== 1 || !workspaceToolMode(status) ||
-      readOpenAiTunnelReadiness(status) !== true || status.officialProfile?.valid !== true ||
-      !status.officialProfile.tunnelId || !health?.profile || status.officialProfile.alias !== health.profile ||
-      health.ready !== true || health.healthy !== true || health.reachable === false ||
-      health.paused || health.profileHold || status.profileHold || health.ambiguous ||
-      !Number.isSafeInteger(health.checkedAt) || age < 0 || age > 35000 || health.pollOverdue || health.pollRetrying ||
-      !Number.isInteger(status.port) || origin !== originForPort(status.port) ||
-      new URL(origin).port !== String(status.port)) return '';
-  return origin + '/ui#client-read';
+  const p = status.clientReadPreflight;
+  if ([health?.profileHold,status.profileHold].includes('profile_changed')) return 'review-profile';
+  if (health?.paused || health?.profileHold || status.profileHold) return 'check-pause';
+  if (p !== undefined) {
+    if (p?.v !== 1) return 'not-ready';
+    if (!freshReadObservation(p.observedAt,now)) return 'refresh-observation';
+    if (p.code !== 'verify-client-read') return typeof p.code === 'string' && Object.hasOwn(READ_COPY,p.code) ? p.code : 'not-ready';
+  }
+  if (health?.ambiguous) return 'resolve-ambiguity';
+  if (health?.pollOverdue || health?.pollRetrying) return 'wait-for-poll';
+  if (!status.officialProfile?.valid && !health?.profile) return 'check-tunnel';
+  if (!freshReadObservation(health?.checkedAt,now)) return 'refresh-observation';
+  if (readOpenAiTunnelReadiness(status) !== true || health.ready !== true ||
+      health.healthy !== true || health.reachable === false) return 'check-tunnel';
+  if (status.officialProfile?.valid !== true || !status.officialProfile.tunnelId ||
+      !health.profile || status.officialProfile.alias !== health.profile) return 'review-profile';
+  if (!p || status.clientReadCheckSupported !== true) return 'review-upgrade';
+  if (sec?.paused !== false || sec.fullAccess !== false || !Array.isArray(sec.workspaceRoots) ||
+      sec.workspaceRoots.length !== 1 || !workspaceToolMode(status)) return 'review-workspace';
+  return 'verify-client-read';
+}
+
+export function clientReadLink(status, origin) {
+  return clientReadDecision(status,origin) === 'verify-client-read' ? origin + '/ui#client-read' : '';
 }
 
 // Pauses, profile holds and a disconnected tunnel already have dedicated actions.
-export function clientReadNotice(status, origin) {
-  if (status?.ok !== true || readOpenAiTunnelReadiness(status) !== true || clientReadLink(status, origin)) return '';
-  if (status.clientReadCheckSupported !== true) return 'clientReadVersion';
-  const sec = status.security;
-  if (sec?.fullAccess !== false || !Array.isArray(sec.workspaceRoots) || sec.workspaceRoots.length !== 1 ||
-      !workspaceToolMode(status))
-    return 'clientReadWorkspace';
+export function clientReadNotice(status, origin, code = clientReadDecision(status,origin)) {
+  if (status?.ok !== true || readOpenAiTunnelReadiness(status) !== true) return '';
+  if (code === 'verify-client-read') return '';
+  if (code === 'review-upgrade') return 'clientReadVersion';
+  if (code === 'review-workspace') return 'clientReadWorkspace';
   return 'clientReadPending';
 }
 
 export function clientHandoff(status, lang) {
   const zh = lang === 'zh_CN';
-  if (isBridgePaused(status) || status?.paused || status?.tunnelHealth?.paused || status?.tunnelHealth?.profileHold || status?.profileHold) {
+  if (isBridgePaused(status) || officialHold(status) || status?.tunnelHealth?.paused || status?.tunnelHealth?.profileHold || status?.profileHold) {
     return zh ? '连接已暂停或配置待核对。不要调用工具或自动重连。' :
       'Connection paused or awaiting review. Do not call tools or reconnect.';
   }
@@ -1314,6 +1394,115 @@ function initConnectPage() {
   }
 
   let hostPermissionMissing = false;
+  let detailsExpanded = false;
+  let readDeadline = null;
+  // The popup can still open a specific setup step via its existing URL.
+  const stepAnchor = () => /^#cardStep[123]$/.test(location.hash) ? $(location.hash.slice(1)) : null;
+  let pendingStep = stepAnchor();
+  window.addEventListener('hashchange', () => {
+    pendingStep = stepAnchor();
+    if (pendingStep && lastStatus?.ok) renderState();
+  });
+  function renderReadGuide(connected, code) {
+    clearTimeout(readDeadline);
+    readDeadline = null;
+    const panel = $('readGuide');
+    const details = $('connectionDetails');
+    const show = connected && activeStep2Channel === 'openai';
+    details.classList.toggle('needs-pair',!connected);
+    const matrix = $('layerMatrixSection');
+    if (!connected && matrix.parentElement === details) $('cardStep1').after(matrix);
+    if (connected && matrix.parentElement !== details) $('offlineNotice').before(matrix);
+    if (!connected) detailsExpanded = false;
+    const target = connected && pendingStep === stepAnchor() ? pendingStep : null;
+    if (target) {
+      pendingStep = null;
+      detailsExpanded = true;
+      requestAnimationFrame(() => {
+        if (!details.hidden && target === stepAnchor()) target.scrollIntoView({block:'start'});
+      });
+    }
+    panel.hidden = !show;
+    details.hidden = show && !detailsExpanded;
+    $('readMore').setAttribute('aria-expanded',String(!details.hidden));
+    if (details.hidden && $('diagDrawer').open) $('diagDrawer').open = false;
+    const review = $('readReview');
+    review.removeAttribute('href');
+    if (!show) return;
+    const status = lastStatus;
+    const zh = lang === 'zh_CN';
+    const [title,detail] = READ_COPY[code][zh ? 'zh_CN' : 'en'];
+    panel.dataset.reason = code;
+    $('readGuideTitle').textContent = title;
+    $('readGuideDetail').textContent = detail;
+    const label = (id, name, value, tone = '') => {
+      $(id+'Label').textContent = name;
+      $(id).textContent = value;
+      $(id).dataset.tone = tone;
+    };
+    const paused = code === 'bridge-paused';
+    const ready = code === 'verify-client-read';
+    const check = zh ? '待核对' : 'Needs review';
+    const pending = zh ? '待确认' : 'Unconfirmed';
+    const version = reportedBridgeVersion(status);
+    label('readDevice',zh ? '本机连接' : 'This computer',
+      paused ? t('statusPaused') : version || t('statusOnline'), paused || code === 'review-upgrade' ? 'warn' : 'ok');
+    const route = ['verify-client-read','review-upgrade','review-workspace'].includes(code) &&
+      freshReadObservation(status.tunnelHealth?.checkedAt, Date.now()) &&
+      readOpenAiTunnelReadiness(status) === true && status.tunnelHealth.healthy === true;
+    label('readRoute',zh ? '官方隧道' : 'Official tunnel',
+      paused ? t('statusPaused') : route ? (zh ? '已连接' : 'Connected') : pending, route ? 'ok' : 'warn');
+    label('readFolder',zh ? '工作目录' : 'Workspace',
+      ready ? (status.security.workspaceReadOnly ? (zh ? '只读' : 'Read only') : (zh ? '可读写' : 'Read and write')) :
+        code === 'review-workspace' ? check : pending, ready ? 'ok' : code === 'review-workspace' ? 'warn' : '');
+    label('readHost',zh ? '客户端读回' : 'Client read',zh ? '未核验' : 'Not verified',ready ? 'next' : '');
+    $('readMoreLabel').textContent = zh ? '连接设置、诊断与暂停' : 'Settings, diagnostics and pause';
+    $('readRegistration').textContent = hasVerifiedStartupRegistration(status)
+      ? (zh ? '自启已注册' : 'Startup registered') : (zh ? '自启未确认' : 'Startup unverified');
+    const setup = code === 'official-not-selected' || (code === 'check-tunnel' && !status.officialProfile?.valid);
+    const refresh = !matchesLocalBridge(status,activeBridgeOrigin) ||
+      ['refresh-observation','wait-for-poll','context-changed','not-ready'].includes(code);
+    const action = $('readAction');
+    action.hidden = !setup && !refresh;
+    action.disabled = busy;
+    action.dataset.action = setup ? 'setup' : 'refresh';
+    action.textContent = setup ? (zh ? '查看连接设置' : 'Connection settings') : (zh ? '刷新状态' : 'Refresh status');
+    review.hidden = ready || !action.hidden;
+    if (!review.hidden) {
+      review.href = activeBridgeOrigin + '/ui' + (status.clientReadPreflight?.v === 1 ? '#connection-review' : '');
+      review.textContent = zh ? '在本机核对' : 'Review locally';
+    }
+    // Expire the action without background polling. A later click must use a new observation.
+    if ((ready || route) && !pageSuspended) {
+      const at = Math.min(status.tunnelHealth.checkedAt,status.clientReadPreflight?.observedAt ?? Infinity);
+      readDeadline = setTimeout(() => renderState(),Math.max(1, at + 35001 - Date.now()));
+    }
+  }
+
+  $('readMore').addEventListener('click', () => {
+    detailsExpanded = !detailsExpanded;
+    if (!detailsExpanded) revealedSecrets = null;
+    renderState();
+  });
+  $('readAction').addEventListener('click', async () => {
+    if (busy) return;
+    if ($('readAction').dataset.action === 'setup') {
+      detailsExpanded = true;
+      renderState();
+      if (!$('openaiSetup').hidden) $('openaiSetup').open = true;
+      $('cardStep2').scrollIntoView({block:'start'});
+    } else {
+      $('readAction').disabled = true;
+      try { await refreshBridgeState(null, {allowPair:false}); } finally { $('readAction').disabled = busy; }
+    }
+  });
+  $('clientReadLink').addEventListener('click', event => {
+    if (!extToken || !clientReadLink(lastStatus,activeBridgeOrigin)) {
+      event.preventDefault();
+      renderState();
+    }
+  });
+
   function renderState({ hello = null, unreachable = false, permissionMissing = hostPermissionMissing } = {}) {
     if (unreachable || permissionMissing) {
       lastHello = null;
@@ -1347,15 +1536,16 @@ function initConnectPage() {
     const tunnelId = resolveTunnelId(lastStatus);
     const toolsCount = currentToolCount(lastStatus);
     const workspaceTools = connected && Boolean(workspaceToolMode(lastStatus));
+    const checkCode = connected ? clientReadDecision(lastStatus,activeBridgeOrigin) : null;
     const checkLink = $('clientReadLink');
     const notice = $('clientReadNotice');
     if (notice) {
-      const reason = connected && activeStep2Channel === 'openai' && clientReadNotice(lastStatus, activeBridgeOrigin);
+      const reason = connected && activeStep2Channel === 'openai' && clientReadNotice(lastStatus, activeBridgeOrigin, checkCode);
       notice.textContent = reason ? t(reason) : '';
       notice.hidden = !reason;
     }
     if (checkLink) {
-      const href = connected && activeStep2Channel === 'openai' && clientReadLink(lastStatus, activeBridgeOrigin);
+      const href = activeStep2Channel === 'openai' && checkCode === 'verify-client-read' && activeBridgeOrigin + '/ui#client-read';
       checkLink.hidden = !href;
       if (href) checkLink.href = href;
       else checkLink.removeAttribute('href');
@@ -1363,7 +1553,9 @@ function initConnectPage() {
     const pe = lastStatus?.publicEndpoint || {};
     const publicEndpointUrl = publicDiscoveryIdentity(pe);
     const peRunning = Boolean(pe.enabled && String(pe.state || '') === 'running' && pe.mcpUrl) || isPublicEndpointActive(pe);
-    const openaiReadiness = readOpenAiTunnelReadiness(lastStatus);
+    const openaiReadiness = lastStatus?.clientReadPreflight &&
+      ['wait-for-poll','refresh-observation','not-ready','context-changed'].includes(checkCode)
+      ? null : readOpenAiTunnelReadiness(lastStatus);
     const openaiChannelReady = connected && !isPaused && openaiReadiness === true;
     const openaiConfigured = Boolean(l3?.openaiTunnel?.configured || prof?.valid || prof?.tunnelId);
     const relayChannelReady = Boolean(connected && !isPaused && (peRunning || l3?.publicEndpoint?.active));
@@ -1423,7 +1615,8 @@ function initConnectPage() {
     }
 
     setDot('dotTools', workspaceTools || toolsCount >= 26 ? 'green' : (toolsCount >= 18 ? 'amber' : 'muted'));
-    $('valTools').textContent = connected && toolsCount !== undefined ? t('toolsUnit', toolsCount) : '--';
+    $('valTools').textContent = connected && toolsCount !== undefined
+      ? (toolsCount === 1 && lang === 'en' ? '1 tool' : t('toolsUnit', toolsCount)) : '--';
 
     const persistActive = connected && hasVerifiedStartupRegistration(lastStatus);
     if ($('badgeScopeHeal')) $('badgeScopeHeal').hidden = !persistActive;
@@ -1825,6 +2018,7 @@ function initConnectPage() {
     }
 
     renderOneClick(connected && !isPaused ? oc : null);
+    renderReadGuide(connected, checkCode);
   }
 
   async function persistBridgeHealthFromStatus(statusData) {
@@ -2247,7 +2441,7 @@ function initConnectPage() {
     return recoveryLadder;
   }
 
-  async function refreshBridgeState(manualPairToken = null) {
+  async function refreshBridgeState(manualPairToken = null, {allowPair = true} = {}) {
     // A delayed response must not undo a newer refresh, pause, or revocation.
     const revision = ++statusRevision;
     const permitted = await hasHostPermission();
@@ -2293,7 +2487,7 @@ function initConnectPage() {
         void recordProbeEvent('info', 'bridge.reachable', `Bridge v${helloRes.data.version || '?'} reachable (paired=${Boolean(helloRes.data.paired)}, pairingOpen=${Boolean(helloRes.data.pairingOpen)}).`);
       }
       lastHello = confirmedHello = helloRes.data;
-      const pairedNow = helloRes.data.pairingOpen && await tryAutoPair();
+      const pairedNow = allowPair && helloRes.data.pairingOpen && await tryAutoPair();
       if (revision !== statusRevision) return;
       if (pairedNow) stopPolling();
       if (extToken) {
@@ -3091,6 +3285,8 @@ function initConnectPage() {
   $('exportDiagLogsBtn')?.addEventListener('click', () => { void exportDiagLogs(); });
   window.addEventListener('pagehide', () => {
     pageSuspended = true;
+    clearTimeout(readDeadline);
+    readDeadline = null;
     ++statusRevision;
     diagFlight = null;
     clearPollingTimer();
@@ -3099,6 +3295,7 @@ function initConnectPage() {
   window.addEventListener('pageshow', event => {
     if (!event.persisted || !pageSuspended) return;
     pageSuspended = false;
+    if (lastStatus) renderState();
     if (pollingRequested) startPolling();
     syncDiagnosticPolling();
   });

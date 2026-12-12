@@ -20,7 +20,7 @@
         </svg>
       </div>
       <div>
-        <span id="connectEyebrow" class="eyebrow">CONNECT · 03 STEPS</span>
+        <span id="connectEyebrow" class="eyebrow">WINDOWS</span>
         <h1>Agent Continue</h1>
         <p id="pageSubtitle">Connect this Windows PC and verify the workspace in your client.</p>
       </div>
@@ -37,6 +37,30 @@
     </div>
   </header>
 
+  <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+  <section id="readGuide" class="read-guide" aria-labelledby="readGuideTitle" hidden>
+    <dl class="read-track">
+      <div><dt id="readDeviceLabel">This computer</dt><dd id="readDevice"></dd></div>
+      <div><dt id="readRouteLabel">Official tunnel</dt><dd id="readRoute"></dd></div>
+      <div><dt id="readFolderLabel">Workspace</dt><dd id="readFolder"></dd></div>
+      <div><dt id="readHostLabel">Client read</dt><dd id="readHost"></dd></div>
+    </dl>
+    <div class="read-next">
+      <div role="status" aria-atomic="true">
+        <h2 id="readGuideTitle"></h2>
+        <p id="readGuideDetail"></p>
+      </div>
+      <a id="clientReadLink" class="primary-btn link-btn" target="_blank" rel="noopener noreferrer" hidden>Verify client read</a>
+      <a id="readReview" class="primary-btn link-btn" target="_blank" rel="noopener noreferrer" hidden>Review locally</a>
+      <button id="readAction" class="primary-btn" type="button" hidden>Refresh status</button>
+    </div>
+    <button type="button" id="readMore" aria-expanded="false" aria-controls="connectionDetails">
+      <span id="readMoreLabel">Settings, diagnostics and pause</span>
+      <span id="readRegistration"></span>
+    </button>
+  </section>
+
+  <div id="connectionDetails" class="needs-pair">
   <section id="statusBarSection" class="status-bar" aria-label="Live status bar">
     <div class="status-chips">
       <div class="chip">
@@ -61,7 +85,6 @@
       </div>
     </div>
     <div class="status-actions">
-      <a id="clientReadLink" class="primary-btn link-btn" target="_blank" rel="noopener noreferrer" hidden>Verify client read</a>
       <button id="repairBtn" type="button" class="secondary-btn">One-Click Repair</button>
     </div>
     <p id="clientReadNotice" role="status" hidden></p>
@@ -134,8 +157,6 @@
       <button id="repairCopyCmdBtn" type="button" class="ghost-btn">Fallback: Full Reinstall Command</button>
     </div>
   </div>
-
-  <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
 
   <main class="steps-container">
     <!-- Step 1 -->
@@ -596,6 +617,7 @@
       </div>
     </details>
   </main>
+  </div>
 
   <script type="module" src="connect.js"></script>
 </body>
