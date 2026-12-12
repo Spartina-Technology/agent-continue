@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import time
 import unittest
+from unittest.mock import MagicMock, patch
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "native/desktop-commander/test-fixtures/guided-conpty.py"
@@ -35,6 +36,52 @@ class Terminal:
     def write(self, text):
         self.writes.append(text)
         return len(text.encode("utf-8"))
+
+
+class ListenerShutdownTests(unittest.TestCase):
+    def setUp(self):
+        self.now = FIXTURE.DRIVE_SECONDS - 0.25
+        clock = self.enterContext(patch.object(FIXTURE, "time"))
+        clock.monotonic.side_effect = lambda: self.now
+        clock.sleep.side_effect = self.advance
+        self.connect = self.enterContext(patch.object(FIXTURE.socket, "create_connection"))
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def test_on_time_exit_leaves_time_to_observe_a_slow_windows_refusal(self):
+        def slow_refusal(address, timeout):
+            self.assertEqual(address, (FIXTURE.LOOPBACK_HOST, 12345))
+            self.advance(min(timeout, 2))
+            if timeout < 2:
+                raise TimeoutError()
+            raise ConnectionRefusedError()
+
+        self.connect.side_effect = slow_refusal
+        FIXTURE.require_listener_stopped(12345, FIXTURE.DRIVE_SECONDS)
+        self.assertEqual(self.connect.call_count, 1)
+        self.assertGreater(self.now, FIXTURE.DRIVE_SECONDS)
+
+    def test_shutdown_proof_does_not_extend_the_installer_deadline(self):
+        self.advance(1)
+        self.connect.side_effect = ConnectionRefusedError
+        with self.assertRaisesRegex(FIXTURE.FixtureError, "^browser_listener_stop_unconfirmed$"):
+            FIXTURE.require_listener_stopped(12345, FIXTURE.DRIVE_SECONDS)
+        self.connect.assert_not_called()
+
+    def test_no_refusal_is_a_bounded_failure_even_after_a_successful_exit(self):
+        def timeout_only(address, timeout):
+            self.advance(timeout)
+            raise TimeoutError()
+
+        for response in (MagicMock(), timeout_only):
+            with self.subTest(open_listener=response is not timeout_only):
+                started = self.now = FIXTURE.DRIVE_SECONDS - 0.25
+                self.connect.side_effect = response
+                with self.assertRaisesRegex(FIXTURE.FixtureError, "^browser_listener_stop_unconfirmed$"):
+                    FIXTURE.require_listener_stopped(12345, FIXTURE.DRIVE_SECONDS)
+                self.assertAlmostEqual(self.now - started, FIXTURE.CLOSE_SECONDS)
+                self.assertLess(self.now, 270)  # Node's outer watchdog
 
 
 class GuidedTerminalTests(unittest.TestCase):
