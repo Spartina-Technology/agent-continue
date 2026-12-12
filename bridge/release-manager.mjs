@@ -531,11 +531,15 @@ export function stageImmutableRelease({
       throw new Error(`BRIDGE_STAGE_INVALID_RELEASE_ID: ${effectiveReleaseId}`);
     }
 
+    const readOnlySupport = ['bridge/windows-bridge-cli.mjs', 'native/desktop-commander/windows-full-mcp.mjs']
+      .every(rel => filesSha256[rel] && /^export const WORKSPACE_READ_ONLY_V1 = true;$/m.test(
+        fs.readFileSync(path.join(stagingDir, rel), 'utf8')));
     const manifestObj = {
       schemaVersion: RELEASE_SCHEMA_VERSION,
       releaseId: effectiveReleaseId,
       version: String(version || '5.9.2'),
       capability: RELEASE_CAPABILITY,
+      ...(readOnlySupport ? {workspacePolicyVersion:1} : {}),
       bundleSha256: SHA256_HEX_RE.test(String(bundleSha256 || '').toLowerCase())
         ? String(bundleSha256).toLowerCase()
         : '',
@@ -666,6 +670,45 @@ export function inspectReleaseLabels(verified, version = verified.manifest.versi
   return { state: match ? 'LabelsMatch' : 'LabelsDiffer', version, manifest, bridge, mcp };
 }
 
+// Explicit, local diagnostics only. A valid digest does not establish that
+// the daemon runs this build, or that its declared versions agree.
+export function inspectInstalledReleases(installDir, runningId) {
+  const files = [CURRENT_RELEASE_FILENAME, PREVIOUS_RELEASE_FILENAME];
+  const read = file => readReleasePointer(installDir,file);
+  const before = files.map(read);
+  const inspect = entry => {
+    if (!entry.valid) return {state: entry.exists ? 'invalid-pointer' : 'absent'};
+    try {
+      const {releaseId, manifestSha256, version} = entry.pointer;
+      const verified = verifyImmutableReleaseDir(installDir,releaseId,{expectedManifestSha256:manifestSha256});
+      if (!verified.ok) return {state:'unverified'};
+      const labels = inspectReleaseLabels(verified,version);
+      return {
+        state:'files-verified',
+        labels:labels.state,
+        ...(labels.bridge ? {version:labels.version,bridge:labels.bridge,mcp:labels.mcp} : {}),
+        declaresReadOnly:verified.manifest.workspacePolicyVersion === 1,
+      };
+    } catch { return {state:'unverified'}; }
+  };
+  const [selected,previous] = before.map(inspect);
+  if (JSON.stringify(before) !== JSON.stringify(files.map(read))) {
+    return {running:'unobserved',selected:{state:'changed'},previous:{state:'changed'}};
+  }
+  const known = typeof runningId === 'string' && /^\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(runningId);
+  const matched = before.map(item => known && item.valid && item.pointer.releaseId === runningId);
+  const running = !known ? 'unobserved' : matched[0] ? 'selected' : matched[1] ? 'previous' : 'other';
+  return {running,selected,previous};
+}
+
+function supportsSavedWorkspace(installDir, manifest) {
+  if (manifest.workspacePolicyVersion === 1) return true;
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(installDir,'bridge-config.json'),'utf8'));
+    return config?.workspaceReadOnly === undefined || config.workspaceReadOnly === false;
+  } catch (err) { return err.code === 'ENOENT'; }
+}
+
 export async function activateImmutableRelease({
   installDir,
   releaseId,
@@ -686,6 +729,7 @@ export async function activateImmutableRelease({
     if (!verified.ok) {
       throw new Error(`BRIDGE_RELEASE_INVALID: Cannot activate '${releaseId}' (${verified.error}: ${verified.detail})`);
     }
+    if (!supportsSavedWorkspace(installDir, verified.manifest)) throw new Error('BRIDGE_WORKSPACE_UPGRADE_REQUIRED');
     if (requireMatchingLabels && inspectReleaseLabels(verified).state !== 'LabelsMatch') {
       throw new Error('BRIDGE_VERSION_MISMATCH: staged Bridge and MCP must match the release version');
     }
@@ -833,6 +877,9 @@ export async function rollbackImmutableRelease({
         error: `previous_release_unverified:${verified.error}`,
         detail: verified.detail,
       };
+    }
+    if (!supportsSavedWorkspace(installDir,verified.manifest)) {
+      return {ok:false,error:'previous_release_workspace_incompatible'};
     }
     const curRead = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
     if (failedRelease && (!curRead.valid || curRead.pointer.releaseId !== failedRelease.current ||

@@ -10,6 +10,9 @@ import { chromium } from 'playwright';
 import { runInNewContext } from 'node:vm';
 import {
   BRIDGE_ORIGIN,
+  BRIDGE_ZIP_URL,
+  INSTALL_PS1_URL,
+  buildCmdInstallerScript,
   buildInstallCommand,
   clientHandoff,
   clientReadLink,
@@ -196,6 +199,35 @@ test('client read link needs an authenticated scoped status and the discovered l
   const status = {ok:true, port:39142, tunnelMode:'openai', officialProfile:{valid:true,alias:'fixture',tunnelId:'example'},
     tunnelHealth:health, capabilities:{activeTools:2}, security, clientReadCheckSupported:true};
   assert.equal(clientReadLink(status, origin), origin+'/ui#client-read');
+  const readOnly = {...status, security:{...security,workspaceReadOnly:true},
+    capabilities:{activeTools:1,workspaceTools:['read_file']},
+    workspaceAccess:{version:1,mode:'read-only',rootCount:1,canRead:true,canCreate:false,canOverwrite:false}};
+  assert.equal(clientReadLink(readOnly,origin),origin+'/ui#client-read');
+  assert.equal(scopeBadges(readOnly).label,'badgeScopeReadOnly');
+  assert.equal(scopeBadges({...readOnly,paused:true}).label,'badgeScopePaused');
+  const withDiagnostic = {...readOnly,capabilities:{...readOnly.capabilities,activeTools:2,httpDiagnosticTools:['echo']}};
+  assert.equal(clientReadLink(withDiagnostic,origin),origin+'/ui#client-read');
+  for (const diff of [
+    {capabilities:{...readOnly.capabilities,activeTools:2}},
+    {capabilities:{...readOnly.capabilities,httpDiagnosticTools:['write_file']}},
+    {capabilities:{...readOnly.capabilities,computerUseEnabled:true}},
+    {security:{...readOnly.security,protectSensitivePaths:'true'}},
+    {layers:{L5_tools:{computerUseEnabled:true}}},
+    {workspaceAccess:null}, {workspaceAccess:undefined}, {security:{...readOnly.security,workspaceReadOnly:false}},
+    {capabilities:{activeTools:1,workspaceTools:['write_file']}},
+    {capabilities:{activeTools:2,workspaceTools:['echo','windows_status']}},
+    {capabilities:{activeTools:2,workspaceTools:['read_file','write_file']}},
+    {capabilities:{activeTools:0,workspaceTools:[]}}, {layers:{L5_tools:{activeToolCount:2}}},
+    ...[{canRead:false},{rootCount:2},{version:2},{canCreate:true},{canOverwrite:true},{mode:'read-write'}]
+      .map(patch=>({workspaceAccess:{...readOnly.workspaceAccess,...patch}})),
+  ]) {
+    assert.equal(clientReadLink({...readOnly,...diff},origin),'');
+    assert.notEqual(scopeBadges({...readOnly,...diff}).label,'badgeScopeReadOnly');
+  }
+  const writable = {...status,workspaceAccess:{version:1,mode:'read-write',rootCount:1,
+    canRead:true,canCreate:true,canOverwrite:true},capabilities:{activeTools:2,workspaceTools:['write_file','read_file']}};
+  assert.equal(clientReadLink(writable,origin),origin+'/ui#client-read');
+  assert.equal(scopeBadges(writable).label,'badgeScopeReadWrite');
   assert.equal(clientReadNotice(status,origin),'');
   assert.equal(clientReadNotice({...status,profileHold:'profile_changed'},origin),'');
   assert.equal(clientReadNotice({...status,paused:true},origin),'');
@@ -410,10 +442,20 @@ test('profile review banner distinguishes a held connection from an offline tunn
 });
 
 test('connect.js generates Win+R-safe commands (<= 259 chars) and safe static guards', () => {
+  const version = JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8')).version;
+  const base = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v'+version+'/';
+  assert.equal(INSTALL_PS1_URL,base+'install-bridge.ps1');
+  assert.equal(BRIDGE_ZIP_URL,base+'agent-continue-windows-bridge.zip');
+  assert.ok(fs.readFileSync(path.join(root,'connect.html'),'utf8').includes('href="'+BRIDGE_ZIP_URL+'"'));
   for (let i = 0; i < 20; i++) {
     const code = generatePairCode();
     assert.match(code, /^[A-Za-z0-9_-]{32}$/);
     const cmd = buildInstallCommand(code);
+    assert.ok(cmd.includes("$env:AC_GUIDE='"+version+"'"));
+    assert.ok(cmd.includes(INSTALL_PS1_URL));
+    const fallback = buildCmdInstallerScript(code);
+    assert.ok(fallback.includes('set "AC_GUIDE='+version+'"'));
+    assert.ok(fallback.includes(INSTALL_PS1_URL));
     assert.ok(cmd.length <= 259, `Command too long for Win+R: ${cmd.length}`);
     assert.ok(cmd.startsWith('powershell -NoP -EP Bypass -c "'));
     assert.ok(cmd.includes('install-bridge.ps1|iex'));
@@ -786,7 +828,9 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(`${expectedOrigin}/connect.html`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('#copyInstallBtn');
+    await page.waitForSelector('#firstInstallTitle');
+    assert.ok(await page.locator('#copyInstallBtn').isHidden());
+    assert.ok(await page.locator('#apiKeyInput').isHidden());
 
     // Mock clipboard & permissions cleanly in extension context if permission dialog would block automated click
     await page.evaluate(() => {
@@ -814,6 +858,7 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     await page.waitForFunction(() => /unreachable|暂时无法连接/.test(document.getElementById('toast').textContent));
     assert.equal(await page.evaluate(() => navigator.clipboard.attempts), 0);
     assert.deepEqual(await page.evaluate(() => chrome.storage.local.get(['acPairCode', 'acPairCreatedAt'])), {});
+    await page.click('#firstInstallTitle');
     assert.ok(await page.locator('#copyInstallBtn').isVisible());
 
     // A rejected write must not tell the user to paste an uncopied command.
@@ -847,6 +892,7 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     // Simulate Win+R script having written extension-pairing.json -> poll auto-pairs!
     pairingOpen = true;
     await page.waitForFunction(() => document.getElementById('cardStep1')?.classList.contains('is-done'), null, { timeout: 10000 });
+    assert.ok(await page.locator('#firstInstall').isHidden());
     assert.ok(await page.locator('#installGuide').isHidden());
     assert.equal(await page.locator('#cmdPreviewCode').textContent(), '');
 
@@ -861,9 +907,13 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     await page.waitForFunction(() => document.getElementById('cardStep2')?.classList.contains('is-done'), null, { timeout: 5000 });
 
     assert.equal(await page.inputValue('#apiKeyInput'), '', 'API key input must clear on success');
+    assert.ok(await page.locator('#apiKeyInput').isHidden());
+    assert.ok(await page.locator('#openaiSetupTitle').isVisible());
     assert.equal(await page.locator('#step3TunnelId').textContent(), 'tunnel_e2e_12345678');
 
     // Multi-Assistant Connector Hub: 6-Layer Self-Test, Gemini, Cloudflare Worker Relay (default), Secret Gen, Discovery Probe, Claude, DeepSeek/Kimi/GLM/MiniMax, Reveal Secrets, Responsive Check
+    assert.ok(await page.locator('#runSelfTestBtn').isHidden());
+    await page.click('#layerMatrixTitle');
     await page.click('#runSelfTestBtn');
     await page.waitForSelector('#selfTestResult:not([hidden])', { timeout: 5000 });
     assert.equal(await page.locator('#selfTestStatusPill').textContent(), 'PASS');
@@ -1217,6 +1267,7 @@ test('connect.html logs synchronous host-permission denial and invokes chrome.pe
         return false;
       };
     });
+    await page.click('#firstInstallTitle');
     await page.click('#copyInstallBtn');
     await page.waitForTimeout(150);
     const permAudit = await page.evaluate(async () => {

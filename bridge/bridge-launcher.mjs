@@ -82,6 +82,17 @@ export function resolveLauncherTarget(installDir, { verifyIntegrity = true } = {
   return resolvePointer(installDir, CURRENT_RELEASE_FILENAME, verifyIntegrity);
 }
 
+// The launcher is a standalone shim and must protect a grant even when selecting older code.
+function hasReadOnlyGrant(installDir) {
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(installDir,'bridge-config.json'),'utf8'));
+    return config?.workspaceReadOnly !== undefined && config.workspaceReadOnly !== false;
+  } catch (err) {
+    if (err.code === 'ENOENT') return false;
+    throw new Error('launcher_scope_unreadable');
+  }
+}
+
 // Read-only preflight. The installer must still serialize pointer changes and
 // the running daemon must independently close admission while idle.
 export function verifyUpgradePair(installDir, runningReleaseId) {
@@ -92,6 +103,9 @@ export function verifyUpgradePair(installDir, runningReleaseId) {
   }
   const rollback = resolvePointer(installDir, 'previous-release.json', true);
   if (rollback.releaseId !== runningReleaseId) throw new Error('launcher_rollback_identity_mismatch');
+  if (hasReadOnlyGrant(installDir) && [target,rollback].some(t => t.workspacePolicyVersion !== 1)) {
+    throw new Error('launcher_workspace_upgrade_required');
+  }
   return { target, rollback };
 }
 
@@ -170,6 +184,7 @@ function resolvePointer(installDir, filename, verifyIntegrity) {
       mode: 'immutable',
       releaseId: pointer.releaseId,
       releaseDir: realReleaseDir,
+      workspacePolicyVersion: manifest.workspacePolicyVersion,
       cliEntry,
     };
   }
@@ -295,6 +310,9 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
     return;
   }
   const target = resolveLauncherTarget(resolvedInstallDir, { verifyIntegrity: true });
+  const launching = !argv[0] || argv[0].startsWith('--') || ['start','one-click'].includes(argv[0]);
+  const readOnly = launching && (argv.includes('--workspace-read-only') || hasReadOnlyGrant(resolvedInstallDir));
+  if (readOnly && target.workspacePolicyVersion !== 1) throw new Error('launcher_workspace_upgrade_required');
   const expectedRelease = process.env.AC_BRIDGE_EXPECTED_RELEASE;
   if (expectedRelease && expectedRelease !== target.releaseId) {
     throw new Error('launcher_handoff_target_changed');
@@ -308,6 +326,7 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
     delete process.env.AC_BRIDGE_ACTIVE_RELEASE_DIR;
   }
   const mod = await import(pathToFileURL(target.cliEntry).href);
+  if (readOnly && mod.WORKSPACE_READ_ONLY_V1 !== true) throw new Error('launcher_workspace_upgrade_required');
   if (typeof mod.runBridgeCli !== 'function') {
     throw new Error('launcher_target_missing_runBridgeCli');
   }

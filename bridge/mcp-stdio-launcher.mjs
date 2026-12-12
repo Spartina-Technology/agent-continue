@@ -142,6 +142,7 @@ export function resolveMcpLauncherTarget(installDir = defaultInstallDir(), { ver
       mode: 'immutable',
       releaseId: pointer.releaseId,
       releaseDir: realReleaseDir,
+      workspacePolicyVersion: manifest.workspacePolicyVersion,
       mcpEntry,
     };
   }
@@ -171,13 +172,25 @@ export async function launchMcpStdio({ installDir = null } = {}) {
   const resolvedInstallDir = installDir ? path.resolve(installDir) : defaultInstallDir();
   const target = resolveMcpLauncherTarget(resolvedInstallDir, { verifyIntegrity: true });
   assertMcpScopeCompatibility(target.releaseId, sha256File(target.mcpEntry));
+  let readOnly = false;
+  try {
+    const config = JSON.parse(fs.readFileSync(path.join(resolvedInstallDir,'bridge-config.json'),'utf8'));
+    readOnly = config?.workspaceReadOnly !== undefined && config.workspaceReadOnly !== false;
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw new Error('mcp_launcher_scope_unreadable');
+  }
+  if (readOnly && target.workspacePolicyVersion !== 1) throw new Error('mcp_launcher_workspace_upgrade_required');
   if (!process.env.AC_BRIDGE_POLICY_FILE || !process.env.AC_BRIDGE_POLICY_FILE.trim()) {
     process.env.AC_BRIDGE_POLICY_FILE = path.join(resolvedInstallDir, 'bridge-policy.json');
   }
   if (!process.env.AC_BRIDGE_AUDIT_LOG || !process.env.AC_BRIDGE_AUDIT_LOG.trim()) {
     process.env.AC_BRIDGE_AUDIT_LOG = path.join(resolvedInstallDir, 'audit.jsonl');
   }
+  if (readOnly && path.relative(path.join(resolvedInstallDir,'bridge-policy.json'),process.env.AC_BRIDGE_POLICY_FILE)) {
+    throw new Error('mcp_launcher_workspace_policy_mismatch');
+  }
   const mod = await import(pathToFileURL(target.mcpEntry).href);
+  if (readOnly && mod.WORKSPACE_READ_ONLY_V1 !== true) throw new Error('mcp_launcher_workspace_upgrade_required');
   if (typeof mod.startStdioServer !== 'function') {
     throw new Error('mcp_launcher_missing_startStdioServer');
   }

@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createWindowsFullMcpRuntime, managedTargetAllowed, resolveWorkspaceRoots, WORKSPACE_TOOL_NAMES,
+  createWindowsFullMcpRuntime, resolveWorkspaceScope, workspaceCallAllowed,
 } from '../native/desktop-commander/windows-full-mcp.mjs';
 import { COMPUTER_USE_TOOLS, annotateToolDefinition, createSecurityGuard, sanitizeAuditString } from './mcp-security.mjs';
 import {
@@ -259,7 +259,8 @@ export function createStreamableHttpBridge(options = {}) {
     platform: options.platform ?? process.platform,
     homedir: options.homedir,
     fullAccess: options.fullAccess !== false,
-    protectSensitivePaths: options.protectSensitivePaths !== false,
+    workspaceReadOnly: options.workspaceReadOnly,
+    protectSensitivePaths: options.protectSensitivePaths === undefined ? true : options.protectSensitivePaths,
     workspaceRoots: options.workspaceRoots,
     paused: options.paused === true,
     computerUseEnabled: typeof options.computerUseEnabled === 'boolean' ? options.computerUseEnabled : undefined,
@@ -426,13 +427,12 @@ export function createStreamableHttpBridge(options = {}) {
     };
   }
 
-  function buildCapabilitiesPayload(sec = security.getState()) {
-    if (!sec.fullAccess) {
-      const available = resolveWorkspaceRoots(sec.workspaceRoots, dataDir).length > 0;
-      const count = available ? WORKSPACE_TOOL_NAMES.length : 0;
+  function buildCapabilitiesPayload(sec = security.getState(), scope = resolveWorkspaceScope(sec, dataDir)) {
+    if (scope) {
       return {
         shellAndFiles:false, sshJumpHost:false, computerUse:false, computerUseEnabled:false,
-        paused:Boolean(sec.paused), activeTools:sec.paused ? 0 : count, totalTools:count,
+        paused:Boolean(sec.paused), activeTools:scope.active.length, totalTools:scope.tools.length,
+        workspaceTools:scope.active,
         // Legacy HTTP echo is not a managed stdio workspace tool.
         httpDiagnosticTools:sec.paused ? [] : ['echo'],
       };
@@ -643,7 +643,8 @@ export function createStreamableHttpBridge(options = {}) {
     }
     const assistantGuides = buildAssistantGuides(origin, localOrigin, endpoint);
     const secState = security.getState();
-    const capabilities = buildCapabilitiesPayload(secState);
+    const workspace = resolveWorkspaceScope(secState, dataDir);
+    const capabilities = buildCapabilitiesPayload(secState, workspace);
     const cuEnabled = capabilities.computerUseEnabled;
     const activeToolCount = capabilities.activeTools;
     const policyCheck = checkPolicyIntegrity();
@@ -758,6 +759,7 @@ export function createStreamableHttpBridge(options = {}) {
       officialProfile: safeProfile,
       oneClick: latestOc,
       security: secState,
+      ...(workspace ? {workspaceAccess:workspace.access} : {}),
       capabilities,
       clientReadCheckSupported: typeof options.getClientReadContext === 'function',
       layers,
@@ -1456,7 +1458,7 @@ export function createStreamableHttpBridge(options = {}) {
       const sec = security.getState();
       const diagnostic = toolName === 'echo' || (selfTest && toolName === 'windows_status');
       if (decision.allowed && !sec.fullAccess && !diagnostic &&
-          !managedTargetAllowed(resolveWorkspaceRoots(sec.workspaceRoots, dataDir), toolName, toolArgs?.path)) {
+          !workspaceCallAllowed(resolveWorkspaceScope(sec, dataDir), toolName, toolArgs?.path)) {
         Object.assign(decision, {allowed:false, code:'outside_workspace', message:'Workspace scope does not permit this request.'});
       }
       if (!decision.allowed) {
@@ -1491,7 +1493,7 @@ export function createStreamableHttpBridge(options = {}) {
       const caps = buildCapabilitiesPayload(sec);
       const filteredTools = reply.result.tools.filter(tool => sec.fullAccess
         ? sec.computerUseEnabled || !COMPUTER_USE_TOOLS.has(tool.name)
-        : caps.httpDiagnosticTools.includes(tool.name) || (caps.activeTools && WORKSPACE_TOOL_NAMES.includes(tool.name)));
+        : caps.httpDiagnosticTools.includes(tool.name) || caps.workspaceTools.includes(tool.name));
       return {
         ...reply,
         result: {
@@ -2934,8 +2936,10 @@ export function createStreamableHttpBridge(options = {}) {
       document.getElementById('pinValue').textContent = pinVisible ? status.operatorPin : '••••-••••-••••';
       document.getElementById('accessScope').textContent = status.security.fullAccess
         ? (lang === 'zh' ? '当前用户完整访问' : 'Full current-user access')
-        : Array.isArray(status.security.workspaceRoots)
-          ? (lang === 'zh' ? '仅工作区文件 · HTTP 另支持 echo' : 'Workspace files only · HTTP also supports echo')
+        : status.workspaceAccess?.mode === 'read-only'
+          ? (lang === 'zh' ? '工作区文件只读' : 'Read-only workspace')
+        : status.workspaceAccess?.mode === 'read-write'
+          ? (lang === 'zh' ? '工作区文件可读写' : 'Read/write workspace')
           : (lang === 'zh' ? '未确认' : 'Unconfirmed');
       const guard = status.security.protectSensitivePaths;
       document.getElementById('sensitiveGuard').textContent = typeof guard !== 'boolean'
@@ -3313,8 +3317,10 @@ export function createStreamableHttpBridge(options = {}) {
       const zh = lang === 'zh';
       const security = status?.security;
       const roots = security?.workspaceRoots;
-      const scoped = security?.fullAccess === false && Array.isArray(roots) && roots.length === 1;
+      const scoped = security?.fullAccess === false && Array.isArray(roots) && roots.length === 1 &&
+        status.workspaceAccess?.canRead === true && status.capabilities?.workspaceTools?.includes('read_file');
       const paused = security?.paused === true || status?.tunnelHealth?.paused === true;
+      const held = status?.profileHold || status?.tunnelHealth?.profileHold || status?.tunnelHealth?.ambiguous;
       if (readRun && (paused || Date.now() >= readRun.expiresAt)) {
         readRun = null;
         readResult = {code:paused ? 'bridge-paused' : 'expired'};
@@ -3338,9 +3344,11 @@ export function createStreamableHttpBridge(options = {}) {
         'expired': zh ? '核验已过期。' : 'Check expired.',
         'failed': zh ? '未收到本机回复，请先核对状态。' : 'No local response. Check the Bridge status.',
       };
-      readEl('Root').textContent = scoped ? roots[0] : messages['review-workspace'];
+      const mode = security?.workspaceReadOnly ? (zh ? '只读' : 'Read only') : (zh ? '可读写' : 'Read and write');
+      readEl('Root').textContent = paused ? messages['bridge-paused'] : held ? messages['review-profile'] :
+        scoped ? mode + ' · ' + roots[0] : messages['review-workspace'];
       readEl('Start').hidden = Boolean(readRun);
-      readEl('Start').disabled = readBusy || !scoped || paused || security?.paused !== false || status?.clientReadCheckSupported !== true;
+      readEl('Start').disabled = readBusy || !scoped || paused || Boolean(held) || security?.paused !== false || status?.clientReadCheckSupported !== true;
       readEl('Client').disabled = readBusy || Boolean(readRun);
       readEl('Step').hidden = !readRun;
       readEl('Finish').disabled = readBusy || !readEl('Answer').value.trim();

@@ -22,7 +22,7 @@
       <div>
         <span id="connectEyebrow" class="eyebrow">CONNECT · 03 STEPS</span>
         <h1>Agent Continue</h1>
-        <p id="pageSubtitle">3-step browser-guided Windows setup — ChatGPT, Gemini, Claude &amp; MCP clients</p>
+        <p id="pageSubtitle">Connect this Windows PC and verify the workspace in your client.</p>
       </div>
     </div>
     <div class="top-actions">
@@ -67,9 +67,9 @@
     <p id="clientReadNotice" role="status" hidden></p>
   </section>
 
-  <section id="layerMatrixSection" class="layer-matrix-wrap" aria-label="6-Layer Architecture Diagnostics">
+  <details id="layerMatrixSection" class="layer-matrix-wrap">
+    <summary id="layerMatrixTitle" class="layer-matrix-title">Connection diagnostics</summary>
     <div class="layer-matrix-head">
-      <h2 id="layerMatrixTitle" class="layer-matrix-title">6-Layer Verification Architecture (L1–L6)</h2>
       <div class="cta-row">
         <button id="runSelfTestBtn" type="button" class="secondary-btn small" disabled>Test Bridge</button>
       </div>
@@ -113,7 +113,7 @@
       </div>
       <div id="selfTestChecks" class="self-test-checks"></div>
     </div>
-  </section>
+  </details>
 
   <div id="offlineNotice" class="offline-banner" hidden>
     <div class="offline-text">
@@ -144,7 +144,7 @@
         <span class="step-num">01</span>
         <div class="step-title-group">
           <h2 id="step1Title">Connect to the local Bridge</h2>
-          <p id="step1Desc">Already installed? Check for the running Bridge and pair this browser. For a new installation, copy the install command.</p>
+          <p id="step1Desc">Already installed? Check for Bridge first.</p>
         </div>
         <span class="step-badge pending" id="badgeStep1">Pending</span>
       </div>
@@ -152,10 +152,16 @@
       <div class="step-body">
         <div class="cta-row">
           <button id="detectBridgeBtn" type="button" class="primary-btn">Check for Bridge</button>
-          <button id="copyInstallBtn" type="button" class="secondary-btn">Copy Install Command</button>
-          <a id="cmdFallbackLink" class="subtle-link" href="#cmd-installer" download="install-agent-continue-bridge.cmd">Download .cmd Installer</a>
-          <a id="zipFallbackLink" class="subtle-link" href="https://github.com/Spartina-Technology/agent-continue/releases/latest/download/agent-continue-windows-bridge.zip" target="_blank" rel="noopener noreferrer">Download ZIP Installer</a>
         </div>
+        <details id="firstInstall" class="first-install" hidden>
+          <summary id="firstInstallTitle">First installation</summary>
+          <p id="firstInstallDesc">Guided setup requires an empty local test folder. The client can only read it.</p>
+          <div class="cta-row">
+            <button id="copyInstallBtn" type="button" class="secondary-btn">Copy Install Command</button>
+            <a id="cmdFallbackLink" class="subtle-link" href="#cmd-installer" download="install-agent-continue-bridge.cmd">Download .cmd Installer</a>
+            <a id="zipFallbackLink" class="subtle-link" href="https://github.com/Spartina-Technology/agent-continue/releases/download/v5.9.2/agent-continue-windows-bridge.zip" target="_blank" rel="noopener noreferrer">Manual ZIP v5.9.2 (configure access separately)</a>
+          </div>
+        </details>
 
         <div id="installGuide" class="kbd-guide" aria-label="Keyboard setup steps" hidden>
           <div class="kbd-step">
@@ -211,6 +217,8 @@
         </div>
 
         <div id="step2OpenaiBox">
+          <details id="openaiSetup" class="connection-settings" hidden>
+          <summary id="openaiSetupTitle">OpenAI tunnel settings</summary>
           <div class="field-head">
             <label for="apiKeyInput" id="lblApiKey">OpenAI API Key</label>
             <a id="adminKeyLink" class="inline-link" href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">Get Admin Key →</a>
@@ -230,6 +238,7 @@
             <p class="muted-hint" id="tunnelIdHint">Enter an existing Tunnel ID, then click &quot;One-Click Setup &amp; Connect&quot; again.</p>
           </div>
 
+          </details>
           <div id="pipelineWrap" class="pipeline-wrap" hidden>
             <p id="pipelineSummary" class="pipeline-summary"></p>
             <ul id="pipelineSteps" class="pipeline-steps"></ul>
@@ -258,7 +267,7 @@
         <span class="step-num">03</span>
         <div class="step-title-group">
           <h2 id="step3Title">Connect AI assistants &amp; authorize</h2>
-          <p id="step3Desc">Attach ChatGPT / Dot (OpenAI Managed Tunnel), Google Gemini, Anthropic Claude, or DeepSeek / Kimi / GLM / MiniMax CLI &amp; MCP hosts.</p>
+          <p id="step3Desc">A ready channel does not confirm client access. Verify each client separately.</p>
         </div>
         <span class="step-badge pending" id="badgeStep3">Pending</span>
       </div>

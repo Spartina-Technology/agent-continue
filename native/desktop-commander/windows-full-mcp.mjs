@@ -857,30 +857,64 @@ function resolveStdioSecurityPaths(options = {}, baseEnv = process.env) {
 }
 
 // Managed stdio runs in a separate process. Recheck the Bridge scope on each request.
-function managedRoots(file) {
+function managedScope(file) {
   if (!file) return null;
   try {
     const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (config.fullAccess === true) return null;
-    if (config.fullAccess !== false || !Array.isArray(config.workspaceRoots)) return [];
-    return resolveWorkspaceRoots(config.workspaceRoots, path.dirname(file));
-  } catch { return []; }
+    return resolveWorkspaceScope(config, path.dirname(file));
+  } catch { return resolveWorkspaceScope(null); }
 }
 
-export function resolveWorkspaceRoots(roots, dataDir) {
+function containsPath(parent, child) {
+  const rel = path.relative(parent, child);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+export function resolveWorkspaceRoots(roots, dataDir, readOnly = false) {
   try {
     const controlDir = fs.realpathSync.native(dataDir);
     return roots.map(root => {
       if (!path.isAbsolute(root) || !fs.statSync(root).isDirectory()) throw new Error();
       const canonical = fs.realpathSync.native(root);
-      const rel = path.relative(canonical, controlDir);
-      if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)) throw new Error();
+      if (containsPath(canonical, controlDir)) throw new Error();
+      // A first-run directory must be separate from Bridge data and must not redirect.
+      if (readOnly && (containsPath(controlDir, canonical) || path.relative(root, canonical) !== '' ||
+          path.parse(canonical).root === canonical || (process.platform === 'win32' && !/^[a-z]:/i.test(root)))) {
+        throw new Error();
+      }
       return canonical;
     });
   } catch { return []; }
 }
 
+export const WORKSPACE_READ_ONLY_V1 = true;
 export const WORKSPACE_TOOL_NAMES = Object.freeze(['read_file', 'write_file']);
+const READ_ONLY_TOOLS = Object.freeze(['read_file']);
+
+// Only a verified full-access configuration returns null. Unknown scopes have no tools.
+export function resolveWorkspaceScope(config, dataDir) {
+  const flag = config?.workspaceReadOnly;
+  const readOnly = flag === true;
+  const valid = flag === undefined || typeof flag === 'boolean';
+  if (valid && !readOnly && config?.fullAccess === true) return null;
+  const dirs = config?.workspaceRoots;
+  const roots = valid && config?.fullAccess === false && Array.isArray(dirs) &&
+    (!readOnly || (dirs.length === 1 &&
+      (config.protectSensitivePaths === undefined || config.protectSensitivePaths === true)))
+    ? resolveWorkspaceRoots(dirs, dataDir, readOnly) : [];
+  const tools = !roots.length ? [] : readOnly ? READ_ONLY_TOOLS : WORKSPACE_TOOL_NAMES;
+  const active = config?.paused ? [] : tools;
+  const writable = active.includes('write_file');
+  return {roots, tools, active, access:{
+    version:1, mode:!roots.length ? 'unavailable' : readOnly ? 'read-only' : 'read-write',
+    rootCount:roots.length, canRead:active.includes('read_file'), canCreate:writable, canOverwrite:writable,
+  }};
+}
+
+export function workspaceCallAllowed(scope, name, target) {
+  return scope === null || (scope.active.includes(name) && managedTargetAllowed(scope.roots, name, target));
+}
+
 export function managedTargetAllowed(roots, name, target) {
   if (!WORKSPACE_TOOL_NAMES.includes(name) || typeof target !== 'string' || !path.isAbsolute(target)) return false;
   try {
@@ -946,10 +980,10 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   function getActiveTools() {
     if (enforceSecurity && security) {
-      const cuEnabled = security.getState().computerUseEnabled;
+      const {computerUseEnabled:cuEnabled, paused} = security.getState();
       const filtered = cuEnabled ? TOOLS : TOOLS.filter(tool => !COMPUTER_USE_TOOLS.has(tool.name));
-      const roots = managedRoots(options.managedConfig);
-      return filtered.filter(tool => roots === null || (roots.length && WORKSPACE_TOOL_NAMES.includes(tool.name)))
+      const scope = managedScope(options.managedConfig);
+      return filtered.filter(tool => scope === null || (!paused && scope.active.includes(tool.name)))
         .map(annotateToolDefinition);
     }
     const policy = readRuntimePolicy();
@@ -2341,8 +2375,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       }
       if (enforceSecurity && security) {
         const decision = security.evaluateToolCall({ toolName, args: rawArgs, principal: stdioPrincipal });
-        const roots = managedRoots(options.managedConfig);
-        if (decision.allowed && roots !== null && !managedTargetAllowed(roots, toolName, rawArgs.path)) {
+        if (decision.allowed && !workspaceCallAllowed(managedScope(options.managedConfig), toolName, rawArgs.path)) {
           Object.assign(decision, {allowed:false, code:'outside_workspace', message:'Managed workspace scope does not permit this request.'});
         }
         if (!decision.allowed) {

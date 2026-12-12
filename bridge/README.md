@@ -17,7 +17,18 @@ Standalone Windows companion daemon that supervises your **OpenAI Official Tunne
 
 ---
 
-## Literal One-Click Setup & Auto-Heal
+## Guided setup or manual installation
+
+For a new test, prefer **First installation** on the extension connection
+page. The candidate pins its bootstrapper and bundle to the same release.
+Do not substitute the latest release when those files are unavailable. Use
+one existing, empty directory on a fixed local drive, separate from the
+Bridge installation. A blank response cancels setup. Verify the effective
+scope on the local Bridge before connecting a client.
+
+The manual options below are not the guided workflow. Without workspace
+restrictions a new manual installation can grant desktop and write access.
+For an existing installation, check the running version and grant first.
 
 On **any brand-new Windows 10/11 PC** (zero Git, zero Node.js preinstall required), paste one command into Windows PowerShell:
 
@@ -34,7 +45,7 @@ This single command automatically:
 3. **Extension Pairing (`/ext/*`), Re-Pair Flow & Auto Tunnel Setup** — supports origin-allowlisted browser extension pairing (`connect.html`, single-use 30-minute pair codes, plus on-demand 3-minute local `/ui` pair codes for fresh browser profiles without re-installing), and automatic OpenAI Tunnel creation when an Admin API Key (`sk-admin-...`) is supplied.
 4. **26-Tool MCP Profile Upgrade & Multi-Profile Parallel Fleet** — configures `%APPDATA%\tunnel-client\<profile>.yaml` (supporting both JSON and indented YAML 1.2) with `windows-full-mcp.mjs` and `mcp.stdio_send_initialized_notification: true` (auto-backing up prior profiles to `.yaml.bak`), checks running OS `tunnel-client*` processes and dual `%LOCALAPPDATA%\state` / `.local\state` `/readyz` files so existing elevated daemons are never duplicated, and supervises validated secondary profiles in parallel.
 5. **OS-Level Persistent Watchdog & Silent Boot Auto-Heal (`bridge-events.jsonl`)** — registers **`AgentContinue Bridge Daemon`** in Windows Task Scheduler (`AtLogOn` + `AtStartup` when elevated + infinite `RestartOnFailure`), runs non-blocking 3s boot verification and 15-minute self-heal checks (strictly gated on Kill Switch `paused === false`), exposes sanitized diagnostics at `/ext/logs` and `/api/logs` alongside `bridge-events.jsonl`, installs the System Tray Kill Switch, and shares `bridge-policy.json` live between Streamable HTTP and `tunnel-client` stdio.
-6. **Integrated Official Doctor & Auto-Heal** — runs `tunnel-client doctor --json`, verifies the 26-tool MCP stdio handshake, and starts/heals the live tunnel.
+6. **Integrated Official Doctor & Auto-Heal** checks the MCP stdio tool set for the configured scope, not a universal tool count. A successful local check does not verify client access.
 
 The Windows installer reports the prepared release separately from the running
 release. An existing authenticated daemon may be reused without restarting it;
@@ -93,14 +104,26 @@ Use this first with an existing installation. A download, a running daemon,
 a working tunnel and a successful read from a particular client are four
 different observations. The public release may predate this candidate.
 
+From the candidate source directory, run `node bridge/windows-bridge-cli.mjs review-install`.
+This on-demand check compares the running release ID with the selected and
+previous packages, verifies their required files, and compares the Bridge
+and MCP version labels. It reports scope and a single `nextStep` without
+printing account names, paths, keys or chat text. `files-verified` checks
+local file digests, not the publisher's identity. `unobserved` is not proof
+that a process stopped. The command never activates or rolls back a release.
+If you see `review-profile`, verify the intended account and tunnel locally
+before any switch. Startup registration alone is not a reboot test.
+
 1. Check the running package against the selected package. For the default
    managed installation, use the read-only command below. A registration is
    not evidence of a successful restart. Respect pause and review a changed
    official profile with its owner before attempting a connection.
 2. Confirm **one** existing restricted workspace, also saved for startup.
-   Managed stdio in this mode offers `read_file` and `write_file`; this is not a
-   read-only credential. The check asks the client only to read. Local HTTP
-   also retains a diagnostic `echo`, which cannot confirm workspace access.
+   Guided read-only mode exposes only `read_file` over managed stdio.
+   Existing read/write workspaces still offer `write_file`; requesting a read
+   does not narrow that grant. Local HTTP also retains a diagnostic `echo`,
+   which cannot confirm workspace access. A Bridge that does not report
+   its effective mode cannot establish read-only access.
 3. Choose **Verify client read** on the extension connection page, or
    **Verify client** on the local Bridge. Select one client and create the
    test file. The command includes the local path, not the answer. Share it

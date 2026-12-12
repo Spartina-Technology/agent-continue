@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStreamableHttpBridge } from './streamable-http-server.mjs';
+import { resolveWorkspaceScope } from '../native/desktop-commander/windows-full-mcp.mjs';
 import { detectAvailableTransports, startTunnelSupervisor } from './tunnel-supervisor.mjs';
 import { writePairCodeFile } from './extension-pairing.mjs';
 import {
@@ -29,7 +30,7 @@ import {
   readSanitizedLogTail,
 } from './bridge-events.mjs';
 import { sanitizeAuditString } from './mcp-security.mjs';
-import { acquireSingleInstanceFence, CURRENT_RELEASE_FILENAME, readReleasePointer } from './release-manager.mjs';
+import { acquireSingleInstanceFence, CURRENT_RELEASE_FILENAME, inspectInstalledReleases, readReleasePointer } from './release-manager.mjs';
 
 function defaultDataDir() {
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
@@ -39,6 +40,7 @@ function defaultDataDir() {
 }
 
 export const BRIDGE_PORT_FILENAME = 'bridge-port.json';
+export const WORKSPACE_READ_ONLY_V1 = true;
 
 export function isProcessAlive(pid) {
   const num = Number(pid);
@@ -144,9 +146,11 @@ export function parseBridgeCliArgs(argv) {
       opts.workspaceRoots.push(path.resolve(root));
     }
     else if (flag === '--workspace-only' || flag === '--full-access') {
+      if (flag === '--full-access') opts.requestedFullAccess = true;
       opts.fullAccess = flag === '--full-access';
       opts.accessExplicit = true;
     }
+    else if (flag === '--workspace-read-only') opts.workspaceReadOnly = true;
     else if (flag === '--disable-sensitive-guard') opts.protectSensitivePaths = false;
     else if (flag === '--paused') opts.paused = true;
     else if (flag === '--limit') opts.limit = Math.max(1, Math.min(300, Number(args[++i]) || 50));
@@ -163,6 +167,22 @@ export function resolveStartupScope(opts, saved) {
   const workspaceRoots = opts.workspaceRoots.length ? opts.workspaceRoots :
     (saved.workspaceRoots === undefined ? [] : saved.workspaceRoots);
   if (!Array.isArray(workspaceRoots)) throw new Error('invalid_workspace_scope');
+  if (saved.workspaceReadOnly !== undefined && typeof saved.workspaceReadOnly !== 'boolean') {
+    throw new Error('invalid_workspace_scope');
+  }
+  if (saved.workspaceReadOnly || opts.workspaceReadOnly) {
+    // This is a first installation or a restart, never an automatic change to a previous grant.
+    const scope = {fullAccess:false, workspaceRoots, workspaceReadOnly:true};
+    if (opts.requestedFullAccess || !opts.protectSensitivePaths ||
+        resolveWorkspaceScope(scope,opts.dataDir).roots.length !== 1 ||
+        (Object.keys(saved).length && (saved.workspaceReadOnly !== true || saved.fullAccess !== false ||
+          (saved.protectSensitivePaths !== undefined && saved.protectSensitivePaths !== true) ||
+          !Array.isArray(saved.workspaceRoots) ||
+          saved.workspaceRoots.length !== 1 || saved.workspaceRoots[0] !== workspaceRoots[0]))) {
+      throw new Error('workspace_scope_conflict');
+    }
+    return scope;
+  }
   // A saved directory without an access flag must not become unrestricted on restart.
   const fullAccess = opts.accessExplicit ? opts.fullAccess :
     (opts.workspaceRoots.length ? false : (saved.fullAccess ?? (workspaceRoots.length === 0)));
@@ -178,11 +198,15 @@ export function workspaceSnapshot(security, expected = []) {
   const roots = security?.workspaceRoots;
   const valid = Array.isArray(roots) && roots.every(root =>
     typeof root === 'string' && path.isAbsolute(root) && !root.includes('\0'));
-  const mode = security?.fullAccess === true ? 'full-access' :
+  const flag = security?.workspaceReadOnly;
+  const mode = (flag !== undefined && typeof flag !== 'boolean') ||
+    (flag && (security?.fullAccess !== false || !valid || roots.length !== 1 ||
+      (security.protectSensitivePaths !== undefined && security.protectSensitivePaths !== true)))
+    ? 'unconfirmed' : security?.fullAccess === true ? 'full-access' :
     security?.fullAccess === false && valid && roots.length ? 'restricted' : 'unconfirmed';
   const actual = mode === 'restricted' ? new Set(roots.map(root => path.resolve(root))) : null;
   const wanted = new Set(expected.map(root => path.resolve(root)));
-  return { mode, rootCount: valid ? roots.length : null,
+  return { mode, ...(flag === true ? {workspaceReadOnly:true} : {}), rootCount: valid ? roots.length : null,
     matchesRequested: wanted.size === 0 ? null : actual !== null && actual.size === wanted.size &&
       [...wanted].every(root => actual.has(root)) };
 }
@@ -191,6 +215,7 @@ export function workspaceSnapshot(security, expected = []) {
 export function workspaceCheck(current, startup) {
   if ([current, startup].some(s => s?.mode === 'full-access')) return 'unrestricted';
   if ([current, startup].some(s => s?.mode !== 'restricted')) return 'unconfirmed';
+  if (current.workspaceReadOnly !== startup.workspaceReadOnly) return 'mismatch';
   if ([current, startup].some(s => s.matchesRequested === false)) return 'mismatch';
   return current.matchesRequested === true && startup.matchesRequested === true
     ? 'matched' : 'request-required';
@@ -228,13 +253,14 @@ function readStartupConfig(file) {
 // A status probe's --workspace must not override what a plain login launch would load.
 export function defaultStartupWorkspace(file, expected) {
   try {
-    return workspaceSnapshot(resolveStartupScope(parseBridgeCliArgs([]), readStartupConfig(file)), expected);
+    const options = parseBridgeCliArgs(['--data-dir', path.dirname(file)]);
+    return workspaceSnapshot(resolveStartupScope(options, readStartupConfig(file)), expected);
   } catch {
     return workspaceSnapshot(null, expected);
   }
 }
 
-async function localControlRequest(dataDir, port, method, apiPath, bodyObj = null) {
+async function localControlRequest(dataDir, port, method, apiPath, bodyObj = null, timeoutMs = 0) {
   const tokenFile = path.join(dataDir, 'local-control-token.txt');
   const token = fs.readFileSync(tokenFile, 'utf8').trim();
   const headers = { 'X-Bridge-Local-Token': token };
@@ -245,8 +271,9 @@ async function localControlRequest(dataDir, port, method, apiPath, bodyObj = nul
   }
   const identity = apiPath === '/api/runtime-identity';
   if (identity) headers.Connection = 'close';
+  const timeout = identity ? 2000 : timeoutMs;
   const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, { method, headers, body,
-    redirect: 'error', ...(identity ? {signal:AbortSignal.timeout(2000)} : {}) });
+    redirect: 'error', ...(timeout ? {signal:AbortSignal.timeout(timeout)} : {}) });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
   return data;
@@ -374,6 +401,17 @@ export function setupGuidance(status, hold, now = Date.now()) {
   return setupDecision(status, hold, now).guidance;
 }
 
+function allowsClientRead(status) {
+  const restricted = status.security?.fullAccess === false && status.security?.workspaceRoots?.length === 1;
+  if (!restricted) return false;
+  const readOnly = status.security.workspaceReadOnly === true;
+  const access = status.workspaceAccess;
+  if (access === undefined) return !readOnly; // Legacy scoped Bridge, never evidence of read-only.
+  return access?.version === 1 && access.rootCount === 1 && access.canRead === true &&
+    access.mode === (readOnly ? 'read-only' : 'read-write') &&
+    access.canCreate === !readOnly && access.canOverwrite === !readOnly;
+}
+
 export function clientReadNextStep(status, hold, scopeCheck, selectedId) {
   const next = setupDecision(status, hold);
   if (next.code !== 'verify-client-read') return next;
@@ -381,7 +419,7 @@ export function clientReadNextStep(status, hold, scopeCheck, selectedId) {
       bridgeRuntimeSnapshot(status, Date.now(), selectedId).releaseMatches !== true) {
     return {code:'review-upgrade', guidance:'Confirm the running Bridge supports the check and matches the selected release.'};
   }
-  if (scopeCheck !== 'matched' || status.security?.workspaceRoots?.length !== 1) {
+  if (scopeCheck !== 'matched' || !allowsClientRead(status)) {
     return {code:'review-workspace', guidance:'Check one restricted directory with status --workspace <directory> before testing client access.'};
   }
   return next;
@@ -405,7 +443,7 @@ export function clientReadContext(status, dataDir, hold, managed = observeManage
   if (status.security?.paused !== false) return {code:'bridge-paused'};
   const roots = status.security.workspaceRoots;
   const runtime = workspaceSnapshot(status.security);
-  if (runtime.mode !== 'restricted' || runtime.rootCount !== 1) return {code:'review-workspace'};
+  if (runtime.mode !== 'restricted' || !allowsClientRead(status)) return {code:'review-workspace'};
   if (!profile?.valid || !profile.tunnelId || !profile.alias || profile.alias !== status.tunnelHealth.profile ||
       managed(profile.alias, dataDir) !== true) return {code:'review-profile'};
   try {
@@ -413,7 +451,8 @@ export function clientReadContext(status, dataDir, hold, managed = observeManage
     if (readBridgePausedFailClosed(dataDir)) return {code:'bridge-paused'};
     // Managed stdio requires an explicit fullAccess flag, not a legacy inferred scope.
     const saved = workspaceSnapshot(readStartupConfig(path.join(dataDir, 'bridge-config.json')), roots);
-    if (saved.rootCount !== 1 || saved.matchesRequested !== true) return {code:'review-workspace'};
+    if (saved.rootCount !== 1 || saved.matchesRequested !== true ||
+        saved.workspaceReadOnly !== runtime.workspaceReadOnly) return {code:'review-workspace'};
     const release = readReleasePointer(dataDir);
     if (!release.valid || release.pointer.releaseId !== status.runningReleaseId) return {code:'review-upgrade'};
     if (generation !== clientReadGeneration(dataDir)) return {code:'context-changed'};
@@ -428,10 +467,56 @@ export async function inspectSetupStatus(raw, readHold = observeProfileHold, che
   return { status, profileHold };
 }
 
+// Allowlist the comparison fields. Never include paths, profile IDs, raw logs
+// or the installation's internal pointers in a shareable review.
+export async function reviewInstallation(opts, port) {
+  const observedAt = new Date().toISOString();
+  const dataDir = opts.dataDir;
+  let status, profileHold;
+  try {
+    const raw = await localControlRequest(dataDir,port,'GET','/api/status',null,4000);
+    if (raw?.ok !== true || typeof raw?.security?.paused !== 'boolean') throw Error();
+    ({status,profileHold} = await inspectSetupStatus(raw));
+    status = await withLegacyRelease(status,dataDir,port);
+  } catch {
+    return {observedAt, bridge:'unobserved', releases:inspectInstalledReleases(dataDir,null),
+      nextStep:'check-local-bridge'};
+  }
+  const releases = inspectInstalledReleases(dataDir,status.runningReleaseId);
+  const current = workspaceSnapshot(status.security,opts.workspaceRoots);
+  const startup = defaultStartupWorkspace(path.join(dataDir,'bridge-config.json'),opts.workspaceRoots);
+  const requested = workspaceCheck(current,startup);
+  const selected = releases.running === 'selected' && releases.selected.labels === 'LabelsMatch' &&
+    releases.selected.bridge === status.version &&
+    (!current.workspaceReadOnly || releases.selected.declaresReadOnly);
+  const next = clientReadNextStep(status,profileHold,requested,selected ? status.runningReleaseId : null);
+  const flag = value => typeof value === 'boolean' ? value : null;
+  const scope = entry => entry.workspaceReadOnly && entry.mode === 'restricted' ? 'read-only' : entry.mode;
+  const profile = next.code === 'review-profile' ? observeProfileAgreement(status.tunnelHealth?.profile) : null;
+  return {
+    observedAt, bridge:'observed', paused:status.security.paused,
+    version: typeof status.version === 'string' && /^\d+\.\d+\.\d+$/.test(status.version) ? status.version : null,
+    releases, startupRegistered:flag(status.startupRegistrationVerified),
+    profileComparison:profile ? {
+      recordsAgree:flag(profile.recordsAgree), fileMatchesRuntime:flag(profile.matchesRuntime),
+      startupEnabled:flag(profile.startup?.enabled), startupMatchesFile:flag(profile.startup?.matchesFile),
+      startupMatchesRuntime:flag(profile.startup?.matchesRuntime),
+    } : null,
+    workspace:{current:scope(current),startup:scope(startup),requested},
+    clientReadSupported:flag(status.clientReadCheckSupported),
+    nextStep:next.code,
+  };
+}
+
 export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {}) {
   const opts = parseBridgeCliArgs(argv);
   const configFile = path.join(opts.dataDir, 'bridge-config.json');
   const controlPort = opts.portExplicit ? opts.port : readLiveBridgePort(opts.dataDir, opts.port);
+
+  if (opts.command === 'review-install') {
+    console.log(JSON.stringify(await reviewInstallation(opts,controlPort),null,2));
+    return;
+  }
 
   if (opts.command === 'detect-tunnels') {
     const detected = detectAvailableTransports();
@@ -475,8 +560,9 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     const workspace = workspaceSnapshot(status.security, opts.workspaceRoots);
     const startupWorkspace = defaultStartupWorkspace(configFile, opts.workspaceRoots);
     const scopeCheck = workspaceCheck(workspace, startupWorkspace);
-    const mismatch = [workspace, startupWorkspace].some(scope =>
-      scope.matchesRequested === false || (!opts.fullAccess && scope.mode !== 'restricted'));
+    const mismatch = scopeCheck === 'mismatch' || [workspace, startupWorkspace].some(scope =>
+      scope.matchesRequested === false || (!opts.fullAccess && scope.mode !== 'restricted') ||
+      (opts.workspaceReadOnly && scope.workspaceReadOnly !== true));
     const selectedId = readReleasePointer(opts.dataDir).pointer?.releaseId ?? null;
     const next = clientReadNextStep(status, profileHold, scopeCheck, selectedId);
     if (mismatch) process.exitCode = 1;
@@ -484,6 +570,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       ok: !mismatch,
       workspace,
       startupWorkspace,
+      workspaceAccess: status.workspaceAccess,
       profileHold,
       scopeCheck,
       nextStep: next,
@@ -660,6 +747,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       openaiProfile: effectiveProfile,
       publicBaseUrl: opts.publicBaseUrl || savedConfig.publicBaseUrl || '',
       fullAccess: opts.fullAccess,
+      ...(opts.workspaceReadOnly ? {workspaceReadOnly:true} : {}),
       protectSensitivePaths: opts.protectSensitivePaths,
       workspaceRoots: opts.workspaceRoots,
       publicEndpoint: {
@@ -774,6 +862,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
         }
       : undefined,
     fullAccess: opts.fullAccess,
+    workspaceReadOnly: opts.workspaceReadOnly,
     protectSensitivePaths: opts.protectSensitivePaths,
     workspaceRoots: opts.workspaceRoots,
     paused: initialPaused,

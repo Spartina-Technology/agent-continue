@@ -58,6 +58,59 @@ test('scoped HTTP advertises only workspace files plus legacy echo and never gra
   assert.deepEqual(fs.readdirSync(root),[]);
 });
 
+test('read-only scope enforces the same discovery and calls over HTTP and managed stdio', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-read-only-')));
+  const dataDir = fs.mkdtempSync(path.join(dir,'control-'));
+  const root = fs.mkdtempSync(path.join(dir,'work-'));
+  const managedConfig = path.join(dataDir,'bridge-config.json');
+  const scope = {fullAccess:false, workspaceRoots:[root], workspaceReadOnly:true};
+  persistStartupConfig(managedConfig,scope);
+  const file = path.join(root,'example.txt');
+  fs.writeFileSync(file, 'test content');
+  const runtime = createWindowsFullMcpRuntime({managedConfig,env:{},homedir:dir,
+    policyFilePath:path.join(dataDir,'bridge-policy.json')});
+  const bridge = createStreamableHttpBridge({dataDir,port:0,profileDir:dataDir,...scope});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const {port,localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const status = async () => (await fetch(url+'/api/status',{headers:{'X-Bridge-Local-Token':localControlToken}})).json();
+  const http = async msg => (await fetch(url+'/mcp',{method:'POST',body:JSON.stringify(msg),
+    headers:{Authorization:'Bearer '+bridge.oauth.getStaticBearerToken(),'Content-Type':'application/json'}})).json();
+  const stdio = msg => runtime.handleParsedPayload(msg);
+  const msg = (method,params={}) => ({jsonrpc:'2.0',id:1,method,params});
+  const call = (name,target) => msg('tools/call',{name,arguments:{path:target,content:'must not write'}});
+  const current = await status();
+  assert.deepEqual(current.workspaceAccess,{version:1,mode:'read-only',rootCount:1,
+    canRead:true,canCreate:false,canOverwrite:false});
+  assert.equal(current.capabilities.activeTools,1);
+  assert.equal(current.security.workspaceReadOnly,true);
+  for (const rpc of [http,stdio]) {
+    for (const method of ['server/discover','tools/list']) {
+      const {tools} = (await rpc(msg(method))).result;
+      assert.deepEqual(tools.map(x=>x.name).sort(), rpc === http ? ['echo','read_file'] : ['read_file']);
+    }
+    assert.match((await rpc(call('read_file',file))).result.content[0].text,/test content/);
+    for (const [name,target] of [['write_file',file],['write_file',path.join(root,'new.txt')],
+      ['read_file',managedConfig],['windows_status',file]]) {
+      assert.equal((await rpc(call(name,target))).result.isError,true);
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),'test content');
+    assert.deepEqual(fs.readdirSync(root),['example.txt']);
+  }
+  for (const invalid of [{fullAccess:true},{workspaceReadOnly:'false'},{workspaceRoots:[root,root]},
+    {workspaceRoots:[dir]}, {workspaceRoots:[fs.mkdtempSync(path.join(dataDir,'internal-'))]}]) {
+    persistStartupConfig(managedConfig,{...scope,...invalid});
+    assert.deepEqual((await stdio(msg('tools/list'))).result.tools,[]);
+    assert.equal((await stdio(call('read_file',file))).result.isError,true);
+  }
+  persistStartupConfig(managedConfig,scope);
+  bridge.security.setPaused(true);
+  assert.equal((await status()).workspaceAccess.canRead,false);
+  for (const rpc of [http,stdio]) {
+    assert.equal((await rpc(call('read_file',file))).result.isError,true);
+  }
+});
+
 test('operator controls the one local check; a pause discards it', async t => {
   const dataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-local-op-')));
   const root = fs.mkdtempSync(path.join(dataDir,'work-'));
@@ -113,6 +166,10 @@ test('a single matching workspace and current managed release are required for a
   fs.writeFileSync(path.join(dir,'current-release.json'), JSON.stringify({schemaVersion:1,releaseId,
     relativeRoot:'releases/'+releaseId, version:'5.9.2', manifestSha256:'0'.repeat(64)}));
   assert.equal(check().root,root);
+  persistStartupConfig(cfg, {...scope,workspaceReadOnly:true});
+  assert.equal(check().code,'review-workspace');
+  persistStartupConfig(cfg, scope);
+  assert.equal(check({security:{...scope,paused:false,workspaceReadOnly:true}}).code,'review-workspace');
   assert.equal(check({security:{...scope,paused:false,fullAccess:true}}).code,'review-workspace');
   assert.equal(check({security:{...scope,paused:true}}).code,'bridge-paused');
   assert.equal(check({runningReleaseId:'old'}).code,'review-upgrade');
@@ -138,15 +195,46 @@ test('a single matching workspace and current managed release are required for a
   assert.equal(check().code,'review-workspace');
 });
 
+test('a saved read-only directory cannot silently become writable on restart', t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-scope-mode-')));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const dataDir = fs.mkdtempSync(path.join(dir,'control-'));
+  const root = fs.mkdtempSync(path.join(dir,'work-'));
+  const scope = {fullAccess:false,workspaceRoots:[root],workspaceReadOnly:true};
+  const resolve = (saved,...args) => resolveStartupScope(parseBridgeCliArgs(['start','--data-dir',dataDir,...args]),saved);
+  assert.deepEqual(resolve({},'--workspace',root,'--workspace-read-only'),scope);
+  assert.deepEqual(resolve(scope),scope);
+  assert.deepEqual(resolve(scope,'--workspace-only'),scope);
+  for (const args of [['--full-access'], ['--disable-sensitive-guard'],['--workspace',dir]]) {
+    assert.throws(() => resolve(scope,...args),/workspace/);
+  }
+  for (const diff of [{workspaceReadOnly:'true'},{workspaceRoots:[]},{workspaceRoots:[root,root]},
+    {fullAccess:true},{workspaceRoots:[dataDir]},{workspaceRoots:[dir]},
+    {protectSensitivePaths:null},{protectSensitivePaths:'false'}]) {
+    assert.throws(() => resolve({...scope,...diff}),/workspace/);
+  }
+  const file = path.join(dataDir,'bridge-config.json');
+  persistStartupConfig(file,scope);
+  assert.equal(defaultStartupWorkspace(file,[root]).matchesRequested,true);
+  persistStartupConfig(file,{...scope,workspaceRoots:[dataDir]});
+  assert.equal(defaultStartupWorkspace(file,[dataDir]).mode,'unconfirmed');
+  assert.throws(()=>resolve({},'--workspace-read-only'),/workspace/);
+  assert.throws(()=>resolve({},'--full-access','--workspace',root,'--workspace-read-only'),/workspace/);
+  assert.equal(workspaceCheck(workspaceSnapshot(scope,[root]),
+    workspaceSnapshot({...scope,workspaceReadOnly:false},[root])),'mismatch');
+});
+
 test('operator API correlates a separate stdio process without counting it as HTTP or asserting hosted identity', async t => {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-receipt-')));
-  const root = fs.mkdtempSync(path.join(dir, 'work-' + 'x'.repeat(64)));
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-receipt-')));
+  const dir = fs.mkdtempSync(path.join(temp,'control-'));
+  const root = fs.mkdtempSync(path.join(temp, 'work-' + 'x'.repeat(64)));
   const audit = path.join(dir, 'audit.jsonl');
   const context = {root, binding:'first'};
-  persistStartupConfig(path.join(dir, 'bridge-config.json'), {fullAccess:false,workspaceRoots:[root]});
+  const scope = {fullAccess:false,workspaceRoots:[root],workspaceReadOnly:true};
+  persistStartupConfig(path.join(dir, 'bridge-config.json'), scope);
   const bridge = createStreamableHttpBridge({dataDir:dir, port:0, profileDir:dir,
-    fullAccess:false, workspaceRoots:[root], getClientReadContext:()=>context});
-  t.after(async () => { await bridge.stop(); fs.rmSync(dir,{recursive:true,force:true}); });
+    ...scope, getClientReadContext:()=>context});
+  t.after(async () => { await bridge.stop(); fs.rmSync(temp,{recursive:true,force:true}); });
   const {port, localControlToken} = await bridge.start();
   const url = 'http://127.0.0.1:' + port;
   const headers = {'X-Bridge-Local-Token':localControlToken};
@@ -294,9 +382,28 @@ test('managed stdio reads saved scope and delivers a reversible local file', asy
   assert.equal(fs.existsSync(file),false);
 });
 
-test('manual pause and exact workspace survive a fresh local Bridge process without flags', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-restart-'));
-  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+test('review-install with no daemon or release does not create a configuration or infer a failure', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'ac-unobserved-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const cli = fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs',import.meta.url));
+  const result = spawnSync(process.execPath,[cli,'review-install','--data-dir',dir],
+    {windowsHide:true,timeout:8000,encoding:'utf8'});
+  assert.equal(result.status,0);
+  const review = JSON.parse(result.stdout);
+  assert.equal(review.bridge,'unobserved');
+  assert.equal(review.nextStep,'check-local-bridge');
+  assert.equal(review.releases.running,'unobserved');
+  assert.equal(review.releases.selected.state,'absent');
+  assert.equal(result.stdout.includes('ac-unobserved-'),false);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+test('manual pause and exact workspace survive a fresh local Bridge process without flags', t => restartWithScope(t,false));
+test('read-only and pause survive a new Bridge process without flags', t => restartWithScope(t,true));
+async function restartWithScope(t,readOnly) {
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-restart-')));
+  t.after(() => fs.rmSync(temp, { recursive:true, force:true }));
+  const dir = fs.mkdtempSync(path.join(temp,'control-'));
+  const root = fs.mkdtempSync(path.join(temp,'work-'));
   const server = createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = String(server.address().port);
@@ -311,17 +418,18 @@ test('manual pause and exact workspace survive a fresh local Bridge process with
     assert.equal(result.status, 0, name);
     return JSON.parse(result.stdout);
   }
-  for (const phase of ['initial', 'restart', 'legacy']) {
+  for (const phase of readOnly ? ['initial', 'restart'] : ['initial', 'restart', 'legacy']) {
     const fresh = phase === 'initial';
     if (phase === 'legacy') {
       const file = path.join(dir, 'bridge-config.json');
       const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-      assert.deepEqual(config.workspaceRoots, [dir]);
+      assert.deepEqual(config.workspaceRoots, [root]);
       delete config.fullAccess;
       persistStartupConfig(file, config);
     }
     const child = spawn(process.execPath, [cli, 'start', ...args, '--mode', 'local',
-      '--no-download', ...(fresh ? ['--workspace', dir] : [])], options);
+      '--no-download', ...(fresh ? ['--workspace', root] : []),
+      ...(fresh && readOnly ? ['--workspace-read-only'] : [])], options);
     const done = once(child, 'exit');
     let timer;
     try {
@@ -334,12 +442,25 @@ test('manual pause and exact workspace survive a fresh local Bridge process with
         });
         done.then(() => reject(new Error('Bridge exited before ready')), reject);
       });
-      const status = command('status', '--workspace', dir);
+      const status = command('status', '--workspace', root);
       assert.equal(status.scopeCheck, 'matched');
       assert.equal(command('status').scopeCheck, 'request-required');
       assert.equal(status.paused, !fresh);
       assert.equal(status.workspace.matchesRequested, true);
       assert.equal(status.startupWorkspace.matchesRequested, true);
+      assert.equal(status.workspaceAccess.mode,readOnly ? 'read-only' : 'read-write');
+      assert.equal(status.workspaceAccess.canRead,fresh);
+      assert.equal(status.workspaceAccess.canCreate,fresh && !readOnly);
+      assert.equal(status.workspaceAccess.canOverwrite,fresh && !readOnly);
+      if (readOnly) {
+        assert.equal(status.workspace.workspaceReadOnly,true);
+        assert.equal(status.startupWorkspace.workspaceReadOnly,true);
+        const review = command('review-install','--workspace',root);
+        assert.equal(review.nextStep,fresh ? 'official-not-selected':'bridge-paused');
+        assert.deepEqual(review.workspace,{current:'read-only',startup:'read-only',requested:'matched'});
+        assert.equal(review.paused,!fresh);
+        assert.doesNotMatch(JSON.stringify(review),/ac-restart-|127\.0\.0\.1|oneClick|mcpUrl|tunnelDetail/);
+      }
       if (fresh) {
         command('pause');
         assert.equal(command('status').paused, true);
@@ -350,7 +471,7 @@ test('manual pause and exact workspace survive a fresh local Bridge process with
       await done;
     }
   }
-});
+}
 test('failed startup saves preserve the previous scope and clean partial files', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-save-'));
   t.after(() => fs.rmSync(dir, {recursive:true, force:true}));

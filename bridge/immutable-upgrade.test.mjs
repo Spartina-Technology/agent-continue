@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -16,6 +16,7 @@ import {
   acquireSingleInstanceFence,
   activateImmutableRelease,
   activateSupervisedLocalRelease,
+  inspectInstalledReleases,
   installLauncherShims,
   pruneInactiveReleases,
   readReleasePointer,
@@ -64,6 +65,63 @@ function makeBridgeSourceCopy(baseDir, tagComment = '', version = '') {
   }
   return { srcBridge, mcpPath };
 }
+
+test('read-only installs refuse incompatible release switches, rollback and standalone launchers', async t => {
+  const temp = fs.realpathSync.native(makeTempDir('ac-readonly-release-'));
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
+  const installDir = path.join(temp,'control');
+  const work = fs.mkdtempSync(path.join(temp,'work-'));
+  const old = makeBridgeSourceCopy(path.join(temp,'old'),'old');
+  const current = makeBridgeSourceCopy(path.join(temp,'new'),'new');
+  fs.writeFileSync(old.mcpPath,fs.readFileSync(old.mcpPath,'utf8')
+    .replace('export const WORKSPACE_READ_ONLY_V1 = true;', ''));
+  const stage = src => stageImmutableRelease({installDir,sourceBridgeDir:src.srcBridge,sourceMcpPath:src.mcpPath,
+    version:'5.9.2'});
+  const previous = stage(old);
+  const target = stage(current);
+  assert.equal(previous.manifest.workspacePolicyVersion,undefined);
+  assert.equal(target.manifest.workspacePolicyVersion,1);
+  installLauncherShims({installDir,sourceBridgeDir:current.srcBridge});
+  const run = (file,args) => spawnSync(process.execPath,[path.join(installDir,'launcher',file),...args], {
+    windowsHide:true,timeout:7000,encoding:'utf8',input:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n',
+    env:{HOME:temp,LOCALAPPDATA:temp,USERPROFILE:temp,SystemRoot:process.env.SystemRoot,AC_DISABLE_BOOT_HEAL:'1'},
+  });
+  const activate = releaseId => activateImmutableRelease({installDir,releaseId});
+  await activate(previous.releaseId);
+  const config = path.join(installDir,'bridge-config.json');
+  const saved = JSON.stringify({fullAccess:false,workspaceRoots:[work],workspaceReadOnly:true});
+  fs.writeFileSync(config,saved);
+  for (const res of [run('bridge-launcher.mjs',['start','--mode','local','--no-download','--data-dir',installDir]),
+    run('windows-full-mcp.mjs',[])]) {
+    assert.equal(res.status,1);
+    assert.match(res.stderr,/launcher_workspace_upgrade_required/);
+  }
+  // Simulate a read-only grant saved after an earlier compatible upgrade.
+  fs.unlinkSync(config);
+  await activate(target.releaseId);
+  fs.writeFileSync(config,saved);
+  const review = inspectInstalledReleases(installDir,previous.releaseId);
+  assert.equal(review.running,'previous');
+  assert.equal(review.selected.version,review.previous.version);
+  assert.equal(review.selected.state,'files-verified');
+  assert.equal(review.selected.declaresReadOnly,true);
+  assert.equal(review.previous.declaresReadOnly,false);
+  assert.equal(inspectInstalledReleases(installDir,target.releaseId).running,'selected');
+  assert.equal(inspectInstalledReleases(installDir,null).running,'unobserved');
+  assert.ok(!JSON.stringify(review).includes(previous.releaseId));
+  const actual = run('windows-full-mcp.mjs',[]);
+  assert.equal(actual.status,0,actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout).result.tools.map(t=>t.name),['read_file']);
+  const handoff = run('bridge-launcher.mjs',['verify-upgrade-pair',previous.releaseId,'--data-dir',installDir]);
+  assert.equal(handoff.status,1);
+  assert.match(handoff.stderr,/workspace_upgrade_required/);
+  await assert.rejects(activate(previous.releaseId),/BRIDGE_WORKSPACE_UPGRADE_REQUIRED/);
+  assert.equal((await rollbackImmutableRelease({installDir})).error,'previous_release_workspace_incompatible');
+  assert.equal(readReleasePointer(installDir).pointer.releaseId,target.releaseId);
+  assert.equal(fs.readFileSync(config,'utf8'),saved);
+  fs.appendFileSync(path.join(installDir,'releases',target.releaseId,'bridge','bridge-events.mjs'),'\n');
+  assert.deepEqual(inspectInstalledReleases(installDir,target.releaseId).selected,{state:'unverified'});
+});
 
 async function isPortFree(port) {
   return await new Promise(resolve => {

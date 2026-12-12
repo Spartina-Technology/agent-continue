@@ -288,6 +288,7 @@ test('Windows startup registration requires exact readback after installer succe
     [[task, shortcut], 'unverified'],
     [[{...task, state:'Disabled'}, shortcut], 'verified'],
     [[{...task, args:vbs + ' --workspace-only --workspace "C:\\Scope"'}], 'verified'],
+    [[{...task, args:vbs + ' --workspace-only --workspace-read-only --workspace "C:\\Scope"'}], 'verified'],
   ]) {
     const result = ensureWindowsPersistenceTask({
       platform:'win32', dataDir:dir, env:{SystemRoot:'C:\\Windows'}, profile:'test-profile', verifyOnly:true,
@@ -1495,6 +1496,15 @@ test('workspace doctor checks the exact managed tools without expecting desktop 
   assert.equal(check(unexpected).ok, false);
   fs.writeFileSync(policy, JSON.stringify({paused:false}));
   assert.equal(check().ok, true);
+  const readRoot = fs.realpathSync.native(makeTempDir('ac-scoped-doctor-read-'));
+  t.after(() => fs.rmSync(readRoot,{recursive:true,force:true}));
+  fs.writeFileSync(cfg, JSON.stringify({fullAccess:false,workspaceReadOnly:true,workspaceRoots:[readRoot]}));
+  const readOnly = check();
+  assert.equal(readOnly.ok,true,readOnly.detail);
+  assert.equal(readOnly.tools,1);
+  for (const stdout of [list('write_file'), list('echo'), pair]) {
+    assert.equal(check(() => ({status:0,stdout})).ok,false);
+  }
 });
 
 test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integrated doctor, and exposes /api/one-click safely', async () => {
@@ -2274,6 +2284,7 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
     const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const pairSecret = 'TestPairSecret_AbCdEfGh0123456789';
     const psCmd = [String.raw`
+      function Read-Host { return $env:AC_FIXTURE_EMPTY_DIR }
       function Get-NetTCPConnection { [CmdletBinding()] param() }
       function Microsoft.PowerShell.Commands.GetItemCommand {
         [CmdletBinding()] param([string]$LiteralPath, [switch]$Force)
@@ -2301,11 +2312,12 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
       [Net.ServicePointManager]::SecurityProtocol=3072;
     `, `try { irm http://127.0.0.1:${port}/install-bridge.ps1 | iex } catch { $_.Exception.Message; exit 1 }`].join('\n');
     const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
-    async function runBootstrap(appData, taskState = 'Absent') {
+    async function runBootstrap(appData, taskState = 'Absent', guide = {}) {
       try {
         await execFileAsync(psExe, ['-NoP', '-EP', 'Bypass', '-EncodedCommand', Buffer.from(psCmd, 'utf16le').toString('base64')], {
           env: {
             ...process.env, LOCALAPPDATA: appData, TEMP: tmpEnvDir, TMP: tmpEnvDir, AC_PAIR: pairSecret,
+            AC_GUIDE: guide.version, AC_FIXTURE_EMPTY_DIR: guide.root, AC_INSTALL_WORKSPACE: undefined,
             AC_TEST_BASE_URL: `http://127.0.0.1:${port}`, AC_FIXTURE_BRIDGE_TASK_STATE: taskState,
             [pathKey]: path.dirname(process.execPath) + path.delimiter + (process.env[pathKey] || ''),
           },
@@ -2321,6 +2333,8 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
           ['task-active', /BRIDGE_UPGRADE_TASK_ACTIVE/],
           ['identity-unverified', /BRIDGE_UPGRADE_IDENTITY_UNVERIFIED/],
           ['bundle-capability', /BRIDGE_BUNDLE_PRECOPY_GUARD_REQUIRED/],
+          ['wrong-version', /BRIDGE_GUIDED_VERSION_MISMATCH/],
+          ['not-empty', /BRIDGE_EMPTY_WORKSPACE_REQUIRED/],
           ['checksum', /SHA-256 verification failed/],
         ].find(([, pattern]) => pattern.test(output))?.[0] || 'unexpected-bootstrap-failure';
         return { exitCode: Number.isInteger(error.code) ? error.code : null, result };
@@ -2346,7 +2360,29 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
     assert.ok(logText.includes('Bootstrap completed successfully.'), 'install.log missing completion line');
     assert.ok(!logText.includes(pairSecret), 'install.log must NEVER expose raw AC_PAIR secret');
 
+    const version = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8')).version;
+    const root = fs.mkdtempSync(path.join(tmpRoot, '[client] test '));
+    const guidedHome = fs.mkdtempSync(path.join(tmpRoot, 'guided-'));
+    const guided = { version, root };
+    assert.deepEqual(await runBootstrap(guidedHome, 'Absent', guided), { exitCode: 0, result: 'completed' });
+    const control = path.join(guidedHome, 'AgentContinueBridge');
+    const pointer = JSON.parse(fs.readFileSync(path.join(control, 'current-release.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(control, 'releases', pointer.releaseId, 'release-manifest.json'), 'utf8'));
+    assert.equal(manifest.workspacePolicyVersion, 1);
+    assert.deepEqual(fs.readdirSync(root), []);
+    const rejectHome = fs.mkdtempSync(path.join(tmpRoot, 'reject-'));
+    const reject = async (opts, result) => {
+      assert.deepEqual(await runBootstrap(rejectHome, 'Absent', opts), { exitCode: 1, result });
+      assert.equal(fs.existsSync(path.join(rejectHome, 'AgentContinueBridge', 'current-release.json')), false);
+    };
+    await reject({ root, version: '0.0.0' }, 'wrong-version');
+    await reject({ root: serveDir, version }, 'not-empty');
+    const sums = path.join(serveDir, 'SHA256SUMS');
+    fs.appendFileSync(sums, fs.readFileSync(sums));
+    await reject(guided, 'checksum');
+
     const activeInstallRoot = path.join(tmpRoot, 'active-task-appdata');
+    fs.writeFileSync(sums, zipHash + '  agent-continue-windows-bridge.zip\n');
     fs.mkdirSync(activeInstallRoot);
     assert.deepEqual(await runBootstrap(activeInstallRoot, 'Running'), { exitCode: 1, result: 'task-active' });
     assert.equal(fs.existsSync(path.join(activeInstallRoot, 'AgentContinueBridge')), false);

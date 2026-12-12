@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { readReleasePointer, resolveActiveRelease, isRegularNonSymlinkFile as isSafeRegularFile } from './release-manager.mjs';
 import { createSecurityGuard, sanitizeAuditString } from './mcp-security.mjs';
+import { resolveWorkspaceScope } from '../native/desktop-commander/windows-full-mcp.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -2072,14 +2073,13 @@ export function verifyMcpToolsHandshake(options = {}) {
     try {
       config = JSON.parse(fs.readFileSync(path.join(dataDir, 'bridge-config.json'), 'utf8'));
     } catch { /* No verified workspace configuration. */ }
-    if (config?.fullAccess !== true) {
-      const roots = config?.workspaceRoots;
-      const ok = config?.fullAccess === false && Array.isArray(roots) && roots.length > 0 &&
-        roots.every(root => typeof root === 'string' && path.isAbsolute(root)) &&
-        r.status === 0 && !r.error && replies === 1 && names.length === 2 &&
-        names.includes('read_file') && names.includes('write_file');
+    const scope = resolveWorkspaceScope(config, dataDir);
+    if (scope) {
+      const ok = scope.active.length > 0 && r.status === 0 && !r.error && replies === 1 &&
+        names.length === scope.active.length && scope.active.every(name => names.includes(name));
       return { ok, tools: toolCount, restricted: true,
-        detail: ok ? 'Workspace MCP read/write tool list verified.' : 'Workspace MCP scope or tool list unverified.' };
+        detail: ok ? (config.workspaceReadOnly ? 'Workspace MCP read-only tool list verified.' :
+          'Workspace MCP read/write tool list verified.') : 'Workspace MCP scope or tool list unverified.' };
     }
   }
   return {
@@ -2217,15 +2217,18 @@ export function ensureWindowsPersistenceTask(options = {}) {
     const flags = new Map();
     for (let i = 0; i < argv.length; i++) {
       const flag = argv[i] === '--profile' ? '--openai-profile' : argv[i];
-      if (flag === '--workspace-only') {
+      if (flag === '--workspace-only' || flag === '--workspace-read-only') {
+        if (flags.has(flag)) return null;
         flags.set(flag, true);
         continue;
       }
       if (!['--mode', '--port', '--openai-profile', '--data-dir', '--public-url', '--cloudflare-token', '--workspace'].includes(flag)) return null;
       const value = argv[++i];
       if (!value || value.startsWith('--') || (flags.has(flag) && flag !== '--workspace')) return null;
+      if (flag === '--workspace' && flags.has(flag) && argv.includes('--workspace-read-only')) return null;
       flags.set(flag, value);
     }
+    if (flags.has('--workspace-read-only') && !flags.has('--workspace')) return null;
     const registeredPort = flags.get('--port');
     if (flags.get('--mode') !== (mode === 'auto' ? 'openai' : mode)
       || !samePath(flags.get('--data-dir'), dataDir)
@@ -2276,7 +2279,7 @@ export function ensureWindowsPersistenceTask(options = {}) {
     const disabledTask = task?.state === 'Disabled';
     // The automatic installer invocation does not round-trip these launch options.
     const protectedOptions = [taskFlags, shortcutFlags].some((flags) => flags
-      && ['--workspace-only', '--workspace', '--public-url', '--cloudflare-token'].some((flag) => flags.has(flag)));
+      && ['--workspace-only', '--workspace-read-only', '--workspace', '--public-url', '--cloudflare-token'].some((flag) => flags.has(flag)));
     const clear = observed && !conflict && !duplicate && settingsAgree;
     const canRepair = clear && !protectedOptions && !disabledTask;
     if (clear && task && ['Running', 'Ready'].includes(task.state)) {
@@ -2564,7 +2567,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
     tunnelId: tunnelRes.tunnelId,
   });
 
-  // Step 4: Profile & 26-tool Windows + SSH + Computer Use MCP auto-config
+  // Profile configuration is separate from the tool handshake and active scope.
   let profileRes;
   if (options.bootVerifyOnly && existingProfile.valid && existingProfile.hasFullMcp && existingProfile.initGateEnabled) {
     profileRes = {
@@ -2575,7 +2578,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
       profilePath: existingProfile.profilePath,
       healthUrlFile: existingProfile.healthUrlFile,
       healthUrlCandidates: existingProfile.healthUrlCandidates,
-      detail: `Official profile '${profile}' verified read-only (26-tool MCP + 409 init gate).`,
+      detail: `Official profile '${profile}' verified without changes (managed MCP + 409 init gate).`,
     };
   } else {
     try {

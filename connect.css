@@ -460,13 +460,20 @@ html[data-theme="dark"] .dot-red { background: #fb923c; }
 }
 .layer-matrix-head {
   display: flex;
+  margin-top: 12px;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 10px;
 }
+.first-install { margin-top: 12px; }
+.first-install p { font-size: 13px; line-height: 1.6; }
+.connection-settings[open] summary { margin-bottom: 12px; }
+.connection-settings summary,
+.first-install summary,
 .layer-matrix-title {
+  cursor: pointer;
   margin: 0;
   font-size: 13px;
   font-weight: 600;

@@ -16,19 +16,46 @@
     [string]$InstallDir = '',
     [string]$PairCode = '',
     [switch]$NoOpenBrowser,
-    [string]$Workspace
+    [string]$Workspace,
+    [switch]$WorkspaceReadOnly
   )
 
   $ErrorActionPreference = 'Stop'
+  if (-not $InstallDir) {
+    $localRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
+    $InstallDir = Join-Path $localRoot 'AgentContinueBridge'
+  }
+  $guidedVersion = $env:AC_GUIDE
+  $env:AC_GUIDE = $null
+  $guided = $null -ne $guidedVersion
+  if ($guided) {
+    if ($guidedVersion -cnotmatch '^\d+\.\d+\.\d+\z' -or
+        ($PSBoundParameters.ContainsKey('Version') -and $Version -cne $guidedVersion)) {
+      throw 'BRIDGE_GUIDED_VERSION_MISMATCH'
+    }
+    $Version = $guidedVersion
+    $WorkspaceReadOnly = $true
+  }
   # Resolve before staging. Piped installs can supply the same single root via AC_INSTALL_WORKSPACE.
   $hasWorkspace = $PSBoundParameters.ContainsKey('Workspace')
-  if (!$hasWorkspace -and $null -ne $env:AC_INSTALL_WORKSPACE) {
+  if ($guided -and !$hasWorkspace) {
+    if (Test-Path -LiteralPath (Join-Path $InstallDir 'bridge-config.json')) {
+      throw 'BRIDGE_REVIEW_EXISTING_INSTALL: Check the current account and workspace in the local Bridge before upgrading.'
+    }
+    # Only on the initial, user-invoked setup. Never evaluate the reply or open a file dialog.
+    $Workspace = Read-Host 'Full path to an existing EMPTY local test folder (read-only MCP access; blank cancels)'
+    $hasWorkspace = $true
+  } elseif (!$hasWorkspace -and $null -ne $env:AC_INSTALL_WORKSPACE) {
     $Workspace = $env:AC_INSTALL_WORKSPACE
     $hasWorkspace = $true
   }
+  if ($WorkspaceReadOnly -and (!$hasWorkspace -or $Workspace -notmatch '^[A-Za-z]:[\\/]')) {
+    throw 'BRIDGE_LOCAL_WORKSPACE_REQUIRED'
+  }
   if ($hasWorkspace) {
     if ([string]::IsNullOrWhiteSpace($Workspace)) { throw 'BRIDGE_WORKSPACE_REQUIRED' }
-    $folder = Get-Item -LiteralPath $Workspace -Force -ErrorAction Stop
+    try { $folder = Get-Item -LiteralPath $Workspace -Force -ErrorAction Stop }
+    catch { throw 'BRIDGE_WORKSPACE_DIRECTORY_REQUIRED' }
     if ($folder -isnot [IO.DirectoryInfo]) { throw 'BRIDGE_WORKSPACE_DIRECTORY_REQUIRED' }
     $Workspace = $folder.FullName
   }
@@ -42,10 +69,6 @@
   $effectivePairCode = if ($PairCode) { $PairCode.Trim() } elseif ($env:AC_PAIR) { $env:AC_PAIR.Trim() } else { '' }
   if ($env:AC_PAIR) { $env:AC_PAIR = $null }
 
-  if (-not $InstallDir) {
-    $localRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $HOME 'AppData\Local' }
-    $InstallDir = Join-Path $localRoot 'AgentContinueBridge'
-  }
   $primaryLog = Join-Path $InstallDir 'install.log'
   $tempLog = Join-Path ([IO.Path]::GetTempPath()) 'agent-continue-install.log'
   $bootstrapLog = [Collections.Generic.List[string]]::new()
@@ -64,9 +87,11 @@
 
   function Stage-BridgeGuardedBundle([string]$ZipFile, [string]$SumsFile, [string]$Stage) {
     $zipName = [IO.Path]::GetFileName($ZipFile)
-    $expectedLine = Get-Content -LiteralPath $SumsFile | Where-Object { $_ -match ("(^|\s)\*?" + [Regex]::Escape($zipName) + '$') } | Select-Object -First 1
-    if (-not $expectedLine) { throw "Checksum entry for $zipName not found in SHA256SUMS." }
-    $expectedHash = ($expectedLine.Trim() -split '\s+')[0].ToLowerInvariant()
+    $entries = @(Get-Content -LiteralPath $SumsFile | Where-Object { $_ -match ("(^|\s)\*?" + [Regex]::Escape($zipName) + '$') })
+    if ($entries.Count -ne 1 -or $entries[0] -notmatch ('^[a-f0-9]{64}\s+\*?' + [Regex]::Escape($zipName) + '$')) {
+      throw "SHA-256 verification failed: expected one valid entry for $zipName."
+    }
+    $expectedHash = $entries[0].Substring(0, 64).ToLowerInvariant()
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
       $stream = [IO.File]::OpenRead($ZipFile)
@@ -94,6 +119,16 @@
     $capability = Get-Content -LiteralPath $installer -TotalCount 1 -ErrorAction Stop
     if ($capability -cne '# AgentContinue-BridgeBundle-Capability: runtime-identity-precopy-v2') {
       throw 'BRIDGE_BUNDLE_PRECOPY_GUARD_REQUIRED: The verified bundle does not declare the pre-copy runtime guard. Use a guard-capable release with this bootstrap; the staged installer was not invoked.'
+    }
+    if ($WorkspaceReadOnly -and (Get-Content -LiteralPath $installer -TotalCount 2)[1] -cne '# AgentContinue-Workspace-Policy: read-only-v1') {
+      throw 'BRIDGE_WORKSPACE_UPGRADE_REQUIRED'
+    }
+    if ($guided) {
+      $runtime = Join-Path $bundleDir 'bridge\streamable-http-server.mjs'
+      $labels = [regex]::Matches([IO.File]::ReadAllText($runtime), '(?m)^const BRIDGE_VERSION\s*=\s*([''"])(\d+\.\d+\.\d+)\1;?\r?$')
+      if ($labels.Count -ne 1 -or $labels[0].Groups[2].Value -cne $guidedVersion) {
+        throw 'BRIDGE_GUIDED_VERSION_MISMATCH'
+      }
     }
     return $installer
   }
@@ -142,6 +177,7 @@
     if ($hasWorkspace) {
       $passParams.Workspace = @($Workspace)
       $passParams.WorkspaceOnly = $true
+      if ($WorkspaceReadOnly) { $passParams.WorkspaceReadOnly = $true }
     }
     if ($effectivePairCode) {
       $passParams.PairCode = $effectivePairCode

@@ -192,6 +192,13 @@ export function createSecurityGuard(options = {}) {
   let computerUseEnabled = policyReadFailed ? false : (persistedPolicy?.computerUseEnabled !== false);
   if (!policyReadFailed && typeof options.computerUseEnabled === 'boolean') computerUseEnabled = options.computerUseEnabled;
 
+  const workspaceReadOnly = options.workspaceReadOnly === true;
+  if ((options.workspaceReadOnly !== undefined && typeof options.workspaceReadOnly !== 'boolean') ||
+      (workspaceReadOnly && (options.fullAccess !== false ||
+        (options.protectSensitivePaths !== undefined && options.protectSensitivePaths !== true) ||
+        !Array.isArray(options.workspaceRoots) || options.workspaceRoots.length !== 1))) {
+    throw new Error('invalid_workspace_scope');
+  }
   let fullAccess = options.fullAccess !== false;
   let protectSensitivePaths = options.protectSensitivePaths !== false;
   let workspaceRoots = Array.isArray(options.workspaceRoots)
@@ -363,6 +370,7 @@ export function createSecurityGuard(options = {}) {
         paused: paused || probeHolds > 0,
         computerUseEnabled,
         fullAccess,
+        ...(workspaceReadOnly ? {workspaceReadOnly:true} : {}),
         protectSensitivePaths,
         workspaceRoots: [...workspaceRoots],
         totalCalls,
@@ -391,6 +399,10 @@ export function createSecurityGuard(options = {}) {
     },
     setPolicy(next = {}) {
       syncPolicyFromDisk();
+      if (workspaceReadOnly && (next.fullAccess === true || next.protectSensitivePaths === false ||
+          next.workspaceRoots !== undefined || next.workspaceReadOnly === false)) {
+        throw new Error('workspace_scope_conflict');
+      }
       let policyChanged = false;
       if (typeof next.computerUseEnabled === 'boolean' && next.computerUseEnabled !== computerUseEnabled) {
         computerUseEnabled = next.computerUseEnabled;

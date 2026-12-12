@@ -1,4 +1,5 @@
 # AgentContinue-BridgeBundle-Capability: runtime-identity-precopy-v2
+# AgentContinue-Workspace-Policy: read-only-v1
 param(
   [ValidateSet('openai', 'auto', 'tailscale', 'cloudflare', 'local')]
   [string]$Mode = 'openai',
@@ -18,11 +19,60 @@ param(
   [switch]$SkipOneClick,
   [switch]$NoPersist,
   [switch]$PreflightOnly,
-  [switch]$Uninstall
+  [switch]$Uninstall,
+  [switch]$WorkspaceReadOnly
 )
 
 $ErrorActionPreference = 'Stop'
 if ($PreflightOnly -and $Uninstall) { throw 'BRIDGE_PREFLIGHT_CONFLICT: Preflight cannot uninstall.' }
+if (!$Uninstall) {
+  $scopeFile = Join-Path $InstallDir 'bridge-config.json'
+  $hasSavedScope = Test-Path -LiteralPath $scopeFile
+  if ($hasSavedScope) {
+    try { $savedScope = [IO.File]::ReadAllText($scopeFile) | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw 'BRIDGE_WORKSPACE_CONFIG_UNREADABLE' }
+    if ($savedScope.PSObject.Properties['workspaceReadOnly'] -and $savedScope.workspaceReadOnly -isnot [bool]) {
+      throw 'BRIDGE_WORKSPACE_CONFIG_UNREADABLE'
+    }
+    if ($savedScope.workspaceReadOnly -eq $true) {
+      if ($savedScope.fullAccess -isnot [bool] -or $savedScope.fullAccess -or
+          $savedScope.workspaceRoots -isnot [array] -or $savedScope.workspaceRoots.Count -ne 1 -or
+          $savedScope.workspaceRoots[0] -isnot [string] -or ($savedScope.PSObject.Properties['protectSensitivePaths'] -and
+            ($savedScope.protectSensitivePaths -isnot [bool] -or !$savedScope.protectSensitivePaths))) {
+        throw 'BRIDGE_WORKSPACE_CONFIG_UNREADABLE'
+      }
+      $WorkspaceReadOnly = $true
+      if (!$PSBoundParameters.ContainsKey('Workspace')) { $Workspace = @($savedScope.workspaceRoots[0]) }
+    } elseif ($WorkspaceReadOnly) {
+      throw 'BRIDGE_REVIEW_EXISTING_INSTALL'
+    }
+  }
+  if ($WorkspaceReadOnly) {
+    if ($Workspace.Count -ne 1 -or $Workspace[0] -notmatch '^[A-Za-z]:[\\/]' -or
+        ($hasSavedScope -and $Workspace[0] -cne $savedScope.workspaceRoots[0])) {
+      throw 'BRIDGE_LOCAL_WORKSPACE_REQUIRED'
+    }
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Workspace[0]))
+    if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'BRIDGE_LOCAL_WORKSPACE_REQUIRED' }
+    try { $testRoot = Get-Item -LiteralPath $Workspace[0] -Force -ErrorAction Stop }
+    catch { throw 'BRIDGE_WORKSPACE_DIRECTORY_REQUIRED' }
+    if ($testRoot -isnot [IO.DirectoryInfo] -or !$testRoot.Parent) { throw 'BRIDGE_WORKSPACE_DIRECTORY_REQUIRED' }
+    for ($part = $testRoot; $part; $part = $part.Parent) {
+      if ($part.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'BRIDGE_LOCAL_WORKSPACE_REQUIRED' }
+    }
+    $control = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\'
+    $selected = $testRoot.FullName.TrimEnd('\') + '\'
+    if ($selected.StartsWith($control,[StringComparison]::OrdinalIgnoreCase) -or
+        $control.StartsWith($selected,[StringComparison]::OrdinalIgnoreCase)) {
+      throw 'BRIDGE_SEPARATE_WORKSPACE_REQUIRED'
+    }
+    if (!$hasSavedScope -and (Get-ChildItem -LiteralPath $testRoot.FullName -Force | Select-Object -First 1)) {
+      throw 'BRIDGE_EMPTY_WORKSPACE_REQUIRED'
+    }
+    $Workspace = @($testRoot.FullName)
+    $WorkspaceOnly = $true
+  }
+}
 if (!$Uninstall -and $PSBoundParameters.ContainsKey('Workspace')) {
   if (!$Workspace.Count) { throw 'BRIDGE_WORKSPACE_REQUIRED' }
   # Resolve once so a sign-in task cannot reinterpret a relative workspace.
@@ -328,6 +378,7 @@ function Build-BridgeCliArgLine([string]$EntryPath) {
   if ($CloudflareToken) { $items += @('--cloudflare-token', "`"$CloudflareToken`"") }
   if ($OpenAIProfile) { $items += @('--openai-profile', "`"$OpenAIProfile`"") }
   if ($WorkspaceOnly) { $items += '--workspace-only' }
+  if ($WorkspaceReadOnly) { $items += '--workspace-read-only' }
   foreach ($ws in $Workspace) {
     if ($ws) { $items += @('--workspace', "`"$ws`"") }
   }
@@ -888,6 +939,9 @@ function Publish-BridgeImmutableRelease {
       throw "BRIDGE_STAGE_INVALID_RELEASE_ID: $effectiveReleaseId"
     }
 
+    $policyMarker = '(?m)^export const WORKSPACE_READ_ONLY_V1 = true;\r?$'
+    $supportsReadOnly = [IO.File]::ReadAllText($stageMcpPath) -cmatch $policyMarker -and
+      [IO.File]::ReadAllText((Join-Path $stageBridge 'windows-bridge-cli.mjs')) -cmatch $policyMarker
     $manifestObj = [ordered]@{
       schemaVersion = 1
       releaseId     = $effectiveReleaseId
@@ -897,6 +951,7 @@ function Publish-BridgeImmutableRelease {
       createdAt     = [DateTimeOffset]::UtcNow.ToString('o')
       files         = $filesMap
     }
+    if ($supportsReadOnly) { $manifestObj['workspacePolicyVersion'] = 1 }
     $manifestJson = ($manifestObj | ConvertTo-Json -Depth 5) + "`n"
     $manifestBytes = [Text.UTF8Encoding]::new($false).GetBytes($manifestJson)
     $stageManifestPath = Join-Path $stagingDir 'release-manifest.json'
@@ -926,6 +981,9 @@ function Publish-BridgeImmutableRelease {
       }
     }
 
+    if ($WorkspaceReadOnly -and $verified.Manifest.workspacePolicyVersion -ne 1) {
+      throw 'BRIDGE_WORKSPACE_UPGRADE_REQUIRED'
+    }
     $targetLauncherDir = Join-Path $TargetInstallDir 'launcher'
     Assert-BridgeNonReparseDirectoryIfExists -DirPath $targetLauncherDir -ErrorCode 'BRIDGE_LAUNCHER_DIR_INVALID'
     $shimPairs = @(
@@ -1100,6 +1158,9 @@ function Restore-BridgePreviousRelease {
     $verified = Test-BridgeImmutableRelease -TargetInstallDir $TargetInstallDir -ReleaseId $targetId -ExpectedManifestSha256 ([string]$prevRead.Pointer.manifestSha256) -RequiredRelativeFiles $RequiredRelativeFiles
     if (-not $verified.Ok) {
       throw "BRIDGE_ROLLBACK_UNVERIFIED: Previous release '$targetId' failed integrity verification ($($verified.Error))."
+    }
+    if ($WorkspaceReadOnly -and $verified.Manifest.workspacePolicyVersion -ne 1) {
+      throw 'BRIDGE_ROLLBACK_WORKSPACE_INCOMPATIBLE'
     }
     $curRead = Read-BridgeReleasePointer -TargetInstallDir $TargetInstallDir -Filename 'current-release.json'
     if ($ExpectedCurrent -and (!$curRead.Valid -or $curRead.Pointer.releaseId -cne $ExpectedCurrent -or
