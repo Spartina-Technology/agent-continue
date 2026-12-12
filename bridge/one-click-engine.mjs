@@ -1812,25 +1812,73 @@ export async function probeTunnelLoopbackHealth(healthUrlOrCandidates, fetchImpl
     if (!/^http:\/\/127\.0\.0\.1:\d+$/i.test(baseUrl)) continue;
     sawUnreachableUrl = true;
     try {
-      const readyRes = await fetchImpl(`${baseUrl}/readyz`, { signal: AbortSignal.timeout(3000) });
+      const readyRes = await fetchImpl(`${baseUrl}/readyz`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
       let mcpState = 'not_observed';
+      let mcpObservation = null;
       try {
-        const mcpRes = await fetchImpl(`${baseUrl}/health/mcp`, { signal: AbortSignal.timeout(3000) });
+        const mcpRes = await fetchImpl(`${baseUrl}/health/mcp`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
         const mcpJson = await mcpRes.json().catch(() => null);
-        if (mcpJson && typeof mcpJson.status === 'string') mcpState = mcpJson.status;
-        else if (mcpJson && typeof mcpJson.state === 'string') mcpState = mcpJson.state;
-        else if (mcpRes.ok) mcpState = 'ready';
+        // Tunnel 0.0.22 can report HTTP 200 with status=unknown, state=not_observed.
+        if (mcpRes.ok && mcpJson && (mcpJson.component === undefined || mcpJson.component === 'mcp')) {
+          const detail = mcpJson.state ?? mcpJson.status;
+          const info = mcpJson.details;
+          if (info && typeof info === 'object' && !Array.isArray(info)) {
+            const list = info.tools_list;
+            // Only discovery metadata; never retain tool names, identity or call payloads.
+            mcpObservation = {
+              initializeOk: info.initialize?.ok === true,
+              serverDiscoverOk: info.server_discover?.ok === true,
+              toolsListComplete: list?.ok === true && list.complete === true &&
+                !list.partial && !list.limited && !mcpJson.limited,
+              retainedToolCount: Number.isSafeInteger(list?.retained_count) && list.retained_count >= 0
+                ? list.retained_count : null,
+            };
+          }
+          if (mcpJson.limited === true) mcpState = 'limited';
+          else if (typeof detail === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(detail)) {
+            mcpState = detail === 'ready' && ['unknown', 'error', 'failed', 'degraded'].includes(mcpJson.status)
+              ? mcpJson.status : detail;
+          }
+        }
       } catch { /* optional endpoint */ }
       return {
         reachable: true,
         ready: readyRes.ok,
         mcpState,
+        mcpObservation,
         healthUrl: baseUrl,
         urlFile: healthUrlFile,
       };
     } catch { /* try next candidate */ }
   }
   return { reachable: false, ready: false, mcpState: sawUnreachableUrl ? 'unreachable' : 'not_observed' };
+}
+
+export function controlPollRetrying(data) {
+  const failures = data?.details?.consecutive_failures;
+  return data?.schema_version === 1 && data.component === 'control-plane' &&
+    data.state === 'polling' && Number.isSafeInteger(failures) && failures > 0;
+}
+
+export async function checkSetupControlPlane(health, fetchImpl = globalThis.fetch) {
+  if (!health.ready || !/^http:\/\/127\.0\.0\.1:\d+$/.test(health.healthUrl)) return health;
+  try {
+    const res = await fetchImpl(health.healthUrl + '/health/control-plane', {
+      signal: AbortSignal.timeout(1500), redirect: 'error',
+    });
+    if (res.status !== 200) return health;
+    const data = await res.json();
+    const {current_poll_age_seconds: age, deadline_seconds: deadline} = data?.details ?? {};
+    if (data?.schema_version === 1 && data.component === 'control-plane' &&
+        data.state === 'polling' && Number.isFinite(age) && Number.isFinite(deadline) &&
+        deadline > 0 && age > deadline) {
+      return {...health, ready:false, pollOverdue:true, mcpState:'not_observed', mcpObservation:null};
+    }
+    if (controlPollRetrying(data)) {
+      return {...health, ready:false, pollRetrying:true, mcpState:'not_observed', mcpObservation:null};
+    }
+  } catch { /* Older clients may not expose control-plane timing. */ }
+  return health;
 }
 
 export function verifyMcpToolsHandshake(options = {}) {
@@ -1841,7 +1889,7 @@ export function verifyMcpToolsHandshake(options = {}) {
     return { ok: false, tools: 0, detail: 'windows-full-mcp.mjs not found.' };
   }
   const input = [
-    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'one-click-doctor', version: '5.9.1' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'one-click-doctor', version: '5.9.2' } } }),
     JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
   ].join('\n') + '\n';
@@ -2446,11 +2494,12 @@ export async function runOneClickSetupAndHeal(options = {}) {
     platform: options.platform,
   });
   let externalProcAlive = procCheck.ok && reconcileRes.sameAliasAliveAfter;
-  let healed = false;
+  let healAttempted = false;
   const wantsHeal = !health.ready
     || (!options.bootVerifyOnly && !externalProcAlive && (profileRes.action === 'created' || profileRes.action === 'upgraded' || binaryRes.action === 'upgraded'));
   if (wantsHeal && !pausedNow && !externalProcAlive && typeof options.onHealTunnel === 'function') {
     try {
+      healAttempted = true;
       await options.onHealTunnel({
         mode,
         profile,
@@ -2458,7 +2507,6 @@ export async function runOneClickSetupAndHeal(options = {}) {
         profileDir: profileRes.profilePath ? path.dirname(profileRes.profilePath) : resolveProfileDir(options.env ?? process.env, options.platform ?? process.platform),
         healthUrlFile: profileRes.healthUrlFile,
       });
-      healed = true;
       health = await probeTunnelLoopbackHealth(healthCandidates, options.fetch ?? globalThis.fetch);
       procCheck = inspectRunningTunnelProcesses(options);
     } catch { /* doctor will report */ }
@@ -2478,6 +2526,9 @@ export async function runOneClickSetupAndHeal(options = {}) {
         profile,
       });
 
+  // Only affect the reported outcome, never authorize termination from a slow poll.
+  health = await checkSetupControlPlane(health, options.fetch ?? globalThis.fetch);
+  const healed = healAttempted && health.ready === true;
   const isAuthFailureWithAdminKey = isAdminKey
     && !doctorRes.ok
     && ((doctorRes.failedIds || []).some(id => /auth|key|control|permission|tunnel/i.test(id))
@@ -2521,8 +2572,11 @@ export async function runOneClickSetupAndHeal(options = {}) {
     id: 'doctor',
     title: 'Integrated Official Doctor & Live Tunnel',
     titleZh: '集成官方 Doctor 与实时隧道健康',
-    status: doctorRes.ok ? (healed ? 'fixed' : 'pass') : (health.ready ? 'warn' : 'fail'),
-    detail: sanitizeAuditString(`${doctorRes.detail}${health.ready ? ' · Loopback /readyz OK' : ''}`, 180),
+    status: health.pollOverdue ? 'fail' : health.pollRetrying ? 'warn' : !health.ready ? 'fail' : doctorRes.ok ? (healed ? 'fixed' : 'pass') : 'warn',
+    detail: health.pollOverdue ? 'Control-plane poll exceeded its deadline; local HTTP is reachable.'
+      : health.pollRetrying ? 'Control-plane retry in progress; waiting for a successful poll.'
+      : !health.ready && doctorRes.ok ? 'Configuration passed; local tunnel readiness not confirmed.'
+      : sanitizeAuditString(`${doctorRes.detail}${health.ready ? ' · Loopback /readyz OK' : ''}`, 180),
     passed: doctorRes.passed,
     failed: doctorRes.failed,
     skipped: doctorRes.skipped,
@@ -2533,7 +2587,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
     binaryRes.ok &&
     profileRes.ok &&
     mcpCheck.ok &&
-    (doctorRes.ok || health.ready)
+    !health.pollOverdue && !health.pollRetrying && health.ready === true
   );
 
   const sanitizedSteps = steps.map(s => ({
@@ -2546,6 +2600,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
     needsInput: false,
     needs: [],
     healed,
+    healAttempted,
     durationMs: Date.now() - startedAt,
     profile,
     mode,
@@ -2553,6 +2608,8 @@ export async function runOneClickSetupAndHeal(options = {}) {
     tunnelClientVersion: binaryRes.version || null,
     mcpTools: mcpCheck.tools,
     tunnelReady: health.ready,
+    pollOverdue: health.pollOverdue ?? null,
+    pollRetrying: health.pollRetrying ?? null,
     reachable: health.reachable,
     mcpHealth: health.mcpState,
     tunnelProcesses: {

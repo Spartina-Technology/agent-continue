@@ -463,7 +463,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.9.1');
+  assert.equal(SERVER_VERSION, '5.9.2');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -503,7 +503,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.9.1');
+  assert.equal(discRes.serverInfo.version, '5.9.2');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 

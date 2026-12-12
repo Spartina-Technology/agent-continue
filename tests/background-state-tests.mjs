@@ -1599,6 +1599,26 @@ await scenario('syncAlarm realigns early and overdue 1-minute retries to job.nex
   }
 });
 
+await scenario('slow successful deliveries cannot evict all blocked evidence across startup and new writes', async () => {
+  const incidentDeliveries = Array.from({ length: 36 }, (_, i) => ({
+    sequence: i + 1, startedAt: 100 + i, updatedAt: 101 + i,
+    state: i < 12 ? 'blocked' : 'sent', reason: i < 12 ? 'composer-unavailable' : 'receipt-confirmed',
+    stage: 'dispatch', resultChannel: 'execute-script', counters: { slowChunks: 1 }, timings: {}, history: [],
+  }));
+  const h = await harness({ local: { incidentDeliveries } });
+  await until(() => h.state.local.incidentDeliveries.length === 20);
+  assert.deepEqual(Array.from(h.state.local.incidentDeliveries, x => x.sequence),
+    [3,4,5,6,7,8,9,10,11,12,27,28,29,30,31,32,33,34,35,36]);
+  await h.start({ intervalMinutes: 10 });
+  h.pageResult = async () => ({ status: 'sent', assistantToken: 'a-1', assistantCount: 1,
+    diagnosticProgress: { counters: { slowChunks: 1 } } });
+  await h.message({ type: 'SEND_NOW' });
+  await until(() => h.state.local.incidentDeliveries.at(-1).startedAt > 135);
+  assert.equal(h.state.local.incidentDeliveries.length, 20);
+  assert.equal(h.state.local.incidentDeliveries.filter(x => x.state === 'blocked').length, 10);
+  await h.message({ type: 'PAUSE' });
+});
+
 await scenario('incidentDeliveries excludes running snapshots, prunes legacy running/corrupt records across early returns, avoids redundant writes, and prevents initWrite resurrection', async () => {
   // 1. Clean normal send leaves zero 'running' / 'unsupported-view' in incidentDeliveries; blocked is retained
   {

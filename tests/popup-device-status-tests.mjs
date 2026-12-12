@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { reportedBridgeVersion } from '../bridge-origin.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
@@ -148,6 +149,9 @@ function popupBridgeFixture(acBridgeHealth) {
   });
   const nodes = {
     bridgeSummaryState: { textContent: '' },
+    bridgeLogsEmptyText: { textContent: '' },
+    bridgeLogsUnpaired: { hidden: true },
+    bridgeLogsBody: { hidden: true },
     openConnectWizard: button('openConnectWizard'),
     connectComputer: button('connectComputer'),
     openConnectFromLogs: button('openConnectFromLogs'),
@@ -164,6 +168,7 @@ function popupBridgeFixture(acBridgeHealth) {
   const origin = 'https://bridge.invalid';
   const context = createContext({
     $: id => nodes[id] ?? null,
+    reportedBridgeVersion,
     t: (key, ...values) => Array.isArray(key) ? String.raw({ raw: key }, ...values) : key,
     chrome: {
       storage: { local: { get: async () => ({ acExtToken: 'fixture', acBridgeHealth }) } },
@@ -215,7 +220,7 @@ function openaiLogs(pausedBy) {
 
 test('diagnostic export respects explicit not-ready, pauses and unknown version', () => {
   const source = read('popup.js');
-  const summary = runInContext(source.slice(source.indexOf('function bridgeChannelState'), source.indexOf('let bridgeRefreshId')) + '\nbuildBridgeSummaryMarkdown', createContext({}));
+  const summary = runInContext(source.slice(source.indexOf('function bridgeChannelState'), source.indexOf('let bridgeRefreshId')) + '\nbuildBridgeSummaryMarkdown', createContext({ reportedBridgeVersion }));
   const data = { tunnelHealth: { ready: false, healthy: true } };
   assert.match(summary(data), /Ready: false/);
   assert.doesNotMatch(summary(data), /Bridge v/);
@@ -260,6 +265,26 @@ test('popup does not claim cached bridge success after a 503', async () => {
   const ui = popupBridgeFixture({ state: 'ok', activeTools: 18 });
   await ui.render({ ok: false, status: 503 });
   ui.assertNotReady();
+});
+
+test('popup replaces stale pairing hints on offline and invalid log responses', async () => {
+  const ui = popupBridgeFixture();
+  for (const [response, hint] of [
+    [{ status: 401 }, /重新配对/],
+    [null, /未响应/],
+    [{ status: 503 }, /日志暂不可用/],
+    [{ status: 403 }, /重新配对/],
+    [{ ok: true, json: async () => { throw new SyntaxError(); } }, /日志暂不可用/],
+  ]) {
+    await ui.render(response);
+    ui.assertNotReady();
+    assert.equal(ui.bridgeLogsUnpaired.hidden, false);
+    assert.match(ui.bridgeLogsEmptyText.textContent, hint);
+    assert.equal(ui.bridgeLogsBody.hidden, true);
+  }
+  await ui.render(openaiLogs());
+  assert.equal(ui.bridgeLogsUnpaired.hidden, true);
+  assert.equal(ui.bridgeLogsBody.hidden, false);
 });
 
 test('popup ignores a slow successful response after a newer pause', async () => {

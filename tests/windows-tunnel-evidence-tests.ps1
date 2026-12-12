@@ -155,6 +155,17 @@ foreach ($body in @(
     Assert-Fixture ($projected.ComponentVerified -and -not $projected.State -and -not $projected.Status) 'unknown state or status is not copied to output'
 }
 $nonJson = ConvertTo-TunnelComponentEvidence -Http 200 -Component mcp -Body '<html>fixture_private_marker</html>'
+foreach ($age in @(94043.36, 35, 0, -1, '94043', $null)) {
+    $sample = @{schema_version=1; component='control-plane'; status='ok'; state='polling'
+        details=@{current_poll_age_seconds=$age; deadline_seconds=35; private='fixture_private_marker'}}
+    $poll = ConvertTo-TunnelComponentEvidence 200 ($sample | ConvertTo-Json -Compress) 'control-plane'
+    Assert-Fixture (($poll | ConvertTo-Json) -notmatch 'fixture_private_marker') 'poll details remain private'
+    if ($null -eq $age -or $age -is [string] -or $age -lt 0) {
+        Assert-Fixture ($null -eq $poll.PSObject.Properties['PollOverdue']) 'invalid poll age stays unknown'
+    } else {
+        Assert-Fixture ($poll.PollOverdue -is [bool] -and $poll.PollOverdue -eq ($age -gt 35)) 'poll deadline checked independently of ok'
+    }
+}
 Assert-ComponentProjection $nonJson 200
 
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
@@ -170,15 +181,64 @@ try {
     Assert-Fixture ((Get-DefaultInstallLabel '5.7.0' $root).PreviousComparison -eq 'NotObserved') 'missing previous'
     [IO.File]::WriteAllText($previousFile, '{"schemaVersion":1,"capability":"immutable-release-v1","version":"5.5.0"}')
     $labels = Get-DefaultInstallLabel '5.7.0' $root
+    Assert-Fixture ($labels.RuntimeLabelLocation -eq 'Neither') 'runtime text differs from both package labels'
+    $receipt = Join-Path $root 'bridge-port.json'
+    $proc = [pscustomobject]@{ProcessId=123; CreationDate=[datetime]'2026-12-11T00:00:00Z'}
+    [IO.File]::WriteAllText($receipt, '{"pid":123,"port":39140,"releaseId":"5.5.0-123456789abc","updatedAt":"2026-12-11T00:00:03Z"}')
+    [IO.File]::WriteAllText($previousFile, '{"schemaVersion":1,"capability":"immutable-release-v1","version":"5.5.0","releaseId":"5.5.0-123456789abc"}')
+    $match = Get-DefaultInstallLabel '5.7.0' $root $proc 39140
+    Assert-Fixture ($match.LaunchReceiptLocation -eq 'Previous' -and $match.RuntimeLabelLocation -eq 'Neither') 'launch id independent of server label'
+    Assert-Fixture (-not (Get-LaunchReceiptId $root $proc 39141)) 'wrong port'
+    $proc.ProcessId = 124
+    Assert-Fixture (-not (Get-LaunchReceiptId $root $proc 39140)) 'wrong pid'
+    $proc.ProcessId = 123
+    $proc.CreationDate = $proc.CreationDate.AddMinutes(1)
+    Assert-Fixture (-not (Get-LaunchReceiptId $root $proc 39140)) 'reused pid'
+    Assert-Fixture ((Get-DefaultInstallLabel '5.6.0' $root).RuntimeLabelLocation -eq 'Current') 'selected runtime label'
+    Assert-Fixture ((Get-DefaultInstallLabel '5.5.0' $root).RuntimeLabelLocation -eq 'Previous') 'previous runtime label'
+    Assert-Fixture ((Get-DefaultInstallLabel '' $root).RuntimeLabelLocation -eq 'NotObserved') 'unknown runtime is not drift'
+    [IO.File]::Copy($previousFile, $file, $true)
+    Assert-Fixture ((Get-DefaultInstallLabel '5.5.0' $root).RuntimeLabelLocation -eq 'Both') 'duplicate fallback label'
     Assert-Fixture ($labels.PreviousPointerVersion -eq '5.5.0' -and $labels.PreviousComparison -eq 'LabelsDiffer' -and $labels.PointerVersion -eq '5.6.0') 'three distinct versions'
     [IO.File]::WriteAllText($file, '{"schemaVersion":1,"capability":"immutable-release-v1","version":"fixture_private_marker"}')
     Assert-Fixture (-not (Get-DefaultInstallLabel '5.7.0' $root).PointerVersion) 'invalid version redacted'
     Assert-Fixture ((Get-DefaultInstallLabel '5.5.0' $root).PreviousComparison -eq 'LabelsMatch') 'previous independent of invalid current'
 } finally {
     [IO.File]::Delete($previousFile)
+    [IO.File]::Delete((Join-Path $root 'bridge-port.json'))
     [IO.File]::Delete($file)
     [IO.Directory]::Delete($root)
 }
+
+$timing = '{"schema_version":1,"component":"control-plane","status":"ok","state":"polling","snapshot_at":"2026-12-12T11:00:00Z","details":{"last_attempt":"2026-12-12T10:59:55Z","last_success":"2026-12-11T02:00:00-06:00","consecutive_failures":2,"deadline_seconds":35,"current_poll_age_seconds":5}}'
+$stats = ConvertTo-TunnelComponentEvidence 200 $timing 'control-plane'
+Assert-Fixture ($stats.AttemptAgeSeconds -eq 5 -and $stats.SuccessAgeSeconds -eq 97200) 'timezone independent control ages'
+Assert-Fixture ($false -eq (Get-ControlPlaneReadiness 200 $stats)) 'failed retries do not prove recovery'
+$future = ConvertTo-TunnelComponentEvidence 200 ($timing.Replace('2026-12-11','2026-12-13')) 'control-plane'
+Assert-Fixture ($null -eq $future.SuccessAgeSeconds) 'discard future success timestamps'
+
+$plane = [pscustomobject]@{ComponentVerified=$true;Status='ok';State='polling';PollOverdue=$true}
+Assert-Fixture ($false -eq (Get-ControlPlaneReadiness 200 $plane)) 'overdue poll overrides HTTP success'
+$plane.PollOverdue = $null
+Assert-Fixture ($null -eq (Get-ControlPlaneReadiness 200 $plane)) 'missing timing is unknown'
+$plane.PollOverdue = $false
+Assert-Fixture ($true -eq (Get-ControlPlaneReadiness 200 $plane)) 'fresh poll and ready endpoint'
+Assert-Fixture ($false -eq (Get-ControlPlaneReadiness 503 $plane)) 'unready HTTP overrides fresh poll'
+Assert-Fixture ($null -eq (Get-ControlPlaneReadiness $null $plane)) 'no HTTP observation'
+
+foreach ($address in '127.0.0.1','::1','::ffff:127.0.0.1') {
+    Assert-Fixture (!(Test-NonLoopbackAddress $address)) 'exclude local health checks'
+}
+Assert-Fixture (Test-NonLoopbackAddress '192.0.2.1') 'count non-loopback TCP'
+
+$at = [datetimeoffset]::UtcNow.AddSeconds(-5)
+$worker = @{ParentProcessId=11; CreationDate=$at.AddSeconds(-2)}
+$parent = @{ProcessId=11; CreationDate=$at.AddSeconds(-3)}
+Assert-Fixture ((Compare-WorkerParent $worker $parent $at) -eq 'ParentMatchesOnly') 'parent match is not a receipt'
+Assert-Fixture ((Compare-WorkerParent $worker $parent $at.AddSeconds(-4)) -eq 'NotObserved') 'PID reused after call'
+$parent.ProcessId = 12
+Assert-Fixture ((Compare-WorkerParent $worker $parent $at) -eq 'DifferentParent') 'independent tunnel'
+Assert-Fixture ((Compare-WorkerParent $null $parent $at) -eq 'NotObserved') 'missing worker'
 
 if ($fixtureFailures.Count -gt 0) {
     throw ("Tunnel evidence fixture failures ({0}):{1}{2}" -f $fixtureFailures.Count,

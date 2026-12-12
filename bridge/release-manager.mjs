@@ -282,8 +282,8 @@ export function writeJsonAtomic(filePath, value, options = {}) {
   return body;
 }
 
-export function computeReleaseId({ version = '5.9.1', filesSha256 = {}, bundleSha256 = '' } = {}) {
-  const cleanVer = String(version || '5.9.1').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
+export function computeReleaseId({ version = '5.9.2', filesSha256 = {}, bundleSha256 = '' } = {}) {
+  const cleanVer = String(version || '5.9.2').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
   let digest = '';
   if (typeof bundleSha256 === 'string' && SHA256_HEX_RE.test(bundleSha256.trim().toLowerCase())) {
     digest = bundleSha256.trim().toLowerCase();
@@ -484,7 +484,7 @@ export function stageImmutableRelease({
   installDir,
   sourceBridgeDir,
   sourceMcpPath,
-  version = '5.9.1',
+  version = '5.9.2',
   bundleSha256 = '',
   releaseId = '',
   requiredFiles = REQUIRED_RELEASE_FILES,
@@ -534,7 +534,7 @@ export function stageImmutableRelease({
     const manifestObj = {
       schemaVersion: RELEASE_SCHEMA_VERSION,
       releaseId: effectiveReleaseId,
-      version: String(version || '5.9.1'),
+      version: String(version || '5.9.2'),
       capability: RELEASE_CAPABILITY,
       bundleSha256: SHA256_HEX_RE.test(String(bundleSha256 || '').toLowerCase())
         ? String(bundleSha256).toLowerCase()
@@ -612,9 +612,47 @@ function restoreReleasePointer(installDir, filename, expected) {
   throw new Error(`BRIDGE_RELEASE_ROLLBACK_FAILED: Could not confirm restoration of ${filename}.`);
 }
 
+// Publication owns the install fence. Release it before the child can request rollback.
+export async function activateSupervisedLocalRelease({ child, observeDaemon, ...options }) {
+  const { replaceLocalBridge } = await import('./bridge-launcher.mjs');
+  const live = await observeDaemon();
+  if (!child?.connected || child.exitCode !== null || live?.state !== 'Authenticated' ||
+      !Number.isInteger(child.pid) || live.pid !== child.pid || !live.releaseId ||
+      !Number.isInteger(live.port) || live.port < 1 || live.port > 65535) {
+    return { ok:false, state:'unverified', child };
+  }
+  const publication = await activateImmutableRelease({
+    ...options, rollbackOnFailure:true,
+    observeDaemon: async () => {
+      const current = await observeDaemon();
+      if (!child.connected || current?.state !== 'Authenticated' || current.pid !== live.pid ||
+          current.port !== live.port || current.releaseId !== live.releaseId) {
+        throw new Error('BRIDGE_HANDOFF_DAEMON_CHANGED');
+      }
+      return current;
+    },
+  });
+  if (!publication.ok) return { ok:false, state:'publication-failed', child, publication };
+  if (live.releaseId === publication.activeReleaseId) return { ok:true, state:'unchanged', child };
+  const result = await replaceLocalBridge(child, options.installDir, live.releaseId,
+    publication.activeReleaseId, live.port, rollbackImmutableRelease);
+  if (!['started','recovered'].includes(result.state)) {
+    return { ok:false, state:result.state, child:result.child ?? child };
+  }
+  const expected = result.state === 'started' ? publication.activeReleaseId : live.releaseId;
+  let observed;
+  try { observed = await observeDaemon(); } catch { /* Preserve the live child on observation failure. */ }
+  if (observed?.state !== 'Authenticated' || observed.pid !== result.child.pid ||
+      observed.port !== live.port || observed.releaseId !== expected || !result.child.connected) {
+    return { ok:false, state:'unverified', child:result.child };
+  }
+  return { ...result, ok:result.state === 'started', servingReleaseId:expected };
+}
+
 export async function activateImmutableRelease({
   installDir,
   releaseId,
+  observeDaemon = null,
   preflightCheck = null,
   rollbackOnFailure = true,
   requiredFiles = REQUIRED_RELEASE_FILES,
@@ -640,7 +678,24 @@ export async function activateImmutableRelease({
 
     const currentPath = path.join(installDir, CURRENT_RELEASE_FILENAME);
     const previousPath = path.join(installDir, PREVIOUS_RELEASE_FILENAME);
-    const previousUpdated = Boolean(priorPointer && priorPointer.releaseId !== releaseId);
+    let previousUpdated = Boolean(priorPointer && priorPointer.releaseId !== releaseId);
+    if (previousUpdated && observeDaemon !== null) {
+      const live = await observeDaemon();
+      if (live?.state !== 'Absent') {
+        if (live?.state !== 'Authenticated' || !live.releaseId ||
+            (live.releaseId !== priorPointer.releaseId && live.releaseId !== priorPreviousPointer?.releaseId)) {
+          throw new Error('BRIDGE_ROLLBACK_IDENTITY_UNVERIFIED');
+        }
+        previousUpdated = live.releaseId === priorPointer.releaseId;
+      }
+    }
+    const fallback = previousUpdated ? priorPointer : priorPreviousPointer;
+    if (fallback && fallback.releaseId !== releaseId) {
+      const check = verifyImmutableReleaseDir(installDir, fallback.releaseId, {
+        expectedManifestSha256: fallback.manifestSha256, platform,
+      });
+      if (!check.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${check.error}`);
+    }
     if (previousUpdated) {
       if (priorPrevRead.exists && !priorPrevRead.valid) {
         throw new Error(`BRIDGE_POINTER_CORRUPT: Existing ${PREVIOUS_RELEASE_FILENAME} is invalid; refusing to overwrite.`);
@@ -677,8 +732,11 @@ export async function activateImmutableRelease({
           priorPointer,
           verified,
         });
-        if (res === false || (res && typeof res === 'object' && res.ok === false)) {
-          checkError = new Error(String(res?.error || res?.detail || 'preflight_returned_false'));
+        const confirmed = res === true || (res !== null && typeof res === 'object' &&
+          !Array.isArray(res) && Object.hasOwn(res, 'ok') && res.ok === true);
+        if (!confirmed) {
+          checkError = new Error(String(res?.error || res?.detail ||
+            (res === false || res?.ok === false ? 'preflight_returned_false' : 'preflight_not_confirmed')));
         }
       } catch (err) {
         checkError = err instanceof Error ? err : new Error(String(err));
@@ -699,7 +757,7 @@ export async function activateImmutableRelease({
           rolledBack,
           failedReleaseId: releaseId,
           activeReleaseId: rolledBack ? (priorPointer?.releaseId ?? null) : releaseId,
-          previousReleaseId: rolledBack ? (priorPreviousPointer?.releaseId ?? null) : (priorPointer?.releaseId ?? null),
+          previousReleaseId: (rolledBack ? priorPreviousPointer : fallback)?.releaseId ?? null,
           error: checkError.message,
         };
       }
@@ -709,7 +767,7 @@ export async function activateImmutableRelease({
       ok: true,
       rolledBack: false,
       activeReleaseId: releaseId,
-      previousReleaseId: priorPointer?.releaseId ?? null,
+      previousReleaseId: fallback?.releaseId ?? null,
       pointer: nextPointer,
       releaseDir: verified.releaseDir,
     };
@@ -720,6 +778,7 @@ export async function activateImmutableRelease({
 
 export async function rollbackImmutableRelease({
   installDir,
+  failedRelease = null,
   requiredFiles = REQUIRED_RELEASE_FILES,
   platform = process.platform,
   tmpDir = os.tmpdir(),
@@ -728,7 +787,12 @@ export async function rollbackImmutableRelease({
   if (!fence.acquired) {
     throw new Error('BRIDGE_UPGRADE_IN_PROGRESS: Another Bridge installer or release switch is already running.');
   }
+  let daemonFence;
   try {
+    if (failedRelease) {
+      daemonFence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'daemon', platform, tmpDir });
+      if (!daemonFence.acquired) return { ok:false, error:'daemon_already_running' };
+    }
     const prevRead = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
     if (!prevRead.exists || !prevRead.valid) {
       return {
@@ -750,6 +814,10 @@ export async function rollbackImmutableRelease({
       };
     }
     const curRead = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
+    if (failedRelease && (!curRead.valid || curRead.pointer.releaseId !== failedRelease.current ||
+        targetId !== failedRelease.previous || targetId === failedRelease.current)) {
+      return { ok:false, error:'stale_upgrade_pair' };
+    }
     const displaced = curRead.valid && curRead.pointer.releaseId !== targetId ? curRead.pointer : null;
     const currentPath = path.join(installDir, CURRENT_RELEASE_FILENAME);
     const previousPath = path.join(installDir, PREVIOUS_RELEASE_FILENAME);
@@ -758,7 +826,7 @@ export async function rollbackImmutableRelease({
       activatedAt: new Date().toISOString(),
     };
     writeJsonAtomic(currentPath, restoredPointer, { mode: 0o644 });
-    if (displaced) {
+    if (displaced && !failedRelease) {
       writeJsonAtomic(previousPath, displaced, { mode: 0o644 });
     }
     return {
@@ -769,7 +837,11 @@ export async function rollbackImmutableRelease({
       releaseDir: verified.releaseDir,
     };
   } finally {
-    await fence.release();
+    try {
+      if (daemonFence?.acquired) await daemonFence.release();
+    } finally {
+      await fence.release();
+    }
   }
 }
 
@@ -867,10 +939,19 @@ export async function pruneInactiveReleases({
   if (!fence.acquired) {
     return { ok: false, skipped: true, reason: 'upgrade_in_progress', removed: [] };
   }
+  let daemonFence;
   try {
+    // A live daemon may predate both pointers. Hold its fence throughout collection.
+    daemonFence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'daemon', platform, tmpDir });
+    if (!daemonFence.acquired) {
+      return { ok: false, skipped: true, reason: 'daemon_in_use', removed: [] };
+    }
     const pinned = new Set((keepReleaseIds || []).filter(id => typeof id === 'string' && RELEASE_ID_RE.test(id)));
     for (const file of [CURRENT_RELEASE_FILENAME, PREVIOUS_RELEASE_FILENAME]) {
       const read = readReleasePointer(installDir, file);
+      if (read.exists && !read.valid) {
+        return { ok: false, skipped: true, reason: 'invalid_pointer', removed: [] };
+      }
       if (read.valid && read.pointer?.releaseId) pinned.add(read.pointer.releaseId);
     }
     const releasesRoot = path.join(installDir, RELEASES_DIRNAME);
@@ -889,6 +970,10 @@ export async function pruneInactiveReleases({
     }
     return { ok: true, removed };
   } finally {
-    await fence.release();
+    try {
+      if (daemonFence?.acquired) await daemonFence.release();
+    } finally {
+      await fence.release();
+    }
   }
 }

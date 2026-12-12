@@ -153,10 +153,69 @@ async function localControlRequest(dataDir, port, method, apiPath, bodyObj = nul
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(bodyObj);
   }
-  const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, { method, headers, body });
+  const identity = apiPath === '/api/runtime-identity';
+  if (identity) headers.Connection = 'close';
+  const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, { method, headers, body,
+    redirect: 'error', ...(identity ? {signal:AbortSignal.timeout(2000)} : {}) });
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
   return data;
+}
+
+export async function observeLocalBridge(dataDir, port) {
+  return observeBridgeIdentity(dataDir, port, 'local');
+}
+
+// Only for preserving the live rollback target during next-start selection.
+// Never use this observation as an idle or handoff authorization.
+export async function observeOpenAIRelease(dataDir, port) {
+  const result = await observeBridgeIdentity(dataDir, port, 'openai');
+  if (result.state !== 'Authenticated' || !/^\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(result.releaseId)) {
+    return {state:'Unknown'};
+  }
+  return {...result, state:'ReleaseObserved'};
+}
+
+async function observeBridgeIdentity(dataDir, port, mode) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return {state:'Unknown'};
+  try {
+    const data = await localControlRequest(dataDir, port, 'GET', '/api/runtime-identity');
+    if (data.ok === true && data.mode === mode && data.port === port &&
+        data.dataDir === path.resolve(dataDir) && Number.isInteger(data.pid) && data.pid > 0 &&
+        typeof data.releaseId === 'string' && data.releaseId) {
+      return {state:'Authenticated', pid:data.pid, port, releaseId:data.releaseId};
+    }
+  } catch { /* A paused, missing or unverified listener cannot authorize a handoff. */ }
+  return {state:'Unknown'};
+}
+
+export function bridgeRuntimeSnapshot(status, now = Date.now(), selectedId = null) {
+  const health = status.tunnelHealth;
+  const at = health?.checkedAt;
+  const observed = Number.isSafeInteger(at) && at > 0 && at <= now;
+  const validId = id => typeof id === 'string' && /^\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(id) ? id : null;
+  const runningReleaseId = validId(status.runningReleaseId);
+  const selectedReleaseId = validId(selectedId);
+  return {
+    runningReleaseId,
+    upgradeBlockers: Array.isArray(status.upgradeBlockers) ? status.upgradeBlockers : null,
+    selectedReleaseId,
+    releaseMatches: runningReleaseId && selectedReleaseId ? runningReleaseId === selectedReleaseId : null,
+    runningVersion: status.version ?? null,
+    startupRegistrationVerified: status.startupRegistrationVerified ?? null,
+    tunnelObservation: observed ? {
+      checkedAt: at,
+      ageMs: now - at,
+      pollOverdue: health.pollOverdue ?? null,
+      pollRetrying: health.pollRetrying ?? null,
+      stdioActivity: health.stdioActivity ?? null,
+      stdioObservedAt: health.stdioObservedAt ?? null,
+      ready: health.pollOverdue || health.pollRetrying ? false : health.ready ?? null,
+      reachable: health.reachable ?? null,
+      healthy: health.pollOverdue || health.pollRetrying ? false : health.healthy ?? null,
+      mcpState: health.mcpState ?? 'not_observed',
+    } : null,
+  };
 }
 
 export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {}) {
@@ -212,6 +271,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       clients: status.clients.length,
       totalCalls: status.security.totalCalls,
       blockedCalls: status.security.blockedCalls,
+      ...bridgeRuntimeSnapshot(status, Date.now(), process.env.AC_BRIDGE_ACTIVE_RELEASE_ID),
       oneClick: status.oneClick || null,
     }, null, 2));
     return;
@@ -454,6 +514,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     host: opts.host,
     port: effectivePort,
     deferLocalTokenWrite: true,
+    requireExactPort: runtimeOpts.requireExactPort === true,
     releaseId: activeReleaseId,
     publicBaseUrl: opts.publicBaseUrl || savedConfig.publicBaseUrl || '',
     tunnelMode: effectiveMode,
@@ -799,13 +860,41 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     }
     try { await publicEndpointManager?.stop({ clearSecrets: false }); } catch { /* ignore */ }
     try { await supervisor?.stop(); } catch { /* ignore */ }
-    try { await bridge.stop(); } catch { /* ignore */ }
+    if (signalName !== 'idle-upgrade') {
+      try { await bridge.stop(); } catch { /* ignore */ }
+    }
     clearLiveBridgePortIfOwned(opts.dataDir);
     try { await instanceFence.release(); } catch { /* ignore */ }
     process.exit(0);
   };
   process.once('SIGINT', () => { void shutdown('SIGINT'); });
   process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+  // Only a supervising local launcher with an inherited IPC channel can request handoff.
+  if (process.connected && opts.mode === 'local' && activeReleaseId && runtimeOpts.verifyHandoff) {
+    let transferring = false;
+    process.on('message', async message => {
+      if (message?.type !== 'bridge-upgrade-if-idle' || transferring) return;
+      const defer = reason => {
+        if (process.connected) process.send({ type: 'bridge-upgrade-deferred', reason, requestId: message.requestId }, () => {});
+      };
+      try {
+        if (message.from !== activeReleaseId || runtimeOpts.verifyHandoff(message.to) !== true) {
+          return defer('identity');
+        }
+      } catch { return defer('integrity'); }
+      transferring = true;
+      if (bootHealInFlight || !await bridge.stopForUpgradeIfIdle()) {
+        transferring = false;
+        return defer('busy');
+      }
+      if (process.connected) {
+        await new Promise(resolve => process.send({type:'bridge-upgrade-accepted',
+          from:activeReleaseId, to:message.to, requestId:message.requestId}, resolve));
+      }
+      await shutdown('idle-upgrade');
+    });
+    process.send({ type: 'bridge-upgrade-capable', releaseId: activeReleaseId, port:started.port }, () => {});
+  }
   } catch (startupErr) {
     try { await instanceFence.release(); } catch { /* ignore */ }
     throw startupErr;

@@ -20,7 +20,7 @@
   <marker id="arrow-start-d97706" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M 10 1 L 0 5 L 10 9 z" fill="#d97706"/></marker>
 </defs>
 <rect x="0" y="0" width="1440" height="720" fill="#ffffff"/>
-<g data-vertex="hdr_title"><text x="28.0" y="28.3" text-anchor="start" font-size="19" font-weight="700" fill="#0f172a"><tspan>Agent Continue v5.9.1 — L1–L6 Verifiable MV3 Scheduler, Windows Bridge </tspan><tspan>&amp;</tspan><tspan> Security Gate</tspan></text></g>
+<g data-vertex="hdr_title"><text x="28.0" y="28.3" text-anchor="start" font-size="19" font-weight="700" fill="#0f172a"><tspan>Agent Continue v5.9.2 — L1–L6 Verifiable MV3 Scheduler, Windows Bridge </tspan><tspan>&amp;</tspan><tspan> Security Gate</tspan></text></g>
 <g data-vertex="laneA"><rect x="28.0" y="48.0" width="874.0" height="142.0" rx="8.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/></g>
 <g data-vertex="laneA_strip"><rect x="28.0" y="48.0" width="32.0" height="142.0" rx="6" fill="#002fa7" stroke="#002fa7" stroke-width="1.8"/><text x="44.0" y="119.0" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" fill="#ffffff" transform="rotate(-90 44.0 119.0)">L1 · MV3</text></g>
 <g data-vertex="laneB"><rect x="28.0" y="210.0" width="874.0" height="278.0" rx="8.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/></g>

@@ -14,6 +14,7 @@ import {
   generatePairCode,
   hasVerifiedStartupRegistration,
   reportedBridgeVersion,
+  reportedDesktopScope,
   isBridgeStatusReady,
   resolveConnectLocale,
   buildBearerMcpSnippet,
@@ -52,12 +53,61 @@ test('pairing success requires a current authenticated status for both entry poi
   }
 });
 
+test('desktop scope uses explicit consistent settings and never infers permission from counts', () => {
+  const off = { computerUseEnabled: false }, on = { computerUseEnabled: true };
+  assert.equal(reportedDesktopScope({ capabilities: { activeTools: 26 } }), null);
+  assert.equal(reportedDesktopScope({ capabilities: {}, security: off }), false);
+  assert.equal(reportedDesktopScope({ layers: { L5_tools: on } }), true);
+  assert.equal(reportedDesktopScope({ security: off, layers: { L5_tools: on } }), null);
+  assert.equal(reportedDesktopScope({ security: on, capabilities: { computerUseEnabled: 'false' } }), null);
+  assert.equal(reportedDesktopScope({ security: on, capabilities: on }), true);
+});
+
+test('desktop scope click does not dispatch for uncertain or busy states', () => {
+  const source = fs.readFileSync(path.join(root, 'connect.js'), 'utf8');
+  const handler = source.slice(source.indexOf("$('toggleComputerUseBtn')?.addEventListener"),
+    source.indexOf("$('togglePauseBtn')?.addEventListener"));
+  const calls = [];
+  const ctx = {
+    $: () => ({ addEventListener: (_, fn) => fn() }), reportedDesktopScope,
+    runControlAction: (url, body) => calls.push([url, body.computerUseEnabled]), t: s => s,
+    busy: false, lastStatus: {},
+  };
+  runInNewContext(handler, ctx);
+  ctx.lastStatus = { security: { computerUseEnabled: false }, layers: { L5_tools: { computerUseEnabled: true } } };
+  runInNewContext(handler, ctx);
+  delete ctx.lastStatus.security;
+  ctx.busy = true;
+  runInNewContext(handler, ctx);
+  assert.deepEqual(calls, []);
+  ctx.busy = false;
+  runInNewContext(handler, ctx);
+  assert.deepEqual(calls, [['/ext/scope', false]]);
+});
+
+test('popup Bridge version is independent of the extension release', () => {
+  const source = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  const handler = source.slice(source.indexOf("$('exportBridgeDiagBtn')?.addEventListener"),
+    source.indexOf("$('clearLogs').addEventListener"));
+  for (const [data, expected] of [[{}, null], [{ version: 'invalid' }, null],
+    [{ version: '5.7.0', layers: { L2_device: { version: '5.8.0' } } }, '5.8.0']]) {
+    let report;
+    runInNewContext(handler, {
+      $: () => ({ addEventListener: (_, fn) => fn() }), lastBridgeLogsData: data,
+      reportedBridgeVersion, chrome: { runtime: { getManifest: () => ({ version: '9.0.0' }) } },
+      downloadJson: (_, value) => { report = value; }, tell() {}, t: s => s,
+    });
+    assert.equal(report.version, expected);
+    assert.equal(report.extensionVersion, '9.0.0');
+  }
+});
+
 test('the Bridge version is a runtime observation, never a bundled release fallback', () => {
   assert.equal(reportedBridgeVersion(null), null);
   assert.equal(reportedBridgeVersion({ ok: true, runtime: { nodeVersion: '22.5.0' } }), null);
   assert.equal(reportedBridgeVersion({ version: 'not a version' }), null);
   assert.equal(reportedBridgeVersion({ version: '5.7.0' }), '5.7.0');
-  assert.equal(reportedBridgeVersion({ layers: { L2_device: { version: '5.9.1-beta.3' } } }), '5.9.1-beta.3');
+  assert.equal(reportedBridgeVersion({ layers: { L2_device: { version: '5.9.2-beta.3' } } }), '5.9.2-beta.3');
 });
 
 test('startup chip requires explicit readback, not valid profile or legacy setup result', () => {
@@ -142,6 +192,7 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
   let expectedCode = '';
   let pairedToken = '';
   let statusState = null;
+  let selfTestBusy = false;
 
   try {
     context = await chromium.launchPersistentContext(userDataDir, {
@@ -369,6 +420,8 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
         });
       }
       if (pathname === '/ext/self-test') {
+        if (selfTestBusy) return route.fulfill({status:409, headers:corsHeaders,
+          contentType:'application/json', body:JSON.stringify({ok:false, error:'self_test_already_running'})});
         const body = JSON.parse(req.postData() || '{}');
         const selfTestReceipt = {
           ok: true,
@@ -496,7 +549,14 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     await page.click('#runSelfTestBtn');
     await page.waitForSelector('#selfTestResult:not([hidden])', { timeout: 5000 });
     assert.equal(await page.locator('#selfTestStatusPill').textContent(), 'PASS');
+    assert.match(await page.locator('#selfTestSummaryText').textContent(), /Hosted client calls not tested|未测试外部客户端调用/);
     assert.ok((await page.locator('#selfTestChecks').textContent()).includes('echo+windows_status: ok 14ms'));
+    selfTestBusy = true;
+    await page.click('#runSelfTestBtn');
+    await page.waitForFunction(() => !document.getElementById('runSelfTestBtn').disabled);
+    assert.equal(await page.locator('#selfTestResult').isVisible(), true);
+    assert.equal(await page.locator('#selfTestStatusPill').textContent(), 'PASS');
+    selfTestBusy = false;
     assert.ok((await page.locator('#layerValL4').textContent()).includes('OAuth 2'));
 
     await page.click('#chanRelayBtn');
@@ -531,6 +591,8 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     await page.waitForFunction(() => document.getElementById('publicDiscoveryStatus')?.textContent
       === 'The probed public address was not confirmed.', null, { timeout: 5000 });
     publicProbeWrongTarget = false;
+    assert.equal(await page.locator('#selfTestResult').getAttribute('hidden') !== null, true,
+      'a replacement status without a Bridge receipt must clear the old PASS');
     await page.click('#verifyPublicDiscoveryBtn');
     await page.waitForFunction(() => (document.getElementById('publicDiscoveryStatus')?.textContent || '').includes('verified'), null, { timeout: 5000 });
     assert.equal(await page.locator('#publicDiscoveryStatus').isVisible(), true);

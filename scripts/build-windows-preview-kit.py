@@ -18,6 +18,9 @@ CHECKSUMS = "SHA256SUMS.txt"
 GUIDE = "START-HERE.md"
 MAX_EXPANDED_BYTES = 32 * 1024 * 1024
 REQUIRED = {GUIDE, "AgentContinue/manifest.json", "AgentContinue/setup.html",
+            "AgentContinue/background.js", "AgentContinue/setup.js", "AgentContinue/devices.js",
+            "AgentContinue/native/bootstrap/payload-manifest.json", "WindowsSetup/payload-manifest.json",
+            "WindowsSetup/payload/device-native-host.mjs", "WindowsSetup/payload/windows-full-mcp.mjs",
             "WindowsSetup/install.ps1", "WindowsSetup/install.cmd", "WindowsSetup/bin.mjs",
             "WindowsSetup/SHA256SUMS.txt"}
 BLOCKED_SUFFIXES = {".exe", ".msi", ".dll", ".pem", ".pfx", ".key", ".crx", ".lnk"}
@@ -84,6 +87,24 @@ def validate(members):
              if name.startswith("WindowsSetup/") and name != "WindowsSetup/SHA256SUMS.txt"}
     if members["WindowsSetup/SHA256SUMS.txt"] != checksums(setup):
         fail("setup_digest_mismatch")
+    # A valid setup archive can still belong to a different extension build.
+    raw = setup["payload-manifest.json"]
+    if raw != members["AgentContinue/native/bootstrap/payload-manifest.json"]:
+        fail("preview_payload_manifest_mismatch")
+    payload = json.loads(raw)
+    if (not isinstance(payload, dict) or payload.get("format") != "agent-continue-payload"
+            or payload.get("version") != 1 or not isinstance(payload.get("files"), list)):
+        fail("invalid_preview_payload")
+    remaining = {name.removeprefix("payload/"): data for name, data in setup.items()
+                 if name.startswith("payload/")}
+    for item in payload["files"]:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            fail("invalid_preview_payload")
+        data = remaining.pop(item["path"], None)
+        if data is None or len(data) != item.get("bytes") or digest(data) != item.get("sha256"):
+            fail("preview_payload_mismatch")
+    if remaining:
+        fail("unexpected_preview_payload")
 
 
 def verify(filename):

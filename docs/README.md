@@ -1,10 +1,10 @@
-# Agent Continue Documentation Index (`v5.9.1`)
+# Agent Continue Documentation Index (`v5.9.2`)
 
 This index separates **current user & operator guides** from **historical engineering design archives**. Start with `README.md` if you are brand new, `TROUBLESHOOTING.md` if a layer fails after a reboot, or `ENGINEERING-BLOG.md` to trace the 5-stage system architecture visually.
 
 ---
 
-## 1. Active `v5.9.1` User & Operator Guides
+## 1. Active `v5.9.2` User & Operator Guides
 
 | Guide | Purpose |
 | :--- | :--- |
@@ -17,7 +17,7 @@ This index separates **current user & operator guides** from **historical engine
 | [`ENGINEERING-BLOG.md`](ENGINEERING-BLOG.md) · [`ENGINEERING-BLOG.zh-CN.md`](ENGINEERING-BLOG.zh-CN.md) | Beginner-accessible 5-stage architectural tutorial + editable Draw.io [architecture](figures/agent-continue-architecture.drawio), [transport recovery](figures/agent-continue-transport-recovery.drawio), and [L1–L6 self-test](figures/agent-continue-l1-l6-selftest.drawio) diagrams |
 | [`../PRIVACY.md`](../PRIVACY.md) · [`../SECURITY.md`](../SECURITY.md) | Data handling, `schema 7` disclosures, `mcp-security.mjs` path/shell guards, Kill Switch, and vulnerability reporting |
 | [`STORE-LISTING.en.md`](STORE-LISTING.en.md) · [`CWS-PURE-LISTING.en.md`](CWS-PURE-LISTING.en.md) | Chrome Web Store review copy & single-purpose permission justifications |
-| [`COMPOSER-PRIORITY.md`](COMPOSER-PRIORITY.md) · [`FILE_FORMATS.md`](FILE_FORMATS.md) · [`ROADMAP.md`](ROADMAP.md) | Prepared-text submission rules, offline PDF.js/DOCX limits, and current `v5.9.1` capabilities |
+| [`COMPOSER-PRIORITY.md`](COMPOSER-PRIORITY.md) · [`FILE_FORMATS.md`](FILE_FORMATS.md) · [`ROADMAP.md`](ROADMAP.md) | Prepared-text submission rules, offline PDF.js/DOCX limits, and current `v5.9.2` capabilities |
 
 ---
 

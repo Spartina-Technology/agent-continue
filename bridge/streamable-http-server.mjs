@@ -18,7 +18,7 @@ import { createOAuth21Server } from './oauth-server.mjs';
 import { createExtensionPairing, writePairCodeFile } from './extension-pairing.mjs';
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
 
-const BRIDGE_VERSION = '5.9.1';
+const BRIDGE_VERSION = '5.9.2';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -280,13 +280,16 @@ export function createStreamableHttpBridge(options = {}) {
   let lastRevokeAt = null;
   let boundPort = port;
 
-  function pruneSessions(ts = now()) {
+  function expireIdleSessions(ts = now()) {
     for (const [sid, rec] of sessions.entries()) {
       const lastActive = rec?.lastAccessedAt ?? rec?.createdAt ?? 0;
       if (ts - lastActive > SESSION_IDLE_TTL_MS) {
         sessions.delete(sid);
       }
     }
+  }
+
+  function reserveSessionSlot() {
     while (sessions.size >= MAX_MCP_SESSIONS) {
       let oldestKey = null;
       let oldestTime = Infinity;
@@ -722,6 +725,7 @@ export function createStreamableHttpBridge(options = {}) {
     const payload = {
       ok: true,
       version: options.version ?? BRIDGE_VERSION,
+      runningReleaseId: /^\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(releaseId) ? releaseId : null,
       port: boundPort,
       publicBaseUrl: origin,
       mcpUrl: `${origin}/mcp`,
@@ -1198,13 +1202,15 @@ export function createStreamableHttpBridge(options = {}) {
               jsonrpc: '2.0',
               id: 5,
               method: 'tools/call',
-              params: { name: 'windows_status', arguments: {} },
+              params: { name: 'windows_status', arguments: { includeSshHosts:false, includeVpnAdapters:false } },
             }),
             signal: AbortSignal.timeout(2500),
           });
           const wsBody = await wsRes.json().catch(() => ({}));
-          const wsText = (wsBody?.result?.content || []).map(c => c?.text || '').join('\n');
-          const windowsStatusOk = !wsBody?.result?.isError && wsText.trim().length > 0;
+          const status = wsBody?.result?.structuredContent;
+          const windowsStatusOk = wsRes.ok && wsBody?.id === 5 && wsBody?.result?.isError === false &&
+            typeof status?.platform === 'string' && status.platform.length > 0 &&
+            Number.isInteger(status.toolCount) && status.toolCount > 0;
 
           checks.loopbackToolRoundTrip = {
             ok: Boolean(tempSessionId) && unknownSessionRes.status === 404 && echoMatched && windowsStatusOk,
@@ -1321,8 +1327,8 @@ export function createStreamableHttpBridge(options = {}) {
         };
       } else {
         const wasPaused = security.isPaused();
+        const releaseProbe = security.holdProbePause();
         try {
-          if (!wasPaused) security.setPaused(true);
           const idRes = await fetch(`${localBase}/api/runtime-identity`, {
             method: 'GET',
             headers: { 'X-Bridge-Local-Token': localControlToken },
@@ -1339,7 +1345,7 @@ export function createStreamableHttpBridge(options = {}) {
               jsonrpc: '2.0',
               id: 7,
               method: 'tools/call',
-              params: { name: 'windows_status', arguments: {} },
+              params: { name: 'windows_status', arguments: { includeSshHosts:false, includeVpnAdapters:false } },
             }),
             signal: AbortSignal.timeout(2000),
           });
@@ -1367,7 +1373,7 @@ export function createStreamableHttpBridge(options = {}) {
             error: sanitizeAuditString(err?.message || err || 'pause_probe_failed', 120),
           };
         } finally {
-          if (!wasPaused) security.setPaused(false);
+          releaseProbe();
         }
       }
     } finally {
@@ -1407,7 +1413,7 @@ export function createStreamableHttpBridge(options = {}) {
       category: 'heal',
       code: ok ? 'self_test_ok' : 'self_test_failed',
       message: ok
-        ? `Bounded end-to-end self-test passed in ${totalLatencyMs}ms.`
+        ? `Bridge self-test passed in ${totalLatencyMs}ms. Hosted client calls not tested.`
         : `Bounded self-test failed at ${failingLayer || 'unknown'} (${totalLatencyMs}ms).`,
     });
     const refreshedStatus = buildStatusPayload({ includeSecrets: false });
@@ -1503,7 +1509,7 @@ export function createStreamableHttpBridge(options = {}) {
       return sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, cors);
     }
 
-    pruneSessions();
+    expireIdleSessions();
     let sessionId = typeof req.headers['mcp-session-id'] === 'string' ? req.headers['mcp-session-id'].trim() : '';
     const isBatch = Array.isArray(parsed);
     const items = isBatch ? parsed : [parsed];
@@ -1520,6 +1526,7 @@ export function createStreamableHttpBridge(options = {}) {
       existingSession.lastAccessedAt = now();
     }
     if (hasInitialize) {
+      reserveSessionSlot();
       sessionId = crypto.randomUUID();
       const ts = now();
       sessions.set(sessionId, { createdAt: ts, lastAccessedAt: ts, principal: auth.principal });
@@ -2200,7 +2207,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.9.1</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.9.2</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2213,7 +2220,7 @@ export function createStreamableHttpBridge(options = {}) {
         <button type="button" class="rail-nav" data-jump="publicCard"><span class="rail-idx">04</span><span data-i18n="navPublic">Multi-Assistant Relay</span></button>
       </nav>
       <div class="rail-foot">
-        <span id="statusPill" class="pill ok"><span class="dot"></span><span id="statusPillText" data-i18n="onlinePill">Online · 26 Tools</span></span>
+        <span id="statusPill" class="pill warn"><span class="dot"></span><span id="statusPillText" data-i18n="onlinePill">Checking connection</span></span>
         <div class="accent-row">
           <span class="accent-label" data-i18n="accentLabel">Accent</span>
           <div class="accent-swatches" role="group" aria-label="Accent Palette">
@@ -2237,14 +2244,14 @@ export function createStreamableHttpBridge(options = {}) {
             <h2 data-i18n="heroTitle">Local Bridge Console &amp; Kill Switch</h2>
             <p class="hero-desc" data-i18n="heroDesc">Local operator panel on 127.0.0.1: pause all remote MCP calls immediately, manage OAuth 2.1 Operator PIN &amp; sessions, generate browser pairing codes, or run bridge doctor checks.</p>
           </div>
-          <span class="hero-tag">WINDOWS · V5.9.1</span>
+          <span class="hero-tag">WINDOWS · V5.9.2</span>
         </div>
 
         <div class="meta-strip">
           <div class="chip"><strong data-i18n="chipMode">Mode</strong><span id="tunnelMode">${escapeHtml(tunnelMode)}</span></div>
           <div class="chip"><strong data-i18n="chipProfile">Profile</strong><span id="profileChip" title="${escapeHtml(openaiProfile)}">${escapeHtml(openaiProfile)}</span></div>
-          <div class="chip"><strong data-i18n="chipTools">MCP Tools</strong><span id="toolsChip">26</span></div>
-          <div class="chip"><strong data-i18n="chipPersist">OS Service</strong><span id="persistChip">Task Scheduler</span></div>
+          <div class="chip"><strong data-i18n="chipTools">Local tools</strong><span id="toolsChip">--</span></div>
+          <div class="chip"><strong data-i18n="chipPersist">OS Service</strong><span id="persistChip">--</span></div>
         </div>
 
         <div class="cta-row cta-row-4">
@@ -2254,7 +2261,8 @@ export function createStreamableHttpBridge(options = {}) {
           <button id="toggleCredBtn" class="ghost" type="button" data-i18n="editCredBtn">OpenAI Key / Tunnel</button>
         </div>
         <div class="cta-row" style="margin-top:8px">
-          <button id="selfTestBtn" type="button" data-i18n="selfTestBtn">Run E2E Self-Test</button>
+          <button id="selfTestBtn" type="button" data-i18n="selfTestBtn">Test Bridge</button>
+          <a id="checkChatPlugin" href="https://chatgpt.com/settings/plugins-settings" target="_blank" rel="noopener noreferrer" hidden></a>
         </div>
         <div id="pairCodeBox" class="cred-box" hidden>
           <strong data-i18n="pairCodeTitle">One-time browser pair code (expires in 3 min):</strong>
@@ -2458,7 +2466,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.9.1',
+        eyebrow: '本地控制台 · V5.9.2',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -2483,7 +2491,7 @@ export function createStreamableHttpBridge(options = {}) {
         publicTitle: '多助手公网 HTTPS 通道（Gemini / Claude / DeepSeek · Kimi · GLM · MiniMax）',
         enablePublicBtn: '启用公网 HTTPS MCP',
         disablePublicBtn: '停止公网通道',
-        chipMode: '托管模式', chipProfile: '官方配置', chipTools: 'MCP 工具', chipPersist: '系统常驻',
+        chipMode: '托管模式', chipProfile: '官方配置', chipTools: '本地工具', chipPersist: '系统常驻',
         oneClickBtn: '健康自检与自愈',
         oneClickBusy: '正在检测环境、运行官方 doctor 并修复隧道…',
         genPairBtn: '浏览器配对码 (3 分钟)',
@@ -2520,15 +2528,16 @@ export function createStreamableHttpBridge(options = {}) {
         eventsEmpty: '当前筛选下暂无事件记录。',
         sysLogTitle: '安装与守护进程日志（install.log · daemon.log）',
         sysLogEmpty: '暂无 install.log 或 daemon.log 日志。',
-        onlinePill: '在线 · 26 工具', pausedPill: '已暂停 · 急停', needInputPill: '待填 OpenAI Key', degradedPill: '降级 · 隧道未就绪',
-        selfTestBtn: '运行端到端自检', selfTestBusy: '正在执行端到端自检 (<5s)…',
+        onlinePill: '正在检查连接', pausedPill: '已暂停 · 急停', needInputPill: '待填 OpenAI Key', degradedPill: '降级 · 隧道未就绪',
+        selfTestBtn: '运行 Bridge 自检', selfTestBusy: '正在检查 Bridge…',
+        selfTestPass: 'Bridge 自检通过，未测试外部客户端调用',
         cuEnableBtn: '桌面控制：开启 (26 工具)', cuDisableBtn: '桌面控制：关闭 (18 工具)',
         langNext: 'EN',
         themeToDark: '深色',
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.9.1',
+        eyebrow: 'LOCAL CONSOLE · V5.9.2',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -2553,7 +2562,7 @@ export function createStreamableHttpBridge(options = {}) {
         publicTitle: 'Multi-Assistant Public HTTPS Endpoint (Gemini / Claude / DeepSeek · Kimi · GLM · MiniMax)',
         enablePublicBtn: 'Enable Public HTTPS MCP',
         disablePublicBtn: 'Disable Public Endpoint',
-        chipMode: 'Mode', chipProfile: 'Profile', chipTools: 'MCP Tools', chipPersist: 'OS Service',
+        chipMode: 'Mode', chipProfile: 'Profile', chipTools: 'Local tools', chipPersist: 'OS Service',
         oneClickBtn: 'Health Check & Heal',
         oneClickBusy: 'Checking environment, running official doctor and auto-heal...',
         genPairBtn: 'Pair Browser (3 min)',
@@ -2590,8 +2599,9 @@ export function createStreamableHttpBridge(options = {}) {
         eventsEmpty: 'No events matching the current filter.',
         sysLogTitle: 'Install & Daemon Log Tail (install.log · daemon.log)',
         sysLogEmpty: 'No install.log or daemon.log lines recorded yet.',
-        onlinePill: 'Online · 26 Tools', pausedPill: 'Paused · Kill Switch', needInputPill: 'Needs OpenAI Key', degradedPill: 'Degraded · Tunnel Down',
-        selfTestBtn: 'Run E2E Self-Test', selfTestBusy: 'Running E2E self-test (<5s)…',
+        onlinePill: 'Checking connection', pausedPill: 'Paused · Kill Switch', needInputPill: 'Needs OpenAI Key', degradedPill: 'Degraded · Tunnel Down',
+        selfTestBtn: 'Test Bridge', selfTestBusy: 'Testing Bridge…',
+        selfTestPass: 'Bridge passed. Hosted client calls not tested',
         cuEnableBtn: 'Computer Use: On (26)', cuDisableBtn: 'Computer Use: Off (18)',
         langNext: '中文',
         themeToDark: 'Dark',
@@ -2711,7 +2721,51 @@ export function createStreamableHttpBridge(options = {}) {
       }
     }
 
+    function discoveryPill(health, zh) {
+      const obs = health?.mcpObservation;
+      if (!health?.ready || health.paused || ['failed','error','degraded','limited'].includes(health.mcpState)) {
+        return [false, zh ? '隧道或工具未就绪' : 'Tunnel or tools unavailable'];
+      }
+      if (!obs || ['unknown','not_observed'].includes(health.mcpState)) {
+        return [false, zh ? '隧道就绪 · 等待客户端' : 'Tunnel ready · Awaiting client'];
+      }
+      const count = obs.retainedToolCount;
+      if (obs.toolsListComplete && Number.isSafeInteger(count) && count > 0) {
+        return [true, zh ? '已发现 ' + count + ' 个工具' : 'Tools discovered: ' + count];
+      }
+      if (obs.initializeOk || obs.serverDiscoverOk) {
+        return [false, zh ? '等待工具列表' : 'Awaiting tool list'];
+      }
+      return [false, zh ? '等待客户端初始化' : 'Awaiting initialization'];
+    }
+
+    function tunnelConflict(status) {
+      const profile = status.officialProfile;
+      const health = status.tunnelHealth;
+      if (health?.ambiguous || (health?.profile && health.profile !== profile?.alias)) return true;
+      const profiles = status.fleet?.profiles;
+      if (!Array.isArray(profiles)) return false;
+      const primary = profiles.filter(p => p && (p.isPrimary || p.alias === profile?.alias));
+      return primary.length !== 1 || primary[0].alias !== profile?.alias ||
+        primary[0].tunnelId !== profile?.tunnelId;
+    }
+
+    function pluginCheckLabel(status, zh) {
+      const profile = status.officialProfile;
+      const health = status.tunnelHealth;
+      if (status.tunnelMode !== 'openai' || status.security?.paused !== false ||
+          !profile?.valid || !health?.ready || health.paused ||
+          tunnelConflict(status) ||
+          !['not_observed', 'unknown'].includes(health.mcpState)) return '';
+      const id = profile.tunnelId;
+      if (typeof id !== 'string' || !/^tunnel_(?:[a-z0-9]{4}_)?[a-z0-9]{32}$/.test(id)) return '';
+      return (zh ? '核对 ChatGPT 插件 · 隧道尾号 ' : 'Check ChatGPT plugins · Tunnel ending ') + id.slice(-8);
+    }
+
     function renderStatus(status) {
+      const pluginCheck = document.getElementById('checkChatPlugin');
+      pluginCheck.textContent = pluginCheckLabel(status, lang === 'zh');
+      pluginCheck.hidden = !pluginCheck.textContent;
       const pill = document.getElementById('statusPill');
       const pillText = document.getElementById('statusPillText');
       const pauseBtn = document.getElementById('togglePauseBtn');
@@ -2737,6 +2791,15 @@ export function createStreamableHttpBridge(options = {}) {
         pill.className = 'pill warn';
         pillText.textContent = t('degradedPill');
         pauseBtn.textContent = t('pauseBtn');
+      } else if (status.tunnelMode === 'openai' && tunnelConflict(status)) {
+        pill.className = 'pill warn';
+        pillText.textContent = lang === 'zh' ? '请核对隧道配置' : 'Check tunnel configuration';
+        pauseBtn.textContent = t('pauseBtn');
+      } else if (status.tunnelMode === 'openai') {
+        const [discovered, label] = discoveryPill(status.tunnelHealth, lang === 'zh');
+        pill.className = discovered ? 'pill ok' : 'pill warn';
+        pillText.textContent = label;
+        pauseBtn.textContent = t('pauseBtn');
       } else {
         pill.className = 'pill ok';
         pillText.textContent = lang === 'zh'
@@ -2760,7 +2823,7 @@ export function createStreamableHttpBridge(options = {}) {
         } else if (status.startupRegistrationVerified === false) {
           persistEl.textContent = lang === 'zh' ? '降级自启（待验证）' : 'Task · Fallback';
         } else {
-          persistEl.textContent = lang === 'zh' ? '计划任务' : 'Task Scheduler';
+          persistEl.textContent = lang === 'zh' ? '未确认' : 'Unconfirmed';
         }
       }
       const cuBtn = document.getElementById('toggleCuBtn');
@@ -2774,13 +2837,21 @@ export function createStreamableHttpBridge(options = {}) {
       document.getElementById('pinValue').textContent = pinVisible ? status.operatorPin : '••••-••••-••••';
       document.getElementById('accessScope').textContent = status.security.fullAccess
         ? 'Full current-user access'
-        : ('Workspace allowlist (' + status.security.workspaceRoots.length + ' roots)');
-      document.getElementById('sensitiveGuard').textContent = status.security.protectSensitivePaths ? 'Enabled' : 'Disabled';
-      document.getElementById('callStats').textContent = status.security.totalCalls + ' / ' + status.security.blockedCalls;
+        : Array.isArray(status.security.workspaceRoots)
+          ? ('Workspace allowlist (' + status.security.workspaceRoots.length + ' roots)')
+          : (lang === 'zh' ? '未确认' : 'Unconfirmed');
+      const guard = status.security.protectSensitivePaths;
+      document.getElementById('sensitiveGuard').textContent = typeof guard !== 'boolean'
+        ? (lang === 'zh' ? '未确认' : 'Unconfirmed')
+        : (lang === 'zh' ? (guard ? '已启用' : '已关闭') : (guard ? 'Enabled' : 'Disabled'));
+      document.getElementById('callStats').textContent = [status.security.totalCalls, status.security.blockedCalls]
+        .map(n => Number.isSafeInteger(n) && n >= 0 ? n : '--').join(' / ');
 
       const clientsEl = document.getElementById('clientsList');
       clientsEl.replaceChildren();
-      if (!status.clients.length) {
+      if (!Array.isArray(status.clients)) {
+        clientsEl.textContent = lang === 'zh' ? '未确认' : 'Unconfirmed';
+      } else if (!status.clients.length) {
         clientsEl.textContent = lang === 'zh' ? '暂无已授权的外部 OAuth 客户端。' : 'No external OAuth clients authorized yet.';
       } else {
         for (const c of status.clients) {
@@ -2916,7 +2987,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.9.1'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.9.2'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -2983,31 +3054,47 @@ export function createStreamableHttpBridge(options = {}) {
       }
     });
 
-    document.getElementById('oneClickBtn').addEventListener('click', async () => {
+    async function runBridgeCheck(saveDraft) {
       const btn = document.getElementById('oneClickBtn');
+      const save = document.getElementById('saveCredBtn');
+      if (btn.disabled || save.disabled) return;
+      save.disabled = true;
       btn.disabled = true;
       btn.textContent = t('oneClickBusy');
       setFeedback(t('oneClickBusy'));
       try {
-        const tunnelId = document.getElementById('tunnelIdInput').value.trim();
-        const apiKey = document.getElementById('apiKeyInput').value.trim();
-        const result = await api('POST', '/api/one-click', { tunnelId, apiKey });
-        document.getElementById('apiKeyInput').value = '';
+        const payload = {};
+        if (saveDraft) {
+          const key = document.getElementById('apiKeyInput');
+          payload.tunnelId = document.getElementById('tunnelIdInput').value.trim();
+          payload.apiKey = key.value.trim();
+          key.value = '';
+        }
+        const result = await api('POST', '/api/one-click', payload);
         renderOneClick(result);
-        setFeedback((lang === 'zh' ? (result.summaryZh || result.summary) : result.summary) || (result.ok ? 'All green.' : 'Needs attention.'));
-        if (result.ok) document.getElementById('credBox').hidden = true;
+        const zh = lang === 'zh';
+        const summary = zh ? result.summaryZh || result.summary : result.summary || result.summaryZh;
+        setFeedback(summary || (result.ok
+          ? (zh ? 'Bridge 自检通过。仍需在目标客户端验证实际调用。' : 'Bridge check passed. Verify a real call in the target client.')
+          : (zh ? 'Bridge 自检未通过，请查看检查结果。' : 'Bridge check failed. Review the check results.')));
+        if (saveDraft && result.ok) {
+          const input = document.getElementById('tunnelIdInput');
+          if (input.value.trim() === payload.tunnelId && !document.getElementById('apiKeyInput').value) {
+            input.value = '';
+            document.getElementById('credBox').hidden = true;
+          }
+        }
         await refresh();
       } catch (err) {
         setFeedback((lang === 'zh' ? '一键自愈出错：' : 'One-click error: ') + err.message);
       } finally {
+        save.disabled = false;
         btn.disabled = false;
         btn.textContent = t('oneClickBtn');
       }
-    });
-
-    document.getElementById('saveCredBtn').addEventListener('click', () => {
-      document.getElementById('oneClickBtn').click();
-    });
+    }
+    document.getElementById('oneClickBtn').addEventListener('click', () => runBridgeCheck(false));
+    document.getElementById('saveCredBtn').addEventListener('click', () => runBridgeCheck(true));
     document.getElementById('toggleCredBtn').addEventListener('click', () => {
       const box = document.getElementById('credBox');
       box.hidden = !box.hidden;
@@ -3124,13 +3211,13 @@ export function createStreamableHttpBridge(options = {}) {
         const st = await api('POST', '/api/self-test', {});
         const c = st.checks || {};
         const pubText = c.publicDiscovery?.skipped ? 'skip' : (c.publicDiscovery?.ok ? 'OK' : 'FAIL');
-        const msg = (st.ok ? 'Self-Test PASS' : ('Self-Test FAIL (' + String(st.failingLayer || 'check') + ')'))
+        const msg = (st.ok ? t('selfTestPass') : ('Self-Test FAIL (' + String(st.failingLayer || 'check') + ')'))
           + ' · ' + String(st.totalLatencyMs ?? 0) + 'ms'
           + ' · unauth:' + String(c.unauthRejected?.httpStatus || 0)
           + ' · tool:' + (c.loopbackToolRoundTrip?.ok ? 'OK' : 'FAIL')
           + ' · public:' + pubText
           + ' · revoked:' + String(c.revokedTokenRejected?.httpStatus || 0)
-          + ' · pause:' + String(c.pauseGateVerified?.pauseActiveBlocked || (c.pauseGateVerified?.ok ? '423' : 'FAIL'));
+          + ' · pause:' + (c.pauseGateVerified?.skipped ? 'skip' : String(c.pauseGateVerified?.pauseActiveBlocked ?? '--'));
         setFeedback(msg);
         await refresh();
       } catch (err) {
@@ -3234,7 +3321,24 @@ export function createStreamableHttpBridge(options = {}) {
 </html>`;
   }
 
+  let activeHandlers = 0;
+  let connectedSockets = 0;
+  // The local status observer owns one socket and handler. Only the stop path
+  // may expire sessions or decide whether to close admission.
+  function upgradeBlockers(observer = 0) {
+    const reasons = [];
+    if (!server.listening) reasons.push('not-listening');
+    if (connectedSockets > observer) reasons.push('connections');
+    if (activeHandlers > observer) reasons.push('requests');
+    if (selfTestInFlight) reasons.push('self-test');
+    if (oneClickInFlight) reasons.push('setup');
+    if (security.isPaused() !== false) reasons.push('paused-or-unknown');
+    if (mcpRuntime.hasRunningChildren?.() !== false) reasons.push('children-or-unknown');
+    if (sessions.size) reasons.push('sessions');
+    return reasons;
+  }
   const server = http.createServer(async (req, res) => {
+    activeHandlers++;
     try {
       const url = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
       const pathname = url.pathname;
@@ -3477,7 +3581,10 @@ export function createStreamableHttpBridge(options = {}) {
           });
         }
         if (req.method === 'GET' && pathname === '/api/status') {
-          return sendJson(res, 200, buildStatusPayload({ includeSecrets: true }));
+          return sendJson(res, 200, {
+            ...buildStatusPayload({ includeSecrets: true }),
+            upgradeBlockers: upgradeBlockers(1),
+          });
         }
         if (req.method === 'GET' && pathname === '/api/logs') {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
@@ -3771,7 +3878,14 @@ export function createStreamableHttpBridge(options = {}) {
         eventLog.record({ level: 'error', category: 'daemon', code: 'http.internal_error', message: cleanErr });
       } catch { /* ignore */ }
       if (!res.headersSent) sendJson(res, 500, { error: 'internal_error' });
+    } finally {
+      activeHandlers--;
     }
+  });
+  // A disconnected client can leave work running; a partial request has no handler yet.
+  server.on('connection', socket => {
+    connectedSockets++;
+    socket.once('close', () => { connectedSockets--; });
   });
 
   return {
@@ -3793,14 +3907,18 @@ export function createStreamableHttpBridge(options = {}) {
     },
     async start() {
       const requestedPort = Number(port);
-      const maxAttempts = Number.isInteger(requestedPort) && requestedPort > 0 ? 11 : 1;
+      const fixed = Number.isInteger(requestedPort) && requestedPort > 0;
+      const pinned = fixed && options.requireExactPort === true;
+      // Keep the daemon fence while waiting, well inside the launcher's 10s readiness deadline.
+      const retryDelays = [250, 500, 1000, 2000];
+      const maxAttempts = pinned ? retryDelays.length + 1 : fixed ? 11 : 1;
       let attempt = 0;
       while (attempt < maxAttempts) {
-        const candidatePort = Number.isInteger(requestedPort) && requestedPort > 0 ? requestedPort + attempt : port;
+        const candidatePort = fixed && !pinned ? requestedPort + attempt : port;
         const bound = await new Promise((resolve, reject) => {
           const onError = (err) => {
             server.off('listening', onListening);
-            if (err && (err.code === 'EADDRINUSE' || err.code === 'EACCES') && attempt < maxAttempts - 1) {
+            if (err && (err.code === 'EADDRINUSE' || (!pinned && err.code === 'EACCES')) && attempt < maxAttempts - 1) {
               resolve(false);
             } else {
               reject(err);
@@ -3822,9 +3940,18 @@ export function createStreamableHttpBridge(options = {}) {
           }
           return { host, port: boundPort, localControlToken };
         }
+        if (pinned) await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]));
         attempt += 1;
       }
       throw new Error('bridge_port_exhausted');
+    },
+    async stopForUpgradeIfIdle() {
+      // No await between the last activity check and closing admission.
+      if (upgradeBlockers().some(reason => reason !== 'sessions')) return false;
+      expireIdleSessions();
+      if (sessions.size) return false;
+      await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      return true;
     },
     async stop() {
       mcpRuntime.cleanupAllChildren();

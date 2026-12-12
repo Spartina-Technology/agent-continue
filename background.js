@@ -356,6 +356,16 @@ function jobLogContext(job, trace = null, extra = {}) {
   if (Number.isFinite(trace?.timings?.maxDomWriteMs)) ctx.maxDomWriteMs = Math.max(0, trace.timings.maxDomWriteMs);
   return { ...ctx, ...extra };
 }
+function retainIncidentTraces(items) {
+  const ordered = items.sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence);
+  if (ordered.length <= 20) return ordered;
+  // Reserve up to half for unsuccessful deliveries; fill all other slots by recency.
+  const reserved = new Set(ordered.filter(item => item.state !== 'sent').slice(-10));
+  const recent = ordered.filter(item => !reserved.has(item)).slice(reserved.size - 20);
+  const kept = new Set([...reserved, ...recent]);
+  return ordered.filter(item => kept.has(item));
+}
+
 function isIncidentTrace(trace) {
   if (!trace || typeof trace !== 'object' || Array.isArray(trace) || trace.state === 'running') return false;
   if (trace.state !== 'sent') return true;
@@ -444,7 +454,7 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
               const sanitizedPrev = prevInc.map(sanitizeDeliveryDiagnostics).filter(Boolean).filter(isIncidentTrace);
               const freshIncKeys = new Set(freshIncidents.map(item => `${item.sequence}:${item.startedAt}`));
               const keptInc = sanitizedPrev.filter(item => !freshIncKeys.has(`${item.sequence}:${item.startedAt}`));
-              const nextInc = [...keptInc, ...freshIncidents].sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence).slice(-20);
+              const nextInc = retainIncidentTraces([...keptInc, ...freshIncidents]);
               const rawChanged = rawStored === undefined
                 ? nextInc.length > 0
                 : (!Array.isArray(rawStored) || JSON.stringify(nextInc) !== JSON.stringify(rawStored));
@@ -3044,12 +3054,9 @@ async function initialize() {
           if (initDiagnosticEpoch === diagnosticEpoch && !incidentDiscardPrevious) incidentDeliveriesCleaned = true;
           return;
         }
-        const cleanedInit = (Array.isArray(rawInit) ? rawInit : [])
+        const cleanedInit = retainIncidentTraces((Array.isArray(rawInit) ? rawInit : [])
           .map(sanitizeDeliveryDiagnostics)
-          .filter(Boolean)
-          .filter(item => item.state !== 'running' && isIncidentTrace(item))
-          .sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence)
-          .slice(-20);
+          .filter(isIncidentTrace));
         if (!Array.isArray(rawInit) || JSON.stringify(cleanedInit) !== JSON.stringify(rawInit)) {
           if (initDiagnosticEpoch !== diagnosticEpoch || incidentDiscardPrevious) return;
           const initWrite = chrome.storage.local.set({ incidentDeliveries: cleanedInit });

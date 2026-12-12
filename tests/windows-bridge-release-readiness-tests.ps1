@@ -16,6 +16,17 @@ $Port = 39140
 $nodeExe = 'C:\fixture\node.exe'
 $expected = '5.9.1-deadbeef'
 $older = '5.6.0-cafebabe'
+$activation = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Write-BridgeActivationLog' }, $true)
+& {
+  . ([scriptblock]::Create($activation.Extent.Text))
+  function Write-BridgeInstallLog($Message, $Level) { "$Level $Message" }
+  Assert-Fixture ((Write-BridgeActivationLog $expected $expected) -like 'INFO Activation=Matched;*') 'matched activation'
+  Assert-Fixture ((Write-BridgeActivationLog $expected $older) -like 'WARN Activation=Pending;*') 'pending activation'
+  foreach ($unknown in @('', "$expected`nprivate")) {
+    $entry = Write-BridgeActivationLog $expected $unknown
+    Assert-Fixture ($entry -like 'WARN Activation=Unverified;*' -and $entry -notmatch 'private') 'unknown activation redacted'
+  }
+}
 $effectiveMode = 'openai'
 $OpenAIProfile = 'fixture'
 $launcherArgLine = 'fixture-immutable-launcher'
@@ -75,6 +86,9 @@ function Start-Process {
   param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$PassThru)
   Assert-Fixture ($ArgumentList -ceq $launcherArgLine) 'fresh launch takes only the immutable launcher'
   $script:launchCount++
+  if ($script:launchCount -le $script:failedStarts) {
+    return [pscustomobject]@{Id=12345; HasExited=$true; ExitCode=42}
+  }
   return [pscustomobject]@{Id=12345; HasExited=$false}
 }
 function Set-FixtureObservations([object[]]$Entries) {
@@ -90,6 +104,29 @@ foreach ($reused in @($matched, $previous, $legacy)) {
 }
 
 $absent = @{State='Absent'}
+$script:failedStarts = 1
+$script:restores = 0
+function Restore-BridgePreviousRelease($TargetInstallDir,$ExpectedCurrent,$ExpectedPrevious,[switch]$FailedColdLaunch) {
+  Assert-Fixture $FailedColdLaunch.IsPresent 'failed launch never becomes the fallback'
+  Assert-Fixture ($ExpectedCurrent -ceq $expected -and $ExpectedPrevious -ceq $older) 'compare both release IDs'
+  $script:restores++
+  return @{ActiveReleaseId=$older}
+}
+Set-FixtureObservations @($absent,$absent,$absent,$absent,$absent,$previous)
+$result = Start-BridgeDaemonWithVerifiedIdentity $expected $older
+Assert-Fixture ($result.Origin -eq 'recovered' -and $result.ReleaseId -ceq $older -and $script:launchCount -eq 2 -and $script:restores -eq 1) 'one verified fallback'
+foreach ($next in @($matched,$absent)) {
+  $script:failedStarts = 2
+  $script:restores = 0
+  Set-FixtureObservations @($absent,$absent,$next,$absent,$absent)
+  try {
+    $null = Start-BridgeDaemonWithVerifiedIdentity $expected $older
+    throw 'unexpected recovery'
+  } catch { Assert-Fixture ($_.Exception.Message -like 'The newly launched*') 'reject unresolved startup' }
+  $count = if ($next.State -eq 'Absent') { 1 } else { 0 }
+  Assert-Fixture ($script:restores -eq $count -and $script:launchCount -eq (1+$count)) 'no duplicate or recursive recovery'
+}
+$script:failedStarts = 0
 Set-FixtureObservations @($absent, $absent, $matched)
 $result = Start-BridgeDaemonWithVerifiedIdentity -ExpectedReleaseId $expected
 Assert-Fixture ($result.Origin -eq 'launched' -and $result.ReleaseId -ceq $expected -and $script:launchCount -eq 1) 'launch verifies prepared release'

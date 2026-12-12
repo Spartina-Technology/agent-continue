@@ -37,7 +37,9 @@ test('support export contains version and bounded typed event metadata, not raw 
     timestampMode: 'relative-ms', excludedEntries: 0,
     retention: { logs: 200, deliveries: 20, incidentLogs: 200, incidentDeliveries: 20 },
     logs: [{ elapsedMs: 0, event: 'unconfirmed', diagnostic: { code: 'execution-exception', durationMs: 123 } }],
-    deliveries: [], coverage: { logs: { retained: 1, omitted: 0 }, deliveries: { retained: 0, omitted: 0, activeSnapshots: 0 } },
+    deliveries: [], coverage: { logs: { retained: 1, omitted: 0 }, deliveries: { retained: 0, omitted: 0, activeSnapshots: 0 },
+      deliveryWindow: { omittedScope: 'export-input-only', atRetentionLimit: false, summarySentEvents: null,
+        retainedSentSnapshots: 0, retainedConfirmedSnapshots: 0, historyCoverage: 'unverified' } },
     diagnosticsHealth: { writeFailures: 0, persistence: 'unknown' },
   });
   assert.equal(JSON.stringify(value).includes(secret), false);
@@ -259,7 +261,7 @@ test('support page stays local until an explicit fixed external link or manual e
 test('the console uses the same safe export builder and has an obvious support entry', () => {
   const popup = fs.readFileSync(new URL('../popup.js', import.meta.url), 'utf8');
   const html = fs.readFileSync(new URL('../popup.html', import.meta.url), 'utf8');
-  assert.match(popup, /import\s*\{\s*buildActivityExport\s*\}\s*from\s*'\.\/activity-export\.js'/);
+  assert.match(popup, /import\s*\{\s*buildActivityExport,\s*readExportHealth\s*\}\s*from\s*'\.\/activity-export\.js'/);
   assert.doesNotMatch(popup, /logs\.map\(\(\{\s*at,\s*event,\s*message/);
   assert.match(html, /href="support\.html"/);
   assert.match(html, /mailto:zhentongye2028@u\.northwestern\.edu/);
@@ -326,9 +328,9 @@ async function supportPage(manifest = { version: '2.1.0' }) {
   const source = fs.readFileSync(new URL('../support.js', import.meta.url), 'utf8')
     .replace(/^import .+ from '.+';\r?$/gm, '');
   const { DEVELOPER_CONTACT } = await module('support-info.js');
-  const { buildActivityExport } = await module('activity-export.js');
+  const { buildActivityExport, readExportHealth } = await module('activity-export.js');
   await vm.runInNewContext('(async () => {\n' + source + '\n})()', {
-    DEVELOPER_CONTACT, buildActivityExport,
+    DEVELOPER_CONTACT, buildActivityExport, readExportHealth,
     getLanguage: () => language,
     subscribeLanguage: callback => subscribers.push(callback),
     initializeLanguage: async () => language,

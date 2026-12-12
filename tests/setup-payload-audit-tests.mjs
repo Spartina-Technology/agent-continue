@@ -2,6 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parsePayloadAuditResult, renderPayloadAuditResult, renderRuntimePayloadState } from '../setup-payload-audit.js';
 
+test('protected browser receipts never enable the replace command', () => {
+  for (const payloadStatus of ['upgrade-required', 'installed-baseline-unverified']) {
+    const receipt = {ok:false, error:'browser_wake_invalid_install', payloadStatus,
+      replacementBlocked:'existing_install_connection_state', changed:false};
+    const result = parsePayloadAuditResult(JSON.stringify(receipt));
+    assert.equal(result.status, 'replacement-blocked');
+    assert.match(renderPayloadAuditResult(result, 'zh-CN'), /已阻止替换安装/);
+    assert.match(renderPayloadAuditResult(result), /Replacement blocked/);
+    assert.throws(() => parsePayloadAuditResult(JSON.stringify({...receipt, changed:true})));
+  }
+});
+
 const current = {
   ok: true,
   status: 'current',

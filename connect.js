@@ -7,6 +7,14 @@ import {
   getSupportedBridgePorts,
   originForPort,
 } from './bridge-origin.mjs';
+import { reportedBridgeVersion } from './bridge-origin.mjs';
+export { reportedBridgeVersion };
+
+export function reportedDesktopScope(status) {
+  const flags = [status?.capabilities, status?.security, status?.layers?.L5_tools]
+    .map(source => source?.computerUseEnabled).filter(value => value !== undefined);
+  return typeof flags[0] === 'boolean' && flags.every(value => value === flags[0]) ? flags[0] : null;
+}
 
 export const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 export const BRIDGE_HOST_PATTERN = DEFAULT_BRIDGE_HOST_PATTERN;
@@ -117,11 +125,6 @@ export function generateWorkerSecretString() {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-// Do not substitute the extension's own release number for a missing Bridge version.
-export function reportedBridgeVersion(status) {
-  const candidates = [status?.layers?.L2_device?.version, status?.version];
-  return candidates.find(v => typeof v === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(v)) ?? null;
-}
 
 export function hasVerifiedStartupRegistration(status) {
   if (status?.ok !== true) return false;
@@ -169,9 +172,12 @@ const I18N = {
     layerCodeL4: 'L4 · 配对与 OAuth',
     layerCodeL5: 'L5 · MCP 工具集',
     layerCodeL6: 'L6 · 急停与吊销',
-    runSelfTestBtn: '运行有界自检 (L5 & L6)',
-    runningSelfTestToast: '正在运行 6 层有界闭环自检（401/404/echo/windows_status/423）…',
-    selfTestPassedToast: '全链路有界自检全部通过！',
+    runSelfTestBtn: '运行 Bridge 自检',
+    selfTestScope: 'Bridge 自检 · 未测试外部客户端调用',
+    runningSelfTestToast: '正在检查 Bridge…',
+    selfTestBusyToast: 'Bridge 自检正在运行。',
+    selfTestInvalidToast: '未收到有效的 Bridge 自检结果。',
+    selfTestPassedToast: 'Bridge 自检通过，未测试外部客户端调用',
     selfTestFailedToast: '自检发现异常，请查看上方标红层级回执。',
     themeToDark: '深色',
     themeToLight: '浅色',
@@ -268,9 +274,9 @@ const I18N = {
     tabCustomMcpCmd: 'LOCAL HTTP MCP',
     lblCurrentTunnel: '当前 Tunnel ID：',
     copyTunnelIdBtn: '复制',
-    chk1: '在目标工作区打开<strong>插件</strong>。已有对应插件时直接验证，无需重复创建。',
+    chk1: '在目标工作区打开<strong>插件 → 管理</strong>，按自定义名称查找。已有本机插件时直接验证，无需重复创建。',
     chk2: '首次设置：<strong>添加 → 添加自定义 MCP 服务器 → 隧道</strong>。',
-    chk3: '核对上方 <strong>Tunnel ID</strong>，配置身份验证并审阅权限，再选择<strong>创建为插件</strong>。',
+    chk3: '填写名称（例如 AgentContinue 工作机），粘贴上方 <strong>Tunnel ID</strong> 到“隧道 ID”。配置身份验证并审阅权限，再选择<strong>创建为插件</strong>。',
     chk4: '在各客户端分别发起一次只读测试，对照工具返回值与本机记录。',
     openChatGptBtn: '打开 ChatGPT 插件',
     copyDotPromptBtn: '复制交接提示词给 Dot/ChatGPT',
@@ -398,7 +404,9 @@ const I18N = {
     badgeScopePaused: '急停生效中',
     badgeScopeShell: 'PowerShell & 文件',
     badgeScopeSsh: 'SSH 跳板',
-    badgeScopeCuOn: '桌面 Computer Use (8 工具)',
+    badgeScopeCuOn: '桌面 Computer Use (已开启)',
+    badgeScopeCuUnknown: '桌面 Computer Use (未确认)',
+    cuUnknown: '权限未确认',
     badgeScopeCuOff: '桌面 Computer Use (已关闭)',
     badgeScopeHeal: '登录自启已注册',
     disableCuBtn: '关闭 Computer Use',
@@ -407,7 +415,7 @@ const I18N = {
     resumeBtn: '恢复远程访问',
     revokeBtn: '撤销全部授权',
     cuDisabledMsg: '已关闭桌面 Computer Use 工具（保留 PowerShell / 文件 / SSH）。',
-    cuEnabledMsg: '已开启桌面 Computer Use 工具（26 工具全部就绪）。',
+    cuEnabledMsg: '已开启桌面 Computer Use 工具。',
     pausedMsg: '已触发急停暂停：所有远程 MCP 调用均已被拦截。',
     resumedMsg: '已恢复远程 MCP 工具访问。',
     revokedMsg: '已撤销全部扩展与 OAuth 授权并触发急停暂停，如需使用请重新配对。',
@@ -462,9 +470,12 @@ const I18N = {
     layerCodeL4: 'L4 · Identity',
     layerCodeL5: 'L5 · Tools',
     layerCodeL6: 'L6 · Safety',
-    runSelfTestBtn: 'Run Bounded Self-Test (L5 & L6)',
-    runningSelfTestToast: 'Running bounded 6-layer self-test (401/404/echo/windows_status/423)...',
-    selfTestPassedToast: 'Bounded 6-layer self-test passed!',
+    runSelfTestBtn: 'Test Bridge',
+    selfTestScope: 'Bridge check · Hosted client calls not tested',
+    runningSelfTestToast: 'Testing Bridge…',
+    selfTestBusyToast: 'Bridge check already in progress.',
+    selfTestInvalidToast: 'No valid Bridge check result received.',
+    selfTestPassedToast: 'Bridge passed. Hosted client calls not tested.',
     selfTestFailedToast: 'Bounded self-test found a failing layer; see receipt above.',
     themeToDark: 'Dark',
     themeToLight: 'Light',
@@ -561,9 +572,9 @@ const I18N = {
     tabCustomMcpCmd: 'LOCAL HTTP MCP',
     lblCurrentTunnel: 'Tunnel ID:',
     copyTunnelIdBtn: 'Copy',
-    chk1: 'Open <strong>Plugins</strong> in the target workspace. If already set up, skip to verification.',
+    chk1: 'Check <strong>Plugins → Manage</strong> in the target workspace for your custom name. If this device is already set up, skip to verification.',
     chk2: 'First setup: <strong>Add → Add custom MCP server → Tunnel</strong>.',
-    chk3: 'Match the <strong>Tunnel ID</strong> above, configure authentication and review access before choosing <strong>Create as a plugin</strong>.',
+    chk3: 'Enter a name (e.g. AgentContinue Work PC) and paste the <strong>Tunnel ID</strong> above. Configure authentication and review access before choosing <strong>Create as a plugin</strong>.',
     chk4: 'Run one read-only test in each client. Compare the tool result with the local record.',
     openChatGptBtn: 'Open ChatGPT Plugins',
     copyDotPromptBtn: 'Copy Handoff Prompt for Dot / ChatGPT',
@@ -691,7 +702,9 @@ const I18N = {
     badgeScopePaused: 'Kill Switch Active',
     badgeScopeShell: 'PowerShell & Files',
     badgeScopeSsh: 'SSH Jump Host',
-    badgeScopeCuOn: 'Desktop Computer Use (8 tools)',
+    badgeScopeCuOn: 'Desktop Computer Use (On)',
+    badgeScopeCuUnknown: 'Desktop Computer Use (Unverified)',
+    cuUnknown: 'Scope unverified',
     badgeScopeCuOff: 'Desktop Computer Use (Off)',
     badgeScopeHeal: 'Logon startup registered',
     disableCuBtn: 'Disable Computer Use',
@@ -700,7 +713,7 @@ const I18N = {
     resumeBtn: 'Resume Access',
     revokeBtn: 'Revoke All Access',
     cuDisabledMsg: 'Desktop Computer Use tools disabled (PowerShell, files & SSH stay active).',
-    cuEnabledMsg: 'Desktop Computer Use tools enabled (all 26 tools ready).',
+    cuEnabledMsg: 'Desktop Computer Use tools enabled.',
     pausedMsg: 'Kill Switch active: all remote MCP tool calls are blocked.',
     resumedMsg: 'Remote MCP tool access resumed.',
     revokedMsg: 'Revoked extension & OAuth tokens and engaged Kill Switch. Re-pair to reconnect.',
@@ -790,7 +803,6 @@ function initConnectPage() {
   let activeAssistant = 'chatgpt';
   let activeStep2Channel = 'openai';
   let revealedSecrets = null;
-  let lastSelfTest = null;
   let recoveryLadder = { mode: null, port: null, origin: null };
   let lastPublicError = '';
   let publicDiscoveryEndpoint = null;
@@ -1163,7 +1175,6 @@ function initConnectPage() {
     const connected = Boolean(extToken && lastStatus?.ok);
     const statusUnverified = !connected && !permissionMissing && effectiveHello?.bridge && recoveryLadder.mode === 'status-unverified';
     if (!connected || isBridgePaused(lastStatus)) {
-      lastSelfTest = null;
       revealedSecrets = null;
     }
     if (!connected && lastLogsData) {
@@ -1182,7 +1193,7 @@ function initConnectPage() {
     const l5 = layers?.L5_tools || null;
     const l6 = layers?.L6_revocation || null;
     const isPaused = isBridgePaused(lastStatus);
-    const cuEnabled = cap ? cap.computerUseEnabled !== false : (sec ? sec.computerUseEnabled !== false : (l5?.computerUseEnabled !== false));
+    const cuEnabled = reportedDesktopScope(lastStatus);
     const tunnelId = resolveTunnelId(lastStatus);
     const toolsCount = isPaused ? 0 : [cap?.activeTools, l5?.activeToolCount, oc?.mcpTools]
       .find(count => Number.isInteger(count) && count >= 0);
@@ -1304,7 +1315,7 @@ function initConnectPage() {
             ? (lang === 'zh_CN' ? 'PIN 冷却锁定中' : 'PIN locked temporarily')
             : (oauthCnt > 0 ? `${oauthNames || 'OAuth'} (${activeTokCnt})` : (l4?.openaiKeyStored || prof?.hasApiKeyRef ? 'OpenAI Key · PIN ready' : 'Bearer / PIN ready')))
     );
-    const activeSelfTest = connected && !isPaused && (lastSelfTest || l5?.lastSelfTest);
+    const activeSelfTest = connected && !isPaused && l5?.lastSelfTest;
     setLayerCell(
       5,
       !connected ? 'muted' : (isPaused ? 'paused' : (activeSelfTest ? (activeSelfTest.ok ? 'ok' : 'error') : (toolsCount >= 18 ? 'ok' : 'warn'))),
@@ -1313,7 +1324,7 @@ function initConnectPage() {
         ? (activeSelfTest.ok
             ? `Self-Test ✓ ${activeSelfTest.checks?.loopbackToolRoundTrip?.latencyMs ?? activeSelfTest.totalLatencyMs ?? '--'}ms`
             : `Self-Test FAIL (${activeSelfTest.failingLayer || 'L5'})`)
-        : (Number.isInteger(l5?.coreTools) && Number.isInteger(l5?.computerUseTools) && !isPaused
+        : (cuEnabled !== null && Number.isInteger(l5?.coreTools) && Number.isInteger(l5?.computerUseTools) && !isPaused
             ? `${l5.coreTools} Core + ${cuEnabled ? l5.computerUseTools : 0} Computer Use` : '--')
     );
     const revCheck = activeSelfTest || l6?.lastRevocationCheck || null;
@@ -1321,14 +1332,16 @@ function initConnectPage() {
       6,
       !connected ? 'muted' : (isPaused ? 'paused' : 'ok'),
       !connected ? '--' : (isPaused ? t('statusPaused') : (lang === 'zh_CN' ? '守卫就绪' : 'Active Guard')),
-      connected ? (revCheck?.checks?.pauseGateVerified?.ok ? '401/423 Gate ✓' : 'Kill Switch · Revoke') : (lang === 'zh_CN' ? '急停与吊销门控' : 'Kill Switch & Revoke')
+      connected ? (revCheck?.checks?.pauseGateVerified?.ok && !revCheck.checks.pauseGateVerified.skipped &&
+        revCheck.checks.pauseGateVerified.pauseActiveBlocked === 423 && revCheck.checks.revokedTokenRejected?.httpStatus === 401
+        ? '401/423 Gate ✓' : 'Kill Switch · Revoke') : (lang === 'zh_CN' ? '急停与吊销门控' : 'Kill Switch & Revoke')
     );
     if ($('runSelfTestBtn')) $('runSelfTestBtn').disabled = !connected || busy;
     if ($('selfTestResult')) {
       if (connected && activeSelfTest && activeSelfTest.checks) {
         $('selfTestResult').hidden = false;
         const latencyLabel = Number.isFinite(activeSelfTest.totalLatencyMs) ? `${activeSelfTest.totalLatencyMs} ms` : '-- ms';
-        $('selfTestSummaryText').textContent = `${activeSelfTest.testedAt ? new Date(activeSelfTest.testedAt).toLocaleTimeString([], { hour12: false }) : 'Now'} · ${latencyLabel}${activeSelfTest.failingLayer ? ` · ${activeSelfTest.failingLayer}` : ''}`;
+        $('selfTestSummaryText').textContent = `${t('selfTestScope')} · ${activeSelfTest.testedAt ? new Date(activeSelfTest.testedAt).toLocaleTimeString([], { hour12: false }) : 'Now'} · ${latencyLabel}${activeSelfTest.failingLayer ? ` · ${activeSelfTest.failingLayer}` : ''}`;
         $('selfTestStatusPill').textContent = activeSelfTest.ok ? 'PASS' : 'FAIL';
         $('selfTestStatusPill').className = `scope-pill ${activeSelfTest.ok ? 'active' : 'paused'}`;
         const checksWrap = $('selfTestChecks');
@@ -1605,13 +1618,13 @@ function initConnectPage() {
       $('badgeScopeShell').className = `scope-pill ${isPaused ? 'paused' : 'active'}`;
       $('badgeScopeSsh').className = `scope-pill ${isPaused ? 'paused' : 'active'}`;
       $('badgeScopeCu').className = `scope-pill ${isPaused ? 'paused' : (cuEnabled ? 'active' : 'off')}`;
-      $('badgeScopeCu').textContent = cuEnabled ? t('badgeScopeCuOn') : t('badgeScopeCuOff');
+      $('badgeScopeCu').textContent = cuEnabled === null ? t('badgeScopeCuUnknown') : cuEnabled ? t('badgeScopeCuOn') : t('badgeScopeCuOff');
       if ($('badgeScopePublic')) {
         $('badgeScopePublic').className = `scope-pill ${isPaused ? 'paused' : (peRunning ? 'active' : 'off')}`;
         $('badgeScopePublic').textContent = peRunning ? t('badgeScopePublicOn') : t('badgeScopePublicOff');
       }
-      $('toggleComputerUseBtn').textContent = cuEnabled ? t('disableCuBtn') : t('enableCuBtn');
-      $('toggleComputerUseBtn').disabled = !connected || busy;
+      $('toggleComputerUseBtn').textContent = cuEnabled === null ? t('cuUnknown') : cuEnabled ? t('disableCuBtn') : t('enableCuBtn');
+      $('toggleComputerUseBtn').disabled = !connected || busy || cuEnabled === null;
       $('togglePauseBtn').textContent = isPaused ? t('resumeBtn') : t('pauseBtn');
       $('togglePauseBtn').disabled = !connected || busy;
       $('revokeBtn').disabled = !connected || busy;
@@ -2467,6 +2480,9 @@ function initConnectPage() {
     busy = true;
     renderState();
     showToast(t('runningSelfTestToast'));
+    const requestedStatus = lastStatus;
+    const requestedOrigin = activeBridgeOrigin;
+    const requestedToken = extToken;
     try {
       const res = await fetchBridge('/ext/self-test', {
         method: 'POST',
@@ -2476,14 +2492,21 @@ function initConnectPage() {
           verifyPauseGate: true,
         },
       });
-      if (!res.data || typeof res.data !== 'object') {
-        showToast(`HTTP ${res.status}`, true);
+      if (!requestedStatus || requestedStatus !== lastStatus ||
+          requestedOrigin !== activeBridgeOrigin || requestedToken !== extToken) return;
+      if (res.status === 409 && res.data?.error === 'self_test_already_running') {
+        showToast(t('selfTestBusyToast'));
         return;
       }
-      lastSelfTest = res.data;
-      if (res.data.layers && lastStatus) {
-        lastStatus = { ...lastStatus, layers: res.data.layers };
+      if (!res.ok || typeof res.data?.ok !== 'boolean' || !res.data.checks?.loopbackToolRoundTrip) {
+        showToast(res.ok ? t('selfTestInvalidToast') : `HTTP ${res.status}`, true);
+        return;
       }
+      // Keep the receipt on this snapshot only. The next status poll owns its replacement.
+      const { layers = lastStatus.layers, ...receipt } = res.data;
+      lastStatus = { ...lastStatus, layers: {
+        ...layers, L5_tools: { ...layers?.L5_tools, lastSelfTest: receipt },
+      } };
       void recordProbeEvent(res.data.ok ? 'info' : 'warn', 'self_test', `Self-test ${res.data.ok ? 'passed' : 'failed'} (${res.data.totalLatencyMs ?? '--'}ms).`);
       showToast(res.data.ok ? t('selfTestPassedToast') : t('selfTestFailedToast'), !res.data.ok);
     } catch (err) {
@@ -2679,7 +2702,8 @@ function initConnectPage() {
   });
 
   $('toggleComputerUseBtn')?.addEventListener('click', () => {
-    const cur = (lastStatus?.capabilities?.computerUseEnabled ?? lastStatus?.security?.computerUseEnabled) !== false;
+    const cur = reportedDesktopScope(lastStatus);
+    if (cur === null || busy) return;
     const next = !cur;
     void runControlAction('/ext/scope', { computerUseEnabled: next }, next ? t('cuEnabledMsg') : t('cuDisabledMsg'));
   });

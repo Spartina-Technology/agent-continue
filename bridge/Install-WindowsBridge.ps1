@@ -17,10 +17,12 @@ param(
   [switch]$NoOpenBrowser,
   [switch]$SkipOneClick,
   [switch]$NoPersist,
+  [switch]$PreflightOnly,
   [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PreflightOnly -and $Uninstall) { throw 'BRIDGE_PREFLIGHT_CONFLICT: Preflight cannot uninstall.' }
 $ProgressPreference = 'SilentlyContinue'
 $taskName = 'AgentContinue Bridge Daemon'
 $startupDir = [Environment]::GetFolderPath('Startup')
@@ -392,6 +394,16 @@ $hiddenPsCmd = $startupActions.Interactive
 $launcherDaemonArgs = $startupActions.LauncherDaemon
 $launcherHiddenPsCmd = $startupActions.LauncherInteractive
 if (-not $Uninstall) { Assert-BridgePayloadUpdateAllowed }
+if ($PreflightOnly) {
+  # No downloads, pairing challenges, release changes or startup registration.
+  [pscustomobject]@{
+    State = 'UpgradeGuardsPassed'
+    LocalNodeAvailable = [bool]$nodeExe
+    StartupTargetChecked = !$NoPersist
+    ActivationTested = $false
+  } | ConvertTo-Json -Compress
+  return
+}
 
 if (-not $nodeExe) {
   Write-Host 'Node.js >= 22 not detected; downloading portable Node.js LTS (no admin prompt required)...'
@@ -781,9 +793,10 @@ function Publish-BridgeImmutableRelease {
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '5.9.1',
+    [string]$Version = '5.9.2',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
+    [scriptblock]$ObserveDaemon = $null,
     [scriptblock]$PreflightCheck = $null
   )
   $fence = Enter-BridgeInstallFence -TargetInstallDir $TargetInstallDir
@@ -924,6 +937,25 @@ function Publish-BridgeImmutableRelease {
     $currentPath = Join-Path $TargetInstallDir 'current-release.json'
     $previousPath = Join-Path $TargetInstallDir 'previous-release.json'
     $previousUpdated = [bool]($priorPointer -and ([string]$priorPointer.releaseId -cne $effectiveReleaseId))
+    # A second staged upgrade must not displace the still-running fallback.
+    if ($previousUpdated -and $ObserveDaemon) {
+      $live = & $ObserveDaemon
+      if ($live.State -ne 'Absent') {
+        if ($live.State -ne 'Authenticated' -or -not $live.ReleaseId -or
+            ($live.ReleaseId -cne $priorPointer.releaseId -and
+              (-not $priorPreviousPointer -or $live.ReleaseId -cne $priorPreviousPointer.releaseId))) {
+          throw 'BRIDGE_ROLLBACK_IDENTITY_UNVERIFIED'
+        }
+        $previousUpdated = $live.ReleaseId -ceq $priorPointer.releaseId
+      }
+    }
+    $fallback = if ($previousUpdated) { $priorPointer } else { $priorPreviousPointer }
+    if ($fallback -and $fallback.releaseId -cne $effectiveReleaseId) {
+      $fallbackCheck = Test-BridgeImmutableRelease -TargetInstallDir $TargetInstallDir -ReleaseId $fallback.releaseId -ExpectedManifestSha256 $fallback.manifestSha256
+      if (-not $fallbackCheck.Ok) {
+        throw "BRIDGE_ROLLBACK_UNVERIFIED: Cannot publish with invalid fallback ($($fallbackCheck.Error))."
+      }
+    }
     if ($previousUpdated) {
       if ($priorPrevRead.Exists -and -not $priorPrevRead.Valid) {
         throw 'BRIDGE_POINTER_CORRUPT: Existing previous-release.json is invalid; refusing to overwrite.'
@@ -985,8 +1017,15 @@ function Publish-BridgeImmutableRelease {
           Pointer      = $nextPointer
           PriorPointer = $priorPointer
         }
-        if ($cbRes -eq $false) {
-          throw 'preflight_callback_returned_false'
+        # A pipeline can emit multiple values. Never treat diagnostic output as success.
+        $approved = $cbRes
+        if ($cbRes -is [System.Collections.IDictionary]) {
+          $approved = $cbRes['ok']
+        } elseif ($cbRes -is [pscustomobject] -and $cbRes.PSObject.Properties['ok']) {
+          $approved = $cbRes.ok
+        }
+        if ($approved -isnot [bool] -or !$approved) {
+          throw 'preflight_callback_not_confirmed'
         }
       }
     } catch {
@@ -1008,7 +1047,7 @@ function Publish-BridgeImmutableRelease {
       Reused            = $reused
       ReleaseId         = $effectiveReleaseId
       ReleaseDir        = $verified.ReleaseDir
-      PreviousReleaseId = if ($priorPointer) { [string]$priorPointer.releaseId } else { $null }
+      PreviousReleaseId = if ($previousUpdated) { [string]$priorPointer.releaseId } elseif ($priorPreviousPointer) { [string]$priorPreviousPointer.releaseId } else { $null }
       Pointer           = $nextPointer
     }
   } finally {
@@ -1022,7 +1061,10 @@ function Publish-BridgeImmutableRelease {
 function Restore-BridgePreviousRelease {
   param(
     [Parameter(Mandatory = $true)][string]$TargetInstallDir,
-    [string[]]$RequiredRelativeFiles = @()
+    [string[]]$RequiredRelativeFiles = @(),
+    [string]$ExpectedCurrent = '',
+    [string]$ExpectedPrevious = '',
+    [switch]$FailedColdLaunch
   )
   $fence = Enter-BridgeInstallFence -TargetInstallDir $TargetInstallDir
   try {
@@ -1036,6 +1078,10 @@ function Restore-BridgePreviousRelease {
       throw "BRIDGE_ROLLBACK_UNVERIFIED: Previous release '$targetId' failed integrity verification ($($verified.Error))."
     }
     $curRead = Read-BridgeReleasePointer -TargetInstallDir $TargetInstallDir -Filename 'current-release.json'
+    if ($ExpectedCurrent -and (!$curRead.Valid -or $curRead.Pointer.releaseId -cne $ExpectedCurrent -or
+        $targetId -cne $ExpectedPrevious -or $targetId -ceq $ExpectedCurrent)) {
+      throw 'BRIDGE_ROLLBACK_STALE: Release selection changed before recovery.'
+    }
     $displaced = if ($curRead.Valid -and ([string]$curRead.Pointer.releaseId -cne $targetId)) { $curRead.Pointer } else { $null }
     $currentPath = Join-Path $TargetInstallDir 'current-release.json'
     $previousPath = Join-Path $TargetInstallDir 'previous-release.json'
@@ -1051,7 +1097,9 @@ function Restore-BridgePreviousRelease {
       activatedAt    = [DateTimeOffset]::UtcNow.ToString('o')
     }
     Write-BridgeFileAtomic -DestinationPath $currentPath -Bytes ([Text.UTF8Encoding]::new($false).GetBytes((($restored | ConvertTo-Json -Depth 5) + "`n")))
-    if ($displaced) {
+    # A failed launch is not a usable fallback. Keep the verified previous pointer
+    # until the next distinct activation, rather than swapping in the failed build.
+    if ($displaced -and -not $FailedColdLaunch) {
       Write-BridgeFileAtomic -DestinationPath $previousPath -Bytes ([Text.UTF8Encoding]::new($false).GetBytes((($displaced | ConvertTo-Json -Depth 5) + "`n")))
     }
     return @{ Ok = $true; ActiveReleaseId = $targetId; DisplacedReleaseId = if ($displaced) { [string]$displaced.releaseId } else { $null } }
@@ -1089,7 +1137,9 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '5.9.1'
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '5.9.2' -ObserveDaemon {
+  Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
+}
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."
 
 function Publish-BridgeCompatibilityTree {
@@ -1216,8 +1266,18 @@ function Register-BridgeTrayShortcut {
   return $preferredTrayArgs
 }
 
+function Write-BridgeActivationLog([string]$Prepared, [string]$Running) {
+  if ($Running -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z') {
+    Write-BridgeInstallLog 'Activation=Unverified; running release identity unavailable.' 'WARN'
+  } elseif ($Running -cne $Prepared) {
+    Write-BridgeInstallLog 'Activation=Pending; different release still running. Recheck after next daemon start.' 'WARN'
+  } else {
+    Write-BridgeInstallLog 'Activation=Matched; running release matches prepared release.' 'INFO'
+  }
+}
+
 function Start-BridgeDaemonWithVerifiedIdentity {
-  param([Parameter(Mandatory)][string]$ExpectedReleaseId)
+  param([Parameter(Mandatory)][string]$ExpectedReleaseId, [string]$FallbackReleaseId = '')
   if ($ExpectedReleaseId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z') { throw 'Invalid prepared Bridge release ID.' }
   if ($Port -lt 1024 -or $Port -gt 65535) { throw 'Invalid Windows Bridge port.' }
   $before = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
@@ -1250,6 +1310,19 @@ function Start-BridgeDaemonWithVerifiedIdentity {
       return @{Origin='launched'; Port=$after.Port; Data=$after.Data; ReleaseId=$after.ReleaseId}
     }
     Start-Sleep -Milliseconds 400
+  }
+  if ($FallbackReleaseId -and $FallbackReleaseId -cne $ExpectedReleaseId -and
+      $launched.HasExited -and $null -ne $launched.ExitCode -and $launched.ExitCode -ne 0) {
+    $observed = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
+    $startup = Assert-BridgeStartupPreflight
+    if ($observed.State -eq 'Absent' -and !($startup.Task -and $startup.Task.State -in 'Running','Queued')) {
+      $restored = Restore-BridgePreviousRelease -TargetInstallDir $InstallDir -ExpectedCurrent $ExpectedReleaseId -ExpectedPrevious $FallbackReleaseId -FailedColdLaunch
+      # No fallback argument on retry: never oscillate between two failing releases.
+      $retry = Start-BridgeDaemonWithVerifiedIdentity -ExpectedReleaseId $restored.ActiveReleaseId
+      if ($retry.ReleaseId -cne $FallbackReleaseId) { throw 'BRIDGE_ROLLBACK_RUNTIME_UNVERIFIED' }
+      $retry.Origin = 'recovered'
+      return $retry
+    }
   }
   throw 'The newly launched Windows Bridge daemon did not produce matching authenticated readiness; no launch was verified.'
 }
@@ -1317,17 +1390,21 @@ if (-not $NoPersist) {
 }
 
 if (-not $NoStart) {
-  $readyInfo = Start-BridgeDaemonWithVerifiedIdentity -ExpectedReleaseId $publishedRelease.ReleaseId
+  $readyInfo = Start-BridgeDaemonWithVerifiedIdentity -ExpectedReleaseId $publishedRelease.ReleaseId -FallbackReleaseId $publishedRelease.PreviousReleaseId
   $actualPort = $readyInfo.Port
   $ready = $readyInfo.Data
   $reusedDaemon = $readyInfo.Origin -eq 'reused'
-  $daemonSummary = if ($reusedDaemon) { 'Existing authenticated Bridge daemon reused; no new daemon was launched.' }
+  $recovered = $readyInfo.Origin -eq 'recovered'
+  $daemonSummary = if ($recovered) { 'Prepared release exited unsuccessfully; previous Bridge release restored and verified.' }
+    elseif ($reusedDaemon) { 'Existing authenticated Bridge daemon reused; no new daemon was launched.' }
     else { 'New Bridge daemon matched authenticated readiness.' }
   Write-BridgeInstallLog "$daemonSummary Port $actualPort."
+  if ($recovered) { Write-BridgeInstallLog 'Activation=RolledBack; previous runtime verified.' 'WARN' }
+  else { Write-BridgeActivationLog $publishedRelease.ReleaseId $readyInfo.ReleaseId }
   $trayArgs = Register-BridgeTrayShortcut -LivePort $actualPort
 
   # 3. Auto-run unified One-Click Setup when not browser Step 1
-  if (-not $SkipOneClick -and -not $reusedDaemon) {
+  if (-not $SkipOneClick -and -not $reusedDaemon -and -not $recovered) {
     try {
       $oneClickEntry = if ($launcherCliEntry -and (Test-Path -LiteralPath $launcherCliEntry -PathType Leaf)) { $launcherCliEntry } else { $cliEntry }
       $ocArgs = @($oneClickEntry, 'one-click', '--port', "$actualPort", '--data-dir', $InstallDir, '--profile', $OpenAIProfile, '--skip-persistence')
@@ -1347,7 +1424,9 @@ if (-not $NoStart) {
   Write-Host "Prepared release:     $($publishedRelease.ReleaseId)"
   if ($readyInfo.ReleaseId) {
     Write-Host "Running release:      $($readyInfo.ReleaseId)"
-    if ($readyInfo.ReleaseId -cne $publishedRelease.ReleaseId) {
+    if ($recovered) {
+      Write-Warning 'Upgrade failed; reverted to the previous release. Hosted connectivity was not tested.'
+    } elseif ($readyInfo.ReleaseId -cne $publishedRelease.ReleaseId) {
       Write-Warning 'The existing Bridge is running a different release. Current runtime is unchanged; the prepared release is not yet verified running.'
     }
   } else {

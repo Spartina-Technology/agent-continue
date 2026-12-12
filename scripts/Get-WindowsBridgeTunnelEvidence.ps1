@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
   [ValidateRange(39140, 39150)][int]$BridgePort = 39140,
-  [switch]$CompareDefaultInstall
+  [switch]$CompareDefaultInstall,
+  [ValidateRange(0,2147483647)][int]$ReportedWorkerPid = 0,
+  [datetimeoffset]$CallObservedAt = [datetimeoffset]::MinValue
 )
 
 function ConvertTo-TunnelLoopbackUri([string]$Value) {
@@ -40,6 +42,32 @@ function Select-TunnelEvidenceEndpoint {
   return $null
 }
 
+function Test-NonLoopbackAddress([ipaddress]$Address) {
+  if ($Address.IsIPv4MappedToIPv6) { $Address = $Address.MapToIPv4() }
+  return ![Net.IPAddress]::IsLoopback($Address)
+}
+
+function Get-ControlTimestamp($Value) {
+  if ($Value -is [datetime] -and $Value.Kind -ne [DateTimeKind]::Unspecified) {
+    return [DateTimeOffset]$Value
+  }
+  if ($Value -isnot [string] -or $Value -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})$') { return }
+  $parsed = [DateTimeOffset]::MinValue
+  if ([DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture,
+      [Globalization.DateTimeStyles]::None, [ref]$parsed)) { return $parsed }
+}
+
+function Get-ControlPlaneReadiness($Http, $Control) {
+  if ($Control.ConsecutiveFailures -gt 0) { return $false }
+  if ($Control.PollOverdue -eq $true -or ($null -ne $Http -and $Http -ne 200) -or
+      $Control.State -cin @('paused','disabled','failed','backoff') -or
+      $Control.Status -cin @('degraded','disabled')) { return $false }
+  if ($Http -eq 200 -and $Control.ComponentVerified -eq $true -and
+      $Control.Status -ceq 'ok' -and $Control.State -ceq 'polling' -and
+      $Control.PollOverdue -is [bool]) { return $true }
+  return $null
+}
+
 function ConvertTo-TunnelComponentEvidence($Http, [string]$Body, [string]$Component) {
   $out = [ordered]@{ Http = $Http }
   if ($Http -ne 200 -or $Body.Length -gt 65536 -or -not $Body.TrimStart().StartsWith('{')) {
@@ -59,6 +87,34 @@ function ConvertTo-TunnelComponentEvidence($Http, [string]$Body, [string]$Compon
   } else { @('polling', 'idle', 'backoff', 'waiting', 'paused', 'disabled', 'failed') }
   if ($data.state -is [string] -and $data.state -cin $states) {
     $out.State = $data.state
+  }
+  # A wedged long poll can keep reporting ok with zero completed failures.
+  if ($Component -ceq 'control-plane' -and $out.State -ceq 'polling' -and
+      $data.details -is [pscustomobject]) {
+    $age = $data.details.current_poll_age_seconds
+    $failures = $data.details.consecutive_failures
+    if (($failures -is [int] -or $failures -is [long]) -and $failures -ge 0) {
+      $out.ConsecutiveFailures = $failures
+    }
+    $snapshot = Get-ControlTimestamp $data.snapshot_at
+    if ($snapshot) {
+      foreach ($field in 'last_attempt','last_success') {
+        $stamp = Get-ControlTimestamp $data.details.$field
+        if ($stamp -and $stamp -le $snapshot) {
+          $label = if ($field -eq 'last_attempt') { 'AttemptAgeSeconds' } else { 'SuccessAgeSeconds' }
+          $out[$label] = [math]::Round(($snapshot - $stamp).TotalSeconds, 1)
+        }
+      }
+    }
+    $deadline = $data.details.deadline_seconds
+    if (($age -is [int] -or $age -is [long] -or $age -is [double] -or $age -is [decimal]) -and
+        ($deadline -is [int] -or $deadline -is [long] -or $deadline -is [double] -or $deadline -is [decimal]) -and
+        $age -ge 0 -and [double]$age -le [double]::MaxValue -and
+        $deadline -gt 0 -and [double]$deadline -le [double]::MaxValue) {
+      $out.PollAgeSeconds = $age
+      $out.DeadlineSeconds = $deadline
+      $out.PollOverdue = $age -gt $deadline
+    }
   }
   return [pscustomobject]$out
 }
@@ -86,17 +142,50 @@ function Test-TunnelListenerOwner($Endpoint, $Original) {
   return (Get-TunnelListenerOwner $Endpoint.Address $Endpoint.Uri.Port $listeners) -eq $Endpoint.ProcessId
 }
 
-function Get-DefaultInstallLabel([string]$RuntimeVersion, [string]$Root) {
-  $current = Get-ReleaseLabel $RuntimeVersion $Root
-  $previous = Get-ReleaseLabel $RuntimeVersion $Root -Previous
+function Get-LaunchReceiptId($Root, $ProcessInfo, $Port) {
+  if (!$ProcessInfo.CreationDate) { return }
+  try {
+    $dir = Get-Item -LiteralPath $Root -Force -ErrorAction Stop
+    if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    $file = Get-Item -LiteralPath (Join-Path $Root 'bridge-port.json') -Force -ErrorAction Stop
+    if ($file -isnot [IO.FileInfo] -or $file.Length -gt 16384 -or
+        ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    $row = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file.FullName)) -ErrorAction Stop
+    if ($row -isnot [pscustomobject] -or ($row.pid -isnot [long] -and $row.pid -isnot [int]) -or
+        ($row.port -isnot [long] -and $row.port -isnot [int]) -or
+        $row.pid -ne $ProcessInfo.ProcessId -or $row.port -ne $Port -or
+        $row.releaseId -isnot [string] -or $row.releaseId -cnotmatch '\A\d{1,6}\.\d{1,6}\.\d{1,6}-[a-f0-9]{12}\z') { return }
+    $age = ([datetimeoffset]$row.updatedAt - [datetimeoffset]$ProcessInfo.CreationDate).TotalSeconds
+    if ($age -ge 0 -and $age -le 120) { return $row.releaseId }
+  } catch { return }
+}
+
+function Get-DefaultInstallLabel([string]$RuntimeVersion, [string]$Root, $ProcessInfo, $Port) {
+  $id = Get-LaunchReceiptId $Root $ProcessInfo $Port
+  $current = Get-ReleaseLabel $RuntimeVersion $Root -LaunchId $id
+  $previous = Get-ReleaseLabel $RuntimeVersion $Root -Previous -LaunchId $id
+  $current.LaunchReceiptLocation = if ($current.IdMatch -and $previous.IdMatch) { 'Both' }
+    elseif ($current.IdMatch) { 'Current' }
+    elseif ($previous.IdMatch) { 'Previous' }
+    elseif ($null -ne $current.IdMatch -and $null -ne $previous.IdMatch) { 'Neither' }
+    else { 'NotObserved' }
+  $current.Remove('IdMatch')
   $current.PreviousPointerVersion = $previous.PointerVersion
   $current.PreviousComparison = $previous.Comparison
+  # Version labels alone cannot establish build identity or safe restart.
+  $current.RuntimeLabelLocation = if ($current.Comparison -eq 'LabelsMatch') {
+    if ($previous.Comparison -eq 'LabelsMatch') { 'Both' } else { 'Current' }
+  } elseif ($previous.Comparison -eq 'LabelsMatch') {
+    'Previous'
+  } elseif ($current.Comparison -eq 'LabelsDiffer' -and $previous.Comparison -eq 'LabelsDiffer') {
+    'Neither'
+  } else { 'NotObserved' }
   return $current
 }
 
-function Get-ReleaseLabel([string]$RuntimeVersion, [string]$Root, [switch]$Previous) {
+function Get-ReleaseLabel([string]$RuntimeVersion, [string]$Root, [switch]$Previous, [string]$LaunchId) {
   # A pointer is metadata, not proof of which code owns the listening socket.
-  $label = [ordered]@{ PointerVersion = $null; Comparison = 'NotObserved' }
+  $label = [ordered]@{ PointerVersion = $null; Comparison = 'NotObserved'; IdMatch = $null }
   try {
     $dir = Get-Item -LiteralPath $Root -Force -ErrorAction Stop
     if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $label }
@@ -108,6 +197,10 @@ function Get-ReleaseLabel([string]$RuntimeVersion, [string]$Root, [switch]$Previ
     if ($pointer.schemaVersion -ne 1 -or $pointer.capability -cne 'immutable-release-v1' -or
         $pointer.version -isnot [string] -or $pointer.version -cnotmatch '\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z') { return $label }
     $label.PointerVersion = $pointer.version
+    if ($LaunchId -and $pointer.releaseId -is [string] -and
+        $pointer.releaseId -cmatch ('\A' + [regex]::Escape($pointer.version) + '-[a-f0-9]{12}\z')) {
+      $label.IdMatch = $LaunchId -ceq $pointer.releaseId
+    }
     if ($RuntimeVersion) {
       $label.Comparison = if ($RuntimeVersion -ceq $pointer.version) { 'LabelsMatch' } else { 'LabelsDiffer' }
     }
@@ -115,7 +208,19 @@ function Get-ReleaseLabel([string]$RuntimeVersion, [string]$Root, [switch]$Previ
   return $label
 }
 
-function Get-WindowsBridgeTunnelEvidence([int]$Port) {
+function Compare-WorkerParent($Worker, $Tunnel, [datetimeoffset]$At) {
+  if (!$Worker -or !$Tunnel -or !$Worker.CreationDate -or !$Tunnel.CreationDate -or
+      !$Worker.ParentProcessId -or !$Tunnel.ProcessId -or $At -gt [datetimeoffset]::UtcNow -or
+      [datetimeoffset]$Worker.CreationDate -gt $At -or [datetimeoffset]$Tunnel.CreationDate -gt $At) {
+    return 'NotObserved'
+  }
+  if ($Worker.ParentProcessId -ne $Tunnel.ProcessId) { return 'DifferentParent' }
+  if ($Worker.CreationDate -lt $Tunnel.CreationDate) { return 'NotObserved' }
+  return 'ParentMatchesOnly'
+}
+
+function Get-WindowsBridgeTunnelEvidence([int]$Port, [switch]$CompareInstall, [int]$WorkerPid = 0,
+    [datetimeoffset]$ObservedCall = [datetimeoffset]::MinValue) {
   $result = [ordered]@{
     ObservedAt = [DateTimeOffset]::UtcNow.ToString('o')
     Bridge = [ordered]@{ Port = $Port; Ready = $false; Mode = $null; Version = $null }
@@ -158,6 +263,9 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port) {
     if ($bridge.version -is [string] -and $bridge.version -match '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
       $result.Bridge.Version = $bridge.version
     }
+    if ($CompareInstall) {
+      $result.DefaultInstall = Get-DefaultInstallLabel $result.Bridge.Version (Join-Path $env:LOCALAPPDATA 'AgentContinueBridge') $bridgeProc $Port
+    }
     if ($result.Bridge.Mode -ne 'openai' -or $result.Bridge.Paused) { return [pscustomobject]$result }
 
     $childQuery = "SELECT ProcessId, ParentProcessId, CreationDate FROM Win32_Process WHERE Name='tunnel-client.exe' AND ParentProcessId=$bridgeProcessId"
@@ -189,6 +297,13 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port) {
     $ready = Read-TunnelEvidenceHttp $client $endpoint.Uri '/readyz'
     $control = Read-TunnelEvidenceHttp $client $endpoint.Uri '/health/control-plane'
     $mcp = Read-TunnelEvidenceHttp $client $endpoint.Uri '/health/mcp'
+    $external = $null
+    try {
+      $connections = @(Get-NetTCPConnection -OwningProcess $child.ProcessId -ErrorAction Stop)
+      $external = @($connections | Where-Object {
+        $_.State -eq 'Established' -and (Test-NonLoopbackAddress $_.RemoteAddress)
+      }).Count
+    } catch { $external = $null }
     if (!(Test-TunnelListenerOwner $endpoint $child) -or !(Test-TunnelListenerOwner $bridgeEndpoint $bridgeProc)) {
       $result.Tunnel.Attribution = 'ChangedDuringObservation'
       return [pscustomobject]$result
@@ -200,14 +315,20 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port) {
       return [pscustomobject]$result
     }
     $result.Tunnel.Attribution = 'BridgeChildVerified'
-    $result.Tunnel.Ready = if ($null -ne $ready.Http) { $ready.Http -eq 200 } else { $null }
+    if ($WorkerPid -gt 0) {
+      $worker = Get-CimInstance -Query "SELECT ParentProcessId,CreationDate FROM Win32_Process WHERE Name='node.exe' AND ProcessId=$WorkerPid" -ErrorAction SilentlyContinue
+      $result.Tunnel.WorkerAttribution = Compare-WorkerParent $worker $child $ObservedCall
+    }
+    $result.Tunnel.EstablishedNonLoopbackTcp = $external
+    $result.Tunnel.ReadyHttp = $ready.Http
+    $result.Tunnel.Ready = Get-ControlPlaneReadiness $ready.Http $result.Tunnel.ControlPlane
     return [pscustomobject]$result
   } finally { $client.Dispose() }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-  $report = Get-WindowsBridgeTunnelEvidence -Port $BridgePort
-  if ($CompareDefaultInstall) {
+  $report = Get-WindowsBridgeTunnelEvidence -Port $BridgePort -CompareInstall:$CompareDefaultInstall -WorkerPid $ReportedWorkerPid -ObservedCall $CallObservedAt
+  if ($CompareDefaultInstall -and !$report.DefaultInstall) {
     $label = Get-DefaultInstallLabel $report.Bridge.Version (Join-Path $env:LOCALAPPDATA 'AgentContinueBridge')
     $report | Add-Member -NotePropertyName DefaultInstall -NotePropertyValue $label
   }

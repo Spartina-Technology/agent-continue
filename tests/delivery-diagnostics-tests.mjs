@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeDeliveryDiagnostics, createDeliveryTrace, updateDeliveryTrace } from '../delivery-diagnostics.js';
-import { buildActivityExport } from '../activity-export.js';
+import { buildActivityExport, readExportHealth } from '../activity-export.js';
+
+test('session read failure preserves local diagnostics without claiming current health', async () => {
+  const stored = { writeFailures: 2, persistence: 'available' };
+  const live = { writeFailures: 4, persistence: 'degraded' };
+  assert.equal(await readExportHealth({ get: async () => ({ diagnosticsHealth: live }) }, stored), live);
+  assert.equal(await readExportHealth({ get: async () => ({}) }, stored), stored);
+  for (const session of [undefined, { get: async () => { throw new Error(secret); } }]) {
+    const report = exportActivity({ diagnosticsHealth: await readExportHealth(session, stored) });
+    assert.deepEqual(report.diagnosticsHealth, { writeFailures: 2, persistence: 'unknown' });
+    assert.ok(!JSON.stringify(report).includes(secret));
+  }
+});
 
 const now = Date.UTC(2026, 10, 10, 12);
 const secret = 'SYNTHETIC_PRIVATE https://example.invalid/private C:\\private\\prompt.txt';
@@ -381,9 +393,23 @@ test('v7 export retains the latest 20 valid snapshots with coverage and default 
   assert.equal(output.deliveries.length, 20);
   assert.equal(output.deliveries[0].sequence, 6);
   assert.equal(output.deliveries.at(-1).sequence, 25);
-  assert.deepEqual(output.coverage, { logs: { retained: 0, omitted: 0 }, deliveries: { retained: 20, omitted: 7, activeSnapshots: 20 } });
+  assert.deepEqual(output.coverage, { logs: { retained: 0, omitted: 0 }, deliveries: { retained: 20, omitted: 7, activeSnapshots: 20 },
+    deliveryWindow: { omittedScope: 'export-input-only', atRetentionLimit: true, summarySentEvents: null,
+      retainedSentSnapshots: 0, retainedConfirmedSnapshots: 0, historyCoverage: 'unverified' } });
   assert.deepEqual(output.diagnosticsHealth, { writeFailures: 0, persistence: 'unknown' });
   assert.deepEqual(deliveries, before);
+});
+
+test('zero export omissions cannot imply complete history after trace rotation', () => {
+  const deliveries = Array.from({ length: 20 }, (_, n) => updateDeliveryTrace(
+    createDeliveryTrace(n + 1, now - 1), {state:'sent', stage:'receipt', reason:'receipt-confirmed'}, now));
+  const activityStats = { totalLogged: 148, countsByEvent: { sent: 130 }, firstEventAt: now - 1, lastEventAt: now };
+  const {coverage} = exportActivity({deliveries, activityStats});
+  assert.equal(coverage.deliveries.omitted, 0);
+  assert.deepEqual(coverage.deliveryWindow, { omittedScope:'export-input-only', atRetentionLimit:true,
+    summarySentEvents:130, retainedSentSnapshots:20, retainedConfirmedSnapshots:20, historyCoverage:'insufficient-snapshots' });
+  activityStats.countsByEvent.sent = 20;
+  assert.equal(exportActivity({deliveries, activityStats}).coverage.deliveryWindow.historyCoverage, 'unverified');
 });
 
 test('relative exports use one origin for log and delivery epochs without leaking wall clocks', () => {

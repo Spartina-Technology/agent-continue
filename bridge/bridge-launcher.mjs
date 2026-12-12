@@ -7,12 +7,14 @@
  * the pinned immutable windows-bridge-cli.mjs for the lifetime of the process.
  */
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const CURRENT_RELEASE_FILENAME = 'current-release.json';
+const PORT_UNAVAILABLE_EXIT = 75;
 const RELEASE_MANIFEST_FILENAME = 'release-manifest.json';
 const RELEASES_DIRNAME = 'releases';
 const RELEASE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -77,7 +79,24 @@ function resolveInstallDirFromArgs(argv) {
 }
 
 export function resolveLauncherTarget(installDir, { verifyIntegrity = true } = {}) {
-  const pointerPath = path.join(installDir, CURRENT_RELEASE_FILENAME);
+  return resolvePointer(installDir, CURRENT_RELEASE_FILENAME, verifyIntegrity);
+}
+
+// Read-only preflight. The installer must still serialize pointer changes and
+// the running daemon must independently close admission while idle.
+export function verifyUpgradePair(installDir, runningReleaseId) {
+  if (!runningReleaseId) throw new Error('launcher_running_release_unknown');
+  const target = resolveLauncherTarget(installDir);
+  if (!target.releaseId || target.releaseId === runningReleaseId) {
+    throw new Error('launcher_no_staged_upgrade');
+  }
+  const rollback = resolvePointer(installDir, 'previous-release.json', true);
+  if (rollback.releaseId !== runningReleaseId) throw new Error('launcher_rollback_identity_mismatch');
+  return { target, rollback };
+}
+
+function resolvePointer(installDir, filename, verifyIntegrity) {
+  const pointerPath = path.join(installDir, filename);
   let pointerStat = null;
   try {
     pointerStat = fs.lstatSync(pointerPath);
@@ -155,6 +174,7 @@ export function resolveLauncherTarget(installDir, { verifyIntegrity = true } = {
     };
   }
 
+  if (filename !== CURRENT_RELEASE_FILENAME) throw new Error('launcher_rollback_missing');
   const legacyCli = path.join(installDir, 'app', 'bridge', 'windows-bridge-cli.mjs');
   if (!isRegularFile(legacyCli)) {
     throw new Error('launcher_no_active_or_legacy_release');
@@ -167,9 +187,102 @@ export function resolveLauncherTarget(installDir, { verifyIntegrity = true } = {
   };
 }
 
+export async function requestIdleHandoff(child, from, to) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (!child.connected || child.exitCode !== null) return 'unknown';
+    const requestId = crypto.randomUUID();
+    let accepted = false;
+    const outcome = await new Promise(resolve => {
+      const finish = value => {
+        clearTimeout(timer);
+        child.off('message', reply);
+        child.off('exit', exit);
+        resolve(value);
+      };
+      const reply = msg => {
+        if (msg?.type === 'bridge-upgrade-accepted' && msg.requestId === requestId &&
+            msg.from === from && msg.to === to) accepted = true;
+        if (msg?.type === 'bridge-upgrade-deferred' && msg.requestId === requestId) {
+          finish(msg.reason === 'busy' ? 'busy' : 'refused');
+        }
+      };
+      const exit = (code, signal) => finish(accepted && code === 0 && !signal ? 'exited' : 'unknown');
+      const timer = setTimeout(() => finish('unknown'), 8000);
+      child.on('message', reply);
+      child.once('exit', exit);
+      try {
+        child.send({type:'bridge-upgrade-if-idle', from, to, requestId}, err => { if (err) finish('unknown'); });
+      } catch { finish('unknown'); }
+    });
+    if (outcome !== 'busy' || attempt === 4) return outcome;
+    await new Promise(resolve => setTimeout(resolve, 400 * 2 ** attempt));
+  }
+}
+
+export async function replaceLocalBridge(child, installDir, from, to, port, restore = null) {
+  const launcher = path.join(installDir, 'launcher', 'bridge-launcher.mjs');
+  const [node, entry, ...args] = child.spawnargs;
+  if (node !== process.execPath || entry !== launcher || args[0] !== 'start' ||
+      !Number.isInteger(port) || port < 1 || port > 65535 ||
+      ['--mode', '--port', '--data-dir'].some(flag => args.filter(arg => arg === flag).length !== 1) ||
+      args.some(arg => arg.startsWith('--data-dir=')) ||
+      args[args.indexOf('--mode') + 1] !== 'local' ||
+      args[args.indexOf('--port') + 1] !== String(port) ||
+      path.resolve(resolveInstallDirFromArgs(args)) !== path.resolve(installDir) ||
+      verifyUpgradePair(installDir, from).target.releaseId !== to) return {state:'refused'};
+  const state = await requestIdleHandoff(child, from, to);
+  if (state !== 'exited') return {state};
+  const result = await launchPinned(launcher, args, to, port);
+  if (result.state !== 'failed' || !Number.isInteger(result.child.exitCode) ||
+      result.child.exitCode === 0 || typeof restore !== 'function') return result;
+  const rollback = await restore({installDir, failedRelease: { current:to, previous:from }});
+  if (!rollback?.ok || rollback.activeReleaseId !== from) return {state:'rollback-refused'};
+  const retry = await launchPinned(launcher, args, from, port);
+  return { ...retry, state: retry.state === 'started' ? 'recovered' : retry.state };
+}
+
+function launchPinned(launcher, args, to, port) {
+  const next = spawn(process.execPath, [launcher, ...args], {
+    env: {...process.env, AC_BRIDGE_EXPECTED_RELEASE: to},
+    windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  return new Promise(resolve => {
+    const finish = state => {
+      clearTimeout(timer);
+      next.off('message', ready);
+      next.off('exit', failed);
+      next.off('error', failed);
+      resolve({state, child:next});
+    };
+    const ready = msg => {
+      if (msg?.type === 'bridge-upgrade-capable') {
+        finish(msg.releaseId === to && msg.port === port ? 'started' : 'unknown');
+      }
+    };
+    const failed = () => finish(next.exitCode === PORT_UNAVAILABLE_EXIT ? 'port-unavailable' : 'failed');
+    const timer = setTimeout(() => finish('unknown'), 10000);
+    next.on('message', ready);
+    next.once('error', failed);
+    next.once('exit', failed);
+  });
+}
+
 export async function launchBridgeCli(argv = process.argv.slice(2), { installDir = null } = {}) {
   const resolvedInstallDir = installDir ? path.resolve(installDir) : resolveInstallDirFromArgs(argv);
+  if (argv[0] === 'verify-upgrade-pair') {
+    // The caller supplies the expected identity; this does not authenticate a daemon.
+    const { target, rollback } = verifyUpgradePair(resolvedInstallDir, argv[1]);
+    console.log(JSON.stringify({
+      integrityVerified: true, targetId: target.releaseId, rollbackId: rollback.releaseId,
+    }));
+    return;
+  }
   const target = resolveLauncherTarget(resolvedInstallDir, { verifyIntegrity: true });
+  const expectedRelease = process.env.AC_BRIDGE_EXPECTED_RELEASE;
+  if (expectedRelease && expectedRelease !== target.releaseId) {
+    throw new Error('launcher_handoff_target_changed');
+  }
+  delete process.env.AC_BRIDGE_EXPECTED_RELEASE;
   if (target.releaseId) {
     process.env.AC_BRIDGE_ACTIVE_RELEASE_ID = target.releaseId;
     process.env.AC_BRIDGE_ACTIVE_RELEASE_DIR = target.releaseDir;
@@ -181,12 +294,22 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
   if (typeof mod.runBridgeCli !== 'function') {
     throw new Error('launcher_target_missing_runBridgeCli');
   }
-  return await mod.runBridgeCli(argv);
+  try {
+    return await mod.runBridgeCli(argv, {
+      requireExactPort: Boolean(expectedRelease),
+      verifyHandoff: nextId => verifyUpgradePair(resolvedInstallDir, target.releaseId).target.releaseId === nextId,
+    });
+  } catch (err) {
+    if (expectedRelease && err?.syscall === 'listen' && ['EADDRINUSE', 'EACCES'].includes(err.code)) {
+      throw new Error('launcher_handoff_port_unavailable', { cause: err });
+    }
+    throw err;
+  }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   launchBridgeCli(process.argv.slice(2)).catch(err => {
     console.error(JSON.stringify({ ok: false, error: String(err?.message || err).slice(0, 180) }));
-    process.exit(1);
+    process.exit(err?.message === 'launcher_handoff_port_unavailable' ? PORT_UNAVAILABLE_EXIT : 1);
   });
 }

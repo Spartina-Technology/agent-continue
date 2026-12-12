@@ -197,6 +197,7 @@ export default {
   "继续配置 ChatGPT": "Continue ChatGPT setup",
   "打开连接向导": "Open Connect Wizard",
   "连接状态未确认": "Connection unverified",
+  "日志暂不可用，请稍后刷新。": "Logs unavailable. Refresh in a moment.",
   "传输通道尚未就绪": "Transport not ready",
   "已暂停（可在向导中恢复）": "Paused (resume in wizard)",
   "连接器需要重新配对": "Connector needs re-pairing",

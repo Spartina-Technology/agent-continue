@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -13,7 +14,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.9.1';
+export const SERVER_VERSION = '5.9.2';
 export const COMPUTER_USE_TOOL_NAMES = Object.freeze([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -90,6 +91,7 @@ export const TOOLS = Object.freeze([
       additionalProperties: false,
       properties: {
         includeSshHosts: { type: 'boolean' },
+        includeVpnAdapters: { type: 'boolean', default: true },
       },
     },
   },
@@ -1604,7 +1606,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       if (cfg) sshHosts = parseSshConfigHostAliases(cfg);
     }
     let vpnAdapters = [];
-    if (platform === 'win32') {
+    if (platform === 'win32' && args.includeVpnAdapters !== false) {
       const probe = await execPowerShell({
         script: `@(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match '${VPN_ADAPTER_PATTERN}' } | Select-Object Name, InterfaceDescription, Status) | ConvertTo-Json -Compress`,
         timeoutSeconds: 10,
@@ -2412,7 +2414,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return handleJsonRpcMessage(parsed);
   }
 
-  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren };
+  function hasRunningChildren() {
+    if (activeEphemeralPids.size) return true;
+    for (const session of sessions.values()) {
+      if (session.running !== false) return true;
+    }
+    return false;
+  }
+
+  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren, hasRunningChildren };
 }
 
 export function encodeStdioFrame(responseObj, framing = 'ndjson') {
@@ -2510,7 +2520,7 @@ export function createStdioFrameParser({ onFrame, onProtocolError }) {
     }
   }
 
-  return { push };
+  return { push, hasPartialFrame: () => buffer.length > 0 };
 }
 
 export function startStdioServer({ input = process.stdin, output = process.stdout, runtimeOptions = {}, exitOnClose = true } = {}) {
@@ -2524,31 +2534,49 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
   });
   let closed = false;
   const pendingDispatches = new Set();
+  let activityServer;
+  let writes = 0;
+  let drainTimer;
+  let draining = false;
+  let hold = null;
+
+  function finishDrain() {
+    if (draining && !pendingDispatches.size && !writes) shutdown(0);
+  }
 
   const writeReply = (reply, framing) => {
     if (!reply || closed) return;
-    output.write(encodeStdioFrame(reply, framing));
+    const frame = encodeStdioFrame(reply, framing);
+    writes++;
+    try {
+      output.write(frame, err => {
+        writes--;
+        if (err) shutdown(1);
+        else finishDrain();
+      });
+    } catch {
+      writes--;
+      shutdown(1);
+    }
   };
 
   const shutdown = (code = 0) => {
     if (closed) return;
     closed = true;
+    clearTimeout(drainTimer);
+    clearTimeout(hold?.timer);
+    hold = null;
+    activityServer?.close();
     runtime.cleanupAllChildren();
     if (exitOnClose) process.exit(code);
   };
 
-  let draining = false;
   const drainAndShutdown = () => {
     if (closed || draining) return;
-    if (pendingDispatches.size === 0) {
-      shutdown(0);
-      return;
-    }
     draining = true;
-    void Promise.race([
-      Promise.allSettled([...pendingDispatches]),
-      new Promise(resolve => setTimeout(resolve, 2000)),
-    ]).then(() => shutdown(0));
+    hold?.release();
+    drainTimer = setTimeout(() => shutdown(1), 2000);
+    finishDrain();
   };
 
   const parser = createStdioFrameParser({
@@ -2563,7 +2591,7 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
       const p = runtime.handleParsedPayload(parsed)
         .then(reply => writeReply(reply, framing))
         .catch(() => writeReply({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } }, framing))
-        .finally(() => { pendingDispatches.delete(p); });
+        .finally(() => { pendingDispatches.delete(p); finishDrain(); });
       pendingDispatches.add(p);
     },
     onProtocolError() {
@@ -2572,7 +2600,14 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
     },
   });
 
-  input.on('data', chunk => parser.push(chunk));
+  output.once('error', () => shutdown(1));
+  input.on('data', chunk => {
+    if (closed || draining) return;
+    if (!hold) return parser.push(chunk);
+    // Keep Windows stdin reading until the first chunk invalidates the hold.
+    hold.chunk = chunk;
+    input.pause();
+  });
   input.once('end', drainAndShutdown);
   input.once('close', drainAndShutdown);
   if (exitOnClose) {
@@ -2580,7 +2615,62 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
     process.once('SIGTERM', () => shutdown(0));
   }
   input.resume?.();
-  return { runtime, shutdown };
+  function getActivity() {
+    const partial = parser.hasPartialFrame();
+    const children = runtime.hasRunningChildren();
+    const dispatches = pendingDispatches.size;
+    const buffered = !!hold?.chunk || input.readableLength !== 0;
+    return { closed, draining, partial, dispatches, writes, children, buffered, held: !!hold,
+      idle: !closed && !draining && !hold && !partial && !dispatches && !writes &&
+        !buffered && input.readable === true && children === false };
+  }
+
+  // Only freezes local dispatch. The upstream must separately stop accepting work.
+  function tryHoldIdle() {
+    if (input.readableFlowing !== true || !getActivity().idle) return null;
+    const expires = performance.now() + 2000;
+    const lease = {};
+    hold = lease;
+    function release() {
+      if (hold !== lease) return false;
+      clearTimeout(lease.timer);
+      hold = null;
+      if (lease.chunk) {
+        const chunk = lease.chunk;
+        delete lease.chunk;
+        parser.push(chunk);
+        if (!closed && !draining) input.resume();
+      }
+      return true;
+    }
+    function valid() {
+      return hold === lease && !lease.chunk && performance.now() < expires && !closed && !draining && input.readableFlowing === true &&
+        input.readable && input.readableLength === 0 && !parser.hasPartialFrame() &&
+        !pendingDispatches.size && !writes && runtime.hasRunningChildren() === false;
+    }
+    lease.release = release;
+    lease.timer = setTimeout(release, 2000);
+    if (!valid()) {
+      release();
+      return null;
+    }
+    return { valid, release };
+  }
+  const activityId = effectiveEnv.AC_STDIO_OBSERVATION_ID;
+  if (effectiveEnv === process.env) delete process.env.AC_STDIO_OBSERVATION_ID;
+  if (process.platform === 'win32' && /^[a-f0-9]{32}$/.test(activityId ?? '')) {
+    // One-way diagnostic snapshot, never a stop or restart authorization.
+    activityServer = net.createServer(socket => {
+      socket.on('error', () => socket.destroy());
+      socket.setTimeout(500, () => socket.destroy());
+      socket.end(JSON.stringify({ parent:process.ppid, idle:getActivity().idle }));
+    });
+    activityServer.maxConnections = 2;
+    activityServer.on('error', () => activityServer.close());
+    activityServer.listen('\\\\.\\pipe\\ac-stdio-' + activityId);
+    activityServer.unref();
+  }
+  return { runtime, shutdown, getActivity, tryHoldIdle };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -11,6 +11,59 @@ import * as deviceControl from '../device-control.js';
 // Synthetic page/worker contract: no browser, native host, network or installed files.
 const source = (await fs.readFile(new URL('../devices.js', import.meta.url), 'utf8')).replace(/^import .*;\r?\n/gm, '');
 const html = await fs.readFile(new URL('../devices.html', import.meta.url), 'utf8');
+test('express setup cannot reuse a previous multi-account scan after a transport failure', async () => {
+  const previous = { kind: 'observed', fleet: { aliases: [{}, {}], clientCount: 2 } };
+  const ctx = vm.createContext({
+    controller: { getState: () => ({}) }, runtimeDiagnosticEligible: () => true,
+    officialFleetBusy: false, officialControlBusy: false, turnkeyBusy: true,
+    officialFleetSequence: 0, officialFleetDiagnostic: previous,
+    setOfficialFleetFeedback() {}, render() {},
+    runOfficialFleetBridge: async () => ({ kind: 'unavailable' }),
+  });
+  vm.runInContext(source.slice(source.indexOf('async function scanOfficialFleet('),
+    source.indexOf('async function mutateOfficialFleetAlias(')), ctx);
+  const scan = () => ctx.scanOfficialFleet({ fromTurnkey: true });
+  assert.equal(await scan(), undefined);
+  assert.equal(ctx.officialFleetDiagnostic, null);
+  ctx.runOfficialFleetBridge = async () => previous;
+  assert.equal(await scan(), previous.fleet);
+  ctx.runOfficialFleetBridge = async () => { throw new Error('timeout'); };
+  assert.equal(await scan(), undefined);
+  assert.equal(ctx.officialFleetDiagnostic, null);
+  assert.match(source, /const multiAliasFleet = \(scannedFleet\?\.aliases\?\.length/);
+});
+
+test('tool discovery drops stale inventory and isolates setup from failed or superseded checks', async () => {
+  const state = { available: true, serverDiscoverOk: true, toolCount: 26 };
+  const success = { kind: 'observed', state };
+  let resolve;
+  const ctx = vm.createContext({
+    controller: { getState: () => ({}) }, runtimeDiagnosticEligible: () => true,
+    officialMcpToolsBusy: false, officialControlBusy: false, turnkeyBusy: false,
+    officialMcpToolsSequence: 0, officialMcpToolsDiagnostic: success,
+    officialTunnelDiagnosticFeedback: '', render() {}, browserManaged: false,
+    observedOfficialHost: null, HOST: 'primary', BROWSER_WAKE_HOST: 'alternate',
+    readOfficialMcpTools: () => new Promise(done => { resolve = done; }),
+  });
+  vm.runInContext(source.slice(source.indexOf('function discoveredToolCount('),
+    source.indexOf('async function runOfficialDoctor(')), ctx);
+  const check = ctx.inspectOfficialMcpTools;
+  const failed = check();
+  assert.equal(ctx.officialMcpToolsDiagnostic, null);
+  resolve({ kind: 'unavailable', reason: 'timeout' });
+  assert.equal(await failed, undefined);
+  assert.equal(ctx.officialMcpToolsDiagnostic, null);
+  const recovered = check({ fromTurnkey: true });
+  resolve(success);
+  assert.equal(await recovered, state);
+  assert.equal(ctx.discoveredToolCount(ctx.officialMcpToolsDiagnostic.state), 26);
+  assert.equal(ctx.discoveredToolCount({ ...state, serverDiscoverOk: false }), null);
+  const stale = check();
+  ctx.officialMcpToolsSequence++;
+  resolve(success);
+  assert.equal(await stale, undefined);
+  assert.equal(ctx.officialMcpToolsDiagnostic, null);
+});
 const digest = 'a'.repeat(64), operationId = 'b'.repeat(32);
 const support = { control: 'revoke', state: 'supported', bundleSha256: digest, target: null, ownerState: 'running', eligible: true };
 const pendingRecord = control => ({ bundleSha256: digest, operationId, control,

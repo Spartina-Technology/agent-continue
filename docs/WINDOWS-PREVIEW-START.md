@@ -98,6 +98,17 @@ After the first connection, reopening Chrome with the extension enabled can rest
 
 Follow **Connect ChatGPT and Dot** in Setup to configure the private MCP app in the matching workspace. Verify with a disposable file in an ordinary ChatGPT chat and separately in Dot. Neither registration nor a local ready receipt proves either surface is authorized. Earlier isolated tests completed ordinary ChatGPT reads, a keyed write with replay rejection, and an output-only terminal call; those tests do not establish acceptance of this browser-managed preview, administrator control, your installation, or Dot. Authorized tools run with your Windows account's file, terminal, and process permissions.
 
+**Tunnel polling but no tool in chat?** Check the selected ChatGPT workspace,
+then open Plugins > Manage and search installed plugins for the private app's
+configured display name. It may differ from the extension name. A public catalog
+search, a file suggested by @, or a different working MCP plugin is not a match.
+If the app is missing, confirm its assignment and tunnel association with the
+workspace owner before reinstalling Windows components or rotating credentials.
+If present, select that app in an ordinary new chat and request only the read
+of a fresh disposable marker file. Compare the returned marker with the local
+file and the matching read receipt for that path and time window. Record a
+missing receipt as unverified; never infer success from polling alone.
+
 OpenAI Secure MCP Tunnel is a private connection for the associated organization
 and ChatGPT workspace, not a public ChatGPT plugin distribution channel. A public
 Chrome extension can guide each owner through their own private setup; installing

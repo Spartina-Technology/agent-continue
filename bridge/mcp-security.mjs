@@ -188,6 +188,7 @@ export function createSecurityGuard(options = {}) {
 
   let paused = policyReadFailed ? true : (persistedPolicy?.paused === true);
   if (options.paused === true) paused = true;
+  let probeHolds = 0;
   let computerUseEnabled = policyReadFailed ? false : (persistedPolicy?.computerUseEnabled !== false);
   if (!policyReadFailed && typeof options.computerUseEnabled === 'boolean') computerUseEnabled = options.computerUseEnabled;
 
@@ -255,7 +256,7 @@ export function createSecurityGuard(options = {}) {
 
   function evaluateToolCall({ toolName, args = {}, principal = 'unknown' } = {}) {
     syncPolicyFromDisk();
-    if (paused) {
+    if (paused || probeHolds > 0) {
       return { allowed: false, code: 'bridge_paused', message: 'Bridge is currently paused by the local Windows operator (Kill Switch active).' };
     }
     if (typeof toolName !== 'string' || !toolName) {
@@ -355,7 +356,7 @@ export function createSecurityGuard(options = {}) {
     getState() {
       syncPolicyFromDisk();
       return {
-        paused,
+        paused: paused || probeHolds > 0,
         computerUseEnabled,
         fullAccess,
         protectSensitivePaths,
@@ -366,7 +367,17 @@ export function createSecurityGuard(options = {}) {
     },
     isPaused() {
       syncPolicyFromDisk();
-      return paused;
+      return paused || probeHolds > 0;
+    },
+    // The probe must never overwrite the operator's persisted pause policy.
+    holdProbePause() {
+      probeHolds++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        probeHolds--;
+      };
     },
     setPaused(next) {
       syncPolicyFromDisk();

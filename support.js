@@ -1,6 +1,6 @@
 import { initializeLanguage, getLanguage, setLanguage, subscribeLanguage } from './i18n.js';
 import { DEVELOPER_CONTACT } from './support-info.js';
-import { buildActivityExport } from './activity-export.js';
+import { buildActivityExport, readExportHealth } from './activity-export.js';
 
 const copy = {
   en: {
@@ -74,7 +74,7 @@ $('version').textContent = versionLabel;
 async function readReport() {
   const { logs, deliveryDiagnostics, incidentLogs, incidentDeliveries, activityStats, diagnosticsHealth } =
     await chrome.storage.local.get(['logs', 'deliveryDiagnostics', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth']);
-  const sessionHealth = (await chrome.storage.session.get('diagnosticsHealth')).diagnosticsHealth;
+  const sessionHealth = await readExportHealth(chrome.storage.session, diagnosticsHealth);
   let platform = 'unknown';
   try {
     const info = await chrome.runtime.getPlatformInfo?.();

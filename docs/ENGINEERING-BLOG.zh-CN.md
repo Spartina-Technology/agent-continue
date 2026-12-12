@@ -1,10 +1,10 @@
-# 构建 Agent Continue v5.9.1：六层验证模型、双传输加固与 OS 持久 AI 控制平面
+# 构建 Agent Continue v5.9.2：六层验证模型、双传输加固与 OS 持久 AI 控制平面
 
 **语言版本：** [English](ENGINEERING-BLOG.md) · **简体中文** · [网页交互版](https://1235357.github.io/agent-continue-blog.html) · [项目主页 README](../README.zh-CN.md) · [L1–L6 排障矩阵](TROUBLESHOOTING.md)
 
 ---
 
-在真实的长时 AI 编码与科研工作流中，自动化助手往往卡在两件看似平庸却致命的小事上：浏览器后台标签页进入休眠或被危险确认框阻断，以及本机 MCP 守护桥在端口冲突、Windows 重启、Fake-IP 虚拟网卡规则或未受控的 `stdio` 子进程调用后静默失效或显示假绿连接。**Agent Continue v5.9.1** 将两者收束为同一套可分层验证的工程体系：高度隔离的 Manifest V3 后台调度扩展（**Product A**）与系统级常驻、支持 `L1–L6` 在线自检的双传输 Windows + OpenSSH MCP 守护桥（**Product B**）。
+在真实的长时 AI 编码与科研工作流中，自动化助手往往卡在两件看似平庸却致命的小事上：浏览器后台标签页进入休眠或被危险确认框阻断，以及本机 MCP 守护桥在端口冲突、Windows 重启、Fake-IP 虚拟网卡规则或未受控的 `stdio` 子进程调用后静默失效或显示假绿连接。**Agent Continue v5.9.2** 将两者收束为同一套可分层验证的工程体系：高度隔离的 Manifest V3 后台调度扩展（**Product A**）与系统级常驻、支持 `L1–L6` 在线自检的双传输 Windows + OpenSSH MCP 守护桥（**Product B**）。
 
 > **初学者速查词表（5 个核心概念）：**
 > - **MCP (`Model Context Protocol`)**：AI 助手发现工具（`tools/list`）与调用本地能力（`tools/call`）的标准 JSON-RPC 2.0 协议。
@@ -15,7 +15,7 @@
 
 本文采用 **“先看双栏架构图，再按 5 个阶段递进拆解”** 的方式，还原每一处工程设计背后的失效现场、源码实现与冷验证守门规则。
 
-![Agent Continue v5.9.1 全链路系统架构与统一安全决策树](figures/agent-continue-architecture.svg)
+![Agent Continue v5.9.2 全链路系统架构与统一安全决策树](figures/agent-continue-architecture.svg)
 
 *图表源文件：[架构总览 SVG](figures/agent-continue-architecture.svg) · [可编辑 Draw.io XML](figures/agent-continue-architecture.drawio)*
 
@@ -35,7 +35,7 @@
 | **3** | **本机控制面与 OAuth 网关** | `bridge/streamable-http-server.mjs`、`bridge/oauth-server.mjs`、`bridge/extension-pairing.mjs` | 本机独占 `/ui`、`/api/*`、`/ext/*`（`isStrictlyLocalRequest`）；公网 `/mcp` + PKCE `S256`（10 次 PIN 锁定） | 隧道泄露本机控制台或恶意重定向回调劫持 |
 | **4** | **统一 MCP 安全门禁** | `bridge/mcp-security.mjs`（`createSecurityGuard`、`evaluateToolCall`）、`windows-full-mcp.mjs`（`startStdioServer`） | 实时读取 `bridge-policy.json`；在 `tools/list` 过滤 8 个桌面工具；HTTP 与 `stdio` 同享敏感路径拦截 | OpenAI Tunnel `stdio` 子进程绕过急停或读取 `.ssh`/浏览器凭据 |
 | **5** | **DPAPI 密钥与脱敏审计** | `bridge/one-click-engine.mjs`（`protectAdminKeyAtRest`）、`bridge/bridge-events.mjs` | 通过 Windows DPAPI `ProtectedData::Protect(..., CurrentUser)` 加密写入 `secrets/openai-admin-key.dpapi`；写入 `audit.jsonl` | 明文残留 OpenAI Admin Key 或日志泄露访问令牌 |
-| **6** | **26 工具宿主与 SSH 执行层** | `native/desktop-commander/windows-full-mcp.mjs`（`createWindowsFullMcpRuntime`、`SERVER_VERSION = '5.9.1'`） | **18 个核心**工具 + **8 个可切换**桌面 Computer Use 工具（`MAX_SESSIONS=32`、`STRIPPED_ENV_PATTERN`） | 失控子进程、环境密钥泄漏或内网主机暴露公网 |
+| **6** | **26 工具宿主与 SSH 执行层** | `native/desktop-commander/windows-full-mcp.mjs`（`createWindowsFullMcpRuntime`、`SERVER_VERSION = '5.9.2'`） | **18 个核心**工具 + **8 个可切换**桌面 Computer Use 工具（`MAX_SESSIONS=32`、`STRIPPED_ENV_PATTERN`） | 失控子进程、环境密钥泄漏或内网主机暴露公网 |
 
 ```json
 // HTTP 与 OpenAI Tunnel stdio 共享策略与审计契约（bridge-policy.json & mcp-stdio.env）
@@ -58,7 +58,7 @@
 4. **原生 `stdio` 绕过 HTTP 安全中间件**：仅在 Streamable HTTP 网关加锁远远不够，`tunnel-client` 以 `stdio` 直接拉起 MCP 进程时若不读 `bridge-policy.json`，桌面控制与路径护栏都会被绕过。
 5. **故障转移无冷却期切断长任务**：主隧道恢复瞬间立刻强杀备用 Quick Tunnel，会把正在执行中的工具调用与尚未完成传播的连接硬生生掐断。
 
-Agent Continue v5.9.1 在五个核心演进阶段之上进一步收束 `L1–L6` 分层诊断、有界 `/ext/self-test`、未知 `Mcp-Session-Id` `404` 拦截及 `198.18.0.0/15` TUN Fake-IP 排障。
+Agent Continue v5.9.2 在五个核心演进阶段之上进一步收束 `L1–L6` 分层诊断、有界 `/ext/self-test`、未知 `Mcp-Session-Id` `404` 拦截及 `198.18.0.0/15` TUN Fake-IP 排障。
 
 ---
 
@@ -89,7 +89,7 @@ Agent Continue v5.9.1 在五个核心演进阶段之上进一步收束 `L1–L6`
 
 ## 阶段三：双传输平面的高可用切换与 `120s` 冷却降级
 
-![Agent Continue v5.9.1 双传输架构、DPAPI 密钥保护与故障转移决策树](figures/agent-continue-transport-recovery.svg)
+![Agent Continue v5.9.2 双传输架构、DPAPI 密钥保护与故障转移决策树](figures/agent-continue-transport-recovery.svg)
 
 *图表源文件：[传输与恢复 SVG](figures/agent-continue-transport-recovery.svg) · [可编辑 Draw.io XML](figures/agent-continue-transport-recovery.drawio)*
 
@@ -119,11 +119,11 @@ Agent Continue v5.9.1 在五个核心演进阶段之上进一步收束 `L1–L6`
 
 自 v5.6.0 起统一了 HTTP 与 OpenAI Tunnel `stdio` 安全门禁，**v5.9.1** 在 [`bridge/mcp-security.mjs`](../bridge/mcp-security.mjs) 与 [`bridge/streamable-http-server.mjs`](../bridge/streamable-http-server.mjs) 上收束全链路可验证性：
 
-![Agent Continue v5.9.1 L1-L6 分层模型与有界自检时序图](figures/agent-continue-l1-l6-selftest.svg)
+![Agent Continue v5.9.2 L1-L6 分层模型与有界自检时序图](figures/agent-continue-l1-l6-selftest.svg)
 
 *图表源文件：[L1–L6 自检闭环 SVG](figures/agent-continue-l1-l6-selftest.svg) · [可编辑 Draw.io XML](figures/agent-continue-l1-l6-selftest.drawio)*
 
-- **默认启用 stdio 安全校验与会话卫生**：[`native/desktop-commander/windows-full-mcp.mjs`](../native/desktop-commander/windows-full-mcp.mjs)（`SERVER_VERSION = '5.9.1'`）引入 [`bridge/mcp-security.mjs`](../bridge/mcp-security.mjs) 的 `createSecurityGuard()` 与 `annotateToolDefinition()`。`createWindowsFullMcpRuntime()` 保持 `enforceSecurity` 默认 `false` 以免 `streamable-http-server.mjs` 双重审计；`startStdioServer()` 默认启用安全拦截；Streamable HTTP 新增 2 小时 TTL 与 256 会话上限、未知/过期 `Mcp-Session-Id` 严格返回 HTTP `404`、OAuth DCR 64 客户端上限与限流，以及 `< 5s` 端到端 `/ext/self-test`（实测 `401`、`echo`+`windows_status`、公网 discovery、吊销 `401` 及 `finally` 安全恢复的 `423` 急停拦截）。
+- **默认启用 stdio 安全校验与会话卫生**：[`native/desktop-commander/windows-full-mcp.mjs`](../native/desktop-commander/windows-full-mcp.mjs)（`SERVER_VERSION = '5.9.2'`）引入 [`bridge/mcp-security.mjs`](../bridge/mcp-security.mjs) 的 `createSecurityGuard()` 与 `annotateToolDefinition()`。`createWindowsFullMcpRuntime()` 保持 `enforceSecurity` 默认 `false` 以免 `streamable-http-server.mjs` 双重审计；`startStdioServer()` 默认启用安全拦截；Streamable HTTP 新增 2 小时 TTL 与 256 会话上限、未知/过期 `Mcp-Session-Id` 严格返回 HTTP `404`、OAuth DCR 64 客户端上限与限流，以及 `< 5s` 端到端 `/ext/self-test`（实测 `401`、`echo`+`windows_status`、公网 discovery、吊销 `401` 及 `finally` 安全恢复的 `423` 急停拦截）。
 - **子进程最小环境变量与实时 Fail-Closed**：所有子进程通过 `STRIPPED_ENV_PATTERN` 剥离敏感密钥（`OPENAI_ADMIN_KEY`、`CLOUDFLARED_TOKEN`、`RELAY_SECRET` 等）；每次 `tools/list` 按 `computerUseEnabled` 动态过滤 8 个桌面工具，每次 `tools/call` 通过 `syncPolicyFromDisk()` 实时重读策略（JSON 损坏直接 Fail-Closed），验证 `realpathSync.native()` 路径及命令字符串，最终向 `audit.jsonl` 写入带 `durationMs`、`status` 与 `sanitizeAuditString()` 脱敏摘要的记录。
 - **DPAPI 静态加密**：[`bridge/one-click-engine.mjs`](../bridge/one-click-engine.mjs) 提供 `protectAdminKeyAtRest()` 与 `unprotectAdminKeyAtRest()`，在 Windows 上调用 `.NET` `ProtectedData::Protect(..., CurrentUser)` 将 OpenAI Admin Key 加密存储至 `secrets/openai-admin-key.dpapi`，并自动清理遗留明文文件与收紧文件 ACL。
 
@@ -133,7 +133,7 @@ Agent Continue v5.9.1 在五个核心演进阶段之上进一步收束 `L1–L6`
 
 每一处改动在合并发布前都必须经过自动化验证：
 
-- **四路隔离打包**：[`scripts/package.py`](../scripts/package.py) 按严格白名单分别构建完整开发版（`agent-continue-5.9.1.zip`）、Chrome 应用商店纯净版（`agent-continue-5.9.1-cws-store.zip`，零 `nativeMessaging` + `127.0.0.1:39140..39150`）、Firefox 140.0+ MV3 版（`agent-continue-5.9.1-firefox.zip`），以及内含 `bridge/mcp-security.mjs` 的独立守护桥归档（`agent-continue-windows-bridge.zip`），并由 `scripts/check_version_parity.py` 自动守门版本号与 SHA-256 同步。
+- **四路隔离打包**：[`scripts/package.py`](../scripts/package.py) 按严格白名单分别构建完整开发版（`agent-continue-5.9.2.zip`）、Chrome 应用商店纯净版（`agent-continue-5.9.2-cws-store.zip`，零 `nativeMessaging` + `127.0.0.1:39140..39150`）、Firefox 140.0+ MV3 版（`agent-continue-5.9.2-firefox.zip`），以及内含 `bridge/mcp-security.mjs` 的独立守护桥归档（`agent-continue-windows-bridge.zip`），并由 `scripts/check_version_parity.py` 自动守门版本号与 SHA-256 同步。
 - **有头浏览器 + 工作流闭环校验**：本地与 CI 联合执行有头 Chromium Playwright（`TEST_HEADED=1`）、`npm run check`、`test_package.py`、`test_release_source.py` 以及 `test_windows_release_workflow.py`（确保 `.github/workflows/release.yml` 在打标签构建前调用 `prepareCompatibilityPayload()` 并输出可复核 `SHA256SUMS`），确保 `main` 分支零测试产物残留。
 
 ---

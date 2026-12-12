@@ -118,11 +118,12 @@ function sanitizeLogCollection(source) {
   return { sourceCount, entries: output };
 }
 
+const DELIVERY_LIMIT = 20;
 function sanitizeDeliveryCollection(source) {
   const list = Array.isArray(source) ? source : [];
   const count = own(list, 'length') ?? 0;
   const retained = [];
-  for (let index = count - 1; index >= 0 && retained.length < 20; index--) {
+  for (let index = count - 1; index >= 0 && retained.length < DELIVERY_LIMIT; index--) {
     const value = sanitizeDeliveryDiagnostics(own(list, index));
     if (value) retained.push(value);
   }
@@ -197,6 +198,15 @@ function summarizeNativeBridge(entries) {
     ...(Object.keys(countsByPayloadStatus).length ? { countsByPayloadStatus } : {}) } : null;
 }
 
+export async function readExportHealth(session, stored) {
+  try {
+    return (await session.get('diagnosticsHealth')).diagnosticsHealth || stored;
+  } catch {
+    // A persisted snapshot cannot establish current health after a session read failure.
+    return { writeFailures: stored?.writeFailures, persistence: 'unknown' };
+  }
+}
+
 export function buildActivityExport(options = {}) {
   const input = record(options) ? options : null;
   const logs = own(input, 'logs');
@@ -243,6 +253,18 @@ export function buildActivityExport(options = {}) {
       activeSnapshots: retained.filter(entry => entry.state === 'running').length },
   };
   const summary = activityStats !== undefined ? sanitizeSummary(activityStats, includeTimestamps, origin) : null;
+  // Event counters and the rolling trace buffer have no shared per-send key.
+  const sentEvents = summary?.countsByEvent?.sent;
+  const sentSnapshots = retained.filter(entry => entry.state === 'sent');
+  coverage.deliveryWindow = {
+    omittedScope: 'export-input-only',
+    atRetentionLimit: retained.length === DELIVERY_LIMIT,
+    summarySentEvents: sentEvents ?? null,
+    retainedSentSnapshots: sentSnapshots.length,
+    retainedConfirmedSnapshots: sentSnapshots.filter(entry => entry.stage === 'receipt' &&
+      ['receipt-confirmed', 'manual-receipt-confirmed'].includes(entry.reason)).length,
+    historyCoverage: sentEvents > sentSnapshots.length ? 'insufficient-snapshots' : 'unverified',
+  };
   const nativeBridge = summarizeNativeBridge(output);
   return {
     format: 'agent-continue-activity', version: 7,
@@ -251,7 +273,7 @@ export function buildActivityExport(options = {}) {
     ...(includeTimestamps ? { exportedAt: new Date(now).toISOString() } : {}),
     ...(environment ? { environment } : {}),
     excludedEntries: sourceCount - output.length,
-    retention: { logs: 200, deliveries: 20, incidentLogs: 200, incidentDeliveries: 20 },
+    retention: { logs: 200, deliveries: DELIVERY_LIMIT, incidentLogs: 200, incidentDeliveries: DELIVERY_LIMIT },
     logs: formatLogs(output),
     deliveries: formatDeliveries(retained),
     ...(hasIncidentInputs ? {

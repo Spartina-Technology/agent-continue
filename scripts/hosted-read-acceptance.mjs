@@ -160,6 +160,9 @@ async function compare(runDir, surface) {
   const { expected, assertCurrent } = probe(runDir, surface);
   const text = await readStdin();
   assertCurrent();
+  // Client input can arrive long after the initial local read.
+  if (probe(runDir, surface).expected !== expected) throw new CanaryError('PROBE_CHANGED');
+  assertCurrent();
   const candidate = oneMarker(text, surface);
   return { ok: true, match: Boolean(candidate && digest(candidate) === expected), surface, toolInvocationVerified: false };
 }
@@ -191,6 +194,13 @@ function correlateAudit(runDir, surface, returnedText, openedAt, closedAt) {
     correlated: auditMatched && markerMatched, toolInvocationVerified: false };
 }
 
+// Count ambiguous Windows casing as traffic, but require exact spelling for proof.
+function touchesProbe(name, file) {
+  if (typeof name !== 'string' || !path.isAbsolute(name)) return false;
+  const normalized = path.normalize(name);
+  return normalized === file || (process.platform === 'win32' && normalized.toLowerCase() === file.toLowerCase());
+}
+
 export function verifyHostedReadHistory(runDir, surface, logFile, { openedAt, closedAt }) {
   const { file, expected, assertCurrent } = probe(runDir, surface);
   const result = { surface, exactCalls: 0, otherReadCalls: 0, matchingCalls: 0, markerMatched: false,
@@ -207,10 +217,11 @@ export function verifyHostedReadHistory(runDir, surface, logFile, { openedAt, cl
     const requested = entry?.toolName === 'read_file' ? [args?.path] :
       entry?.toolName === 'read_multiple_files' && Array.isArray(args?.paths) ? args.paths : [];
     return at >= openedAt && at <= closedAt && (args?.isUrl === undefined || args.isUrl === false) &&
-      requested.some(name => typeof name === 'string' && path.isAbsolute(name) && path.normalize(name) === file);
+      requested.some(name => touchesProbe(name, file));
   });
   const calls = onPath.filter(entry => entry.toolName === expectedTool &&
-    (expectedTool === 'read_file' || entry.arguments.paths.length === 1));
+    (expectedTool === 'read_file' ? path.normalize(entry.arguments.path) === file :
+      entry.arguments.paths.length === 1 && path.normalize(entry.arguments.paths[0]) === file));
   result.exactCalls = calls.length;
   result.otherReadCalls = onPath.length - calls.length;
   result.providerErrors = calls.filter(({ output }) => output?.isError === true).length;
@@ -343,19 +354,18 @@ export function prepareHostedAppendProbe(state, { requireReadback = false } = {}
       text.startsWith(initial + content.repeat(2)) ? 'appended-more-than-once' : 'unexpected-bytes';
     const calls = entries.filter(entry => {
       const target = entry?.arguments?.path;
-      return entry.toolName === 'write_file' &&
-        typeof target === 'string' && path.isAbsolute(target) && path.normalize(target) === file;
+      return entry.toolName === 'write_file' && touchesProbe(target, file);
     });
     const matching = calls.filter(({ arguments: args, output }) =>
-      args.mode === 'append' && args.content === content && output && output.isError !== true &&
+      path.normalize(args.path) === file && args.mode === 'append' && args.content === content && output && output.isError !== true &&
       Array.isArray(output.content));
     const matchingWriteCalls = matching.length;
     let readEvidence;
     if (requireReadback) {
       const reads = entries.filter(entry => entry.toolName === 'read_file' &&
-        typeof entry.arguments?.path === 'string' && path.normalize(entry.arguments.path) === file);
+        touchesProbe(entry.arguments?.path, file));
       const matchingReads = reads.filter(entry => {
-        if (matching.length !== 1 || entries.indexOf(entry) <= entries.indexOf(matching[0]) ||
+        if (path.normalize(entry.arguments.path) !== file || matching.length !== 1 || entries.indexOf(entry) <= entries.indexOf(matching[0]) ||
             entry.arguments.isUrl === true || entry.output?.isError === true || !Array.isArray(entry.output?.content)) return false;
         const output = entry.output.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => block.text).join('\n');

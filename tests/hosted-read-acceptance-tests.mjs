@@ -118,8 +118,27 @@ function fixture(t) {
     return JSON.parse(result.stdout);
   }
 
-  return {prepare, compare, challenges, history, invoke, assertRedacted};
+  return {prepare, compare, challenges, history, invoke, assertRedacted, env};
 }
+
+test('compare rejects a local marker changed while awaiting the client', t => {
+  const {prepare, env, assertRedacted} = fixture(t);
+  const run = prepare();
+  const result = spawnSync(process.execPath, ['-e', `
+    process.stdin[Symbol.asyncIterator] = async function* () {
+      const file = require('node:path').join(process.argv[3], 'dot.txt');
+      const fs = require('node:fs');
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(file, 'changed');
+      yield original;
+    };
+    import(require('node:url').pathToFileURL(process.argv[1]).href);
+  `, cli, 'compare', run.dir, 'dot'], {env, encoding: 'utf8', windowsHide: true, timeout: 10000});
+  assert.ifError(result.error);
+  assertRedacted(result);
+  assert.equal(result.status, 2);
+  assert.equal(JSON.parse(result.stderr).error, 'INVALID_MARKER_FILE');
+});
 
 function auditFixture(t, surface = 'chatgpt') {
   const {prepare, invoke, assertRedacted} = fixture(t);
@@ -328,6 +347,21 @@ test('comparison separates preview attribution and catches alternate-tool reads 
     {exactCalls: 0, otherReadCalls: 1, matchingCalls: 0, markerMatched: false});
 });
 
+test('Windows case variants count as traffic but cannot prove a read', {skip: process.platform !== 'win32'}, t => {
+  const {prepare, history} = fixture(t);
+  const run = prepare(true);
+  for (const surface of ['chatgpt', 'dot', 'chatgpt-control']) {
+    const {file, raw} = run.probes[surface];
+    const alias = file === file.toUpperCase() ? file.toLowerCase() : file.toUpperCase();
+    const multi = surface === 'chatgpt-control';
+    history(run, surface, [{timestamp: new Date(1500).toISOString(),
+      toolName: multi ? 'read_multiple_files' : 'read_file',
+      arguments: multi ? {paths: [alias]} : {path: alias},
+      output: {content: [{type: 'text', text: raw}]}}],
+      {exactCalls: 0, otherReadCalls: 1, matchingCalls: 0, markerMatched: false});
+  }
+});
+
 test('a UI preview is transport evidence, never a passing single read', t => {
   const {prepare, history} = fixture(t);
   const run = prepare();
@@ -491,6 +525,17 @@ test('guarded append also requires an ordered provider read and independently ob
   for (const events of [[write], [read, write], [write, read, read], [write, {...read, output: write.output}]]) {
     record(...events);
     assert.equal(verify(window, {browserDigest}).verified, false);
+  }
+  if (process.platform === 'win32') {
+    const alias = request.path.toUpperCase();
+    assert.notEqual(alias, request.path);
+    for (const event of [write, read]) {
+      const variant = {...event, arguments: {...event.arguments, path: alias}};
+      record(write, variant, read);
+      assert.equal(verify(window, {browserDigest}).verified, false);
+      record(event === write ? variant : write, event === read ? variant : read);
+      assert.equal(verify(window, {browserDigest}).verified, false);
+    }
   }
   record(write, read);
   assert.equal(verify(window).verified, false);

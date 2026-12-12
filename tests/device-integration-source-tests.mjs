@@ -36,7 +36,7 @@ test('unified Connect wizard replaces legacy device buttons without changing the
   assert.equal((html.match(/role="tabpanel"/g) || []).length, 4);
   assert.equal((read('devices.html').match(/https:\/\/chatgpt\.com\//g) || []).length, 2);
   assert.match(read('devices.html'), /<a href="https:\/\/chatgpt\.com\/plugins" target="_blank" rel="noopener noreferrer"/);
-  assert.match(read('devices.html'), /<a href="https:\/\/chatgpt\.com\/#settings\/Connectors" target="_blank" rel="noopener noreferrer"/);
+  assert.match(read('devices.html'), /<a href="https:\/\/chatgpt\.com\/settings\/plugins-settings" target="_blank" rel="noopener noreferrer"/);
 });
 
 test('candidate device resources are explicit packaging inputs, not a recursive code scan', () => {

@@ -5,6 +5,12 @@
  * static verification passes without relaxing `CWS_PURE_FORBIDDEN_LOOPBACK_RE`.
  */
 
+// Do not substitute the extension's own release number for a missing Bridge version.
+export function reportedBridgeVersion(status) {
+  const candidates = [status?.layers?.L2_device?.version, status?.version];
+  return candidates.find(v => typeof v === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(v)) ?? null;
+}
+
 export const DEFAULT_BRIDGE_PORT = 39140;
 export const BRIDGE_PORT_MIN = 39140;
 export const BRIDGE_PORT_MAX = 39150;

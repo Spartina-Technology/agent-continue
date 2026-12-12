@@ -127,7 +127,7 @@ function manifestSignature(manifest) {
   });
 }
 
-function audit(installDir, current) {
+function audit(installDir, current, includeBaseline = false) {
   let info;
   try { info = fs.lstatSync(installDir); }
   catch (error) {
@@ -145,6 +145,7 @@ function audit(installDir, current) {
   const installedRecords = new Map(installed.files.map(record => [record.path, record]));
   const currentRecords = new Map(current.files.map(record => [record.path, record]));
   const missing = [], drifted = [], manifestDrift = [];
+  let matchesInstalled = true;
   for (const record of current.files) {
     const installedRecord = installedRecords.get(record.path);
     if (!installedRecord) {
@@ -161,8 +162,10 @@ function audit(installDir, current) {
       manifestDrift.push(record.path);
       continue;
     }
-    if (bytes.length !== record.bytes || sha256(bytes) !== record.sha256) drifted.push(record.path);
-    if (bytes.length !== installedRecord.bytes || sha256(bytes) !== installedRecord.sha256) {
+    const digest = sha256(bytes);
+    if (bytes.length !== record.bytes || digest !== record.sha256) drifted.push(record.path);
+    if (bytes.length !== installedRecord.bytes || digest !== installedRecord.sha256) {
+      matchesInstalled = false;
       manifestDrift.push(record.path);
     }
   }
@@ -181,16 +184,28 @@ function audit(installDir, current) {
     manifestDrift: unique(manifestDrift),
     manifestMatches: manifestSignature(installed) === manifestSignature(current),
   };
+  // Consistency with the local manifest is not proof of publisher authenticity.
+  if (includeBaseline) result.installedFilesMatchManifest = matchesInstalled &&
+    !missing.length && !extra.length && installedRecords.size === currentRecords.size;
   if (!result.manifestMatches || result.missing.length || result.drifted.length ||
       result.extra.length || result.manifestDrift.length) result.status = 'upgrade-required';
   return result;
 }
 
-export function runPayloadAudit(args) {
+export function runPayloadAudit(args, { includeBaseline = false, checkReplacement = false } = {}) {
   const options = parsePayloadAuditArguments(args);
   if (options.help) return { ok: true, usage: 'payload-audit --install-dir <directory> [--package-root <directory>]',
     exitCodes: { current: 0, 'upgrade-required': 2, invalid: 1 } };
-  return audit(options.installDir, sourceManifest(options.packageRoot));
+  const result = audit(options.installDir, sourceManifest(options.packageRoot), includeBaseline);
+  if (checkReplacement && result.status === 'upgrade-required') {
+    // Match the installer's veto without opening either configuration file.
+    const guarded = ['official-runtime.json', 'official-runtime-startup.json'].some(name => {
+      try { fs.lstatSync(path.join(options.installDir, name)); return true; }
+      catch (error) { return error.code !== 'ENOENT'; }
+    });
+    if (guarded) result.replacementBlocked = 'existing_install_connection_state';
+  }
+  return result;
 }
 
 const startupFiles = new Set(['official-startup-maintenance.mjs', 'official-startup-runtime.mjs', 'runtime-diagnostics.mjs']);

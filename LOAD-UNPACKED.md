@@ -1,6 +1,6 @@
 # Unified Load Unpacked Extension Guide (Chrome / Edge / Firefox)
 
-This single archive (`agent-continue-5.9.1.zip`) supports **Google Chrome** and **Microsoft Edge** out of the box without splitting into separate downloads (a dedicated Firefox MV3 archive `agent-continue-5.9.1-firefox.zip` is also shipped on GitHub Releases, or switchable via `node scripts/switch-manifest.mjs firefox`).
+This single archive (`agent-continue-5.9.2.zip`) supports **Google Chrome** and **Microsoft Edge** out of the box without splitting into separate downloads (a dedicated Firefox MV3 archive `agent-continue-5.9.2-firefox.zip` is also shipped on GitHub Releases, or switchable via `node scripts/switch-manifest.mjs firefox`).
 
 ## 1. Chrome & Edge (Default Ready)
 

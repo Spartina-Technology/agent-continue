@@ -2567,10 +2567,12 @@ export async function pageAction(args) {
         let end = Math.min(offset + chunkSize, logicalValue.length);
         if (end < logicalValue.length) {
           const minimum = offset + Math.floor(chunkSize / 2);
-          const paragraph = logicalValue.lastIndexOf('\n\n', end - 2);
-          const line = logicalValue.lastIndexOf('\n', end - 1);
-          if (paragraph >= minimum) end = paragraph + 2;
-          else if (line >= minimum) end = line + 1;
+          // A newline-free prompt must not rescan its entire prefix on every write.
+          const tail = logicalValue.slice(minimum, end);
+          const paragraph = tail.lastIndexOf('\n\n');
+          const line = tail.lastIndexOf('\n');
+          if (paragraph >= 0) end = minimum + paragraph + 2;
+          else if (line >= 0) end = minimum + line + 1;
         }
         const prior = logicalValue.charCodeAt(end - 1);
         const next = logicalValue.charCodeAt(end);
@@ -2638,13 +2640,14 @@ export async function pageAction(args) {
         }
         actualExpected = logicalActual;
         // Probe once after an isolated stall, never after rejection or a rewrite.
-        if (!recoveryProbeUsed && !fixedOverheadDetected && prevSlowRate > 0 &&
-            chunkSize === 250 && metrics.counters.slowChunks === 1 &&
+        const isolatedStall = prevSlowRate > 0 && chunkSize === 250 && metrics.counters.slowChunks === 1;
+        const moderateBackoff = chunkSize === 128 && metrics.counters.slowChunks === 0;
+        if (!recoveryProbeUsed && !fixedOverheadDetected && (isolatedStall || moderateBackoff) &&
             !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts &&
-            !metrics.counters.chunkDifferences && chunk.length === 250 && chunkElapsed < 200) {
+            !metrics.counters.chunkDifferences && chunk.length === chunkSize && chunkElapsed < 200) {
           if (++fastChunks === 4) {
             recoveryProbeUsed = true;
-            chunkSize = 500;
+            chunkSize = moderateBackoff ? 250 : 500;
           }
         } else {
           fastChunks = 0;

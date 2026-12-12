@@ -25,6 +25,34 @@ PUBLIC_DOCS = (
 )
 
 
+class WindowsBridgeArchiveTests(unittest.TestCase):
+    def test_bridge_rejects_mislabeled_runtime(self):
+        payload = {name: (ROOT / src).read_bytes() for src, name in package.BRIDGE_PACKAGE_ENTRIES}
+        version = package.validate_bridge_labels(payload)
+        for name in ("bridge/streamable-http-server.mjs", "bridge/release-manager.mjs",
+                     "native/desktop-commander/windows-full-mcp.mjs"):
+            with self.subTest(name=name):
+                changed = payload[name].replace(version, b"0.0.0")
+                with self.assertRaises(package.PackageError):
+                    package.validate_bridge_labels({**payload, name: changed})
+
+    def test_extracted_bridge_starts_and_honors_pause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = package.package_windows_bridge(ROOT, root)
+            extracted = root / "extracted"
+            with zipfile.ZipFile(archive) as bundle:
+                name = "bridge/tunnel-supervisor.mjs"
+                self.assertEqual(bundle.read(name), package.shipped_bytes(name, (ROOT / name).read_bytes()))
+                bundle.extractall(extracted)
+            # Resolve imports from the extracted payload, never from the checkout.
+            subprocess.run(
+                ["node", "--input-type=module", "-"],
+                input=(ROOT / "tests/bridge-archive-smoke.mjs").read_text(encoding="utf-8"),
+                text=True, cwd=extracted, check=True, timeout=30,
+            )
+
+
 class FlatMcpParityTests(unittest.TestCase):
     def test_derived_entry_must_match_both_sources_and_unique_manifest_record(self):
         spec = importlib.util.spec_from_file_location("parity", ROOT / "scripts/check_version_parity.py")

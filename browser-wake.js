@@ -229,7 +229,15 @@ export function bindBrowserWake(api, { host = BROWSER_WAKE_HOST, onResult = () =
       const name = RECOVERY_PREFIX + id;
       // One recovery budget per browser session, even if the service worker sleeps.
       await session.set({ [RECOVERY]: name });
-      if (requested === revision) await alarms.create(name, { delayInMinutes: 0.5 });
+      if (requested !== revision) return;
+      try {
+        await alarms.create(name, { delayInMinutes: 0.5 });
+      } catch {
+        // Retry registration only. Reuse the name even if the first call took effect.
+        if (requested !== revision || !await permissions.contains(NATIVE_PERMISSION) ||
+            (await session.get(RECOVERY))[RECOVERY] !== name || requested !== revision) return;
+        await alarms.create(name, { delayInMinutes: 0.5 });
+      }
     });
   }
   function wake(mode = 'initial', alarmName, allowed = () => true) {

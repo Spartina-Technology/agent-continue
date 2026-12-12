@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildPackage } from '../native/bootstrap/build-package.mjs';
+import { parsePayloadAuditResult, renderPayloadAuditResult } from '../setup-payload-audit.js';
 import { runPayloadAudit, stageStartupPayloadHandoff } from '../native/bootstrap/payload-audit.mjs';
 import { PROVIDER, RUNTIME_FILES } from '../native/bootstrap/payload-layout.mjs';
 import { maintainStartupPayload } from '../scripts/startup-payload-transaction.mjs';
@@ -33,6 +34,36 @@ function fixture(t) {
   fs.writeFileSync(path.join(packageRoot, 'payload-manifest.json'), JSON.stringify(manifest) + '\n');
   return { root, packageRoot, installDir, current, manifest };
 }
+
+test('browser status distinguishes installed drift from an invalid installation without modifying it',
+  { skip: process.platform !== 'win32' }, t => {
+    const f = fixture(t);
+    const inspect = () => {
+      const result = spawnSync(process.execPath, [path.join(repo, 'cli.mjs'), 'browser-install-status',
+        '--install-dir', f.installDir], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+      assert.equal(result.status, 1);
+      return JSON.parse(result.stdout);
+    };
+    const invalid = { ok: false, error: 'browser_wake_invalid_install' };
+    assert.deepEqual(inspect(), invalid);
+    install(f, f.current);
+    const file = path.join(f.installDir, 'app', f.current[0][0]);
+    assert.deepEqual(inspect(), { ...invalid, payloadStatus: 'upgrade-required', changed: false });
+    assert.deepEqual(fs.readFileSync(file), f.current[0][1]);
+    for (const name of ['official-runtime.json', 'official-runtime-startup.json']) {
+      const marker = path.join(f.installDir, name);
+      fs.writeFileSync(marker, 'opaque');
+      assert.deepEqual(inspect(), { ...invalid, payloadStatus: 'upgrade-required',
+        replacementBlocked: 'existing_install_connection_state', changed: false });
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'opaque');
+      fs.unlinkSync(marker);
+    }
+    fs.writeFileSync(file, 'not the installed bytes');
+    assert.deepEqual(inspect(), { ...invalid, payloadStatus: 'installed-baseline-unverified', changed: false });
+    assert.equal(fs.readFileSync(file, 'utf8'), 'not the installed bytes');
+    fs.unlinkSync(file);
+    assert.deepEqual(inspect(), { ...invalid, payloadStatus: 'installed-baseline-unverified', changed: false });
+  });
 
 function install(f, files, { extra = [] } = {}) {
   const manifest = {
@@ -364,6 +395,18 @@ test('packaged bin payload-audit command preserves read-only exit codes', t => {
   assert.equal(drifted.status, 2, drifted.stderr);
   assert.equal(JSON.parse(drifted.stdout).status, 'upgrade-required');
   assert.deepEqual(snapshot(f.installDir), beforeDrift);
+  for (const name of ['official-runtime.json', 'official-runtime-startup.json']) {
+    const marker = path.join(f.installDir, name);
+    fs.writeFileSync(marker, 'opaque');
+    const beforeProtected = snapshot(f.installDir);
+    const check = spawnSync(process.execPath, args, {encoding:'utf8',timeout:10000,windowsHide:true});
+    assert.equal(check.status, 2);
+    const parsed = parsePayloadAuditResult(check.stdout);
+    assert.equal(parsed.status, 'replacement-blocked');
+    assert.doesNotMatch(renderPayloadAuditResult(parsed), /guided-browser-replace/);
+    assert.deepEqual(snapshot(f.installDir), beforeProtected);
+    fs.unlinkSync(marker);
+  }
 });
 
 test('installed payload audit rejects overlapping roots in either direction', t => {
