@@ -341,7 +341,7 @@ function Test-BridgeSameDaemonObservation($Before, $After) {
     $Before.StartedAt -eq $After.StartedAt -and $Before.ReleaseId -ceq $After.ReleaseId)
 }
 
-function Assert-BridgePayloadUpdateAllowed {
+function Assert-BridgePayloadUpdateAllowed([ref]$StartupSnapshot) {
   if ($Port -lt 1024 -or $Port -gt 65535) { throw 'Invalid Windows Bridge port.' }
   $observed = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
   if ($observed.State -eq 'LegacyIdentityUnavailable') {
@@ -352,6 +352,7 @@ function Assert-BridgePayloadUpdateAllowed {
   }
   try { $startup = Assert-BridgeStartupPreflight }
   catch { throw ('BRIDGE_UPGRADE_IDENTITY_UNVERIFIED: Startup ownership could not be verified. No payload was applied by preflight. ' + $_.Exception.Message) }
+  if ($StartupSnapshot) { $StartupSnapshot.Value = $startup }
   if ($observed.State -eq 'Absent' -and $startup.Task -and $startup.Task.State -in 'Running','Queued') {
     throw 'BRIDGE_UPGRADE_TASK_ACTIVE: The exact root scheduled task is active without an authenticated Bridge listener. No payload was applied by preflight. Wait for the task to settle or stop the verified Bridge through its operator controls, then rerun setup.'
   }
@@ -461,13 +462,18 @@ $daemonArgs = $startupActions.Daemon
 $hiddenPsCmd = $startupActions.Interactive
 $launcherDaemonArgs = $startupActions.LauncherDaemon
 $launcherHiddenPsCmd = $startupActions.LauncherInteractive
-if (-not $Uninstall) { Assert-BridgePayloadUpdateAllowed }
+$startupSnapshot = $null
+if (-not $Uninstall) { Assert-BridgePayloadUpdateAllowed ([ref]$startupSnapshot) }
 if ($PreflightOnly) {
   # No downloads, pairing challenges, release changes or startup registration.
   [pscustomobject]@{
     State = 'UpgradeGuardsPassed'
     LocalNodeAvailable = [bool]$nodeExe
     StartupTargetChecked = !$NoPersist
+    StartupTask = $(if (!$startupSnapshot) { 'Unknown' }
+      elseif (!$startupSnapshot.Task) { 'Absent' }
+      else { [string]$startupSnapshot.Task.State })
+    StartupShortcutPresent = $(if ($startupSnapshot) { [bool]$startupSnapshot.Shortcut })
     ActivationTested = $false
     SavedWorkspacePolicy = $(if (!$hasSavedScope) { 'NotConfigured' }
       elseif ($savedScope.workspaceReadOnly -eq $true) { 'ReadOnly' }
