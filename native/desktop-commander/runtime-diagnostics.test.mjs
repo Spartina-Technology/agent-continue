@@ -886,6 +886,7 @@ test('official status does not probe a saved profile whose bytes have changed', 
   });
   assert.equal(status.configuration, 'invalid');
   assert.equal(status.tunnel, 'unknown');
+  assert.equal(status.client, 'unknown');
   assert.equal(calls, 0);
 });
 
@@ -913,6 +914,7 @@ for (const [label, bytes] of [['absent', undefined], ['empty', ''], ['truncated'
       assert.equal(fs.existsSync(f.repairState), false);
     } else {
       assert.equal(status.configuration, 'invalid');
+      assert.equal(status.client, 'unknown');
       assert.equal(status.tunnel, 'unknown');
       assert.deepEqual(calls, []);
       assert.equal(fs.readFileSync(f.repairState, 'utf8'), bytes);

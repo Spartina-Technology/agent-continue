@@ -939,10 +939,7 @@ export async function readOfficialTunnelStatus(options = {}) {
         if (!control) throw new Error('invalid_official_control_state');
       }
     } catch {
-      let c = 'unknown';
-      try { c = io.inspectClient ? io.inspectClient() : inspectOfficialClient(io.platform, io.env); } catch { }
-      if (!['running', 'stopped', 'ambiguous', 'unknown'].includes(c)) c = 'unknown';
-      return Object.freeze({ ...officialBaseState(), client: c, mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
+      return Object.freeze({ ...officialBaseState(), client: 'unknown', mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
     }
   }
   let client;
@@ -975,7 +972,8 @@ export async function readOfficialTunnelStatus(options = {}) {
       candidates.push(profile);
     }
   }
-  if (!candidates.length) return Object.freeze({ ...state, mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
+  // A machine-wide process match cannot prove ownership of a changed binding.
+  if (!candidates.length) return Object.freeze({ ...state, client: 'unknown', mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
   const rank = { unknown: 0, 'not-observed': 1, unreachable: 2, stale: 3, ready: 4 };
   let tunnel = 'unknown', readyProfile = null;
   for (const profile of candidates) {
