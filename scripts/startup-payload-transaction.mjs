@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { acquireOfficialRuntimeLock } from '../native/desktop-commander/runtime-diagnostics.mjs';
-import { inspectStartupPayloadGeneration, readStartupPayloadHandoff } from '../native/bootstrap/payload-audit.mjs';
+import { inspectStartupPayloadGeneration, readStartupPayloadHandoff, readNativePairHandoff } from '../native/bootstrap/payload-audit.mjs';
 
 const summary = states => {
   const values = new Set(Object.values(states));
@@ -23,8 +23,8 @@ function writeFlushed(file, bytes) {
   finally { fs.closeSync(descriptor); }
 }
 
-function localJournal(root, expected, mayCreate) {
-  const work = path.join(root, '.startup-payload-transaction');
+function localJournal(root, expected, mayCreate, directory) {
+  const work = path.join(root, directory);
   let info;
   try { info = fs.lstatSync(work, { bigint: true }); }
   catch (error) {
@@ -70,11 +70,14 @@ function acquireMaintenanceOwnership(root) {
 
 // The caller must hold launch exclusion for the whole operation. The runtime
 // lock serializes cooperating writers; it does not stop old browser launchers.
-export function maintainStartupPayload({ installDir, handoffDir, receiptSha256, action = 'inspect',
+export const maintainStartupPayload = maintainPayload.bind(null, readStartupPayloadHandoff);
+export const maintainNativePair = maintainPayload.bind(null, readNativePairHandoff);
+
+function maintainPayload(readHandoff, { installDir, handoffDir, receiptSha256, action = 'inspect',
   verifyLaunchExclusion = () => false, afterReplace = () => {} } = {}) {
   if (!['inspect', 'apply', 'rollback'].includes(action) || typeof verifyLaunchExclusion !== 'function' ||
       typeof afterReplace !== 'function') throw new Error('invalid_transaction_request');
-  const material = readStartupPayloadHandoff(handoffDir, receiptSha256, { rollbackOnly: action === 'rollback' });
+  const material = readHandoff(handoffDir, receiptSha256, { rollbackOnly: action === 'rollback' });
   const inspect = () => inspectStartupPayloadGeneration(installDir, material);
   let observation = inspect();
   if (action === 'inspect') return report(summary(observation.states), observation.states);
@@ -94,7 +97,9 @@ export function maintainStartupPayload({ installDir, handoffDir, receiptSha256, 
     if (baseline === target) return report('already-' + target, observation.states);
     const expected = JSON.stringify({ format: 'agent-continue-startup-payload-transaction', version: 1,
       receiptSha256, installation }) + '\n';
-    const journal = localJournal(observation.root, expected, action === 'apply' && baseline === 'previous');
+    const directory = readHandoff === readNativePairHandoff
+      ? '.native-pair-' + receiptSha256 : '.startup-payload-transaction';
+    const journal = localJournal(observation.root, expected, action === 'apply' && baseline === 'previous', directory);
     if (!journal) return report('transaction-unrecognized', observation.states);
     const journalDirectory = identity(journal.work, true);
     let changed = 0;

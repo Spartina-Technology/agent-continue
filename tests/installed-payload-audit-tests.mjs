@@ -9,9 +9,9 @@ import test from 'node:test';
 import { buildPackage } from '../native/bootstrap/build-package.mjs';
 import { auditInstalledPayload } from '../native/desktop-commander/runtime-diagnostics.mjs';
 import { parsePayloadAuditResult, renderPayloadAuditResult } from '../setup-payload-audit.js';
-import { runPayloadAudit, stageStartupPayloadHandoff } from '../native/bootstrap/payload-audit.mjs';
+import { runPayloadAudit, stageStartupPayloadHandoff, stageNativePairHandoff } from '../native/bootstrap/payload-audit.mjs';
 import { PROVIDER, RUNTIME_FILES } from '../native/bootstrap/payload-layout.mjs';
-import { maintainStartupPayload } from '../scripts/startup-payload-transaction.mjs';
+import { maintainStartupPayload, maintainNativePair } from '../scripts/startup-payload-transaction.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(repo, 'scripts', 'audit-installed-payload.mjs');
@@ -167,6 +167,36 @@ test('startup payload handoff rejects unrelated deltas, local edits, and nested 
   fs.appendFileSync(path.join(f.installDir, 'app', 'official-startup-runtime.mjs'), 'LOCAL EDIT');
   assert.throws(() => stageStartupPayloadHandoff({ ...f, outputDir }), /installed_baseline_unverified/);
   assert.equal(fs.existsSync(outputDir), false);
+});
+
+test('native pair is separate from startup maintenance and recoverable after interruption', t => {
+  const f = fixture(t);
+  const handoffDir = path.join(f.root, 'pair');
+  const options = {...f, outputDir:handoffDir};
+  const older = names => install(f, f.current.map(([name, bytes]) =>
+    [name, names.includes(name) ? Buffer.from('old:' + name) : bytes]));
+  older(['windows-full-mcp.mjs']);
+  assert.throws(() => stageNativePairHandoff(options), /payload_update_out_of_scope/);
+  older(['windows-full-mcp.mjs', 'runtime-diagnostics.mjs']);
+  const before = snapshot(f.installDir);
+  assert.throws(() => stageStartupPayloadHandoff(options), /payload_update_out_of_scope/);
+  assert.equal(stageNativePairHandoff(options).files, 2);
+  const receiptSha256 = hash(fs.readFileSync(path.join(handoffDir, 'handoff.json')));
+  const args = {installDir:f.installDir, handoffDir, receiptSha256, action:'apply'};
+  assert.throws(() => maintainStartupPayload(args), /handoff_receipt_invalid/);
+  assert.equal(maintainNativePair(args).status, 'launch-exclusion-unverified');
+  assert.deepEqual(snapshot(f.installDir), before);
+  args.verifyLaunchExclusion = () => true;
+  assert.throws(() => maintainNativePair({...args, afterReplace:() => { throw Error('interrupted'); }}), /interrupted/);
+  assert.equal(maintainNativePair({...args, action:'inspect'}).status, 'mixed');
+  const restored = () => assert.deepEqual(snapshot(f.installDir).filter(([name]) =>
+    name !== path.join('.native-pair-' + receiptSha256, 'intent.json')), before);
+  assert.equal(maintainNativePair({...args, action:'rollback'}).status, 'previous');
+  restored();
+  assert.equal(maintainNativePair(args).status, 'candidate');
+  assert.equal(auditInstalledPayload(f.installDir, f.manifest).status, 'current');
+  assert.equal(maintainNativePair({...args, action:'rollback'}).status, 'previous');
+  restored();
 });
 
 function startupTransactionFixture(t) {

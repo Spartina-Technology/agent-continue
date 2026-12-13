@@ -209,6 +209,9 @@ export function runPayloadAudit(args, { includeBaseline = false, checkReplacemen
 }
 
 const startupFiles = new Set(['official-startup-maintenance.mjs', 'official-startup-runtime.mjs', 'runtime-diagnostics.mjs']);
+const startupScope = { files: startupFiles, format: 'agent-continue-startup-payload-handoff' };
+const nativePair = { files: new Set(['runtime-diagnostics.mjs', 'windows-full-mcp.mjs']),
+  format: 'agent-continue-native-pair-handoff' };
 const payloadManifestName = 'payload-manifest.json';
 
 function canonicalEvidenceDirectory(value) {
@@ -220,30 +223,35 @@ function canonicalEvidenceDirectory(value) {
   return observed;
 }
 
-function startupPayloadDifference(previous, candidate) {
+function payloadDifference(previous, candidate, scope) {
   if (previous.provider.version !== candidate.provider.version ||
       [previous, candidate].some(manifest => JSON.stringify(manifest.files.map(record => record.path)) !== JSON.stringify(RUNTIME_FILES))) {
     fail('payload_update_out_of_scope');
   }
   const names = candidate.files.filter((file, index) => file.sha256 !== previous.files[index].sha256 ||
     file.bytes !== previous.files[index].bytes).map(file => file.path);
-  if (names.some(name => !startupFiles.has(name))) fail('payload_update_out_of_scope');
+  if (names.some(name => !scope.files.has(name)) ||
+      (scope === nativePair && names.length && names.length !== scope.files.size)) fail('payload_update_out_of_scope');
   return names;
 }
 
-export function readStartupPayloadHandoff(handoffDir, expectedReceiptSha256, { rollbackOnly = false } = {}) {
+export const readStartupPayloadHandoff = readHandoff.bind(null, startupScope);
+export const readNativePairHandoff = readHandoff.bind(null, nativePair);
+
+function readHandoff(scope, handoffDir, expectedReceiptSha256, { rollbackOnly = false } = {}) {
   const root = canonicalEvidenceDirectory(handoffDir);
   const receiptBytes = regularEvidence(path.join(root, 'handoff.json'), 8192);
   if (!/^[a-f0-9]{64}$/.test(expectedReceiptSha256 ?? '') || sha256(receiptBytes) !== expectedReceiptSha256) fail('handoff_receipt_mismatch');
   const receipt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(receiptBytes));
   if (!exactKeys(receipt, ['format', 'version', 'providerVersion', 'changes', 'installed', 'activated']) ||
-      receipt.format !== 'agent-continue-startup-payload-handoff' || receipt.version !== 1 ||
+      receipt.format !== scope.format || receipt.version !== 1 ||
+      (scope === nativePair && receipt.changes?.length !== scope.files.size + 1) ||
       receipt.installed !== false || receipt.activated !== false || !Array.isArray(receipt.changes) ||
       receipt.changes.length < 2 || receipt.changes.length > 4) fail('handoff_receipt_invalid');
   const rows = new Map();
   for (const row of receipt.changes) {
     if (!exactKeys(row, ['name', 'previousSha256', 'candidateSha256']) ||
-        (!startupFiles.has(row.name) && row.name !== payloadManifestName) || rows.has(row.name) ||
+        (!scope.files.has(row.name) && row.name !== payloadManifestName) || rows.has(row.name) ||
         row.previousSha256 === row.candidateSha256 ||
         [row.previousSha256, row.candidateSha256].some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))) {
       fail('handoff_receipt_invalid');
@@ -276,7 +284,7 @@ export function readStartupPayloadHandoff(handoffDir, expectedReceiptSha256, { r
     return { root, previous, candidateDigests, names: [...rows.keys()].filter(name => name !== payloadManifestName).concat(payloadManifestName) };
   }
   const candidate = snapshot('candidate');
-  const changes = startupPayloadDifference(previous.manifest, candidate.manifest);
+  const changes = payloadDifference(previous.manifest, candidate.manifest, scope);
   if (!changes.length || receipt.providerVersion !== candidate.manifest.provider.version ||
       changes.length + 1 !== rows.size || changes.some(name => !rows.has(name))) fail('payload_update_out_of_scope');
   return { root, previous, candidate, candidateDigests, names: [...changes, payloadManifestName] };
@@ -307,7 +315,10 @@ export function inspectStartupPayloadGeneration(installDir, material) {
   return { root, app, targets, states };
 }
 
-export function stageStartupPayloadHandoff({ installDir, packageRoot, outputDir } = {}) {
+export const stageStartupPayloadHandoff = stageHandoff.bind(null, startupScope);
+export const stageNativePairHandoff = stageHandoff.bind(null, nativePair);
+
+function stageHandoff(scope, { installDir, packageRoot, outputDir } = {}) {
   const installed = canonicalEvidenceDirectory(installDir), source = canonicalEvidenceDirectory(packageRoot);
   if (typeof outputDir !== 'string' || !path.isAbsolute(outputDir)) fail('invalid_arguments');
   const output = path.resolve(outputDir);
@@ -318,7 +329,7 @@ export function stageStartupPayloadHandoff({ installDir, packageRoot, outputDir 
   const oldFile = path.join(installed, manifestName), newFile = path.join(source, manifestName);
   const previous = validateManifest(readJson(oldFile, 65536, 'installed_manifest_invalid'), false);
   const candidate = sourceManifest(source);
-  const changed = startupPayloadDifference(previous, candidate);
+  const changed = payloadDifference(previous, candidate, scope);
   if (audit(installed, previous).status !== 'current') fail('installed_baseline_unverified');
   if (!changed.length) return { ok: true, status: 'already-current', files: 0, installed: false };
 
@@ -347,7 +358,7 @@ export function stageStartupPayloadHandoff({ installDir, packageRoot, outputDir 
     }
   }
   const changes = [...newFiles].map(([name, bytes]) => ({ name, previousSha256: sha256(oldFiles.get(name)), candidateSha256: sha256(bytes) }));
-  const receipt = { format: 'agent-continue-startup-payload-handoff', version: 1, providerVersion: candidate.provider.version,
+  const receipt = { format: scope.format, version: 1, providerVersion: candidate.provider.version,
     changes, installed: false, activated: false };
   fs.writeFileSync(path.join(destination, 'handoff.json'), JSON.stringify(receipt) + '\n', { flag: 'wx', mode: 0o600 });
   return { ok: true, status: 'staged', files: changed.length, installed: false, activated: false };
