@@ -2282,7 +2282,9 @@ async function commitRun(message, sender) {
       // this exact isolated invocation; never infer permission from page DOM.
       let timer;
       try {
-        await Promise.race([grantRequest.promise, grantReadback.promise,
+        // An empty acknowledgement must not win the race against a fresh readback.
+        const observation = grantReadback.promise;
+        await Promise.race([grantRequest.promise.then(() => matchesReply() ? undefined : observation), observation,
           new Promise(resolve => { timer = setTimeout(resolve, 150); })]);
       } finally { clearTimeout(timer); }
       const readback = grantReadback;
@@ -2304,20 +2306,25 @@ async function commitRun(message, sender) {
       deliveryProgress(pending, { reason: phase === 'commit' ? 'grant-pending' : phase === 'observe' ? 'waiting-send' : 'starting' });
       const target = { tabId: permit.tabId, ...(permit.documentId ? { documentIds: [permit.documentId] } : {}) };
       let transportDelay = 150;
-      const waitForTransportRetry = async () => {
+      const waitForTransportRetry = async (delay = transportDelay) => {
         if (permit.version !== intentVersion || revokedRuns.has(message.runId) || !pendingRunAllowed(pending)) return;
         // Cap retry cadence, not the total wait or number of attempts.
         deliveryProgress(pending, {
           counters: { preSubmitTransportBackoffs: (pending?.trace?.counters.preSubmitTransportBackoffs ?? 0) + 1 },
-          timings: { maxPreSubmitTransportBackoffMs: transportDelay },
+          timings: { maxPreSubmitTransportBackoffMs: delay },
         });
-        await waitForRunSignal(message.runId, transportDelay);
+        await waitForRunSignal(message.runId, delay);
         transportDelay = Math.min(2 * transportDelay, 2400);
       };
       while (await allowed()) {
         if (pending?.manualSubmission) return { supported: true, dispatched: false, code: 'manual-submission', manualSubmission: true };
         if (phase === 'commit' && pending) {
-          if (!await grantAccepted(pending)) { await waitForTransportRetry(); continue; }
+          if (!await grantAccepted(pending)) {
+            // Do not sleep past the point where a stalled readback can be replaced.
+            const remaining = grantReadback ? Math.max(0, grantReadback.startedAt + 2000 - Date.now()) : transportDelay;
+            await waitForTransportRetry(Math.min(transportDelay, remaining));
+            continue;
+          }
           if (!await allowed()) return { supported: true, dispatched: false, code: 'cancelled' };
         }
         if (pending?.manualSubmission) return { supported: true, dispatched: false, code: 'manual-submission', manualSubmission: true };
