@@ -1674,8 +1674,33 @@ function changesTunnelBinding(existing, requested) {
   return Boolean(existing.exists && requested && existing.tunnelId !== requested);
 }
 
-// Standalone Bridge releases omit runtime-diagnostics.mjs. Participate in its
-// official lock protocol, leaving stale-lock recovery to the native owner.
+// Standalone releases omit runtime-diagnostics.mjs. Use the same recovery
+// sentinel so only one participant can inspect an abandoned lock at a time.
+function recoverOfficialProfileLock(file) {
+  const guard = file + '.recovery';
+  const fd = fs.openSync(guard, 'wx', 0o600);
+  try {
+    const before = fs.lstatSync(file, {bigint:true, throwIfNoEntry:false});
+    if (!before) return;
+    if (!before.isFile() || before.size > 256n || before.nlink !== 1n) return;
+    const raw = fs.readFileSync(file, 'utf8');
+    const owner = JSON.parse(raw);
+    if (owner?.format !== 'agent-continue-official-lock' || owner.version !== 1 ||
+        Object.keys(owner).length !== 3 || !Number.isInteger(owner.pid) ||
+        owner.pid <= 0 || owner.pid > 0x7fffffff) return;
+    try { process.kill(owner.pid, 0); return; }
+    catch (error) { if (error.code !== 'ESRCH') return; }
+    const now = fs.lstatSync(file, {bigint:true});
+    if (before.dev === now.dev && before.ino === now.ino && now.isFile() &&
+        fs.readFileSync(file, 'utf8') === raw) fs.unlinkSync(file);
+  } finally {
+    const original = fs.fstatSync(fd, {bigint:true});
+    fs.closeSync(fd);
+    const current = fs.lstatSync(guard, {bigint:true, throwIfNoEntry:false});
+    if (current?.dev === original.dev && current.ino === original.ino) fs.unlinkSync(guard);
+  }
+}
+
 function withOfficialProfileLock(env, run) {
   const root = path.join(env.LOCALAPPDATA, 'AgentContinue');
   fs.mkdirSync(root, {recursive:true, mode:0o700});
@@ -1684,7 +1709,11 @@ function withOfficialProfileLock(env, run) {
   let fd;
   try { fd = fs.openSync(file, 'wx', 0o600); }
   catch (error) {
-    throw new Error(error.code === 'EEXIST' ? 'official_control_busy' : 'official_control_lock_failed');
+    if (error.code !== 'EEXIST') throw new Error('official_control_lock_failed');
+    try {
+      recoverOfficialProfileLock(file);
+      fd = fs.openSync(file, 'wx', 0o600);
+    } catch { throw new Error('official_control_busy'); }
   }
   let identity;
   try {

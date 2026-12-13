@@ -1107,6 +1107,38 @@ test('canonical Bridge setup and native runtime exclude one another', async t =>
   acquireOfficialRuntimeLock(state)();
 });
 
+test('Bridge recovers a terminated native owner but preserves uncertain locks', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-interrupted-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const state = path.join(root,'AgentContinue','official-runtime.json');
+  const lock = path.join(root,'AgentContinue','official-runtime.lock');
+  const setup = ()=>configureOrUpgradeOfficialProfile({platform:'win32',profile:'test',
+    env:{APPDATA:root,LOCALAPPDATA:root},dataDir:path.join(root,'data'),stateDir:path.join(root,'state'),
+    tunnelId:'tunnel_synthetic',apiKey:'env:SYNTHETIC',spawnSync:()=>({status:1})});
+  const moduleUrl = new URL('../native/desktop-commander/runtime-diagnostics.mjs',import.meta.url);
+  const child = spawnSync(process.execPath,['--input-type=module','-e',
+    `import {acquireOfficialRuntimeLock} from ${JSON.stringify(moduleUrl.href)};
+     acquireOfficialRuntimeLock(process.argv[1]); process.exit(23);`,state],
+    {windowsHide:true,timeout:10000});
+  assert.equal(child.status,23);
+  const stale = fs.readFileSync(lock,'utf8');
+  assert.equal(JSON.parse(stale).pid,child.pid);
+  for (const raw of ['{', JSON.stringify({...JSON.parse(stale),pid:0}), 'x'.repeat(257)]) {
+    fs.writeFileSync(lock,raw);
+    assert.throws(setup,/official_control_busy/);
+    assert.equal(fs.readFileSync(lock,'utf8'),raw);
+    assert.equal(fs.existsSync(lock+'.recovery'),false);
+  }
+  fs.writeFileSync(lock,stale);
+  fs.writeFileSync(lock+'.recovery','occupied');
+  assert.throws(setup,/official_control_busy/);
+  assert.equal(fs.readFileSync(lock+'.recovery','utf8'),'occupied');
+  fs.unlinkSync(lock+'.recovery');
+  assert.equal(setup().ok,true);
+  assert.equal(fs.existsSync(lock),false);
+  assert.equal(fs.existsSync(lock+'.recovery'),false);
+});
+
 test('profile publication preserves a foreign stage, concurrent creation and edits', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-publish-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
