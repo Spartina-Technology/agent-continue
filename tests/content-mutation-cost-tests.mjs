@@ -30,7 +30,12 @@ test('ordinary mutation bursts skip subtree queries and keep a single scan pendi
   assert.equal(timers, 1);
   let checked = false;
   const dialog = {nodeType:1, matches(selector) { checked = selector.includes('role="dialog"'); return checked; }};
-  notify([{target:editor, addedNodes:[dialog]}]);
+  const batch = Array.from({length:10000}, () => ({target:{nodeType:3,parentElement:editor}}));
+  notify(batch);
+  assert.equal(queries, 2);
+  assert.equal(timers, 1);
+  notify([...batch, {target:editor, addedNodes:[dialog]}]);
+  assert.equal(queries, 3);
   assert.equal(checked, true);
   assert.equal(timers, 2);
 });

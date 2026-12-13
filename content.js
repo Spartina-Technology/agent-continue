@@ -1036,12 +1036,18 @@
     const isExemptNode = node => node?.nodeType === 1
       && Boolean(node.closest?.(approvalExemptSelector) || node.matches?.(approvalExemptSelector) || node.querySelector?.(approvalExemptSelector));
     new MutationObserver(records => {
+      // A batch reports the final DOM. Reuse negative target checks only
+      // within this callback; each record can still add different nodes.
+      const ignoredTargets = records?.length > 1 ? new Set() : null;
       if (Array.isArray(records) && records.length > 0 && records.every(r => {
         const n = r?.target?.nodeType === 3 ? r.target.parentElement : r?.target;
         // Ordinary mutations already require a scan; avoid searching the whole
         // target subtree (often document.body) just to reach that decision.
-        if (!n?.closest?.(noiseContainerSelector)) return false;
-        if (isExemptNode(n)) return false;
+        if (!ignoredTargets?.has(n)) {
+          if (!n?.closest?.(noiseContainerSelector)) return false;
+          if (isExemptNode(n)) return false;
+          ignoredTargets?.add(n);
+        }
         if (r?.addedNodes?.length) {
           for (let i = 0; i < r.addedNodes.length; i++) {
             if (isExemptNode(r.addedNodes[i])) return false;
