@@ -19,6 +19,9 @@ function Get-CimInstance {
 $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/observe-windows-memory.ps1'
 $result = & $scriptPath -Samples 3 -TrackProcessId 11,12,13,14,11 | ConvertFrom-Json
 $rows = $result.TrackedProcesses
+$group = $result.TopResident[0]
+if ($group.SampledGroupPeakMiB -ne 15 -or $group.BelowGroupPeakMiB -ne 6 -or
+    $group.PrivateCommitMiB -ne 9) { throw 'group peak must include unmatched processes' }
 if ($result.System[0].ObservedPrivateMiB -ne 15 -or $result.System[1].ObservedPrivateMiB -ne 8 -or
     $result.System[1].ObservedProcesses -ne 2 -or $result.System[0].PagedPoolMiB -ne 42 -or
     $result.System[0].NonPagedPoolMiB -ne 17 -or $null -ne $result.System[1].NonPagedPoolMiB) { throw 'system counters' }

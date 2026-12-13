@@ -28,14 +28,28 @@ function Get-Snapshot {
             CommitMiB = [math]::Round($memory.CommittedBytes / 1MB)
             ObservedProcesses = $rows.Count
             ObservedPrivateMiB = [math]::Round($private / 1MB)
-            PagedPoolMiB = if ($null -ne $memory.PoolPagedBytes) { [math]::Round($memory.PoolPagedBytes / 1MB) }
-            NonPagedPoolMiB = if ($null -ne $memory.PoolNonpagedBytes) { [math]::Round($memory.PoolNonpagedBytes / 1MB) }
+            PagedPoolMiB = $(if ($null -ne $memory.PoolPagedBytes) { [math]::Round($memory.PoolPagedBytes / 1MB) } else { $null })
+            NonPagedPoolMiB = $(if ($null -ne $memory.PoolNonpagedBytes) { [math]::Round($memory.PoolNonpagedBytes / 1MB) } else { $null })
             LimitMiB = [math]::Round($memory.CommitLimit / 1MB)
         }
     }
 }
 
+# Sum simultaneous samples, not the individual high-water marks of different processes.
+$peaks = @{}
+function Update-GroupPeaks($Rows) {
+    $totals = @{}
+    foreach ($row in $Rows.Values) {
+        $name = $row.Name -replace '#\d+$',''
+        $totals[$name] = [long]$totals[$name] + [long]$row.PrivateBytes
+    }
+    foreach ($name in $totals.Keys) {
+        $peaks[$name] = [math]::Max([long]$peaks[$name], [long]$totals[$name])
+    }
+}
+
 $first = Get-Snapshot
+Update-GroupPeaks $first.Rows
 $timeline = @($first.System)
 $stable = $first.Rows.Clone()
 $growth = @{}
@@ -46,6 +60,7 @@ foreach ($key in $stable.Keys) {
 for ($i = 1; $i -lt $Samples; $i++) {
     Start-Sleep -Seconds $IntervalSeconds
     $last = Get-Snapshot
+    Update-GroupPeaks $last.Rows
     $timeline += $last.System
     foreach ($key in @($stable.Keys)) {
         if (!$last.Rows.ContainsKey($key)) {
@@ -80,8 +95,10 @@ $groups = foreach ($group in ($last.Rows.Values | Group-Object { $_.Name -replac
         Stable = $matched
         PrivateResidentMiB = [math]::Round($ws / 1MB, 1)
         PrivateCommitMiB = [math]::Round($commit / 1MB, 1)
-        StableResidentDeltaMiB = $(if ($matched) { [math]::Round($deltaWS / 1MB, 1) })
-        StableCommitDeltaMiB = $(if ($matched) { [math]::Round($deltaCommit / 1MB, 1) })
+        SampledGroupPeakMiB = [math]::Round($peaks[$group.Name] / 1MB, 1)
+        BelowGroupPeakMiB = [math]::Round(($peaks[$group.Name] - $commit) / 1MB, 1)
+        StableResidentDeltaMiB = $(if ($matched) { [math]::Round($deltaWS / 1MB, 1) } else { $null })
+        StableCommitDeltaMiB = $(if ($matched) { [math]::Round($deltaCommit / 1MB, 1) } else { $null })
     }
 }
 $trends = foreach ($key in $stable.Keys) {
