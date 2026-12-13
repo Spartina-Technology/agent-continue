@@ -8,6 +8,32 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { legacyStartArgs, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
 import { assertMcpScopeCompatibility } from '../bridge/mcp-stdio-launcher.mjs';
+import { REQUIRED_RELEASE_FILES, stageImmutableRelease, verifyImmutableReleaseDir } from '../bridge/release-manager.mjs';
+
+test('Bridge identity and read-only support survive Windows Git checkout conversion', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-release-checkout-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const git = (...args)=>execFileSync('git',args,{cwd:root,windowsHide:true,stdio:'pipe',timeout:15000});
+  git('init','--quiet');
+  for (const file of ['.gitattributes',...REQUIRED_RELEASE_FILES]) {
+    fs.mkdirSync(path.dirname(path.join(root,file)),{recursive:true});
+    const source = fs.readFileSync(new URL('../'+file,import.meta.url),'utf8');
+    fs.writeFileSync(path.join(root,file),source.replaceAll('\r\n','\n'));
+  }
+  git('-c','core.autocrlf=false','add','--','.gitattributes',...REQUIRED_RELEASE_FILES);
+  const build = mode => {
+    for (const file of REQUIRED_RELEASE_FILES) fs.unlinkSync(path.join(root,file));
+    git('-c','core.autocrlf='+mode,'checkout-index','--all','--force');
+    const installDir = path.join(root,'install-'+mode);
+    const release = stageImmutableRelease({installDir,sourceBridgeDir:path.join(root,'bridge'),
+      sourceMcpPath:path.join(root,'native/desktop-commander/windows-full-mcp.mjs')});
+    const verified = verifyImmutableReleaseDir(installDir,release.releaseId);
+    assert.equal(verified.ok,true);
+    assert.equal(verified.manifest.workspacePolicyVersion,1);
+    return {id:release.releaseId,files:verified.manifest.files};
+  };
+  assert.deepEqual(build('true'),build('false'));
+});
 
 test('stdio refuses incompatible rollback before loading the old server', () => {
   const old = 'e6bc9a359f2ce6bfd93f212003904f6b287080df170f6d26db7834f6082bd60d';

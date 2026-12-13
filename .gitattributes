@@ -32,6 +32,24 @@ native/bootstrap/install.cmd text eol=lf
 # Windows login recovery pins this helper by raw SHA-256.
 native/desktop-commander/official-startup-maintenance.mjs text eol=lf
 
+# Bridge release IDs are computed from the exact bytes of these files.
+bridge/bridge-events.mjs text eol=lf
+bridge/bridge-launcher.mjs text eol=lf
+bridge/extension-pairing.mjs text eol=lf
+bridge/mcp-stdio-launcher.mjs text eol=lf
+bridge/oauth-server.mjs text eol=lf
+bridge/one-click-engine.mjs text eol=lf
+bridge/public-endpoint.mjs text eol=lf
+bridge/release-manager.mjs text eol=lf
+bridge/streamable-http-server.mjs text eol=lf
+bridge/tunnel-supervisor.mjs text eol=lf
+bridge/worker-relay-client.mjs text eol=lf
+bridge/windows-bridge-cli.mjs text eol=lf
+bridge/AgentContinueBridgeTray.ps1 text eol=lf
+bridge/Install-WindowsBridge.ps1 text eol=lf
+bridge/Launch-BridgeTray.ps1 text eol=lf
+bridge/Run-HiddenBridge.vbs text eol=lf
+
 # The payload manifest hashes checkout bytes, including line endings.
 bridge/mcp-security.mjs text eol=lf
 native/desktop-commander/device-native-host.mjs text eol=lf
