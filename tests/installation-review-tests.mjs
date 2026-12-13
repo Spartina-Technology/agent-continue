@@ -75,12 +75,18 @@ test('manual review catches isolated startup and runtime drift without a file ho
   const status={security:{paused:false},tunnelMode:'openai',
     tunnelHealth:{profile:alias,checkedAt:Date.now(),ready:true,healthy:true}};
   const matching={recordsAgree:true,matchesRegistry:true,matchesRuntime:true};
+  const held=reviewFromStatus(status,dir,[],'profile_changed',eligible.observedAt,()=>matching);
+  assert.equal(held.autoRecoveryHold,'profile_changed');
+  assert.match(show(held,now).warnings.join(''),/隧道自检前停止/);
+  assert.match(show(held,now,'en').warnings.join(''),/before tunnel verification/);
+  assert.doesNotMatch(show(held,now+35001).warnings.join(''),/隧道自检前停止/);
   const other={enabled:true,matchesFile:false,matchesRuntime:false};
   const review=record=>reviewFromStatus(status,dir,[],null,eligible.observedAt,name=>{
     assert.equal(name,alias);
     return record;
   });
   const drift=review({...matching,startup:{...other,private:alias}});
+  assert.equal(drift.autoRecoveryHold,undefined);
   assert.equal(drift.nextStep,'review-profile');
   assert.deepEqual(drift.profileComparison,{recordsAgree:true,fileMatchesRegistry:true,fileMatchesRuntime:true,
     startupEnabled:true,startupMatchesFile:false,startupMatchesRuntime:false});

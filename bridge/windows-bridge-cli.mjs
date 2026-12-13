@@ -632,6 +632,8 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
     releases, startupRegistered:flag(status.startupRegistrationVerified),
     localBindingMatches:binding,
     bindingEvidence,
+    ...(status.tunnelMode === 'openai' && profileHold === 'profile_changed'
+      ? {autoRecoveryHold:'profile_changed'} : {}),
     profileComparison:profile && (reviewProfile || snapshot?.enabled === true) ? {
       recordsAgree:flag(profile.recordsAgree), fileMatchesRegistry:flag(profile.matchesRegistry),
       fileMatchesRuntime:flag(profile.matchesRuntime),

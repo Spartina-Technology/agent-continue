@@ -111,6 +111,9 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
     t('登记未验证','registration unverified')) ?? t('登记未知','registration unknown')),running && scope(s.workspace?.startup));
   if (!recent) result.warnings.push(t('结果过期或时间无效，已隐藏旧状态。','Stale or invalid time. Prior state hidden.'));
   if (running) {
+    if (s.autoRecoveryHold === 'profile_changed') result.warnings.push(t(
+      '配置已变化，自动恢复会在隧道自检前停止。请先核对原绑定，重启不会消除配置差异。',
+      'Profile changed: automatic recovery stops before tunnel verification. Check the original binding; restarting will not reconcile it.'));
     for (const [key,zh,en] of [
       ['fileMatchesRuntime','保存配置与运行登记不同。','Saved and registered runtime configurations differ.'],
       ['startupMatchesFile','开机与保存配置不同。','Startup and saved settings differ.'],
