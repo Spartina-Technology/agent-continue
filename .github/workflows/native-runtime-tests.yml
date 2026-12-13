@@ -292,6 +292,10 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
           Expand-Archive -LiteralPath $kit -DestinationPath $stage -ErrorAction Stop
           $env:AC_REHEARSAL_PACKAGE = Join-Path $stage 'WindowsSetup'
+          python scripts/package.py --windows-bridge --output-dir $stage
+          if ($LASTEXITCODE -ne 0) { throw 'Standalone Bridge packaging failed' }
+          $env:AC_BRIDGE_ZIP_ROOT = Join-Path $stage 'standalone'
+          Expand-Archive -LiteralPath (Join-Path $stage 'agent-continue-windows-bridge.zip') -DestinationPath $env:AC_BRIDGE_ZIP_ROOT -ErrorAction Stop
           node --test tests/packaged-mcp-read.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows MCP delivery check failed' }
       - name: Verify Windows hosted launch handoff and preflight the exact built kit

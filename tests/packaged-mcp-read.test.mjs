@@ -8,17 +8,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { buildPackage } from '../native/bootstrap/build-package.mjs';
-import { createClientReadCheck } from '../bridge/bridge-events.mjs';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
-test('modern flat payload produces one scoped receipt per fresh local marker, not hosted identity', async t => {
+for (const zipRoot of [null, ...(process.env.AC_BRIDGE_ZIP_ROOT ? [process.env.AC_BRIDGE_ZIP_ROOT] : [])])
+test((zipRoot ? 'standalone Bridge ZIP' : 'modern flat payload') +
+  ' produces one scoped receipt per fresh local marker, not hosted identity', async t => {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-packaged-read-')));
   t.after(() => fs.rmSync(home, {recursive:true, force:true}));
   const pkg = path.join(home, 'kit');
   buildPackage(pkg);
   const filename = 'windows-full-mcp.mjs';
-  const localEntry = path.join(pkg, 'payload', filename);
-  const entry = path.join(process.env.AC_REHEARSAL_PACKAGE || pkg, 'payload', filename);
+  // WindowsSetup embeds mcp-security, whereas the standalone ZIP imports it.
+  const localEntry = zipRoot ? new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url)
+    : path.join(pkg, 'payload', filename);
+  if (zipRoot) assert.ok(fs.readFileSync(path.join(zipRoot, 'bridge', 'mcp-security.mjs'))
+    .equals(fs.readFileSync(new URL('../bridge/mcp-security.mjs', import.meta.url))));
+  const entry = zipRoot ? path.join(zipRoot, 'native', 'desktop-commander', filename)
+    : path.join(process.env.AC_REHEARSAL_PACKAGE || pkg, 'payload', filename);
   assert.ok(path.isAbsolute(entry) && fs.readFileSync(entry).equals(fs.readFileSync(localEntry)));
+  const source = fileURLToPath(new URL('../bridge/bridge-events.mjs', import.meta.url));
+  const events = zipRoot ? path.join(zipRoot, 'bridge', 'bridge-events.mjs') : source;
+  if (zipRoot) assert.ok(fs.readFileSync(events).equals(fs.readFileSync(source)));
+  const {createClientReadCheck} = await import(pathToFileURL(events).href);
   const dataDir = fs.mkdtempSync(path.join(home, 'control-'));
   const root = fs.mkdtempSync(path.join(home, 'work-'));
   const audit = path.join(dataDir,'audit.jsonl');
