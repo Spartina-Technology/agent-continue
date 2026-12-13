@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { acquireOfficialRuntimeLock } from '../native/desktop-commander/runtime-diagnostics.mjs';
-import { inspectStartupPayloadGeneration, readStartupPayloadHandoff, readNativePairHandoff } from '../native/bootstrap/payload-audit.mjs';
+import { inspectStartupPayloadGeneration, readStartupPayloadHandoff, readNativePairHandoff, payloadFileStat } from '../native/bootstrap/payload-audit.mjs';
 
 const summary = states => {
   const values = new Set(Object.values(states));
@@ -62,8 +62,9 @@ function acquireMaintenanceOwnership(root) {
   finally {
     fs.closeSync(fd);
     try {
-      const found = fs.lstatSync(claim, { bigint: true });
-      if (found.dev === owner.dev && found.ino === owner.ino) fs.unlinkSync(claim);
+      const found = payloadFileStat(claim);
+      if (found.isFile() && found.nlink === 1n && found.dev === owner.dev && found.ino === owner.ino &&
+          found.birthtimeNs === owner.birthtimeNs) fs.unlinkSync(claim);
     } catch { /* An uncertain claim blocks the next caller. */ }
   }
 }

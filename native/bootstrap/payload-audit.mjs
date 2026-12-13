@@ -18,8 +18,22 @@ const overlaps = (first, second) => contains(first, second) || contains(second, 
 const sameEvidence = (a, b) => a.dev === b.dev && a.ino === b.ino && a.size === b.size &&
   a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && b.isFile() && !b.isSymbolicLink() && b.nlink === 1n;
 
+// Older Windows Node releases omit the volume ID in path-based stats.
+export function payloadFileStat(file) {
+  const info = fs.lstatSync(file, { bigint: true });
+  if (process.platform !== 'win32' || info.dev !== 0n) return info;
+  if (!info.isFile() || info.nlink !== 1n || info.ino === 0n) throw new Error('evidence_unavailable');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const actual = fs.fstatSync(fd, { bigint: true });
+    if (actual.dev === 0n || actual.birthtimeNs !== info.birthtimeNs ||
+        !sameEvidence({...info, dev:actual.dev}, actual)) throw new Error('evidence_unavailable');
+    return actual;
+  } finally { fs.closeSync(fd); }
+}
+
 function regularEvidence(file, limit) {
-  const before = fs.lstatSync(file, { bigint: true });
+  const before = payloadFileStat(file);
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size <= 0n || before.size > limit) {
     throw new Error('evidence_unavailable');
   }
@@ -37,7 +51,7 @@ function regularEvidence(file, limit) {
     }
     const after = fs.fstatSync(descriptor, { bigint: true });
     if (BigInt(offset) !== before.size || !sameEvidence(before, after) ||
-        !sameEvidence(before, fs.lstatSync(file, { bigint: true }))) throw new Error('evidence_unavailable');
+        !sameEvidence(before, payloadFileStat(file))) throw new Error('evidence_unavailable');
     return buffer.subarray(0, offset);
   } finally {
     fs.closeSync(descriptor);
