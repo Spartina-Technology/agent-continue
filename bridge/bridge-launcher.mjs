@@ -95,7 +95,7 @@ function hasReadOnlyGrant(installDir) {
 
 // Read-only preflight. The installer must still serialize pointer changes and
 // the running daemon must independently close admission while idle.
-export function verifyUpgradePair(installDir, runningReleaseId) {
+export function verifyUpgradePair(installDir, runningReleaseId, requireReadOnly = false) {
   if (!runningReleaseId) throw new Error('launcher_running_release_unknown');
   const target = resolveLauncherTarget(installDir);
   if (!target.releaseId || target.releaseId === runningReleaseId) {
@@ -103,7 +103,7 @@ export function verifyUpgradePair(installDir, runningReleaseId) {
   }
   const rollback = resolvePointer(installDir, 'previous-release.json', true);
   if (rollback.releaseId !== runningReleaseId) throw new Error('launcher_rollback_identity_mismatch');
-  if (hasReadOnlyGrant(installDir) && [target,rollback].some(t => t.workspacePolicyVersion !== 1)) {
+  if ((hasReadOnlyGrant(installDir) || requireReadOnly) && [target,rollback].some(t => t.workspacePolicyVersion !== 1)) {
     throw new Error('launcher_workspace_upgrade_required');
   }
   return { target, rollback };
@@ -244,7 +244,7 @@ export async function replaceLocalBridge(child, installDir, from, to, port, rest
       args[args.indexOf('--mode') + 1] !== 'local' ||
       args[args.indexOf('--port') + 1] !== String(port) ||
       path.resolve(resolveInstallDirFromArgs(args)) !== path.resolve(installDir) ||
-      verifyUpgradePair(installDir, from).target.releaseId !== to) return {state:'refused'};
+      verifyUpgradePair(installDir, from, args.includes('--workspace-read-only')).target.releaseId !== to) return {state:'refused'};
   const state = await requestIdleHandoff(child, from, to);
   if (state !== 'exited') return {state};
   const result = await launchPinned(launcher, args, to, port);
@@ -303,7 +303,7 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
   const resolvedInstallDir = installDir ? path.resolve(installDir) : resolveInstallDirFromArgs(argv);
   if (argv[0] === 'verify-upgrade-pair') {
     // The caller supplies the expected identity; this does not authenticate a daemon.
-    const { target, rollback } = verifyUpgradePair(resolvedInstallDir, argv[1]);
+    const { target, rollback } = verifyUpgradePair(resolvedInstallDir, argv[1], argv.includes('--workspace-read-only'));
     console.log(JSON.stringify({
       integrityVerified: true, targetId: target.releaseId, rollbackId: rollback.releaseId,
     }));
@@ -333,7 +333,7 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
   try {
     return await mod.runBridgeCli(legacyStartArgs(argv, target.releaseId, resolvedInstallDir), {
       requireExactPort: Boolean(expectedRelease),
-      verifyHandoff: nextId => verifyUpgradePair(resolvedInstallDir, target.releaseId).target.releaseId === nextId,
+      verifyHandoff: nextId => verifyUpgradePair(resolvedInstallDir, target.releaseId, readOnly).target.releaseId === nextId,
     });
   } catch (err) {
     if (expectedRelease && err?.syscall === 'listen' && ['EADDRINUSE', 'EACCES'].includes(err.code)) {

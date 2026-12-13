@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { legacyStartArgs, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
+import { legacyStartArgs, replaceLocalBridge, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
 import { assertMcpScopeCompatibility } from '../bridge/mcp-stdio-launcher.mjs';
 import { REQUIRED_RELEASE_FILES, stageImmutableRelease, verifyImmutableReleaseDir } from '../bridge/release-manager.mjs';
 
@@ -60,17 +60,18 @@ test('legacy rollback keeps explicit and persisted workspace restrictions', t =>
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 
-test('handoff requires two intact releases and the actual running fallback', t => {
+test('handoff requires two intact releases and the actual running fallback', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-pair-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const check = id => verifyUpgradePair(root, id);
   const cli = 'bridge/windows-bridge-cli.mjs';
-  function stage(slot, releaseId) {
+  function stage(slot, releaseId, supportsReadOnly = false) {
     const relativeRoot = 'releases/' + releaseId;
     const dir = path.join(root, relativeRoot);
     fs.mkdirSync(path.join(dir, 'bridge'), { recursive: true });
     fs.writeFileSync(path.join(dir, cli), releaseId);
-    const manifest = JSON.stringify({ schemaVersion: 1, releaseId, files: { [cli]: hash(releaseId) } });
+    const manifest = JSON.stringify({ schemaVersion: 1, releaseId, files: { [cli]: hash(releaseId) },
+      ...(supportsReadOnly ? {workspacePolicyVersion:1} : {}) });
     fs.writeFileSync(path.join(dir, 'release-manifest.json'), manifest);
     fs.writeFileSync(path.join(root, slot + '-release.json'), JSON.stringify({
       schemaVersion: 1, releaseId, relativeRoot, manifestSha256: hash(manifest),
@@ -90,6 +91,21 @@ test('handoff requires two intact releases and the actual running fallback', t =
   const output = execFileSync(process.execPath, [launcher, 'verify-upgrade-pair', 'old', '--data-dir', root],
     { encoding: 'utf8', windowsHide: true, timeout: 5000 });
   assert.deepEqual(JSON.parse(output), { integrityVerified: true, targetId: 'next', rollbackId: 'old' });
+  const scoped = () => execFileSync(process.execPath,
+    [launcher, 'verify-upgrade-pair', 'old', '--data-dir', root, '--workspace-read-only'],
+    { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: 'pipe' });
+  for (const [target, rollback] of [[false,false], [true,false], [false,true]]) {
+    stage('current','next',target);
+    stage('previous','old',rollback);
+    assert.throws(scoped, error => /launcher_workspace_upgrade_required/.test(error.stderr));
+    const child = {spawnargs:[process.execPath, path.join(root,'launcher','bridge-launcher.mjs'),
+      'start','--mode','local','--port','39140','--data-dir',root,'--workspace-read-only']};
+    await assert.rejects(replaceLocalBridge(child,root,'old','next',39140), /launcher_workspace_upgrade_required/);
+    assert.equal(fs.existsSync(path.join(root,'bridge-config.json')), false);
+  }
+  stage('current','next',true);
+  stage('previous','old',true);
+  assert.deepEqual(JSON.parse(scoped()), JSON.parse(output));
   fs.writeFileSync(old, 'modified');
   assert.throws(() => check('old'), /file_tampered/);
   fs.writeFileSync(old, 'old');
