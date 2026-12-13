@@ -588,12 +588,15 @@ test('Bridge runtime identity is secret-free and uses the existing local authent
     const readStatus = async () => (await request({url:'/api/status', headers:local})).body;
     const historical = await readStatus();
     assert.equal(historical.oneClick.summary, 'previous');
+    assert.equal(historical.oneClickConflict, false);
     assert.equal(historical.tunnelHealth.ready, false);
     assert.equal(historical.tunnelHealth.mcpState, 'not_observed');
     receipt.profile = 'other-profile';
+    assert.equal((await readStatus()).oneClickConflict, true);
     assert.equal((await readStatus()).oneClick, null);
     receipt.profile = 'fixture-profile';
     receipt.tunnelId = 'tunnel_other_123456';
+    assert.equal((await readStatus()).oneClickConflict, true);
     assert.equal((await readStatus()).oneClick, null);
     assert.equal((await request()).status, 403);
     assert.equal((await request({headers:{'x-bridge-local-token':'9'.repeat(48)}})).status, 403);

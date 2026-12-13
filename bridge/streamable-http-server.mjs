@@ -770,6 +770,7 @@ export function createStreamableHttpBridge(options = {}) {
       },
       assistantGuides,
       officialProfile: safeProfile,
+      oneClickConflict: Boolean(mismatchedCheck),
       oneClick: latestOc,
       security: secState,
       ...(workspace ? {workspaceAccess:workspace.access} : {}),

@@ -94,6 +94,13 @@ test('manual review catches isolated startup and runtime drift without a file ho
   assert.doesNotMatch(show(runtime,now).warnings.join(''),/配置登记表/);
   assert.equal(runtime.localBindingMatches,null);
   status.officialProfile={alias,tunnelId:'fixture-only-a'};
+  assert.equal(review(matching).bindingEvidence,'legacy-receipt-unknown');
+  status.oneClickConflict=false;
+  assert.equal(review(matching).bindingEvidence,'no-receipt');
+  status.oneClickConflict=true;
+  assert.equal(review(matching).bindingEvidence,'receipt-conflict');
+  assert.equal(review(matching).nextStep,'review-profile');
+  delete status.oneClickConflict;
   status.oneClick={tunnelId:'fixture-only-b'};
   const mismatch=review(matching);
   assert.equal(mismatch.localBindingMatches,false);

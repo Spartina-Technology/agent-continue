@@ -294,6 +294,7 @@ test('a single matching workspace and current managed release are required for a
   assert.equal(check({security:{...scope,paused:false,fullAccess:true}}).code,'review-workspace');
   assert.equal(check({security:{...scope,paused:true}}).code,'bridge-paused');
   assert.equal(check({runningReleaseId:'old'}).code,'review-upgrade');
+  assert.equal(check({oneClickConflict:true}).code,'review-profile');
   assert.equal(clientReadContext(status,dir,'profile_changed',assert.fail).code,'review-profile');
   assert.equal(clientReadContext(status,dir,null,()=>false).code,'review-profile');
   const agreement = {recordsAgree:true,matchesRegistry:true,matchesRuntime:true};
