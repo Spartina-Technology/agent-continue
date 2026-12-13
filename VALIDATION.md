@@ -1,5 +1,24 @@
 # Validation and Evidence Boundaries
 
+## 5.9.2 source candidate, December 12, 2026
+
+The [implementation checkpoint](https://github.com/Spartina-Technology/agent-continue/commit/5bc1e70e371295baaa78f7e82628783f84c50684)
+is source evidence. Use the [maintainer handoff](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md)
+and the [checks on the exact main commit](https://github.com/Spartina-Technology/agent-continue/actions?query=branch%3Amain)
+for the current integration state. Earlier entries below are historical.
+
+| Evidence | What it establishes | Not established |
+| --- | --- | --- |
+| [Extension checks](https://github.com/Spartina-Technology/agent-continue/actions/runs/49041416591) | Synthetic browser and package tests at the implementation checkpoint, including 29 passing connection-page tests and 57 package tests. | Real accounts, live site behavior, Store review or publication. |
+| [Windows identity fixtures](https://github.com/Spartina-Technology/agent-continue/actions/runs/49041416599) | Release and tunnel evidence handling against test inputs. | Identity or health of any user's installed runtime. |
+| [Native runtime checks](https://github.com/Spartina-Technology/agent-continue/actions/runs/49041416479) | See individual jobs and skipped steps. Windows loopback, packaged delivery and lost-receipt fixtures are distinct from hosted calls. | Physical reboot, real interactive browser handoff, production tunnel, ChatGPT or Dot acceptance. |
+
+The read shortcut requires fresh evidence. It does not grant permission.
+The local check matches one marker to one successful audited read and explicitly
+does not attest the client identity. Record client-side evidence separately for
+each host. Recheck the running build, startup scope and pause state after a
+natural restart. Do not record real paths, credentials or chat content here.
+
 ## Version 3.2.1 Candidate, November 21, 2026
 
 The source-only Windows preview can be tested in a disposable Chromium

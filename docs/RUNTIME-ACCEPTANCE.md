@@ -1,6 +1,10 @@
 # Runtime Acceptance Pre-Check (read-only)
 
-## Current Checkpoint (2026-11-17)
+For the 5.9.2 candidate, start with the [read-only installation review](../bridge/README.md),
+the [handoff checklist](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md) and the [validation record](../VALIDATION.md).
+Verify the actual running build and the protected workspace before collecting a client receipt.
+
+## Historical checkpoint (2026-11-17)
 
 The new item 3.0.22 is now Published - public and its public Store page is
 accessible, including the owner's GitHub and LinkedIn profile links. This

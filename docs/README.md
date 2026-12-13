@@ -1,5 +1,7 @@
 # Agent Continue Documentation Index (`v5.9.2`)
 
+**Maintainers:** [5.9.2 candidate handoff (中文)](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md) · [English overview](DEVELOPMENT-HANDOFF.md) · [Validation](../VALIDATION.md). This is the source candidate, not a release or an installed-runtime receipt.
+
 This index separates **current user & operator guides** from **historical engineering design archives**. Start with `README.md` if you are brand new, `TROUBLESHOOTING.md` if a layer fails after a reboot, or `ENGINEERING-BLOG.md` to trace the 5-stage system architecture visually.
 
 ---

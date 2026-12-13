@@ -1,5 +1,15 @@
 # Agent Continue Development Handoff
 
+## 5.9.2 source candidate (2026-12-12 Chicago)
+
+Start with the [maintainer checklist (Chinese)](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md),
+[validation record](../VALIDATION.md) and [Windows Bridge guide](../bridge/README.md).
+Run `node bridge/windows-bridge-cli.mjs review-install` from a trusted checkout
+to compare an existing installation without changing its configuration. Resolve
+profile ownership locally before any migration. Confirm one read-only workspace
+and a real client read before testing reversible delivery. Test ChatGPT and Dot
+separately. The older checkpoints below are not current deployment evidence.
+
 ## Windows SSH local readiness (2026-12-02 Chicago)
 
 `ssh-preflight --local-only` reports the local Windows OpenSSH executable,
