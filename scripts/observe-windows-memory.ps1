@@ -50,6 +50,12 @@ function Update-GroupPeaks($Rows) {
 
 $first = Get-Snapshot
 Update-GroupPeaks $first.Rows
+$initialCommit = $peaks.Clone()
+$initialCount = @{}
+foreach ($row in $first.Rows.Values) {
+    $name = $row.Name -replace '#\d+$',''
+    $initialCount[$name] = 1 + [int]$initialCount[$name]
+}
 $timeline = @($first.System)
 $stable = $first.Rows.Clone()
 $growth = @{}
@@ -90,6 +96,8 @@ $groups = foreach ($group in ($last.Rows.Values | Group-Object { $_.Name -replac
     }
     [pscustomobject]@{
         Name = $group.Name
+        InitialCount = [int]$initialCount[$group.Name]
+        NetCommitDeltaMiB = [math]::Round(($commit - [long]$initialCommit[$group.Name]) / 1MB, 1)
         UnmatchedCommitMiB = [math]::Round($newCommit / 1MB, 1)
         Count = $group.Count
         Stable = $matched
@@ -148,6 +156,8 @@ $tracked = foreach ($id in ($TrackProcessId | Sort-Object -Unique)) {
     System = $timeline
     TopProcessGrowth = @($trends | Sort-Object CommitDeltaMiB -Descending | Select-Object -First 10)
     TopResident = @($groups | Sort-Object PrivateResidentMiB -Descending | Select-Object -First 10)
+    TopNetGrowth = @($groups | Where-Object { $_.NetCommitDeltaMiB -gt 0 } |
+        Sort-Object NetCommitDeltaMiB -Descending | Select-Object -First 5)
     TopGrowth = @($groups | Where-Object { $_.StableCommitDeltaMiB -gt 0 } |
         Sort-Object StableCommitDeltaMiB -Descending | Select-Object -First 5)
 } | ConvertTo-Json -Depth 4 -Compress

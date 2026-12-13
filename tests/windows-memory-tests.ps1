@@ -9,6 +9,9 @@ function Get-CimInstance {
         return [pscustomobject]@{CommitLimit=8GB;CommittedBytes=4GB;AvailableMBytes=1000;PoolPagedBytes=42MB;PoolNonpagedBytes=17MB}
     }
     if ($ClassName -ne 'Win32_PerfRawData_PerfProc_Process') { throw 'unexpected counter' }
+    if ($script:sample -eq 3) {
+        [pscustomobject]@{IDProcess=17; ElapsedTime=300; Name='fresh'; PrivateBytes=2MB; WorkingSetPrivate=1MB}
+    }
     foreach ($id in 11,12,13) {
         if ($id -eq 13 -and $script:sample -eq 2) { continue }
         $tick = if ($id -eq 12 -and $script:sample -gt 1) { 200 } else { 100 }
@@ -20,6 +23,12 @@ $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/observe-wind
 $result = & $scriptPath -Samples 3 -TrackProcessId 11,12,13,14,11 | ConvertFrom-Json
 $rows = $result.TrackedProcesses
 $group = $result.TopResident[0]
+if ($group.InitialCount -ne 3 -or $group.NetCommitDeltaMiB -ne -6 -or
+    $group.StableCommitDeltaMiB -ne -2) { throw 'group net and stable growth conflated' }
+if ($result.TopNetGrowth.Count -ne 1 -or $result.TopNetGrowth[0].InitialCount -ne 0 -or
+    $result.TopNetGrowth[0].NetCommitDeltaMiB -ne 2 -or $result.TopGrowth.Count -ne 0) {
+    throw 'new group must affect net growth only'
+}
 if ($group.SampledGroupPeakMiB -ne 15 -or $group.BelowGroupPeakMiB -ne 6 -or
     $group.PrivateCommitMiB -ne 9) { throw 'group peak must include unmatched processes' }
 if ($result.System[0].ObservedPrivateMiB -ne 15 -or $result.System[1].ObservedPrivateMiB -ne 8 -or
