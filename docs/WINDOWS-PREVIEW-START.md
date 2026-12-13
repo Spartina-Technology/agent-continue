@@ -35,7 +35,34 @@ In Chrome, open `chrome://extensions`, enable **Developer mode**, select **Load 
 
 In Setup, choose **Windows**, review the account-access disclosure, and check the extension ID. The guided command carries that ID from this unpacked copy. Do not mix a setup command and installer from different kits. Export a setup JSON only if using an advanced command.
 
-## 3. Run browser-managed setup once
+## 3. Choose the right installation path
+
+Already connected? Use **Check MCP** in Setup first. This kit does not
+upgrade the separate Windows Bridge. Before running any installer, check
+the current user's default directories in PowerShell (read-only):
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $device = Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AgentContinue')
+    $bridge = Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AgentContinueBridge')
+    if ($bridge) { 'Review existing Bridge first' }
+    elseif ($device) { 'Check existing device installation' }
+    else { 'No default installation found' }
+}
+```
+
+- **Review existing Bridge first:** stop here, even if both directories exist.
+  Check the original Bridge's workspace and tunnel binding. Do not use this
+  installer to resolve a changed profile or missing receipt.
+- **Check existing device installation:** skip the fresh install below.
+  For interrupted browser setup use the status command below with the
+  original extension ID. For standalone setup use its original manager.
+- **No default installation found:** this does not check custom directories.
+  Continue only for a fresh install. If the check fails, stop and review
+  the original installation instead.
+
+### Fresh install: run browser-managed setup once
 
 Prepare a dedicated OpenAI tunnel associated with the intended ChatGPT workspace and a restricted runtime-key file on this device. Open an interactive terminal in the extracted `WindowsSetup` folder. Copy **one** guided command from Setup, or replace `EXTENSION_ID` below with the actual ID of the unpacked extension:
 
