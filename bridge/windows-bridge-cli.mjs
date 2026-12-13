@@ -613,11 +613,18 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
     ['review-upgrade','review-workspace','verify-client-read','check-tunnel'].includes(next.code);
   const profile = inspect && alias ? compare(alias) : null;
   const snapshot = profile?.startup;
-  const reviewProfile = next.code === 'review-profile' || hasProfileConflict(profile);
+  // Compare local identifiers only. Agreement does not prove hosted identity.
+  const official = status.officialProfile;
+  const binding = inspect && alias && official?.alias ? (
+    alias !== official.alias ? false :
+    official.tunnelId && status.oneClick?.tunnelId ? official.tunnelId === status.oneClick.tunnelId : null
+  ) : null;
+  const reviewProfile = next.code === 'review-profile' || hasProfileConflict(profile) || binding === false;
   return {
     observedAt, bridge:'observed', paused:status.security.paused,
     version: typeof status.version === 'string' && /^\d+\.\d+\.\d+$/.test(status.version) ? status.version : null,
     releases, startupRegistered:flag(status.startupRegistrationVerified),
+    localBindingMatches:binding,
     profileComparison:profile && (reviewProfile || snapshot?.enabled === true) ? {
       recordsAgree:flag(profile.recordsAgree), fileMatchesRegistry:flag(profile.matchesRegistry),
       fileMatchesRuntime:flag(profile.matchesRuntime),

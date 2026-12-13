@@ -92,12 +92,26 @@ test('manual review catches isolated startup and runtime drift without a file ho
   assert.equal(runtime.nextStep,'review-profile');
   assert.match(show(runtime,now).warnings.join(''),/登记的配置记录不一致/);
   assert.doesNotMatch(show(runtime,now).warnings.join(''),/配置登记表/);
+  assert.equal(runtime.localBindingMatches,null);
+  status.officialProfile={alias,tunnelId:'fixture-only-a'};
+  status.oneClick={tunnelId:'fixture-only-b'};
+  const mismatch=review(matching);
+  assert.equal(mismatch.localBindingMatches,false);
+  assert.equal(mismatch.nextStep,'review-profile');
+  assert.doesNotMatch(JSON.stringify(mismatch),/fixture-only/);
+  status.oneClick.tunnelId=status.officialProfile.tunnelId;
+  assert.equal(review(matching).localBindingMatches,true);
+  status.officialProfile.alias='fixture-only-other';
+  assert.equal(review(matching).localBindingMatches,false);
+  delete status.officialProfile;
+  delete status.oneClick;
   const registry=review({recordsAgree:false,matchesRegistry:false,matchesRuntime:true});
   assert.match(show(registry,now).warnings.join(''),/配置登记表/);
   assert.match(show(registry,now,'en').warnings.join(''),/profile registry/);
   const changed=review({recordsAgree:true,matchesRegistry:false,matchesRuntime:false});
   assert.equal(show(changed,now).warnings.filter(x=>x.includes('不同')).length,1);
-  for (const startup of [undefined,null,{...other,enabled:false},
+  assert.equal(review({...matching,startup:null}).nextStep,'review-profile');
+  for (const startup of [undefined,{...other,enabled:false},
       {enabled:true,matchesFile:true,matchesRuntime:true}]) {
     const r=review({...matching,startup});
     assert.equal(r.nextStep,'review-upgrade');
