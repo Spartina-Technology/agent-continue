@@ -1691,7 +1691,16 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
       throw new Error('isolated_bridge_requires_separate_profile_dir');
     }
   }
+  const target = path.join(profileDir, `${alias}.yaml`);
+  const digest = () => crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
+  const previousProfileSha = isRegularNonSymlinkFile(target) ? digest() : null;
   const existing = inspectOfficialProfile({ profile: alias, profileDir, env, platform });
+  function checkOriginal() {
+    if (existing.exists !== (previousProfileSha !== null) ||
+        (existing.exists ? !isRegularNonSymlinkFile(target) || digest() !== previousProfileSha : fs.existsSync(target)))
+      throw new Error('official_profile_changed_during_setup');
+  }
+  checkOriginal();
 
   const inputTunnelId = typeof options.tunnelId === 'string' ? options.tunnelId.trim() : '';
   const inputApiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : '';
@@ -1708,6 +1717,7 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
 
   let backupReady = false;
   function ensureProfileBackup() {
+    checkOriginal();
     if (!existing.exists || backupReady) return;
     const backup = existing.profilePath + '.bak';
     const temp = backup + '.tmp.' + crypto.randomUUID();
@@ -1845,16 +1855,25 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
     },
   };
 
-  let previousProfileSha = null;
-  if (existing.exists && isRegularNonSymlinkFile(existing.profilePath)) {
-    try {
-      previousProfileSha = crypto.createHash('sha256').update(fs.readFileSync(existing.profilePath)).digest('hex').toLowerCase();
-    } catch { previousProfileSha = null; }
-  }
-
   const tmpFile = `${existing.profilePath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(nextProfile, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmpFile, existing.profilePath);
+  const fd = fs.openSync(tmpFile, 'wx', 0o600);
+  let cleanup = true;
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify(nextProfile, null, 2) + '\n', 'utf8');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    checkOriginal();
+    if (existing.exists) {
+      fs.renameSync(tmpFile, target);
+      cleanup = false;
+    } else {
+      // Create without replacing a profile that appeared after the last check.
+      fs.linkSync(tmpFile, target);
+    }
+  } finally {
+    if (cleanup) try { fs.unlinkSync(tmpFile); } catch { /* best effort */ }
+  }
   syncNativeProfileShaIfUnpaused({
     alias,
     profilePath: existing.profilePath,

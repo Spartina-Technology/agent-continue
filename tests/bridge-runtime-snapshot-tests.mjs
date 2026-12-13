@@ -1079,6 +1079,32 @@ test('profile change overrides the last good poll before the supervisor pauses',
   assert.equal(observeOfficialHold(status, () => null), null);
 });
 
+test('profile publication preserves a foreign stage, concurrent creation and edits', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-publish-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const target = path.join(root,'test.yaml');
+  const stage = target + '.tmp.' + process.pid;
+  const setup = ()=>configureOrUpgradeOfficialProfile({profile:'test',profileDir:root,
+    stateDir:path.join(root,'state'),dataDir:path.join(root,'data'),platform:'win32',
+    tunnelId:'tunnel_synthetic',apiKey:'env:SYNTHETIC',spawnSync:()=>({status:1})});
+  fs.writeFileSync(stage,'foreign');
+  assert.throws(setup,{code:'EEXIST'});
+  assert.equal(fs.readFileSync(stage,'utf8'),'foreign');
+  fs.unlinkSync(stage);
+  const sync = fs.fsyncSync;
+  for (const original of [null,JSON.stringify({control_plane:{tunnel_id:'tunnel_synthetic'}})]) {
+    if (original !== null) fs.writeFileSync(target,original);
+    const hook = t.mock.method(fs,'fsyncSync',fd=>{
+      sync(fd);
+      fs.writeFileSync(target,'another writer');
+    });
+    try { assert.throws(setup,/official_profile_changed_during_setup/); }
+    finally { hook.mock.restore(); }
+    assert.equal(fs.readFileSync(target,'utf8'),'another writer');
+    assert.equal(fs.existsSync(stage),false);
+  }
+});
+
 test('secondary bridge cannot stage files or rewrite the desktop profile', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-secondary-'));
   const saved = process.env.APPDATA;
