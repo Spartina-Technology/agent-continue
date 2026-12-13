@@ -49,6 +49,9 @@ test('explicit binding conflicts override an inconsistent ready hint',()=>{
     assert.equal(show(review,now).action,'review-profile');
     assert.equal(show({...review,paused:true},now).action,'bridge-paused');
     assert.equal(show(review,now+35001).action,'refresh-observation');
+    const drift = {...review,profileComparison:{recordsAgree:true,fileMatchesRuntime:true,
+      startupEnabled:true,startupMatchesFile:false,startupMatchesRuntime:false}};
+    assert.match(show(drift,now,'en').next,/account and official tunnel/);
   }
 });
 test('exact age boundaries',()=>{

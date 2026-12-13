@@ -258,6 +258,11 @@ test('a single matching workspace and current managed release are required for a
   assert.equal(clientReadNextStep(current,null,'matched','5.9.2-ffffffffffff').code,'review-upgrade');
   assert.equal(clientReadNextStep(current,null,'mismatch',releaseId).code,'review-workspace');
   assert.equal(clientReadNextStep(current,null,'matched',releaseId).code,'verify-client-read');
+  for (const change of [{oneClickConflict:true},{oneClick:{tunnelId:'other'}},
+      {officialProfile:{...status.officialProfile,alias:'other'}}]) {
+    assert.equal(clientReadNextStep({...current,...change},null,'matched',releaseId).code,'review-profile');
+    assert.equal(check(change).code,'review-profile');
+  }
   assert.equal(check().code,'review-workspace');
   persistStartupConfig(cfg, {workspaceRoots:[root]});
   assert.equal(check().code,'review-workspace');

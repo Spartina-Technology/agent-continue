@@ -492,6 +492,13 @@ function allowsClientRead(status) {
     access.canCreate === !readOnly && access.canOverwrite === !readOnly;
 }
 
+function clientProfileMatches(status) {
+  const profile = status.officialProfile;
+  return profile?.valid === true && Boolean(profile.tunnelId && profile.alias) &&
+    profile.alias === status.tunnelHealth?.profile && status.oneClickConflict !== true &&
+    (!status.oneClick?.tunnelId || status.oneClick.tunnelId === profile.tunnelId);
+}
+
 export function clientReadNextStep(status, hold, scopeCheck, selectedId) {
   const next = setupDecision(status, hold);
   const preflight = status.clientReadPreflight;
@@ -502,6 +509,7 @@ export function clientReadNextStep(status, hold, scopeCheck, selectedId) {
   if (!Number.isSafeInteger(preflight.observedAt) || preflight.observedAt <= 0 ||
       preflight.observedAt > Date.now() || Date.now() - preflight.observedAt > 35000) return clientReadStep('refresh-observation');
   if (preflight.code !== 'verify-client-read') return clientReadStep(preflight.code);
+  if (!clientProfileMatches(status)) return clientReadStep('review-profile');
   if (scopeCheck === 'mismatch' || !allowsClientRead(status)) return clientReadStep('review-workspace');
   if (bridgeRuntimeSnapshot(status, Date.now(), selectedId).releaseMatches !== true) return clientReadStep('review-upgrade');
   if (scopeCheck === 'request-required') return {code:'review-workspace',guidance:
@@ -527,9 +535,7 @@ function inspectReadEnvironment(status, dataDir, hold) {
   const decision = setupDecision(status, hold);
   if (decision.code !== 'verify-client-read') return {code:decision.code};
   const profile = status.officialProfile;
-  if (profile?.valid !== true || !profile.tunnelId || !profile.alias || profile.alias !== status.tunnelHealth.profile ||
-      status.oneClickConflict === true ||
-      (status.oneClick?.tunnelId && status.oneClick.tunnelId !== profile.tunnelId)) return {code:'review-profile'};
+  if (!clientProfileMatches(status)) return {code:'review-profile'};
   const roots = status.security.workspaceRoots;
   const runtime = workspaceSnapshot(status.security);
   if (runtime.mode !== 'restricted' || !allowsClientRead(status)) return {code:'review-workspace'};

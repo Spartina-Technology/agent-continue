@@ -54,6 +54,11 @@ const agrees = c => c === null || (record(c) &&
   [c.fileMatchesRuntime, c.startupMatchesFile, c.startupMatchesRuntime, c.recordsAgree, c.startupEnabled]
     .every(value => value === true));
 
+function bindingConflict(s) {
+  return s.autoRecoveryHold === 'profile_changed' || s.localBindingMatches === false ||
+    ['receipt-conflict','profile-conflict'].includes(s.bindingEvidence);
+}
+
 function reviewStep(s, recent) {
   if (s.paused === true || s.nextStep === 'bridge-paused') return 'bridge-paused';
   if (!recent) return 'refresh-observation';
@@ -61,9 +66,7 @@ function reviewStep(s, recent) {
   if (s.paused !== false || typeof s.nextStep !== 'string' || !Object.hasOwn(REVIEW_ACTIONS,s.nextStep)) return 'not-ready';
   if (s.nextStep !== 'verify-client-read') return s.nextStep;
   const disk = s.releases?.selected;
-  if (s.autoRecoveryHold === 'profile_changed' || s.localBindingMatches === false ||
-      ['receipt-conflict','profile-conflict'].includes(s.bindingEvidence) ||
-      !agrees(s.profileComparison)) return 'review-profile';
+  if (bindingConflict(s) || !agrees(s.profileComparison)) return 'review-profile';
   if (!label(s.version) || s.clientReadSupported !== true || s.releases?.running !== 'selected' ||
       disk?.state !== 'files-verified' || disk.labels !== 'LabelsMatch' ||
       ![disk.version,disk.bridge,disk.mcp].every(v => v === s.version) || disk.declaresReadOnly !== true)
@@ -92,7 +95,7 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
   const running = recent && s.bridge === 'observed';
   const d = recent && record(s.releases?.selected) ? s.releases.selected : null;
   const p = running ? s.profileComparison : null;
-  if (action === 'review-profile' && p?.recordsAgree === true && p.fileMatchesRuntime === true &&
+  if (action === 'review-profile' && !bindingConflict(s) && p?.recordsAgree === true && p.fileMatchesRuntime === true &&
       (!Object.hasOwn(p,'fileMatchesRegistry') || p.fileMatchesRegistry === true) &&
       p.startupEnabled === true && p.startupMatchesFile === false && p.startupMatchesRuntime === false) {
     result.next = t('当前配置与登记一致。核对开机快照是否属于这条连接，保留原绑定。',
