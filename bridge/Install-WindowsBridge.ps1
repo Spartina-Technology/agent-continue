@@ -859,6 +859,15 @@ function Test-BridgeImmutableRelease {
   return @{ Ok = $true; ReleaseId = $ReleaseId; ReleaseDir = $releaseDir; Manifest = $manifest; ManifestSha256 = $actualManifestSha }
 }
 
+function Test-BridgeReadOnlyManifest($Manifest) {
+  # Match the launcher's strict JSON number check, including property casing.
+  $property = $Manifest.PSObject.Properties['workspacePolicyVersion']
+  if (!$property -or $property.Name -cne 'workspacePolicyVersion') { return $false }
+  $value = $property.Value
+  return (($value -is [int] -or $value -is [long] -or $value -is [double] -or
+      $value -is [decimal]) -and $value -eq 1)
+}
+
 function Publish-BridgeImmutableRelease {
   param(
     [Parameter(Mandatory = $true)][string]$TargetInstallDir,
@@ -991,7 +1000,7 @@ function Publish-BridgeImmutableRelease {
       }
     }
 
-    if ($WorkspaceReadOnly -and $verified.Manifest.workspacePolicyVersion -ne 1) {
+    if ($WorkspaceReadOnly -and !(Test-BridgeReadOnlyManifest $verified.Manifest)) {
       throw 'BRIDGE_WORKSPACE_UPGRADE_REQUIRED'
     }
     $targetLauncherDir = Join-Path $TargetInstallDir 'launcher'
@@ -1169,7 +1178,7 @@ function Restore-BridgePreviousRelease {
     if (-not $verified.Ok) {
       throw "BRIDGE_ROLLBACK_UNVERIFIED: Previous release '$targetId' failed integrity verification ($($verified.Error))."
     }
-    if ($WorkspaceReadOnly -and $verified.Manifest.workspacePolicyVersion -ne 1) {
+    if ($WorkspaceReadOnly -and !(Test-BridgeReadOnlyManifest $verified.Manifest)) {
       throw 'BRIDGE_ROLLBACK_WORKSPACE_INCOMPATIBLE'
     }
     $curRead = Read-BridgeReleasePointer -TargetInstallDir $TargetInstallDir -Filename 'current-release.json'

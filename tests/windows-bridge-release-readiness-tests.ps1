@@ -11,6 +11,16 @@ function Assert-Fixture([bool]$Condition, [string]$Label) {
   if (-not $Condition) { throw "Fixture failed: $Label" }
 }
 
+$policy = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Test-BridgeReadOnlyManifest' }, $true)
+. ([scriptblock]::Create($policy.Extent.Text))
+foreach ($json in '1','1.0','"1"','true','[1]','[]','null','0','2','{}') {
+  $manifest = ConvertFrom-Json ('{"workspacePolicyVersion":' + $json + '}')
+  Assert-Fixture ((Test-BridgeReadOnlyManifest $manifest) -eq ($json -in '1','1.0')) "policy type $json"
+}
+foreach ($json in '{}','{"WorkspacePolicyVersion":1}') {
+  Assert-Fixture (!(Test-BridgeReadOnlyManifest (ConvertFrom-Json $json))) 'policy key must match exactly'
+}
+
 $InstallDir = 'C:\ac-release-readiness-fixture'
 $Port = 39140
 $nodeExe = 'C:\fixture\node.exe'
