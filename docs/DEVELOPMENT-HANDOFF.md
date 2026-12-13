@@ -1,5 +1,7 @@
 # Agent Continue Development Handoff
 
+Start here: [2026-12-13 operations and acceptance handoff (Chinese)](handoffs/2026-12-13-OPERATIONS.zh-CN.md).
+
 ## 5.9.2 source candidate (2026-12-12 Chicago)
 
 Start with the [maintainer checklist (Chinese)](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md),
