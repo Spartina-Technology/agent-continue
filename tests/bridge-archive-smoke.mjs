@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { activateImmutableRelease, resolveActiveRelease, rollbackImmutableRelease,
@@ -60,6 +60,21 @@ assert.equal((await rollbackImmutableRelease({ installDir })).ok, true);
 assert.equal(resolve().releaseId, prior.releaseId);
 
 const { installed } = installLauncherShims({ installDir, sourceBridgeDir:path.resolve('bridge') });
+const workspace = mkdtempSync(path.resolve('smoke-workspace-'));
+const config = path.join(installDir, 'bridge-config.json');
+writeFileSync(config, JSON.stringify({fullAccess:false, workspaceReadOnly:true,
+  workspaceRoots:[workspace], computerUseEnabled:false}));
+async function checkReadOnly() {
+  const res = await fetch('http://127.0.0.1:' + testPort + '/readyz', {
+    redirect:'error', signal:AbortSignal.timeout(3000)
+  });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).tools, 1);
+  const saved = JSON.parse(readFileSync(config, 'utf8'));
+  assert.deepEqual(saved.workspaceRoots, [workspace]);
+  const {resolveWorkspaceScope} = await import(pathToFileURL(resolve().mcpEntry));
+  assert.deepEqual(resolveWorkspaceScope(saved, installDir)?.active, ['read_file']);
+}
 const old = spawn(process.execPath, [installed['bridge-launcher.mjs'], 'start', '--mode', 'local',
   '--port', String(testPort), '--data-dir', installDir], {
   windowsHide:true, stdio:['ignore','ignore','ignore','ipc'], timeout:20000,
@@ -76,6 +91,7 @@ try {
   assert.deepEqual(await observeDaemon(), {
     state:'Authenticated', pid:old.pid, port:testPort, releaseId:prior.releaseId,
   });
+  await checkReadOnly();
   const result = await activateSupervisedLocalRelease({
     installDir, releaseId:candidate.releaseId, child:old, observeDaemon,
   });
@@ -86,6 +102,7 @@ try {
   assert.deepEqual(await observeDaemon(), {
     state:'Authenticated', pid:next.pid, port:testPort, releaseId:candidate.releaseId,
   });
+  await checkReadOnly();
 } finally {
   for (const child of new Set([old, next])) {
     if (!child || child.exitCode !== null || child.signalCode !== null) continue;
