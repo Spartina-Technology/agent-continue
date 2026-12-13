@@ -10,7 +10,10 @@ import { runPayloadAudit } from '../native/bootstrap/payload-audit.mjs';
 
 assert.equal(process.platform, 'win32');
 const source = path.join(process.env.LOCALAPPDATA, 'AgentContinue');
-const bundle = fileURLToPath(new URL('../native/bootstrap/', import.meta.url));
+const args = process.argv.slice(2);
+assert.ok(!args.length || (args.length === 2 && args[0] === '--package-root' && path.isAbsolute(args[1])),
+  'Expected --package-root <absolute candidate directory>');
+const bundle = args.length ? fs.realpathSync.native(args[1]) : fileURLToPath(new URL('../native/bootstrap/', import.meta.url));
 const manifest = 'payload-manifest.json';
 const audit = (dir, pkg) => runPayloadAudit(['--install-dir', dir, '--package-root', pkg],
   { includeBaseline: true, checkReplacement: true });
