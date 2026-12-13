@@ -3346,6 +3346,13 @@ try {
       assert.match(await page.locator('#turnkeyFeedback').textContent(), /Verify calls separately in ChatGPT and Dot/);
       assert.equal(await page.locator('#turnkeyCopyPrompt').isVisible(), true);
       await page.evaluate(() => {
+        __deviceMock.officialState = { ...__deviceMock.officialState, mcpHealth: 'idle' };
+        document.querySelector('#checkOfficialTunnelStatus').click();
+      });
+      await page.waitForFunction(() => document.querySelector('#officialMcpHealth').textContent === 'No discovery observed');
+      assert.equal(await page.locator('#officialTunnel').textContent(), 'Ready');
+      assert.equal(await page.locator('#turnkeyCopyPrompt').isVisible(), false);
+      await page.evaluate(() => {
         __deviceMock.officialState = { ...__deviceMock.officialState, paused: true };
         document.querySelector('#checkOfficialTunnelStatus').click();
       });

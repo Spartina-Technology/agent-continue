@@ -177,8 +177,8 @@ const catalog = {
     'Recovery settings saved, but refreshing tunnel status failed; check official tunnel status manually.',
   '已开启开机与浏览器自动恢复；当前官方隧道已就绪。':
     'Reboot and browser auto-recovery are enabled; the official tunnel is ready.',
-  '已开启开机与浏览器自动恢复；当前官方隧道尚未就绪，请检查状态。':
-    'Reboot and browser auto-recovery are enabled, but the official tunnel is not ready yet; check tunnel status.',
+  '已开启开机与浏览器自动恢复；请分别核对隧道和 MCP 状态。':
+    'Reboot and browser auto-recovery are enabled. Check both tunnel and MCP status.',
   '多账号与多浏览器共用说明：同一台 Windows 在同一个 OpenAI Organization 下只需运行一套当前用户官方隧道（安装时已同时注册 Chrome、Edge 与 Firefox 的 HKCU 唤醒宿主），多个浏览器配置文件及不同 ChatGPT／Dot 账号绑定该共享隧道即可共用；若使用无 Organization 的多个独立 ChatGPT／Dot 账号，可在下方“多独立账号并行隧道管理”中为每个账号配置独立的 --profile 别名与 tunnel_id 并行运行。':
     'Multi-account & multi-browser sharing: Within one OpenAI Organization, a single current-user official tunnel on this Windows device serves Chrome, Edge, and Firefox profiles (setup registers HKCU wake hosts for all three browsers). For independent ChatGPT or Dot accounts without a shared OpenAI Organization, use Parallel Multi-Account Tunnel Fleet below to run isolated per-alias --profile tunnel_ids concurrently.',
   '现有 MCP 与官方隧道只读检查已完成（已自动切换到可用本机桥接）；不代表对话授权或远端调用成功。':
@@ -1958,12 +1958,10 @@ async function executeOfficialRepairUnderLock({ revision, activeHost, automatic 
   officialTunnelDiagnosticStale = false;
   if (!officialActionPermitted('repair', controller.getState(), { ignoreControlBusy: true })) {
     if (stillCurrent()) {
-      const s = probe.state;
       officialControlFeedback = fromOnboarding
-        ? (s.paused === false && s.mcp === 'configured' && s.configuration === 'configured' &&
-            s.tunnel === 'ready' && s.mcpHealth !== 'failed'
+        ? (turnkeyTunnelReady(probe, officialTunnelDiagnosticStale)
           ? '已开启开机与浏览器自动恢复；当前官方隧道已就绪。'
-          : '已开启开机与浏览器自动恢复；当前官方隧道尚未就绪，请检查状态。')
+          : '已开启开机与浏览器自动恢复；请分别核对隧道和 MCP 状态。')
         : '尚未更改官方运行时。';
     }
     return { kind: 'not-permitted' };
@@ -2249,10 +2247,10 @@ async function executeOfficialControl(action, automatic = false) {
         const s = officialTunnelDiagnostic.state;
         if (needsOfficialRepair(s)) {
           await executeOfficialRepairUnderLock({ revision, activeHost: observedOfficialHost || activeHost, automatic: true, fromOnboarding: true });
-        } else if (s.paused === false && s.mcp === 'configured' && s.configuration === 'configured' && s.tunnel === 'ready' && s.mcpHealth !== 'failed') {
+        } else if (turnkeyTunnelReady(officialTunnelDiagnostic, officialTunnelDiagnosticStale)) {
           officialControlFeedback = '已开启开机与浏览器自动恢复；当前官方隧道已就绪。';
         } else {
-          officialControlFeedback = '已开启开机与浏览器自动恢复；当前官方隧道尚未就绪，请检查状态。';
+          officialControlFeedback = '已开启开机与浏览器自动恢复；请分别核对隧道和 MCP 状态。';
         }
         return;
       }
@@ -2849,7 +2847,7 @@ function turnkeyTunnelReady(diagnostic, stale) {
   const state = diagnostic?.state;
   return diagnostic?.kind === 'observed' && !stale && state?.paused === false &&
     state.configuration === 'configured' && state.mcp === 'configured' &&
-    state.tunnel === 'ready' && state.mcpHealth !== 'failed';
+    state.client === 'running' && state.tunnel === 'ready' && state.mcpHealth === 'ready';
 }
 
 function renderTurnkeyHero(state = controller.getState()) {
@@ -3171,7 +3169,7 @@ async function runTurnkeyFullSetup() {
       const toolCount = discoveredToolCount(discovery);
       turnkeySummaryItems = [
         isReady ? (isZh ? '✓ 配置时本机隧道就绪' : '✓ Local tunnel ready at setup')
-          : (isZh ? '• 本机隧道待复查' : '• Local tunnel needs review'),
+          : (isZh ? '• 请核对隧道和 MCP 状态' : '• Check tunnel and MCP status'),
         toolCount === null ? (isZh ? '• MCP 工具数量未验证' : '• MCP tool count unverified')
           : (isZh ? `MCP：配置时发现 ${toolCount} 个工具` : `MCP: ${toolCount} tools discovered at setup`),
         isZh ? '✓ 开机登录自动恢复与浏览器自愈：已启用' : '✓ Sign-in auto-recovery & browser auto-repair: enabled',
