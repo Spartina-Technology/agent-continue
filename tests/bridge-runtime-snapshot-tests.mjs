@@ -1,6 +1,8 @@
 import './mcp-version-contract.test.mjs';
 import { defaultStartupWorkspace, persistStartupConfig } from '../bridge/windows-bridge-cli.mjs';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { acquireSingleInstanceFence } from '../bridge/release-manager.mjs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -155,13 +157,14 @@ test('read preflight on a live loopback Bridge is advisory and never creates or 
     relativeRoot:'releases/'+releaseId,version:'5.9.2',manifestSha256:'0'.repeat(64)}));
   fs.writeFileSync(path.join(dataDir,'test.yaml'),JSON.stringify({config_version:1,
     control_plane:{tunnel_id:'test-tunnel',api_key:'env:LOCAL_TEST_ONLY'}}));
-  let hold = null, managedChecks = 0;
+  let hold = null, managedChecks = 0, comparisons = 0, agreement = null;
   const bridge = createStreamableHttpBridge({...settings, dataDir, port:0, profileDir:dataDir, openaiProfile:'test',
     tunnelMode:'openai',version:'5.9.2',releaseId,
     getTunnelHealth:()=>({profile:'test',ready:true,healthy:true,reachable:true,checkedAt:Date.now()}),
     getStartupRegistrationVerified:()=>false,
     getClientReadPreflight:status=>clientReadPreflightCode(status,dataDir,hold),
-    getClientReadContext:status=>clientReadContext(status,dataDir,hold,()=>{managedChecks++;return true;})});
+    getClientReadContext:status=>clientReadContext(status,dataDir,hold,()=>{managedChecks++;return true;},
+      alias=>{ assert.equal(alias,'test'); comparisons++; return agreement; })});
   t.after(async () => { await bridge.stop(); fs.rmSync(dir,{recursive:true,force:true}); });
   const {port,localControlToken} = await bridge.start();
   const url = 'http://127.0.0.1:' + port;
@@ -193,17 +196,40 @@ test('read preflight on a live loopback Bridge is advisory and never creates or 
   for (const root of [workspace,changed]) assert.deepEqual(fs.readdirSync(root),[]);
   hold = null;
   persistStartupConfig(config,settings);
+  assert.equal(comparisons,0);
+  const matching = {recordsAgree:true, matchesRuntime:true, matchesRegistry:true};
+  const drift = {enabled:true, matchesFile:false, matchesRuntime:false};
+  for (const conflict of [{...matching, startup:drift}, {...matching, recordsAgree:false, matchesRuntime:false}]) {
+    agreement = conflict;
+    assert.deepEqual(await post(request), {ok:false, code:'review-profile'});
+    assert.deepEqual(fs.readdirSync(workspace),[]);
+  }
+  for (const action of ['current','finish']) {
+    agreement = {...matching, startup:{...drift, enabled:false}};
+    const probe = await post(request);
+    assert.equal(probe.ok,true);
+    agreement = {...matching, startup:drift};
+    const result = await post(action === 'current' ? {action} : {action,id:probe.id,answer:'ignored'});
+    assert.equal(result.code,'context-changed');
+    assert.equal(result.cleaned,true);
+    assert.deepEqual(fs.readdirSync(workspace),[]);
+  }
+  agreement = null;
   const active = await post(request);
   assert.equal(active.ok,true);
   assert.ok(managedChecks>0);
   const before = managedChecks;
+  const previousComparisons = comparisons;
   assert.equal(block(await get()),'');
   assert.equal(managedChecks,before);
+  assert.equal(comparisons,previousComparisons);
   assert.equal(fs.existsSync(active.file),true);
   assert.equal((await post({action:'cancel',id:active.id})).cleaned,true);
   assert.deepEqual(fs.readdirSync(workspace),[]);
   bridge.security.setPaused(true);
   assert.equal(block(await get()),'bridge-paused');
+  assert.equal((await post(request)).code,'bridge-paused');
+  assert.equal(comparisons,previousComparisons);
 });
 
 test('a single matching workspace and current managed release are required for a client read', t => {
@@ -216,7 +242,7 @@ test('a single matching workspace and current managed release are required for a
   const status = {tunnelMode:'openai', runningReleaseId:releaseId,security:{...scope,paused:false},
     officialProfile:{valid:true,alias:'test',tunnelId:'fixture'},
     tunnelHealth:{profile:'test',checkedAt:Date.now(),ready:true,healthy:true,reachable:true}};
-  const check = (changes={})=>clientReadContext({...status,...changes},dir,null,()=>true);
+  const check = (changes={})=>clientReadContext({...status,...changes},dir,null,()=>true,()=>null);
   const preflight = {v:1,observedAt:Date.now(),code:'verify-client-read'};
   const current = {...status, clientReadCheckSupported:true, clientReadPreflight:preflight};
   assert.equal(clientReadNextStep(status,null,'matched',releaseId).code,'review-upgrade');
@@ -250,13 +276,13 @@ test('a single matching workspace and current managed release are required for a
   assert.equal(clientReadContext(status,dir,null,()=>{
     persistStartupConfig(cfg, {...scope,workspaceRoots:[dir]});
     return true;
-  }).code,'review-workspace');
+  },()=>null).code,'review-workspace');
   compare(otherBuild,'review-workspace');
   persistStartupConfig(cfg, scope);
   assert.equal(clientReadContext(status,dir,null,()=>{
     persistStartupConfig(cfg, scope);
     return true;
-  }).code,'context-changed');
+  },()=>null).code,'context-changed');
   persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:true});
   compare(otherBuild,'bridge-paused');
   persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:false});
@@ -492,8 +518,72 @@ test('review-install with no daemon or release does not create a configuration o
   assert.equal(result.stdout.includes('ac-unobserved-'),false);
   assert.deepEqual(fs.readdirSync(dir),[]);
 });
-test('manual pause and exact workspace survive a fresh local Bridge process without flags', t => restartWithScope(t,false));
-test('read-only and pause survive a new Bridge process without flags', t => restartWithScope(t,true));
+function isolatedCliOptions(dir) {
+  return { windowsHide:true, env: { HOME:dir, USERPROFILE:dir, LOCALAPPDATA:dir, APPDATA:dir,
+    AC_DISABLE_BOOT_HEAL:'1', PATH:process.env.PATH,
+    ...(process.platform === 'win32' ? {SystemRoot:process.env.SystemRoot} : {}) } };
+}
+
+test('one-click never runs offline after a live refusal or lost response', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'ac-one-click-'));
+  const cli = fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs',import.meta.url));
+  // A cold run would report bridge_paused on stdout. No setup is permitted here.
+  persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:true});
+  persistStartupConfig(path.join(dir,'bridge-config.json'),{mode:'local',openaiProfile:'cold-fixture'});
+  fs.writeFileSync(path.join(dir,'local-control-token.txt'),'fixture-only');
+  const calls = [];
+  let response = 409;
+  const server = createHttpServer(async (req,res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method,req.url,JSON.parse(body).profile]);
+    if (response === 'lost') return res.destroy();
+    if (response === 'invalid') return res.end('not-json');
+    if (response === 'incomplete') return res.end('{}');
+    res.writeHead(response,{'Content-Type':'application/json'});
+    res.end(JSON.stringify(response === 200 ? {ok:true} : {ok:false,error:'fixture-private-error'}));
+  }).listen(0,'127.0.0.1');
+  t.after(() => { server.close(); fs.rmSync(dir,{recursive:true,force:true}); });
+  await once(server,'listening');
+  const port = server.address().port;
+  const args = [cli,'one-click','--data-dir',dir,'--port',String(port),
+    '--no-download','--skip-persistence'];
+  const run = (...extra) => new Promise(resolve => {
+    execFile(process.execPath,[...args,...extra],{...isolatedCliOptions(dir),timeout:10000},
+      (err,stdout,stderr) => resolve({exit:err?.code ?? 0,stdout,stderr}));
+  });
+  for (const [reply,code] of [[409,'one_click_already_running'],[423,'bridge_paused'],[403,'one_click_rejected'],
+      [408,'one_click_result_unknown'],[500,'one_click_result_unknown'],['lost','one_click_result_unknown'],
+      ['invalid','one_click_result_unknown'],['incomplete','one_click_result_unknown']]) {
+    response = reply;
+    const result = await run();
+    assert.equal(result.exit,1);
+    assert.equal(result.stdout,'');
+    assert.deepEqual(JSON.parse(result.stderr),{ok:false,error:code});
+    assert.deepEqual(calls.splice(0),[['POST','/api/one-click',undefined]]);
+  }
+  response = 200;
+  assert.equal((await run('--profile','explicit-alias')).exit,0);
+  assert.deepEqual(calls.splice(0),[['POST','/api/one-click','explicit-alias']]);
+  await new Promise(resolve => server.close(resolve));
+  const fence = await acquireSingleInstanceFence({dataDir:dir});
+  assert.equal(fence.acquired,true);
+  try {
+    assert.equal(JSON.parse((await run()).stderr).error,'one_click_daemon_unavailable');
+  } finally { await fence.release(); }
+  const liveRecord = path.join(dir,'bridge-port.json');
+  persistStartupConfig(liveRecord,{pid:process.pid,port});
+  assert.equal(JSON.parse((await run()).stderr).error,'one_click_daemon_unavailable');
+  fs.unlinkSync(liveRecord);
+  const cold = JSON.parse((await run()).stdout);
+  assert.equal(cold.error,'bridge_paused');
+  assert.equal(cold.profile,'cold-fixture');
+  fs.unlinkSync(path.join(dir,'local-control-token.txt'));
+  assert.equal(JSON.parse((await run()).stdout).error,'bridge_paused');
+});
+
+test('manual pause and exact workspace survive a fresh local Bridge process without connection or scope flags', t => restartWithScope(t,false));
+test('read-only and pause survive a new Bridge process without connection or scope flags', t => restartWithScope(t,true));
 async function restartWithScope(t,readOnly) {
   const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-restart-')));
   t.after(() => fs.rmSync(temp, { recursive:true, force:true }));
@@ -505,8 +595,7 @@ async function restartWithScope(t,readOnly) {
   await new Promise(resolve => server.close(resolve));
   const cli = fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url));
   const args = ['--data-dir', dir, '--port', port];
-  const options = { windowsHide:true, env: { ...process.env, HOME:dir, USERPROFILE:dir,
-    LOCALAPPDATA:dir, APPDATA:dir, AC_DISABLE_BOOT_HEAL:'1' } };
+  const options = isolatedCliOptions(dir);
   function command(name, ...flags) {
     const result = spawnSync(process.execPath, [cli, name, ...args, ...flags],
       { ...options, encoding:'utf8', timeout:8000 });
@@ -522,8 +611,8 @@ async function restartWithScope(t,readOnly) {
       delete config.fullAccess;
       persistStartupConfig(file, config);
     }
-    const child = spawn(process.execPath, [cli, 'start', ...args, '--mode', 'local',
-      '--no-download', ...(fresh ? ['--workspace', root] : []),
+    const child = spawn(process.execPath, [cli, 'start', '--data-dir', dir, '--no-download',
+      ...(fresh ? ['--port', port, '--mode', 'local', '--workspace', root, '--profile', 'restart-fixture'] : []),
       ...(fresh && readOnly ? ['--workspace-read-only'] : [])], options);
     const done = once(child, 'exit');
     let timer;
@@ -537,7 +626,12 @@ async function restartWithScope(t,readOnly) {
         });
         done.then(() => reject(new Error('Bridge exited before ready')), reject);
       });
+      const config = JSON.parse(fs.readFileSync(path.join(dir, 'bridge-config.json'), 'utf8'));
+      assert.equal(config.openaiProfile, 'restart-fixture', phase);
+      assert.equal(config.mode, 'local', phase);
+      assert.equal(config.port, Number(port), phase);
       const status = command('status', '--workspace', root);
+      assert.equal(status.tunnelMode, 'local');
       assert.equal(status.scopeCheck, 'matched');
       assert.equal(command('status').scopeCheck, 'request-required');
       assert.equal(status.paused, !fresh);
@@ -601,7 +695,53 @@ test('status checks default login separately without applying requested roots', 
     assert.equal(JSON.stringify(inspect()).includes('ac-login-'), false);
   }
 });
-import { withLegacyRelease, parseBridgeCliArgs, resolveStartupScope, workspaceSnapshot } from '../bridge/windows-bridge-cli.mjs';
+import { withLegacyRelease, parseBridgeCliArgs, resolveStartupConnection, resolveStartupScope, workspaceSnapshot } from '../bridge/windows-bridge-cli.mjs';
+test('startup keeps each saved connection field unless explicitly overridden, including defaults', () => {
+  const resolve = (saved, ...args) => resolveStartupConnection(parseBridgeCliArgs(['start', ...args]), saved);
+  const defaults = {mode:'openai', port:39140, openaiProfile:'private-research'};
+  const local = {mode:'local', port:45219, openaiProfile:'desk-2'};
+  assert.deepEqual(resolve({}), defaults);
+  assert.deepEqual(resolve({}, '--mode', 'auto'), defaults);
+  assert.deepEqual(resolve(local), local);
+  assert.deepEqual(resolve(local, '--mode', 'auto'), local);
+  assert.deepEqual(resolve(local, '--mode', 'openai'), {...local, mode:'openai'});
+  assert.deepEqual(resolve(local, '--port', '39140'), {...local, port:39140});
+  for (const flag of ['--profile','--openai-profile']) {
+    assert.deepEqual(resolve(local, flag, defaults.openaiProfile), {...local, openaiProfile:defaults.openaiProfile});
+    assert.deepEqual(resolve(defaults, '--mode=local', '--port=45219', flag + '=desk-2'), local);
+  }
+  for (const mode of ['cloudflare','tailscale']) {
+    assert.throws(() => resolve({mode}), /explicit_bridge_mode_required/);
+    assert.equal(resolve({mode}, '--mode', 'auto').mode, mode);
+    assert.equal(resolve(local, '--mode', mode).mode, mode);
+  }
+});
+test('bad connection settings stop before overwriting configuration or consuming pairing input', async t => {
+  const resolve = (saved, ...args) => resolveStartupConnection(parseBridgeCliArgs(['start', ...args]), saved);
+  for (const port of [null, 0, 65536, 12.5, '39141']) assert.throws(() => resolve({port}), /invalid_bridge_port/);
+  for (const mode of [null, '', 'other']) assert.throws(() => resolve({mode}), /invalid_bridge_mode/);
+  for (const openaiProfile of [null, '', 'a/b', 'a'.repeat(50), {}]) {
+    assert.throws(() => resolve({openaiProfile}), /invalid_profile_alias/);
+  }
+  for (const flag of ['--port', '--mode', '--profile', '--openai-profile=']) {
+    assert.throws(() => resolve({}, flag), /invalid_/);
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'ac-invalid-start-'));
+  t.after(() => fs.rmSync(dir,{recursive:true, force:true}));
+  const file = path.join(dir,'bridge-config.json');
+  const input = path.join(dir,'fixture.txt');
+  persistStartupConfig(file,{mode:'local', port:65536});
+  fs.writeFileSync(input,'fixture');
+  const original = fs.readFileSync(file);
+  const {runBridgeCli} = await import('../bridge/windows-bridge-cli.mjs');
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(runBridgeCli(['start','--data-dir',dir,'--paused','--no-download',
+      '--pair-code-file',input], {exitOnFence:false}), /^Error: invalid_bridge_port$/);
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.equal(fs.existsSync(input), true);
+    assert.equal(fs.existsSync(path.join(dir,'bridge-port.json')), false);
+  }
+});
 test('status requires exact restricted workspace sets and never prints their names', () => {
   const root = process.cwd();
   const scoped = { fullAccess:false, workspaceRoots:[root] };

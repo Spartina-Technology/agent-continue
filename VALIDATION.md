@@ -1,5 +1,19 @@
 # Validation and Evidence Boundaries
 
+## Restart and single dispatch, December 13, 2026 UTC
+
+Run `node --test tests/bridge-runtime-snapshot-tests.mjs tests/installation-review-tests.mjs`.
+The restart fixtures start a local process with a custom port and profile,
+pause it, and start a fresh process without connection or workspace flags.
+Check the saved values **and** the live mode, workspace and pause. Corrupt
+settings must leave the configuration and pairing input intact. A synthetic
+loopback peer exercises busy, paused, rejected, failed and ambiguous replies:
+one POST, no offline replay. The cold branch stays paused in these tests.
+An explicit read check must not create or accept a marker on a known profile
+conflict; ordinary status polling does not invoke this extra comparison.
+None of these tests logs in to an account, restarts Windows or tests a real
+client's network path.
+
 ## Windows connection attribution, December 13, 2026 UTC
 
 Run `node --test tests/installation-review-tests.mjs` for the manual review.

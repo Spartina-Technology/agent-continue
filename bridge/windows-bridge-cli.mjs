@@ -110,10 +110,12 @@ export function parseBridgeCliArgs(argv) {
     portExplicit: false,
     host: '127.0.0.1',
     mode: 'openai',
+    modeExplicit: false,
     dataDir: defaultDataDir(),
     publicBaseUrl: '',
     cloudflareToken: '',
     openaiProfile: DEFAULT_OPENAI_PROFILE,
+    profileExplicit: false,
     tunnelId: '',
     apiKey: '',
     pairCodeFile: '',
@@ -128,15 +130,23 @@ export function parseBridgeCliArgs(argv) {
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
-    if (flag === '--port') { opts.port = Number(args[++i]); opts.portExplicit = true; }
+    if (flag === '--port' || flag.startsWith('--port=')) {
+      opts.port = Number(flag === '--port' ? args[++i] : flag.slice('--port='.length));
+      opts.portExplicit = true;
+    }
     else if (flag === '--host') opts.host = String(args[++i] || '127.0.0.1');
-    else if (flag === '--mode') opts.mode = String(args[++i] || 'openai');
+    else if (flag === '--mode' || flag.startsWith('--mode=')) {
+      opts.mode = flag === '--mode' ? String(args[++i] ?? '') : flag.slice('--mode='.length);
+      opts.modeExplicit = true;
+    }
     else if (flag === '--data-dir') opts.dataDir = path.resolve(String(args[++i] || opts.dataDir));
     else if (flag === '--public-url') opts.publicBaseUrl = String(args[++i] || '');
     else if (flag === '--cloudflare-token') opts.cloudflareToken = String(args[++i] || '');
-    else if (flag === '--openai-profile' || flag === '--profile') opts.openaiProfile = String(args[++i] || DEFAULT_OPENAI_PROFILE);
-    else if (flag.startsWith('--openai-profile=')) opts.openaiProfile = String(flag.slice('--openai-profile='.length) || DEFAULT_OPENAI_PROFILE);
-    else if (flag.startsWith('--profile=')) opts.openaiProfile = String(flag.slice('--profile='.length) || DEFAULT_OPENAI_PROFILE);
+    else if (flag === '--openai-profile' || flag === '--profile' ||
+             flag.startsWith('--openai-profile=') || flag.startsWith('--profile=')) {
+      opts.openaiProfile = flag.includes('=') ? flag.slice(flag.indexOf('=') + 1) : String(args[++i] ?? '');
+      opts.profileExplicit = true;
+    }
     else if (flag === '--tunnel-id') opts.tunnelId = String(args[++i] || '');
     else if (flag === '--api-key') opts.apiKey = String(args[++i] || '');
     else if (flag === '--pair-code-file') opts.pairCodeFile = String(args[++i] || '');
@@ -163,6 +173,27 @@ export function parseBridgeCliArgs(argv) {
     }
   }
   return opts;
+}
+
+export function resolveStartupConnection(opts, saved) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('invalid_bridge_config');
+  const port = opts.portExplicit || saved.port === undefined ? opts.port : saved.port;
+  const openaiProfile = opts.profileExplicit || saved.openaiProfile === undefined
+    ? opts.openaiProfile : saved.openaiProfile;
+  let mode = opts.mode;
+  if (!opts.modeExplicit || mode === 'auto') {
+    mode = saved.mode === undefined || saved.mode === 'auto' ? 'openai' : saved.mode;
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid_bridge_port');
+  if (typeof openaiProfile !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(openaiProfile)) {
+    throw new Error('invalid_profile_alias');
+  }
+  if (!['local', 'openai', 'tailscale', 'cloudflare'].includes(mode)) throw new Error('invalid_bridge_mode');
+  // A bare start must not newly enable a public provider. Existing explicit auto still opts in.
+  if (!opts.modeExplicit && (mode === 'tailscale' || mode === 'cloudflare')) {
+    throw new Error('explicit_bridge_mode_required');
+  }
+  return { port, mode, openaiProfile };
 }
 
 export function resolveStartupScope(opts, saved) {
@@ -280,9 +311,46 @@ async function localControlRequest(dataDir, port, method, apiPath, bodyObj = nul
   const timeout = identity ? 2000 : timeoutMs;
   const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, { method, headers, body,
     redirect: 'error', ...(timeout ? {signal:AbortSignal.timeout(timeout)} : {}) });
+  if (apiPath === '/api/one-click' && !res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw Object.assign(new Error('one_click_http_error'), {status:res.status});
+  }
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
   return data;
+}
+
+async function dispatchOneClick(opts, controlPort, configFile) {
+  const {dataDir, tunnelId, apiKey, allowDownload, skipPersistence} = opts;
+  const settings = {tunnelId, apiKey, allowDownload, skipPersistence};
+  const requested = resolveStartupConnection(opts, {});
+  try {
+    const reply = await localControlRequest(dataDir, controlPort, 'POST', '/api/one-click', {
+      ...settings, profile: opts.profileExplicit ? requested.openaiProfile : undefined,
+    }, 120000);
+    if (typeof reply?.ok !== 'boolean') throw new Error('one_click_result_unknown');
+    return reply;
+  } catch (error) {
+    if (error.status === 409) throw new Error('one_click_already_running');
+    if (error.status === 423) throw new Error('bridge_paused');
+    if (error.status >= 400 && error.status < 500 && error.status !== 408) throw new Error('one_click_rejected');
+    // Never retry an operation that might have reached the daemon.
+    const noTokenFile = error.code === 'ENOENT' && error.syscall === 'open' &&
+      error.path === path.join(dataDir, 'local-control-token.txt');
+    const refused = error.cause?.code === 'ECONNREFUSED' && error.cause.syscall === 'connect' &&
+      error.cause.address === '127.0.0.1' && error.cause.port === controlPort;
+    if (!noTokenFile && !refused) throw new Error('one_click_result_unknown');
+  }
+
+  const fence = await acquireSingleInstanceFence({dataDir, scope:'daemon'});
+  if (!fence.acquired) throw new Error('one_click_daemon_unavailable');
+  try {
+    if (readLiveBridgePort(dataDir, null) !== null) throw new Error('one_click_daemon_unavailable');
+    const {port, mode, openaiProfile} = resolveStartupConnection(opts, readStartupConfig(configFile));
+    return await runOneClickSetupAndHeal({...settings, dataDir, port, mode, profile:openaiProfile});
+  } finally {
+    await fence.release();
+  }
 }
 
 export async function observeLocalBridge(dataDir, port) {
@@ -483,11 +551,18 @@ export function clientReadPreflightCode(status, dataDir, hold) {
   return inspectReadEnvironment(status, dataDir, hold).code ?? 'verify-client-read';
 }
 
-export function clientReadContext(status, dataDir, hold, managed = observeManagedCommand) {
+function hasProfileConflict(profile) {
+  const snapshot = profile?.startup;
+  return profile?.recordsAgree === false || profile?.matchesRegistry === false || profile?.matchesRuntime === false ||
+    (snapshot?.enabled === true && (snapshot.matchesFile === false || snapshot.matchesRuntime === false));
+}
+
+export function clientReadContext(status, dataDir, hold, managed = observeManagedCommand, compare = observeProfileAgreement) {
   const before = inspectReadEnvironment(status, dataDir, hold);
   if (before.code) return before;
-  // Full managed launcher verification is deliberately not run by status polling.
-  if (managed(status.officialProfile.alias, dataDir) !== true) return {code:'review-profile'};
+  // Recheck on start, resume and finish, never on a status poll.
+  const alias = status.officialProfile.alias;
+  if (managed(alias, dataDir) !== true || hasProfileConflict(compare(alias))) return {code:'review-profile'};
   const after = inspectReadEnvironment(status, dataDir, hold);
   if (after.code) return after;
   return after.binding === before.binding ? after : {code:'context-changed'};
@@ -530,15 +605,13 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
   const flag = value => typeof value === 'boolean' ? value : null;
   const scope = entry => entry.workspaceReadOnly && entry.mode === 'restricted' ? 'read-only' : entry.mode;
   // The file can match the registry while the runtime or sign-in snapshot differs.
-  // Compare on explicit review only; never infer ownership from the alias-free snapshot.
+  // Never infer ownership from the alias-free snapshot.
   const alias = status.tunnelHealth?.profile;
   const inspect = next.code === 'review-profile' ||
     ['review-upgrade','review-workspace','verify-client-read','check-tunnel'].includes(next.code);
   const profile = inspect && alias ? compare(alias) : null;
   const snapshot = profile?.startup;
-  const conflict = profile?.recordsAgree === false || profile?.matchesRuntime === false ||
-    (snapshot?.enabled === true && (snapshot.matchesFile === false || snapshot.matchesRuntime === false));
-  const reviewProfile = next.code === 'review-profile' || conflict;
+  const reviewProfile = next.code === 'review-profile' || hasProfileConflict(profile);
   return {
     observedAt, bridge:'observed', paused:status.security.paused,
     version: typeof status.version === 'string' && /^\d+\.\d+\.\d+$/.test(status.version) ? status.version : null,
@@ -580,33 +653,10 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
 
   if (opts.command === 'one-click') {
     fs.mkdirSync(opts.dataDir, { recursive: true });
-    // If live bridge daemon is running and caller did not ask to bypass it, invoke live /api/one-click so the live supervisor heals immediately.
-    try {
-      const liveRes = await localControlRequest(opts.dataDir, controlPort, 'POST', '/api/one-click', {
-        profile: opts.openaiProfile,
-        tunnelId: opts.tunnelId,
-        apiKey: opts.apiKey,
-        allowDownload: opts.allowDownload,
-        skipPersistence: opts.skipPersistence,
-      });
-      console.log(JSON.stringify(liveRes, null, 2));
-      return;
-    } catch {
-      // Fallback to direct offline/cold one-click execution
-      const result = await runOneClickSetupAndHeal({
-        dataDir: opts.dataDir,
-        port: controlPort,
-        mode: opts.mode === 'auto' ? 'openai' : opts.mode,
-        profile: opts.openaiProfile,
-        tunnelId: opts.tunnelId,
-        apiKey: opts.apiKey,
-        allowDownload: opts.allowDownload,
-        skipPersistence: opts.skipPersistence,
-      });
-      console.log(JSON.stringify(result, null, 2));
-      if (!result.ok && !result.needsInput) process.exitCode = 1;
-      return;
-    }
+    const result = await dispatchOneClick(opts, controlPort, configFile);
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok && !result.needsInput) process.exitCode = 1;
+    return;
   }
 
   if (opts.command === 'status') {
@@ -716,10 +766,11 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     }
     process.exit(1);
   }
-  let savedConfig = {};
+  let savedConfig, connection;
   try {
     savedConfig = readStartupConfig(configFile);
     Object.assign(opts, resolveStartupScope(opts, savedConfig));
+    connection = resolveStartupConnection(opts, savedConfig);
   } catch (error) {
     await instanceFence.release();
     throw error;
@@ -740,14 +791,8 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     writePairCodeFile(opts.dataDir, process.env.AC_PAIR.trim());
   }
 
-  const effectivePort = Number.isInteger(opts.port) && opts.port > 0 ? opts.port : (savedConfig.port || 39140);
-  const effectiveProfile = opts.openaiProfile || savedConfig.openaiProfile || DEFAULT_OPENAI_PROFILE;
+  const { port: effectivePort, openaiProfile: effectiveProfile, mode: effectiveMode } = connection;
   const detected = detectAvailableTransports();
-  let effectiveMode = opts.mode;
-  if (effectiveMode === 'auto') {
-    if (savedConfig.mode && savedConfig.mode !== 'auto') effectiveMode = savedConfig.mode;
-    else effectiveMode = 'openai';
-  }
 
   const eventLog = createBridgeEventLog({ dataDir: opts.dataDir });
   appendSanitizedDaemonLog(

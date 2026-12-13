@@ -98,6 +98,26 @@ Note on **Cloudflare Workers Relay & Zero-Quota Failover** (`cloudflare-worker` 
 
 ---
 
+## Restarting an existing Bridge
+
+For `start`, an explicit port, mode or profile overrides just that setting.
+Otherwise the CLI uses the saved port, local or OpenAI mode, and profile.
+The defaults for a new directory are unchanged. A busy port may still move
+under the existing port selection policy; check the live port after startup.
+If the saved main transport is Cloudflare or Tailscale, select it explicitly
+or use `--mode auto` to reuse it. A bare restart stops with
+`explicit_bridge_mode_required` in that case. Separate public endpoints
+keep their own settings. These rules do not rewrite existing sign-in tasks.
+
+The `one-click` command leaves the choice of profile to the running Bridge
+unless you specify one. A busy or paused Bridge is not an offline Bridge.
+On `one_click_result_unknown` (including a missing reply after two minutes),
+review the local status and previous operation before doing anything else.
+The caller stopped waiting; the operation may still be running. The CLI
+only considers standalone setup if the local control file is missing or
+the loopback connection was refused before submission. It must also hold
+the daemon lock and find no live port record.
+
 ## Workspace read check
 
 Use this first with an existing installation. A download, a running daemon,
@@ -185,6 +205,12 @@ a failed attempt. A stale ID cannot cancel another check. Pause, a detected
 configuration change or a Bridge restart invalidate the check. Automatic
 cleanup only removes the original unchanged file and its empty directory.
 After an edit or an abnormal exit, review any leftover test file yourself.
+
+The status preview does not read the full profile comparison. Starting,
+recovering or finishing a check repeats the comparison used by the
+installation review. A known runtime or enabled sign-in mismatch blocks a
+new check (`review-profile`) and invalidates a pending one (`context-changed`).
+The sign-in snapshot alone cannot identify the client.
 
 The Bridge matches the marker to a single new successful official stdio
 read of that file in the local audit. Other calls, log rotation or more
