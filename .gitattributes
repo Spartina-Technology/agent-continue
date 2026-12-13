@@ -5,6 +5,7 @@ native/bootstrap/native-publishers.json text eol=lf
 native/desktop-commander/official-startup-maintenance.mjs text eol=lf
 
 # The payload manifest hashes checkout bytes, including line endings.
+bridge/mcp-security.mjs text eol=lf
 native/desktop-commander/device-native-host.mjs text eol=lf
 native/desktop-commander/device-operations.mjs text eol=lf
 native/desktop-commander/device-owner.mjs text eol=lf

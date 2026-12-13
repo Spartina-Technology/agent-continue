@@ -30,8 +30,9 @@ test('Windows Git checkout preserves publisher policy and all runtime payload by
   fs.writeFileSync(path.join(root,policy),bytes);
   const runtime='native/desktop-commander';
   fs.mkdirSync(path.join(root,runtime));
-  const payload=RUNTIME_FILES.map(name=>{
-    const file=runtime+'/'+name;
+  fs.mkdirSync(path.join(root,'bridge'));
+  const inputs=[...RUNTIME_FILES.map(name=>runtime+'/'+name),'bridge/mcp-security.mjs'];
+  const payload=inputs.map(file=>{
     const source=Buffer.from(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8').replaceAll('\r\n','\n'));
     fs.writeFileSync(path.join(root,file),source);
     return [file,hash(source)];
@@ -39,7 +40,7 @@ test('Windows Git checkout preserves publisher policy and all runtime payload by
   fs.writeFileSync(path.join(root,'.gitattributes'),fs.existsSync(attributes)?fs.readFileSync(attributes):'');
   const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true,stdio:'pipe',timeout:10000});
   git('init','--quiet');
-  git('-c','core.autocrlf=false','add','--','.gitattributes',policy,runtime);
+  git('-c','core.autocrlf=false','add','--','.gitattributes',policy,runtime,'bridge');
   for(const [file] of payload) fs.unlinkSync(path.join(root,file));
   fs.unlinkSync(path.join(root,policy));
   git('-c','core.autocrlf=true','checkout-index','--all','--force');
