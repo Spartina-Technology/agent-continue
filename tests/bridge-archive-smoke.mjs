@@ -82,7 +82,13 @@ const old = spawn(process.execPath, [installed['bridge-launcher.mjs'], 'start', 
 });
 let next;
 try {
-  const [ready] = await once(old, 'message', {signal:AbortSignal.timeout(6000)});
+  const signal = AbortSignal.timeout(6000);
+  const [ready] = await Promise.race([
+    once(old, 'message', {signal}),
+    once(old, 'exit', {signal}).then(([code, reason]) => {
+      throw new Error(`Bridge exited before readiness: ${code ?? reason}`);
+    }),
+  ]);
   assert.equal(ready.releaseId, prior.releaseId);
   assert.equal(ready.port, testPort);
   const observeDaemon = () => observeLocalBridge(installDir, testPort);

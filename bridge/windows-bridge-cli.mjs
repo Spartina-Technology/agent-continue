@@ -1359,7 +1359,8 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Windows can pass an 8.3 alias in argv while ESM resolves the long path.
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
   runBridgeCli(process.argv.slice(2)).catch(err => {
     if (err?.message === 'workspace_path_required') {
       console.error(JSON.stringify({ ok: false, error: 'workspace_path_required' }));

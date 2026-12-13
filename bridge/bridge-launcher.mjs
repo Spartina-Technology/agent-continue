@@ -343,7 +343,8 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Windows can pass an 8.3 alias in argv while ESM resolves the long path.
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
   launchBridgeCli(process.argv.slice(2)).catch(err => {
     console.error(JSON.stringify({ ok: false, error: String(err?.message || err).slice(0, 180) }));
     process.exit(err?.message === 'launcher_handoff_port_unavailable' ? PORT_UNAVAILABLE_EXIT : 1);

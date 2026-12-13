@@ -197,7 +197,8 @@ export async function launchMcpStdio({ installDir = null } = {}) {
   return mod.startStdioServer();
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Windows can pass an 8.3 alias in argv while ESM resolves the long path.
+if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
   launchMcpStdio().catch(err => {
     process.stderr.write(`mcp_launcher_error: ${String(err?.message || err)}\n`);
     process.exit(1);
