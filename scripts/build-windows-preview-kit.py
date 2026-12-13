@@ -119,11 +119,15 @@ def build(destination):
         fail("output_exists")
     with tempfile.TemporaryDirectory(prefix="agent-continue-kit-") as temporary:
         stage = Path(temporary)
-        extension = package_release(ROOT, output_directory=stage / "extension", windows_preview=True)
         installer = stage / "setup"
         subprocess.run([sys.executable, str(ROOT / "scripts/build-setup-release.py"), "--source-only", "--output", str(installer)],
                        cwd=ROOT, check=True, capture_output=True)
-        members = {**read_archive(extension), **read_archive(installer / "agent-continue-setup.zip", "WindowsSetup")}
+        setup = read_archive(installer / "agent-continue-setup.zip", "WindowsSetup")
+        if "WindowsSetup/payload-manifest.json" not in setup:
+            fail("preview_incomplete")
+        extension = package_release(ROOT, output_directory=stage / "extension", windows_preview=True,
+                                    preview_payload_manifest=setup["WindowsSetup/payload-manifest.json"])
+        members = {**read_archive(extension), **setup}
         members[GUIDE] = read_public(ROOT, "docs/WINDOWS-PREVIEW-START.md", {}).replace(b"\r\n", b"\n")
         validate(members)
         members[CHECKSUMS] = checksums(members)

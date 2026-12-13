@@ -539,7 +539,8 @@ def validate_cws_pure_archive(archive_path, version):
 
 def package_release(root, include_source=False, store=False, output_directory=None, *,
                     windows_preview=False, windows_release=False, firefox=False, cws_pure=False, dev_unpacked=False,
-                    source_revision=None, setup_release_dir=None, setup_release_receipt=None):
+                    source_revision=None, setup_release_dir=None, setup_release_receipt=None,
+                    preview_payload_manifest=None):
     """Return the requested ZIP; public Windows mode requires a verified setup closure.
 
     With --source, the additional GitHub source ZIP is extension-scoped; the
@@ -560,6 +561,10 @@ def package_release(root, include_source=False, store=False, output_directory=No
     if root.is_symlink() or not root.is_dir():
         raise PackageError("The project root must be a regular directory, not a symlink.")
     cache = {}
+    if preview_payload_manifest is not None:
+        if not windows_preview or setup_release_dir is not None or not isinstance(preview_payload_manifest, bytes):
+            raise PackageError("Inline payload requires a standalone Windows preview.")
+        cache["native/bootstrap/payload-manifest.json"] = preview_payload_manifest
     version = validate_release(root, cache)
     manifest = read_json(root, "manifest.json", cache)
     if windows_release:

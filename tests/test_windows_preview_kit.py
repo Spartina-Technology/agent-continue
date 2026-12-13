@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 
@@ -30,7 +31,19 @@ class WindowsPreviewKitTests(unittest.TestCase):
         data = self.archive.read_bytes()
         self.assertEqual(self.archive.with_suffix(".zip.sha256").read_text(encoding="ascii"),
                          f"{hashlib.sha256(data).hexdigest()}  {kit.ARCHIVE}\n")
-        second = kit.build(self.root / "second")
+        import package
+        original = package.safe_path
+        stale = self.root / "stale.json"
+        stale.write_bytes(b'{"files":[]}')
+
+        def stale_path(root, filename):
+            if filename == "native/bootstrap/payload-manifest.json":
+                return stale
+            return original(root, filename)
+
+        with patch.object(package, "safe_path", stale_path):
+            second = kit.build(self.root / "second")
+        self.assertEqual(stale.read_bytes(), b'{"files":[]}')
         self.assertEqual(data, second.read_bytes())
         with zipfile.ZipFile(self.archive) as archive:
             self.assertTrue(kit.REQUIRED <= set(archive.namelist()))
