@@ -2846,6 +2846,15 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
   return { runtime, shutdown, getActivity, tryHoldIdle };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isStdioEntry() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  const entry = process.argv[1];
+  if (!entry || entry === '-') return false;
+  try {
+    return fs.realpathSync.native(entry) === fs.realpathSync.native(fileURLToPath(import.meta.url));
+  } catch { return false; }
+}
+
+if (isStdioEntry()) {
   startStdioServer();
 }

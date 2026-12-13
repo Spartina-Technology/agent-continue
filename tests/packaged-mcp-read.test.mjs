@@ -21,8 +21,9 @@ function checkedZipEntry(root) {
   return path.join(root, main);
 }
 
-for (const zipRoot of [null, ...(process.env.AC_BRIDGE_ZIP_ROOT ? [process.env.AC_BRIDGE_ZIP_ROOT] : [])])
-test((zipRoot ? 'standalone Bridge ZIP' : 'modern flat payload') +
+for (const {zipRoot, alias} of [{}, {alias:true},
+  ...(process.env.AC_BRIDGE_ZIP_ROOT ? [{zipRoot:process.env.AC_BRIDGE_ZIP_ROOT}] : [])])
+test((zipRoot ? 'standalone Bridge ZIP' : alias ? 'aliased flat payload' : 'modern flat payload') +
   ' produces one scoped receipt per fresh local marker, not hosted identity', async t => {
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-packaged-read-')));
   t.after(() => fs.rmSync(home, {recursive:true, force:true}));
@@ -30,9 +31,14 @@ test((zipRoot ? 'standalone Bridge ZIP' : 'modern flat payload') +
   buildPackage(pkg);
   const filename = 'windows-full-mcp.mjs';
   const localEntry = path.join(pkg, 'payload', filename);
-  const entry = zipRoot ? checkedZipEntry(zipRoot)
+  let entry = zipRoot ? checkedZipEntry(zipRoot)
     : path.join(process.env.AC_REHEARSAL_PACKAGE || pkg, 'payload', filename);
   if (!zipRoot) assert.ok(path.isAbsolute(entry) && fs.readFileSync(entry).equals(fs.readFileSync(localEntry)));
+  if (alias) {
+    const link = path.join(home, 'package alias');
+    fs.symlinkSync(path.dirname(localEntry), link, process.platform === 'win32' ? 'junction' : 'dir');
+    entry = path.join(link, filename);
+  }
   const source = fileURLToPath(new URL('../bridge/bridge-events.mjs', import.meta.url));
   const events = zipRoot ? path.join(zipRoot, 'bridge', 'bridge-events.mjs') : source;
   if (zipRoot) assert.ok(fs.readFileSync(events).equals(fs.readFileSync(source)));
