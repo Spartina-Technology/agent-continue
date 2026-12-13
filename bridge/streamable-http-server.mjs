@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createWindowsFullMcpRuntime, resolveWorkspaceScope, workspaceCallAllowed,
+  createWindowsFullMcpRuntime, resolveWorkspaceScope, workspaceCallAllowed, inspectMcpRequest, completeMcpResult,
 } from '../native/desktop-commander/windows-full-mcp.mjs';
 import { COMPUTER_USE_TOOLS, annotateToolDefinition, createSecurityGuard, sanitizeAuditString } from './mcp-security.mjs';
 import {
@@ -81,7 +81,7 @@ function sendCorsHeaders(req) {
   const origin = req.headers.origin;
   const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate',
   };
   if (typeof origin === 'string' && origin) {
@@ -89,6 +89,17 @@ function sendCorsHeaders(req) {
     headers['Vary'] = 'Origin';
   }
   return headers;
+}
+
+function matchesMcpName(header, value) {
+  if (value === undefined) return header === undefined;
+  if (typeof header !== 'string' || typeof value !== 'string') return false;
+  // Compare the canonical UTF-8 representation; Buffer's permissive decoder
+  // alone would also accept damaged encodings.
+  if (header.startsWith('=?base64?') && header.endsWith('?=')) {
+    return header === '=?base64?' + Buffer.from(value, 'utf8').toString('base64') + '?=';
+  }
+  return header === value;
 }
 
 function isAllowedLocalUiOrigin(originHeader, boundPort) {
@@ -1503,6 +1514,7 @@ export function createStreamableHttpBridge(options = {}) {
     const reply = await mcpRuntime.handleParsedPayload(msg);
     if ((method === 'tools/list' || method === 'server/discover') && Array.isArray(reply?.result?.tools)) {
       const sec = security.getState();
+      if (sec.paused && reply.result.resultType === 'complete') return {...reply, result:{...reply.result, tools:[]}};
       const caps = buildCapabilitiesPayload(sec);
       const filteredTools = reply.result.tools.filter(tool => sec.fullAccess
         ? sec.computerUseEnabled || !COMPUTER_USE_TOOLS.has(tool.name)
@@ -1546,6 +1558,40 @@ export function createStreamableHttpBridge(options = {}) {
     } catch {
       eventLog.record({ level: 'warn', category: 'mcp', code: 'mcp.parse_error', message: 'Rejected malformed JSON body on /mcp.' });
       return sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, cors);
+    }
+
+    // Reject an entire mixed batch before any legacy member can create a
+    // session or reach a tool. Modern requests are independently authorized.
+    const version = req.headers['mcp-protocol-version'];
+    const method = req.headers['mcp-method'];
+    const name = req.headers['mcp-name'];
+    if (Array.isArray(parsed) && (method !== undefined || name !== undefined ||
+        parsed.some(item => inspectMcpRequest(item, version)))) {
+      return sendJson(res, 400, {jsonrpc:'2.0', error:{code:-32600, message:'A single MCP message is required.'}}, cors);
+    }
+    const protocol = inspectMcpRequest(parsed, version);
+    if (protocol || method !== undefined || name !== undefined) {
+      const id = parsed?.id;
+      const requestId = typeof id === 'string' || Number.isSafeInteger(id) ? {id} : {};
+      if (protocol?.error) return sendJson(res, 400, {jsonrpc:'2.0', ...requestId, error:protocol.error}, cors);
+      let expected;
+      if (parsed?.method === 'tools/call' || parsed?.method === 'prompts/get') expected = parsed.params?.name;
+      if (parsed?.method === 'resources/read') expected = parsed.params?.uri;
+      if (!version || (protocol && version !== protocol.version) || !method || method !== parsed?.method ||
+          !matchesMcpName(name, expected)) {
+        return sendJson(res, 400, {jsonrpc:'2.0', ...requestId, error:{code:-32020, message:'MCP header mismatch'}}, cors);
+      }
+    }
+    if (protocol) {
+      if (!Object.hasOwn(parsed, 'id')) {
+        res.writeHead(202, {...cors, 'Cache-Control':'no-store'});
+        return res.end();
+      }
+      const reply = await processSingleJsonRpc(parsed, auth.principal, auth.selfTest === true);
+      // An HTTP policy denial is a tool result returned before native dispatch.
+      if (reply.result && !reply.result.resultType) reply.result = completeMcpResult(reply.result);
+      const status = reply.error?.code === -32601 ? 404 : reply.error ? 400 : 200;
+      return sendJson(res, status, reply, cors);
     }
 
     expireIdleSessions();
@@ -4167,6 +4213,16 @@ export function createStreamableHttpBridge(options = {}) {
         return sendJson(res, 404, { error: 'not_found' });
       }
 
+      if (pathname === '/mcp' && req.headers.origin !== undefined) {
+        const origin = req.headers.origin;
+        const allowed = origin && (isAllowedLocalUiOrigin(origin, boundPort) ||
+          [publicBaseUrl, publicEndpointUrl, backupEndpointUrl].some(base => {
+            if (!base) return false;
+            try { return origin === new URL(base).origin && origin.startsWith('https://'); }
+            catch { return false; }
+          }) || extPairing.isAllowedOrigin(origin));
+        if (!allowed) return sendJson(res, 403, {error:'origin_not_allowed'});
+      }
       const cors = sendCorsHeaders(req);
 
       if (req.method === 'OPTIONS') {
@@ -4270,7 +4326,7 @@ export function createStreamableHttpBridge(options = {}) {
         return sendJson(res, out.status, out.body, cors);
       }
 
-      // MCP 2025-11-25 Streamable HTTP Endpoint
+      // Streamable HTTP for both handshake-based and per-request clients.
       if (pathname === '/mcp') {
         if (req.method === 'POST') return await handleMcpPost(req, res);
         if (req.method === 'DELETE') {

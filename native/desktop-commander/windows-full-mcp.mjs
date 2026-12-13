@@ -30,6 +30,52 @@ const POLICY_INSTALL_DIR_RE = /[\\/]app[\\/]native[\\/]desktop-commander$/i;
 const POLICY_IMMUTABLE_RELEASE_DIR_RE = /[\\/]releases[\\/][^\\/]+[\\/]native[\\/]desktop-commander$/i;
 const SUPPORTED_MCP_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
 const DISCOVER_PROTOCOL = '2026-07-28';
+const DISCOVERY_VERSIONS = Object.freeze([DISCOVER_PROTOCOL, ...[...SUPPORTED_MCP_PROTOCOLS].reverse()]);
+const PROTOCOL_KEY = 'io.modelcontextprotocol/protocolVersion';
+const CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
+const CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo';
+
+function validToolCall(name, args = {}) {
+  return typeof name === 'string' && TOOLS.some(tool => tool.name === name) &&
+    args !== null && typeof args === 'object' && !Array.isArray(args);
+}
+
+// No negotiated state is shared between requests. A legacy progressToken alone
+// does not select the new protocol, and clientInfo never identifies a principal.
+export function inspectMcpRequest(msg, headerVersion) {
+  const meta = msg?.params?._meta;
+  const hasFields = meta && [PROTOCOL_KEY, CAPABILITIES_KEY, CLIENT_INFO_KEY].some(key => Object.hasOwn(meta, key));
+  if (!hasFields && (headerVersion === undefined || SUPPORTED_MCP_PROTOCOLS.has(headerVersion))) return null;
+  if (msg?.jsonrpc !== '2.0' || typeof msg.method !== 'string' ||
+      (Object.hasOwn(msg, 'id') && typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id))) {
+    return {error:{code:-32600, message:'Invalid Request'}};
+  }
+  const version = meta?.[PROTOCOL_KEY];
+  const invalid = {error:{code:-32602, message:'Invalid MCP request metadata'}};
+  if (typeof version !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(version)) return invalid;
+  if (headerVersion !== undefined && version !== headerVersion) {
+    return {error:{code:-32020, message:'MCP header mismatch'}};
+  }
+  if (version !== DISCOVER_PROTOCOL) {
+    if (SUPPORTED_MCP_PROTOCOLS.has(version)) return invalid; // Legacy versions use initialize.
+    return {error:{code:-32022, message:'Unsupported protocol version',
+      data:{supported:DISCOVERY_VERSIONS, requested:version}}};
+  }
+  const capabilities = meta[CAPABILITIES_KEY];
+  const info = meta[CLIENT_INFO_KEY];
+  if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities) ||
+      (info !== undefined && (typeof info?.name !== 'string' || typeof info?.version !== 'string'))) return invalid;
+  if (msg.method === 'tools/call' && !validToolCall(msg.params.name, msg.params.arguments)) {
+    return {error:{code:-32602, message:'Invalid tool name or arguments.'}};
+  }
+  return {version};
+}
+
+export function completeMcpResult(result) {
+  return {...result, resultType:'complete', _meta:{...result._meta,
+    'io.modelcontextprotocol/serverInfo':{name:SERVER_NAME, version:SERVER_VERSION}}};
+}
+
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_HEADER_BYTES = 8192;
 const MAX_SCRIPT_CHARS = 262144;
@@ -978,15 +1024,17 @@ export function createWindowsFullMcpRuntime(options = {}) {
     }
   }
 
-  function getActiveTools() {
+  function getActiveTools(modern = false) {
     if (enforceSecurity && security) {
       const {computerUseEnabled:cuEnabled, paused} = security.getState();
+      if (modern && paused) return [];
       const filtered = cuEnabled ? TOOLS : TOOLS.filter(tool => !COMPUTER_USE_TOOLS.has(tool.name));
       const scope = managedScope(options.managedConfig);
       return filtered.filter(tool => scope === null || (!paused && scope.active.includes(tool.name)))
         .map(annotateToolDefinition);
     }
     const policy = readRuntimePolicy();
+    if (modern && policy.paused) return [];
     if (policy.computerUseEnabled) return TOOLS;
     return TOOLS.filter(tool => !COMPUTER_USE_TOOL_SET.has(tool.name));
   }
@@ -2323,6 +2371,18 @@ export function createWindowsFullMcpRuntime(options = {}) {
   }
 
   async function handleJsonRpcMessage(msg) {
+    const protocol = inspectMcpRequest(msg);
+    if (!protocol) return dispatchJsonRpc(msg, false);
+    if (!Object.hasOwn(msg, 'id')) return null;
+    if (protocol.error) {
+      const validId = typeof msg.id === 'string' || Number.isSafeInteger(msg.id);
+      return {jsonrpc:'2.0', ...(validId ? {id:msg.id} : {}), error:protocol.error};
+    }
+    const reply = await dispatchJsonRpc(msg, true);
+    return reply?.result ? {...reply, result:completeMcpResult(reply.result)} : reply;
+  }
+
+  async function dispatchJsonRpc(msg, modern) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       const id = msg && typeof msg === 'object' && !Array.isArray(msg) && Object.hasOwn(msg, 'id') ? msg.id : null;
       return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
@@ -2338,7 +2398,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (msg.method === 'ping') {
       return { jsonrpc: '2.0', id, result: {} };
     }
-    if (msg.method === 'initialize') {
+    if (!modern && msg.method === 'initialize') {
       const requested = msg.params?.protocolVersion;
       const protocolVersion = SUPPORTED_MCP_PROTOCOLS.has(requested) ? requested : '2025-03-26';
       return {
@@ -2352,6 +2412,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
       };
     }
     if (msg.method === 'server/discover') {
+      if (modern) {
+        return {jsonrpc:'2.0', id, result:{supportedVersions:DISCOVERY_VERSIONS, capabilities:{tools:{}}}};
+      }
       return {
         jsonrpc: '2.0',
         id,
@@ -2364,13 +2427,12 @@ export function createWindowsFullMcpRuntime(options = {}) {
       };
     }
     if (msg.method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: getActiveTools() } };
+      return { jsonrpc: '2.0', id, result: { tools: getActiveTools(modern) } };
     }
     if (msg.method === 'tools/call') {
       const toolName = msg.params?.name;
       const rawArgs = msg.params?.arguments ?? {};
-      if (typeof toolName !== 'string' || !TOOLS.some(t => t.name === toolName) ||
-          !rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+      if (!modern && !validToolCall(toolName, rawArgs)) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid tool name or arguments.' } };
       }
       if (enforceSecurity && security) {
@@ -2486,6 +2548,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   async function handleParsedPayload(parsed) {
     if (Array.isArray(parsed)) {
+      if (parsed.some(item => inspectMcpRequest(item))) {
+        return {jsonrpc:'2.0', error:{code:-32600, message:'A single MCP message is required.'}};
+      }
       if (parsed.length === 0) {
         return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid empty batch.' } };
       }
@@ -2618,6 +2683,7 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
   });
   let closed = false;
   const pendingDispatches = new Set();
+  const pendingRequests = new Map();
   let activityServer;
   let writes = 0;
   let drainTimer;
@@ -2672,10 +2738,33 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
         writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing);
         return;
       }
-      const p = runtime.handleParsedPayload(parsed)
-        .then(reply => writeReply(reply, framing))
-        .catch(() => writeReply({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } }, framing))
-        .finally(() => { pendingDispatches.delete(p); finishDrain(); });
+      const protocol = inspectMcpRequest(parsed);
+      if (parsed?.jsonrpc === '2.0' && parsed.method === 'notifications/cancelled' &&
+          !Object.hasOwn(parsed, 'id') && !protocol?.error) {
+        const target = pendingRequests.get(parsed.params?.requestId);
+        if (target) target.cancelled = true;
+        return;
+      }
+      const tracked = protocol?.version && Object.hasOwn(parsed, 'id');
+      if (tracked && pendingRequests.has(parsed.id)) {
+        writeReply({jsonrpc:'2.0', error:{code:-32600, message:'Request ID already in use.'}}, framing);
+        return;
+      }
+      // A cancellation can skip queued work or suppress its reply. It cannot
+      // undo a tool already in progress, which must still drain before exit.
+      const request = {cancelled:false};
+      if (tracked) pendingRequests.set(parsed.id, request);
+      const send = reply => { if (!request.cancelled) writeReply(reply, framing); };
+      const dispatch = tracked
+        ? Promise.resolve().then(() => request.cancelled ? null : runtime.handleParsedPayload(parsed))
+        : runtime.handleParsedPayload(parsed);
+      const p = dispatch.then(send)
+        .catch(() => send({jsonrpc:'2.0', id:tracked ? parsed.id : null, error:{code:-32603, message:'Internal error'}}))
+        .finally(() => {
+          if (tracked) pendingRequests.delete(parsed.id);
+          pendingDispatches.delete(p);
+          finishDrain();
+        });
       pendingDispatches.add(p);
     },
     onProtocolError() {

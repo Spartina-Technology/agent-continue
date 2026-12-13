@@ -1,5 +1,27 @@
 # Validation and Evidence Boundaries
 
+## MCP read contract, December 13, 2026 UTC
+
+The [earlier installation review](https://github.com/Spartina-Technology/agent-continue/commit/5efcaf856bf4eafe15a7307cf0296e6d6569ebcc)
+did not establish a modern discovery response. Reproduce the new local checks
+on the candidate being handed off:
+
+```sh
+node --test tests/mcp-version-contract.test.mjs tests/packaged-mcp-read.test.mjs tests/stdio-activity.test.mjs
+```
+
+The [transport fixtures](tests/mcp-version-contract.test.mjs) alternate the
+2025-11-25 handshake with [per-request discovery](https://modelcontextprotocol.io/specification/2026-07-28/server/discover).
+They check a scoped read, a denied write, pause, cancellation on stdio, and
+[HTTP request headers](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+without attaching a real account. The [packaged fixture](tests/packaged-mcp-read.test.mjs)
+compares separate short-lived markers and local audit records. These are not
+client identities. Neither a receipt nor a canceled reply establishes whether an
+external client observed the result. Do not replay an uncertain write.
+
+Keep the [handoff checklist](docs/handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md)
+open for real-client, installed-build and natural-recovery evidence.
+
 ## 5.9.2 source candidate, December 12, 2026
 
 The [implementation checkpoint](https://github.com/Spartina-Technology/agent-continue/commit/5bc1e70e371295baaa78f7e82628783f84c50684)

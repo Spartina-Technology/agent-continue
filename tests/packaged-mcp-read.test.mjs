@@ -8,6 +8,75 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { buildPackage } from '../native/bootstrap/build-package.mjs';
+import { createClientReadCheck } from '../bridge/bridge-events.mjs';
+
+test('modern flat payload produces one scoped receipt per fresh local marker, not hosted identity', async t => {
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-packaged-read-')));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true}));
+  const pkg = path.join(home, 'kit');
+  buildPackage(pkg);
+  const filename = 'windows-full-mcp.mjs';
+  const localEntry = path.join(pkg, 'payload', filename);
+  const entry = path.join(process.env.AC_REHEARSAL_PACKAGE || pkg, 'payload', filename);
+  assert.ok(path.isAbsolute(entry) && fs.readFileSync(entry).equals(fs.readFileSync(localEntry)));
+  const dataDir = fs.mkdtempSync(path.join(home, 'control-'));
+  const root = fs.mkdtempSync(path.join(home, 'work-'));
+  const audit = path.join(dataDir,'audit.jsonl');
+  const config = path.join(dataDir,'bridge-config.json');
+  const scope = {fullAccess:false, workspaceReadOnly:true, workspaceRoots:[root], computerUseEnabled:false};
+  fs.writeFileSync(config, JSON.stringify(scope));
+  const check = createClientReadCheck({dataDir, context:()=>({root, binding:'isolated-fixture'})});
+  const child = spawn(process.execPath,[entry],{
+    cwd:home, windowsHide:true, timeout:15000, stdio:['pipe','pipe','ignore'],
+    env:{HOME:home, USERPROFILE:home, LOCALAPPDATA:home, APPDATA:home, TEMP:home, TMP:home,
+      SystemRoot:process.env.SystemRoot, AC_BRIDGE_POLICY_FILE:path.join(dataDir,'bridge-policy.json'),
+      AC_BRIDGE_AUDIT_LOG:audit},
+  });
+  const closed = once(child,'close');
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  async function request(method, args = {}) {
+    const id = randomUUID();
+    const params = {...args, _meta:{
+      'io.modelcontextprotocol/protocolVersion':'2026-07-28',
+      'io.modelcontextprotocol/clientCapabilities':{},
+      'io.modelcontextprotocol/clientInfo':{name:'local-package-test',version:'1'},
+    }};
+    child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params}) + '\n');
+    const line = await lines.next();
+    assert.equal(line.done,false);
+    const reply = JSON.parse(line.value);
+    assert.equal(reply.id,id);
+    assert.equal(reply.error,undefined);
+    assert.equal(reply.result.resultType,'complete');
+    return reply.result;
+  }
+  try {
+    const d = await request('server/discover');
+    assert.ok(d.supportedVersions.includes('2026-07-28'));
+    assert.equal(d._meta['io.modelcontextprotocol/serverInfo'].name,'agent-continue-windows-full-mcp');
+    assert.deepEqual((await request('tools/list')).tools.map(x=>x.name),['read_file']);
+    for (const surface of ['chatgpt','dot']) {
+      const probe = check.start(surface);
+      assert.equal(probe.ok,true);
+      const read = await request('tools/call',{name:'read_file',arguments:{path:probe.file}});
+      assert.equal(read.isError,false);
+      const answer = read.structuredContent.content;
+      assert.ok(answer.startsWith('AC_HOSTED_READ_' + surface + '_'));
+      assert.equal(fs.readFileSync(audit,'utf8').includes(answer.trim()),false);
+      assert.deepEqual(check.finish(probe.id,answer),
+        {ok:true,code:'read-correlated',cleaned:true,clientIdentityVerified:false});
+      assert.equal(check.finish(probe.id,answer).ok,false);
+      assert.deepEqual(fs.readdirSync(root),[]);
+    }
+    assert.equal(fs.readFileSync(audit,'utf8').trim().split('\n').length,2);
+    fs.writeFileSync(config, JSON.stringify({...scope,paused:true}));
+    assert.deepEqual((await request('tools/list')).tools,[]);
+  } finally {
+    check.cancel();
+    child.stdin.end();
+    assert.deepEqual(await closed,[0,null]);
+  }
+});
 
 for (const loseReceipt of [false, true]) test(
   'packaged MCP reads fresh fixtures and reverses one delivery across a restart' +

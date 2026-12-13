@@ -1,3 +1,4 @@
+import './mcp-version-contract.test.mjs';
 import { defaultStartupWorkspace, persistStartupConfig } from '../bridge/windows-bridge-cli.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
