@@ -80,6 +80,7 @@ test((zipRoot ? 'standalone Bridge ZIP' : alias ? 'aliased flat payload' : 'mode
     assert.equal(d._meta['io.modelcontextprotocol/serverInfo'].name,'agent-continue-windows-full-mcp');
     assert.deepEqual((await request('tools/list')).tools.map(x=>x.name),['read_file']);
     for (const surface of ['chatgpt','dot']) {
+      const before = Date.now();
       const probe = check.start(surface);
       assert.equal(probe.ok,true);
       const read = await request('tools/call',{name:'read_file',arguments:{path:probe.file}});
@@ -87,7 +88,18 @@ test((zipRoot ? 'standalone Bridge ZIP' : alias ? 'aliased flat payload' : 'mode
       const answer = read.structuredContent.content;
       assert.ok(answer.startsWith('AC_HOSTED_READ_' + surface + '_'));
       assert.equal(fs.readFileSync(audit,'utf8').includes(answer.trim()),false);
-      assert.deepEqual(check.finish(probe.id,answer),
+      const result = check.finish(probe.id,answer);
+      if (!result.ok) {
+        const lines = fs.readFileSync(audit,'utf8').trimEnd().split('\n');
+        const row = JSON.parse(lines.at(-1));
+        const stamp = Date.parse(row.at);
+        const digest = 'probe-sha256:' + createHash('sha256').update(probe.file).digest('hex');
+        t.diagnostic(JSON.stringify({surface, rows:lines.length, startedDeltaMs:stamp-before,
+          finishDeltaMs:Date.now()-stamp, summaryMatches:row.summary === (probe.file.length > 120 ? digest : probe.file),
+          principalMatches:row.principal === 'openai-tunnel-stdio:openai-official-tunnel',
+          readOk:row.tool === 'read_file' && row.outcome === 'ok'}));
+      }
+      assert.deepEqual(result,
         {ok:true,code:'read-correlated',cleaned:true,clientIdentityVerified:false});
       assert.equal(check.finish(probe.id,answer).ok,false);
       assert.deepEqual(fs.readdirSync(root),[]);
