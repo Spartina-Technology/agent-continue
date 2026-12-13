@@ -2,6 +2,13 @@
 
 ## Windows connection attribution, December 13, 2026 UTC
 
+Run `node --test tests/installation-review-tests.mjs` for the manual review.
+Test an enabled sign-in snapshot that differs while the saved file, registry
+and runtime agree, then vary only the runtime record. Both cases should ask
+for a profile review. Neither establishes who owns the connection. An absent,
+disabled or unreadable snapshot alone is not a mismatch. These checks do not
+modify startup settings or perform a hosted read.
+
 Run `tests/windows-tunnel-evidence-tests.ps1` with both Windows PowerShell
 5.1 and PowerShell 7. The offline fixtures exercise the actual dispatcher
 with synthetic process, listener and HTTP data. They distinguish an empty

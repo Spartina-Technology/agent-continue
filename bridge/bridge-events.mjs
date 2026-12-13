@@ -35,7 +35,7 @@ const REVIEW_ACTIONS = {
   'bridge-paused': ['保留暂停，只有在你决定恢复时再检查。', 'Keep paused until you choose to resume.'],
   'check-pause': ['在本机核对暂停状态，不自动重连。', 'Check the local pause state. Do not reconnect automatically.'],
   'official-not-selected': ['先核对所选通道，本机可用不代表客户端能访问。', 'Check the selected connection before testing a client.'],
-  'review-profile': ['先核对哪份连接配置属于目标工作区。保留原绑定，不要重置。', 'Check which connection belongs to the target workspace. Preserve the existing binding.'],
+  'review-profile': ['先核对目标工作区使用的账号和官方隧道。保留原绑定，不要重置。', 'Check the account and official tunnel for the intended workspace. Preserve the existing binding.'],
   'refresh-observation': ['重新读取本机状态，不能使用上次结果。', 'Read local status again. Do not rely on an earlier result.'],
   'resolve-ambiguity': ['核对目标通道，不要启动第二份。', 'Identify the intended connection before starting another.'],
   'wait-for-poll': ['等待新的连接状态，不重复提交。', 'Wait for fresh connection status. Do not submit again.'],
@@ -89,6 +89,11 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
   const running = recent && s.bridge === 'observed';
   const d = recent && record(s.releases?.selected) ? s.releases.selected : null;
   const p = running ? s.profileComparison : null;
+  if (action === 'review-profile' && p?.recordsAgree === true && p.fileMatchesRuntime === true &&
+      p.startupEnabled === true && p.startupMatchesFile === false && p.startupMatchesRuntime === false) {
+    result.next = t('当前配置与登记一致。核对开机快照是否属于这条连接，保留原绑定。',
+      'Current settings match the registrations. Check whether the startup snapshot belongs to this connection. Preserve the existing binding.');
+  }
   const match = s.releases?.running;
   row(t('当前运行','Running'), running && (label(s.version) ?? t('版本未知','unknown version')),
     running && (match === 'selected' ? t('与已选相同','selected build') :
@@ -108,7 +113,8 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
       ['fileMatchesRuntime','保存配置与运行登记不同。','Saved and registered runtime configurations differ.'],
       ['startupMatchesFile','开机与保存配置不同。','Startup and saved settings differ.'],
       ['startupMatchesRuntime','开机配置与运行登记不同。','Startup and runtime settings differ.'],
-    ]) if (p?.[key] === false) result.warnings.push(t(zh,en));
+    ]) if (p?.[key] === false && (key === 'fileMatchesRuntime' || p.startupEnabled !== false))
+      result.warnings.push(t(zh,en));
     if (p?.recordsAgree === false) result.warnings.push(t('登记的配置记录不一致。','Registered configuration records disagree.'));
     if (s.workspace?.requested === 'request-required') result.warnings.push(t('尚未指定目标目录。','Target directory not specified.'));
     if (s.workspace?.requested === 'mismatch') result.warnings.push(t('目录或权限不匹配。','Scope or permission mismatch.'));

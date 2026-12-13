@@ -518,7 +518,7 @@ export async function reviewInstallation(opts, port) {
 }
 
 // Accept the controller's own status without recursively requesting /api/status.
-function reviewFromStatus(status,dataDir,roots,profileHold,observedAt) {
+export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,compare = observeProfileAgreement) {
   const releases = inspectInstalledReleases(dataDir,status.runningReleaseId);
   const current = workspaceSnapshot(status.security,roots);
   const startup = defaultStartupWorkspace(path.join(dataDir,'bridge-config.json'),roots);
@@ -529,19 +529,28 @@ function reviewFromStatus(status,dataDir,roots,profileHold,observedAt) {
   const next = clientReadNextStep(status,profileHold,requested,selected ? status.runningReleaseId : null);
   const flag = value => typeof value === 'boolean' ? value : null;
   const scope = entry => entry.workspaceReadOnly && entry.mode === 'restricted' ? 'read-only' : entry.mode;
-  const profile = next.code === 'review-profile' ? observeProfileAgreement(status.tunnelHealth?.profile) : null;
+  // The file can match the registry while the runtime or sign-in snapshot differs.
+  // Compare on explicit review only; never infer ownership from the alias-free snapshot.
+  const alias = status.tunnelHealth?.profile;
+  const inspect = next.code === 'review-profile' ||
+    ['review-upgrade','review-workspace','verify-client-read','check-tunnel'].includes(next.code);
+  const profile = inspect && alias ? compare(alias) : null;
+  const snapshot = profile?.startup;
+  const conflict = profile?.recordsAgree === false || profile?.matchesRuntime === false ||
+    (snapshot?.enabled === true && (snapshot.matchesFile === false || snapshot.matchesRuntime === false));
+  const reviewProfile = next.code === 'review-profile' || conflict;
   return {
     observedAt, bridge:'observed', paused:status.security.paused,
     version: typeof status.version === 'string' && /^\d+\.\d+\.\d+$/.test(status.version) ? status.version : null,
     releases, startupRegistered:flag(status.startupRegistrationVerified),
-    profileComparison:profile ? {
+    profileComparison:profile && (reviewProfile || snapshot?.enabled === true) ? {
       recordsAgree:flag(profile.recordsAgree), fileMatchesRuntime:flag(profile.matchesRuntime),
-      startupEnabled:flag(profile.startup?.enabled), startupMatchesFile:flag(profile.startup?.matchesFile),
-      startupMatchesRuntime:flag(profile.startup?.matchesRuntime),
+      startupEnabled:flag(snapshot?.enabled), startupMatchesFile:flag(snapshot?.matchesFile),
+      startupMatchesRuntime:flag(snapshot?.matchesRuntime),
     } : null,
     workspace:{current:scope(current),startup:scope(startup),requested},
     clientReadSupported:flag(status.clientReadCheckSupported),
-    nextStep:next.code,
+    nextStep:reviewProfile ? 'review-profile' : next.code,
   };
 }
 

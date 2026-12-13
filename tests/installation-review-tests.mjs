@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { projectInstallationReview as show } from '../bridge/bridge-events.mjs';
 import { createStreamableHttpBridge } from '../bridge/streamable-http-server.mjs';
+import { reviewFromStatus } from '../bridge/windows-bridge-cli.mjs';
 
 const now = Date.parse('2026-12-12T21:00:00.000Z');
 const eligible = {
@@ -58,6 +59,53 @@ test('profile before build and scope, compare records not identities',()=>{
   assert.match(v.rows[0][1],/上一份安装/);
   assert.equal(v.warnings.filter(x=>x.includes('不同')).length,3);
   assert.ok(!JSON.stringify(v).includes('三个账户'));
+});
+test('manual review catches isolated startup and runtime drift without a file hold', t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-review-records-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const alias='fixture-only';
+  const status={security:{paused:false},tunnelMode:'openai',
+    tunnelHealth:{profile:alias,checkedAt:Date.now(),ready:true,healthy:true}};
+  const matching={recordsAgree:true,matchesRegistry:true,matchesRuntime:true};
+  const other={enabled:true,matchesFile:false,matchesRuntime:false};
+  const review=record=>reviewFromStatus(status,dir,[],null,eligible.observedAt,name=>{
+    assert.equal(name,alias);
+    return record;
+  });
+  const drift=review({...matching,startup:{...other,private:alias}});
+  assert.equal(drift.nextStep,'review-profile');
+  assert.deepEqual(drift.profileComparison,{recordsAgree:true,fileMatchesRuntime:true,
+    startupEnabled:true,startupMatchesFile:false,startupMatchesRuntime:false});
+  assert.doesNotMatch(JSON.stringify(drift),/fixture-only|ac-review-records-/);
+  assert.match(show(drift,now).next,/开机快照/);
+  assert.match(show(drift,now,'en').next,/startup snapshot/);
+  assert.doesNotMatch(show(drift,now+35001).next,/开机快照/);
+  const runtime=review({recordsAgree:false,matchesRegistry:true,matchesRuntime:false});
+  assert.equal(runtime.nextStep,'review-profile');
+  assert.match(show(runtime,now).warnings.join(''),/登记的配置记录不一致/);
+  for (const startup of [undefined,null,{...other,enabled:false},
+      {enabled:true,matchesFile:true,matchesRuntime:true}]) {
+    const r=review({...matching,startup});
+    assert.equal(r.nextStep,'review-upgrade');
+    assert.doesNotMatch(show(r,now).warnings.join(''),/不同/);
+  }
+  assert.equal(review(null).nextStep,'review-upgrade');
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+test('review does not start a profile comparison on pause, ambiguity or stale status', t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-review-held-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  for (const [code,change] of [
+    ['bridge-paused',{security:{paused:true}}], ['official-not-selected',{tunnelMode:'local'}],
+    ['check-pause',{paused:true}], ['resolve-ambiguity',{ambiguous:true}],
+    ['refresh-observation',{checkedAt:1}], ['wait-for-poll',{pollRetrying:true}],
+  ]) {
+    const {security={paused:false},tunnelMode='openai',...health}=change;
+    const status={security,tunnelMode,tunnelHealth:{profile:'fixture',checkedAt:Date.now(),...health}};
+    const review=reviewFromStatus(status,dir,[],null,eligible.observedAt,assert.fail);
+    assert.equal(review.nextStep,code);
+    assert.equal(review.profileComparison,null);
+  }
 });
 test('preserves each known blocker',()=>{
   for (const code of ['check-pause','check-tunnel','wait-for-poll','official-not-selected','review-upgrade',

@@ -111,8 +111,14 @@ and MCP version labels. It reports scope and a single `nextStep` without
 printing account names, paths, keys or chat text. `files-verified` checks
 local file digests, not the publisher's identity. `unobserved` is not proof
 that a process stopped. The command never activates or rolls back a release.
-If you see `review-profile`, verify the intended account and tunnel locally
-before any switch. Startup registration alone is not a reboot test.
+If you see `review-profile`, compare the intended workspace, account and
+official tunnel locally before any switch. The on-demand Windows check can
+flag a different runtime record or an enabled sign-in snapshot even when
+the saved file matches the registry. The snapshot does not name a tunnel.
+Check which connection it belongs to; do not reset a binding or select
+the newest file. A missing, unreadable or disabled snapshot is not by
+itself a conflict. A null comparison is not proof of agreement, and startup
+registration alone is not a reboot test.
 
 For a human-readable view, add `--summary en` or `--summary zh`. Add
 `--workspace "<existing test directory>"` to compare the intended path
