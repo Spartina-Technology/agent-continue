@@ -8,7 +8,46 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { legacyStartArgs, replaceLocalBridge, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
 import { assertMcpScopeCompatibility } from '../bridge/mcp-stdio-launcher.mjs';
-import { REQUIRED_RELEASE_FILES, stageImmutableRelease, verifyImmutableReleaseDir } from '../bridge/release-manager.mjs';
+import { REQUIRED_RELEASE_FILES, stageImmutableRelease, verifyImmutableReleaseDir,
+  activateImmutableRelease, rollbackImmutableRelease, resolveActiveRelease } from '../bridge/release-manager.mjs';
+
+test('one saved read-only grant survives refused downgrade, rollback and reactivation', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-grant-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const installDir = path.join(root, 'install');
+  const workspace = path.join(root, 'workspace');
+  fs.mkdirSync(workspace);
+  const sourceMcpPath = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const legacy = path.join(root, 'legacy.mjs');
+  fs.writeFileSync(legacy, fs.readFileSync(sourceMcpPath, 'utf8').replace('WORKSPACE_READ_ONLY_V1 = true', 'WORKSPACE_READ_ONLY_V1 = false'));
+  const stage = (version, source = sourceMcpPath) => stageImmutableRelease({
+    installDir, version, sourceBridgeDir:fileURLToPath(new URL('../bridge/', import.meta.url)),
+    sourceMcpPath:source
+  }).releaseId;
+  const old = stage('0.0.1', legacy);
+  const first = stage('0.0.2');
+  const next = stage('0.0.3');
+  const activate = releaseId => activateImmutableRelease({installDir, releaseId});
+  assert.ok((await activate(old)).ok);
+  assert.ok((await activate(first)).ok);
+  const config = path.join(installDir, 'bridge-config.json');
+  const grant = JSON.stringify({fullAccess:false, workspaceReadOnly:true, workspaceRoots:[workspace]});
+  fs.writeFileSync(config, grant);
+  const check = id => {
+    assert.equal(resolveActiveRelease({installDir, allowLegacyFallback:false}).releaseId, id);
+    assert.equal(fs.readFileSync(config, 'utf8'), grant);
+  };
+  assert.equal((await rollbackImmutableRelease({installDir})).error, 'previous_release_workspace_incompatible');
+  check(first);
+  await assert.rejects(activate(old), /BRIDGE_WORKSPACE_UPGRADE_REQUIRED/);
+  check(first);
+  assert.ok((await activate(next)).ok);
+  check(next);
+  assert.ok((await rollbackImmutableRelease({installDir})).ok);
+  check(first);
+  assert.ok((await activate(next)).ok);
+  check(next);
+});
 
 test('Bridge identity and read-only support survive Windows Git checkout conversion', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-release-checkout-'));
