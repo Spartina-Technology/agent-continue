@@ -7,6 +7,13 @@ is source evidence. Use the [maintainer handoff](https://github.com/Spartina-Tec
 and the [checks on the exact main commit](https://github.com/Spartina-Technology/agent-continue/actions?query=branch%3Amain)
 for the current integration state. Earlier entries below are historical.
 
+The [merge of #50](https://github.com/Spartina-Technology/agent-continue/commit/0bae1c9b3056fbdfdeb4ab1a1fe068bae1784e39)
+predates the three-row installation review. To check the follow-up, run
+`node --test tests/installation-review-tests.mjs` and the browser suite in
+`tests/connect-page-tests.mjs` on the same revision. The review uses synthetic
+profiles and a loopback server. It provides no evidence of account ownership,
+lasting startup recovery, or a successful call by an external client.
+
 | Evidence | What it establishes | Not established |
 | --- | --- | --- |
 | [Extension checks](https://github.com/Spartina-Technology/agent-continue/actions/runs/49041416591) | Synthetic browser and package tests at the implementation checkpoint, including 29 passing connection-page tests and 57 package tests. | Real accounts, live site behavior, Store review or publication. |

@@ -1,4 +1,5 @@
 import './connect-identity.test.mjs';
+import './installation-review-tests.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -7,6 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { createStreamableHttpBridge } from '../bridge/streamable-http-server.mjs';
 import { runInNewContext } from 'node:vm';
 import {
   BRIDGE_ORIGIN,
@@ -34,6 +36,91 @@ import {
 } from '../connect.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('installation review stays local, expires and never restores stale rows', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-review-page-'));
+  const workspace = fs.mkdtempSync(path.join(dir, 'workspace-'));
+  const dataDir = fs.mkdtempSync(path.join(dir, 'settings-'));
+  let checks = 0, executions = 0;
+  const bridge = createStreamableHttpBridge({
+    dataDir, profileDir: dataDir, homedir: dir, host: '127.0.0.1', port: 0, tunnelMode: 'local',
+    fullAccess: false, workspaceReadOnly: true, workspaceRoots: [workspace], computerUseEnabled: false,
+    getInstallationReview(_, observedAt) {
+      checks++;
+      if (checks === 3) throw Error('synthetic failure must stay local');
+      return {
+        observedAt, bridge: 'observed', paused: checks === 2, version: '5.9.2',
+        workspace: {current: 'full-access', startup: 'full-access', requested: 'unrestricted'},
+        releases: {running: 'selected', selected: {
+          state: 'files-verified', labels: 'LabelsMatch', bridge: '5.9.2', declaresReadOnly: false,
+        }},
+        nextStep: 'review-profile', profileComparison: {fileMatchesRuntime: false},
+      };
+    },
+    getClientReadContext() { executions++; return {code: 'not-ready'}; },
+  });
+  let browser;
+  t.after(async () => {
+    try { await browser?.close(); } finally {
+      await bridge.stop();
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+  const { port } = await bridge.start();
+  browser = await chromium.launch({headless: process.env.TEST_HEADED !== '1'});
+  const page = await browser.newPage({locale: 'en-US', viewport: {width: 1280, height: 800}});
+  page.setDefaultTimeout(7000);
+  const apis = [], errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', r => {
+    const url = new URL(r.url());
+    if (url.pathname.startsWith('/api/')) apis.push(r.method() + ' ' + url.pathname);
+  });
+  // Keep the virtual page clock slightly ahead of the real loopback server.
+  await page.clock.install({time: new Date(Date.now() + 2000)});
+  await page.goto('http://127.0.0.1:' + port + '/ui#connection-review');
+  const facts = page.locator('#reviewFacts');
+  const advice = page.getByRole('status');
+  const check = page.locator('#reviewRefresh');
+  const cleared = async () => {
+    assert.equal(await facts.isVisible(), false);
+    assert.equal((await facts.textContent()).trim(), '');
+    assert.equal(await page.locator('#reviewMore').isVisible(), false);
+    assert.equal(await page.locator('#reviewMore li').count(), 0);
+  };
+  await facts.waitFor({state: 'visible'});
+  assert.equal(await page.locator('.studio-shell').isVisible(), false);
+  assert.match(await advice.innerText(), /Preserve the existing binding/);
+  assert.equal(await facts.locator('dd').count(), 3);
+  await page.locator('#reviewMore summary').click();
+  assert.match(await page.locator('#reviewMore').innerText(), /runtime configurations differ/);
+  await page.setViewportSize({width: 360, height: 760});
+  for (const lang of ['中文', 'English']) {
+    await page.getByRole('button', {name: lang, exact: true}).click();
+    assert.match(await advice.innerText(), lang === '中文' ? /保留原绑定/ : /Preserve the existing binding/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+  assert.equal(checks, 1);
+  await check.click();
+  await page.getByText(/Keep paused/).waitFor();
+  await check.click();
+  await page.getByText('Local status unavailable.').waitFor();
+  await cleared();
+  await check.click();
+  await facts.waitFor({state: 'visible'});
+  const timestamp = await page.locator('#reviewTime').getAttribute('datetime');
+  await page.clock.fastForward(36_000);
+  await page.getByText(/previous check expired/).waitFor();
+  await cleared();
+  await page.clock.setFixedTime(new Date(timestamp));
+  await page.getByRole('button', {name: '中文', exact: true}).click();
+  assert.match(await advice.innerText(), /结果已过期/);
+  await cleared();
+  assert.equal(checks, 4);
+  assert.equal(executions, 0);
+  assert.deepEqual(apis, Array(4).fill('GET /api/installation-review'));
+  assert.deepEqual(errors, []);
+});
 
 test('pairing success requires a current authenticated status for both entry points', async () => {
   const source = fs.readFileSync(path.join(root, 'connect.js'), 'utf8');

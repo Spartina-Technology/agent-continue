@@ -15,6 +15,7 @@ import {
   createBridgeEventLog,
   createClientReadCheck,
   clientReadStep,
+  projectInstallationReview,
   getLogFileMeta,
   readSanitizedLogTail,
 } from './bridge-events.mjs';
@@ -1742,6 +1743,33 @@ export function createStreamableHttpBridge(options = {}) {
     }
     *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    #installReview { max-width: 756px; padding: 24px 24px 52px; margin: auto; overflow-wrap: anywhere; }
+    #installReview .review-header, #installReview .review-actions {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    #installReview a { color: var(--accent-ink); display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+    #installReview h1 { margin: 36px 0 12px; font-size: 26px; line-height: 1.25; letter-spacing: 0; }
+    #reviewAdvice { font-size: 16px; margin: 0 0 24px; max-width: 62ch; }
+    #reviewFacts { display: grid; grid-template-columns: minmax(134px,25%) minmax(0,1fr); margin: 0; }
+    #reviewFacts dt, #reviewFacts dd { padding: 17px 0; margin: 0; border-top: 1px solid var(--line); }
+    #reviewFacts dt { display: flex; gap: 9px; font-weight: 600; align-items: flex-start; }
+    #reviewFacts svg { margin-top: 2px; color: var(--accent-ink); flex-shrink: 0; }
+    #reviewFacts dt:nth-of-type(2) svg { color: var(--warn); }
+    #reviewFacts dt:nth-of-type(3) svg { color: #04766b; }
+    #reviewFacts dd { font-variant-numeric: tabular-nums; color: var(--body); }
+    #reviewMore { border-top: 1px solid var(--line); padding: 16px 0; }
+    #reviewMore summary { cursor: pointer; width: fit-content; font-weight: 600; }
+    #reviewMore ul { margin: 9px 0 0; padding-inline-start: 19px; color: var(--secondary); }
+    #reviewMore li + li { margin-top: 4px; }
+    #installReview .review-actions { margin-top: 18px; }
+    #reviewTime { font-size: 13px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+    @media(max-width: 540px) {
+      #installReview { padding: 18px 16px 36px; }
+      #installReview h1 { margin-top: 24px; font-size: 22px; }
+      #reviewFacts { grid-template-columns: minmax(0,1fr); }
+      #reviewFacts dt { padding: 13px 0 3px; }
+      #reviewFacts dd { border: none; padding: 0 0 13px 27px; }
+    }
     :lang(zh) { line-break: strict; text-spacing-trim: normal; overflow-wrap: break-word; }
     :lang(zh) h1, :lang(zh) h2, :lang(zh) h3 { letter-spacing: 0; line-break: strict; }
     body {
@@ -2243,6 +2271,44 @@ export function createStreamableHttpBridge(options = {}) {
   </style>
 </head>
 <body>
+  <!-- Lucide icons (lucide-static 0.468.0)
+  ISC License
+
+  Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2022.
+
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  -->
+  <main id="installReview" hidden>
+    <div class="review-header">
+      <a href="/ui?view=console"><svg class="lucide lucide-arrow-left" xmlns="http://www.w3.org/2000/svg" width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="m12 19-7-7 7-7" /> <path d="M19 12H5" /> </svg><span id="reviewBack">Agent Continue</span></a>
+      <button type="button" id="reviewLanguage">中文</button>
+    </div>
+    <h1 id="reviewHeading"></h1>
+    <p id="reviewAdvice" role="status"></p>
+    <dl id="reviewFacts" hidden>
+      <dt><svg class="lucide lucide-monitor" xmlns="http://www.w3.org/2000/svg" width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <rect width="20" height="14" x="2" y="3" rx="2" /> <line x1="8" x2="16" y1="21" y2="21" /> <line x1="12" x2="12" y1="17" y2="21" /> </svg><span></span></dt><dd></dd>
+      <dt><svg class="lucide lucide-hard-drive" xmlns="http://www.w3.org/2000/svg" width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <line x1="22" x2="2" y1="12" y2="12" /> <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /> <line x1="6" x2="6.01" y1="16" y2="16" /> <line x1="10" x2="10.01" y1="16" y2="16" /> </svg><span></span></dt><dd></dd>
+      <dt><svg class="lucide lucide-power" xmlns="http://www.w3.org/2000/svg" width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M12 2v10" /> <path d="M18.4 6.6a9 9 0 1 1-12.77.04" /> </svg><span></span></dt><dd></dd>
+    </dl>
+    <details id="reviewMore" hidden>
+      <summary></summary>
+      <ul></ul>
+    </details>
+    <div class="review-actions">
+      <time id="reviewTime"></time>
+      <button type="button" id="reviewRefresh" class="primary"><svg class="lucide lucide-refresh-cw" xmlns="http://www.w3.org/2000/svg" width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" > <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /> <path d="M21 3v5h-5" /> <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /> <path d="M8 16H3v5" /> </svg><span></span></button>
+    </div>
+  </main>
   <div class="studio-shell">
     <aside class="rail">
       <div class="rail-brand">
@@ -2305,6 +2371,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="cta-row" style="margin-top:8px">
           <button id="selfTestBtn" type="button" data-i18n="selfTestBtn">Test Bridge</button>
           <button id="readToggle" type="button" aria-controls="clientReadPanel" aria-expanded="false" data-i18n="readToggle">Verify client</button>
+          ${typeof options.getInstallationReview === 'function' ? '<a href="/ui?view=review#connection-review" data-i18n="reviewLink">Review installation</a>' : ''}
           <a id="checkChatPlugin" href="https://chatgpt.com/settings/plugins-settings" target="_blank" rel="noopener noreferrer" hidden></a>
         </div>
         <section id="clientReadPanel" class="cred-box" aria-labelledby="readTitle" hidden>
@@ -2597,6 +2664,7 @@ export function createStreamableHttpBridge(options = {}) {
         onlinePill: '正在检查连接', pausedPill: '已暂停 · 急停', needInputPill: '待填 OpenAI Key', degradedPill: '降级 · 隧道未就绪',
         selfTestBtn: '运行 Bridge 自检', selfTestBusy: '正在检查 Bridge…',
         readToggle:'验证客户端', readTitle:'工作区读回核验', readClient:'客户端', readStart:'创建测试文件',
+        reviewLink:'核对本机安装',
         readNote:'只创建一个临时文件，五分钟后过期。核验的是本次读取，不是账号身份。',
         readCopy:'复制请求', readAnswer:'客户端返回的标记', readFinish:'核对回执', readCancel:'取消',
         selfTestPass: 'Bridge 自检通过，未测试外部客户端调用',
@@ -2671,6 +2739,7 @@ export function createStreamableHttpBridge(options = {}) {
         onlinePill: 'Checking connection', pausedPill: 'Paused · Kill Switch', needInputPill: 'Needs OpenAI Key', degradedPill: 'Degraded · Tunnel Down',
         selfTestBtn: 'Test Bridge', selfTestBusy: 'Testing Bridge…',
         readToggle:'Verify client', readTitle:'Workspace read check', readClient:'Client', readStart:'Create test file',
+        reviewLink:'Review installation',
         readNote:'One temporary file. Expires in five minutes. Checks this read, not account identity.',
         readCopy:'Copy request', readAnswer:'Marker returned by the client', readFinish:'Check receipt', readCancel:'Cancel',
         selfTestPass: 'Bridge passed. Hosted client calls not tested',
@@ -2726,6 +2795,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     async function api(method, path, payload) {
       const opts = { method, headers: { 'X-Bridge-Local-Token': LOCAL_TOKEN } };
+      if (path === '/api/installation-review') opts.signal = AbortSignal.timeout(8000);
       if (payload !== undefined) {
         opts.headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(payload);
@@ -3562,11 +3632,73 @@ export function createStreamableHttpBridge(options = {}) {
     }
     window.addEventListener('resize', drawCapabilityCanvases, { passive: true });
 
-    applyAccent();
-    applyLocale();
-    drawCapabilityCanvases();
-    const initialStatus = refresh();
-    if (openCheck || reviewOnly) {
+    function showInstallationReview() {
+      document.querySelector('.studio-shell').hidden = true;
+      const get = name => document.getElementById('review' + name);
+      const facts = get('Facts'), more = get('More'), time = get('Time');
+      const refreshButton = get('Refresh'), language = get('Language');
+      document.getElementById('installReview').hidden = false;
+      let report = null, pending = false, expiry, invalidated = false;
+      function paint() {
+        const zh = lang === 'zh';
+        document.documentElement.lang = zh ? 'zh-CN' : 'en';
+        document.title = 'Agent Continue · ' + t('reviewLink');
+        language.textContent = zh ? 'English' : '中文';
+        get('Heading').textContent = t('reviewLink');
+        get('Back').textContent = zh ? '本机控制台' : 'Local console';
+        refreshButton.disabled = pending;
+        refreshButton.querySelector('span').textContent = zh ? '重新核对' : 'Check again';
+        const view = report?.[lang];
+        const age = Date.now() - Date.parse(view?.observedAt);
+        // A clock correction or a language change must not resurrect an expired check.
+        if (view && (!view.recent || !(age >= 0 && age <= 35000))) invalidated = true;
+        const fresh = Boolean(view) && !invalidated;
+        const expired = zh ? '上次结果已过期，请重新核对。' : 'The previous check expired. Check again.';
+        const failed = zh ? '未能读取本机状态。' : 'Local status unavailable.';
+        get('Advice').textContent = pending ? (zh ? '正在核对…' : 'Checking…') :
+          !view ? failed : fresh || view.action === 'bridge-paused' ? view.next : expired;
+        time.textContent = view?.observedAt ? new Date(view.observedAt).toLocaleString(zh ? 'zh-CN' : 'en-US') : '';
+        time.dateTime = view?.observedAt || '';
+        facts.hidden = !fresh;
+        const cells = facts.querySelectorAll('dt span, dd');
+        const values = fresh ? view.rows.flat() : [];
+        cells.forEach((cell,index) => {cell.textContent = values[index] || '';});
+        const warnings = fresh ? view.warnings : [];
+        more.hidden = !warnings.length;
+        more.querySelector('summary').textContent = (zh ? '核对详情' : 'Details') + ' (' + warnings.length + ')';
+        more.querySelector('ul').replaceChildren(...warnings.map(text => {
+          const item = document.createElement('li');
+          item.textContent = text;
+          return item;
+        }));
+        clearTimeout(expiry);
+        if (fresh) expiry = setTimeout(paint, 35001 - age);
+      }
+      async function check() {
+        if (pending) return;
+        pending = true;
+        report = null;
+        invalidated = false;
+        paint();
+        try {
+          report = await api('GET','/api/installation-review');
+        } catch { /* Never reuse an earlier comparison after a failed refresh. */ }
+        finally { pending = false; paint(); }
+      }
+      language.onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; paint(); };
+      refreshButton.onclick = check;
+      document.addEventListener('visibilitychange', paint);
+      window.addEventListener('pageshow', paint);
+      void check();
+    }
+
+    function startConsole() {
+      applyAccent();
+      applyLocale();
+      drawCapabilityCanvases();
+      const initialStatus = refresh();
+      setInterval(refresh, 5000);
+      if (!openCheck && !reviewOnly) return;
       const alignRead = () => requestAnimationFrame(() => {
         if (readPanel.hidden || location.hash !== readHash) return;
         if (document.activeElement !== document.body && !readPanel.contains(document.activeElement)) return;
@@ -3582,7 +3714,8 @@ export function createStreamableHttpBridge(options = {}) {
         if (visibleRead) alignRead();
       });
     }
-    setInterval(refresh, 5000);
+    if (reviewOnly && ${typeof options.getInstallationReview === 'function'}) showInstallationReview();
+    else startConsole();
   </script>
 </body>
 </html>`;
@@ -3840,6 +3973,20 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if (!hasValidLocalToken(req)) {
           return sendJson(res, 403, { error: 'missing_local_control_token' });
+        }
+        if (req.method === 'GET' && pathname === '/api/installation-review' &&
+            typeof options.getInstallationReview === 'function') {
+          const headers = {'Cache-Control':'no-store'};
+          try {
+            const observedAt = new Date(now()).toISOString();
+            const status = buildStatusPayload({includePreflight:true});
+            const snapshot = options.getInstallationReview(status, observedAt);
+            const at = now();
+            return sendJson(res, 200, {
+              en:projectInstallationReview(snapshot, at, 'en'),
+              zh:projectInstallationReview(snapshot, at, 'zh'),
+            }, headers);
+          } catch { return sendJson(res, 503, {error:'review_unavailable'}, headers); }
         }
         if (req.method === 'POST' && pathname === '/api/client-read') {
           let body;

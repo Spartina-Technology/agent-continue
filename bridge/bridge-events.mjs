@@ -30,6 +30,93 @@ export function clientReadStep(value) {
   return {code, guidance:READ_STEPS[code]};
 }
 
+// Display policy only. Never pass this translation or a prior result to a tool call.
+const REVIEW_ACTIONS = {
+  'bridge-paused': ['保留暂停，只有在你决定恢复时再检查。', 'Keep paused until you choose to resume.'],
+  'check-pause': ['在本机核对暂停状态，不自动重连。', 'Check the local pause state. Do not reconnect automatically.'],
+  'official-not-selected': ['先核对所选通道，本机可用不代表客户端能访问。', 'Check the selected connection before testing a client.'],
+  'review-profile': ['先核对哪份连接配置属于目标工作区。保留原绑定，不要重置。', 'Check which connection belongs to the target workspace. Preserve the existing binding.'],
+  'refresh-observation': ['重新读取本机状态，不能使用上次结果。', 'Read local status again. Do not rely on an earlier result.'],
+  'resolve-ambiguity': ['核对目标通道，不要启动第二份。', 'Identify the intended connection before starting another.'],
+  'wait-for-poll': ['等待新的连接状态，不重复提交。', 'Wait for fresh connection status. Do not submit again.'],
+  'check-tunnel': ['在本机核对通道状态。', 'Check the connection locally.'],
+  'check-local-bridge': ['没有观测到 Bridge 状态，先检查本机组件。', 'No Bridge status observed. Check the local component.'],
+  'review-workspace': ['核对当前与开机是否都指向同一个只读测试目录。', 'Compare the current and startup workspace against one read-only test directory.'],
+  'review-upgrade': ['核对运行和选中安装的文件、版本与只读能力，不自动升级。', 'Compare the running and selected builds and read-only support. Do not upgrade automatically.'],
+  'context-changed': ['检查过程中配置发生变化，请重新检查。', 'Configuration changed during review. Check again.'],
+  'not-ready': ['本机证据不完整，请重新检查。', 'Incomplete local evidence. Check again.'],
+  'verify-client-read': ['可进入本机只读核验，仍缺目标客户端的实际读取回执。', 'Proceed to local read-only verification. A real client receipt is still needed.'],
+};
+const label = value => typeof value === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value) ? value : null;
+const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const agrees = c => c === null || (record(c) &&
+  [c.fileMatchesRuntime, c.startupMatchesFile, c.startupMatchesRuntime, c.recordsAgree, c.startupEnabled]
+    .every(value => value === true));
+
+function reviewStep(s, recent) {
+  if (s.paused === true || s.nextStep === 'bridge-paused') return 'bridge-paused';
+  if (!recent) return 'refresh-observation';
+  if (s.bridge !== 'observed') return 'check-local-bridge';
+  if (s.paused !== false || typeof s.nextStep !== 'string' || !Object.hasOwn(REVIEW_ACTIONS,s.nextStep)) return 'not-ready';
+  if (s.nextStep !== 'verify-client-read') return s.nextStep;
+  const disk = s.releases?.selected;
+  if (!agrees(s.profileComparison)) return 'review-profile';
+  if (!label(s.version) || s.clientReadSupported !== true || s.releases?.running !== 'selected' ||
+      disk?.state !== 'files-verified' || disk.labels !== 'LabelsMatch' ||
+      ![disk.version,disk.bridge,disk.mcp].every(v => v === s.version) || disk.declaresReadOnly !== true)
+    return 'review-upgrade';
+  const w = s.workspace;
+  if (w?.requested !== 'matched' || w.current !== 'read-only' || w.startup !== 'read-only') return 'review-workspace';
+  return 'verify-client-read';
+}
+
+export function projectInstallationReview(value, nowMs = Date.now(), language = 'zh') {
+  const s = record(value) ? value : {};
+  const time = typeof s.observedAt === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(s.observedAt)
+    ? Date.parse(s.observedAt) : NaN;
+  const valid = Number.isSafeInteger(time) && time > 0 && new Date(time).toISOString() === s.observedAt;
+  const recent = valid && Number.isSafeInteger(nowMs) && nowMs >= time && nowMs - time <= 35000;
+  const index = language === 'en' ? 1 : 0;
+  const t = (zh,en) => index ? en : zh;
+  const action = reviewStep(s,recent);
+  const unknown = t('未观测','not observed');
+  const result = {observedAt: valid ? s.observedAt : null, recent, action, next: REVIEW_ACTIONS[action][index], rows:[], warnings:[]};
+  const row = (name,...facts) => result.rows.push([name, facts.filter(Boolean).join(' / ') || unknown]);
+  const flag = (v,yes,no) => v === true ? yes : v === false ? no : null;
+  const scope = v => v === 'read-only' ? t('只读','read-only') :
+    v === 'full-access' ? t('全访问','full access') :
+    v === 'restricted' ? t('限定目录读写','restricted read/write') : t('范围未确认','scope unknown');
+  const running = recent && s.bridge === 'observed';
+  const d = recent && record(s.releases?.selected) ? s.releases.selected : null;
+  const p = running ? s.profileComparison : null;
+  const match = s.releases?.running;
+  row(t('当前运行','Running'), running && (label(s.version) ?? t('版本未知','unknown version')),
+    running && (match === 'selected' ? t('与已选相同','selected build') :
+      match === 'previous' ? t('上一份安装','previous build') :
+      match === 'other' ? t('其他构建','different build') : t('构建关系未知','build match unknown')),
+    running && scope(s.workspace?.current));
+  row(t('磁盘已选','Selected'), d && label(d.bridge), d && (d.state === 'files-verified'
+    ? t('文件已核对','files checked') : t('文件未核实','files not verified')),
+    d && (d.labels === 'LabelsMatch' ? t('标签一致','labels match') :
+      d.labels === 'LabelsDiffer' ? t('标签不同','labels differ') : null),
+    flag(d?.declaresReadOnly,t('声明只读能力','declares read-only scope'),t('未声明只读能力','no read-only declaration')));
+  row(t('下次启动','Startup'), running && (flag(s.startupRegistered,t('已登记','registered'),
+    t('登记未验证','registration unverified')) ?? t('登记未知','registration unknown')),running && scope(s.workspace?.startup));
+  if (!recent) result.warnings.push(t('结果过期或时间无效，已隐藏旧状态。','Stale or invalid time. Prior state hidden.'));
+  if (running) {
+    for (const [key,zh,en] of [
+      ['fileMatchesRuntime','保存配置与运行登记不同。','Saved and registered runtime configurations differ.'],
+      ['startupMatchesFile','开机与保存配置不同。','Startup and saved settings differ.'],
+      ['startupMatchesRuntime','开机配置与运行登记不同。','Startup and runtime settings differ.'],
+    ]) if (p?.[key] === false) result.warnings.push(t(zh,en));
+    if (p?.recordsAgree === false) result.warnings.push(t('登记的配置记录不一致。','Registered configuration records disagree.'));
+    if (s.workspace?.requested === 'request-required') result.warnings.push(t('尚未指定目标目录。','Target directory not specified.'));
+    if (s.workspace?.requested === 'mismatch') result.warnings.push(t('目录或权限不匹配。','Scope or permission mismatch.'));
+    result.warnings.push(t('未验证自然重启后的恢复。','Recovery after restart has not been verified.'));
+  }
+  return result;
+}
+
 // The official stdio worker appends to the same disk audit, not to the HTTP
 // guard's in-memory counters. Never read history predating this challenge.
 function probeStat(file, directory = false) {

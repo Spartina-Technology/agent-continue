@@ -114,6 +114,18 @@ that a process stopped. The command never activates or rolls back a release.
 If you see `review-profile`, verify the intended account and tunnel locally
 before any switch. Startup registration alone is not a reboot test.
 
+For a human-readable view, add `--summary en` or `--summary zh`. Add
+`--workspace "<existing test directory>"` to compare the intended path
+without changing it. The default and `--json` output remain JSON. Use the
+candidate CLI to review an older installation without replacing it.
+
+On a Bridge with this feature, open **Review installation** in the local
+console (`/ui#connection-review`). It compares **Running**, **Selected** and
+**Startup** once, not on every status poll. Switching languages reuses the
+same comparison. A failed refresh or a result older than 35 seconds clears
+the previous rows. This page does not choose a directory, issue challenges,
+reconnect or grant access. Only the separate client check can match a read.
+
 **What the connection page checks.** Before pairing, check the local Bridge
 or expand **First install**. After pairing, the official channel shows the
 next step and keeps the channel selection, diagnostics, pause and revocation

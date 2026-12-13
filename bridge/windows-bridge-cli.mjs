@@ -28,6 +28,7 @@ import {
   appendSanitizedDaemonLog,
   clientReadStep,
   createBridgeEventLog,
+  projectInstallationReview,
   readSanitizedLogTail,
 } from './bridge-events.mjs';
 import { sanitizeAuditString } from './mcp-security.mjs';
@@ -156,6 +157,10 @@ export function parseBridgeCliArgs(argv) {
     else if (flag === '--paused') opts.paused = true;
     else if (flag === '--limit') opts.limit = Math.max(1, Math.min(300, Number(args[++i]) || 50));
     else if (flag === '--json') opts.json = true;
+    else if (command === 'review-install' && flag === '--summary') {
+      opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
+      if (['zh','en'].includes(args[i+1])) i++;
+    }
   }
   return opts;
 }
@@ -509,9 +514,14 @@ export async function reviewInstallation(opts, port) {
     return {observedAt, bridge:'unobserved', releases:inspectInstalledReleases(dataDir,null),
       nextStep:'check-local-bridge'};
   }
+  return reviewFromStatus(status,dataDir,opts.workspaceRoots,profileHold,observedAt);
+}
+
+// Accept the controller's own status without recursively requesting /api/status.
+function reviewFromStatus(status,dataDir,roots,profileHold,observedAt) {
   const releases = inspectInstalledReleases(dataDir,status.runningReleaseId);
-  const current = workspaceSnapshot(status.security,opts.workspaceRoots);
-  const startup = defaultStartupWorkspace(path.join(dataDir,'bridge-config.json'),opts.workspaceRoots);
+  const current = workspaceSnapshot(status.security,roots);
+  const startup = defaultStartupWorkspace(path.join(dataDir,'bridge-config.json'),roots);
   const requested = workspaceCheck(current,startup);
   const selected = releases.running === 'selected' && releases.selected.labels === 'LabelsMatch' &&
     releases.selected.bridge === status.version &&
@@ -541,7 +551,15 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
   const controlPort = opts.portExplicit ? opts.port : readLiveBridgePort(opts.dataDir, opts.port);
 
   if (opts.command === 'review-install') {
-    console.log(JSON.stringify(await reviewInstallation(opts,controlPort),null,2));
+    const review = await reviewInstallation(opts,controlPort);
+    if (opts.summary && !opts.json) {
+      const view = projectInstallationReview(review, Date.now(), opts.summary);
+      const lines = view.rows.map(([label,value]) => label + ': ' + value);
+      console.log([view.observedAt, ...lines, ...view.warnings,
+        (opts.summary === 'zh' ? '下一步：' : 'Next: ') + view.next].join('\n'));
+    } else {
+      console.log(JSON.stringify(review,null,2));
+    }
     return;
   }
 
@@ -867,6 +885,8 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     requireExactPort: runtimeOpts.requireExactPort === true,
     releaseId: activeReleaseId,
     getClientReadPreflight: status => clientReadPreflightCode(status, opts.dataDir, observeOfficialHold(status)),
+    getInstallationReview: (status, observedAt) =>
+      reviewFromStatus(status, opts.dataDir, [], observeOfficialHold(status), observedAt),
     getClientReadContext: status => clientReadContext(status, opts.dataDir, observeOfficialHold(status)),
     publicBaseUrl: opts.publicBaseUrl || savedConfig.publicBaseUrl || '',
     tunnelMode: effectiveMode,

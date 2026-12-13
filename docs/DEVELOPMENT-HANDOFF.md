@@ -4,8 +4,10 @@
 
 Start with the [maintainer checklist (Chinese)](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md),
 [validation record](../VALIDATION.md) and [Windows Bridge guide](../bridge/README.md).
-Run `node bridge/windows-bridge-cli.mjs review-install` from a trusted checkout
-to compare an existing installation without changing its configuration. Resolve
+Run `node bridge/windows-bridge-cli.mjs review-install --summary en` from a
+trusted checkout for a read-only comparison, including on older installations.
+Omit `--summary en` for JSON. On the updated local Bridge, **Review installation**
+shows the three rows without a background poll or a client call. Resolve
 profile ownership locally before any migration. Confirm one read-only workspace
 and a real client read before testing reversible delivery. Test ChatGPT and Dot
 separately. The older checkpoints below are not current deployment evidence.
