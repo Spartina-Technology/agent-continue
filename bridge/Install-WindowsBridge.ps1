@@ -48,8 +48,10 @@ if (!$Uninstall) {
     }
   }
   if ($WorkspaceReadOnly) {
+    # Match the CLI's separator spelling without resolving aliases or dot segments.
     if ($Workspace.Count -ne 1 -or $Workspace[0] -notmatch '^[A-Za-z]:[\\/]' -or
-        ($hasSavedScope -and $Workspace[0] -cne $savedScope.workspaceRoots[0])) {
+        ($hasSavedScope -and ![string]::Equals($Workspace[0].Replace('/','\'),
+            $savedScope.workspaceRoots[0], [StringComparison]::Ordinal))) {
       throw 'BRIDGE_LOCAL_WORKSPACE_REQUIRED'
     }
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Workspace[0]))

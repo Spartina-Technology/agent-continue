@@ -81,6 +81,15 @@ try {
         $stored = @{fullAccess=$false;workspaceRoots=@($root);workspaceReadOnly=$true} | ConvertTo-Json
         [IO.File]::WriteAllText($cfg,$stored)
         if ((& $preflight -InstallDir $control) -cne $cli) { throw 'Upgrade lost the existing read-only grant' }
+        $mixed = $root.Substring(0,3) + $root.Substring(3).Replace('\','/')
+        if ($mixed -ceq $root -or (& $preflight -InstallDir $control -Workspace $mixed) -cne $cli) {
+            throw 'Equivalent separator spelling changed the saved scope'
+        }
+        foreach ($other in @("$mixed/../other","$mixed/.",$mixed.ToUpperInvariant(),'//server/share')) {
+            if ($other -cne $mixed) {
+                Assert-Rejected { & $preflight -InstallDir $control -Workspace $other } 'BRIDGE_LOCAL_WORKSPACE_REQUIRED'
+            }
+        }
         if ([IO.File]::ReadAllText($sample) -ne 'keep' -or [IO.File]::ReadAllText($cfg) -cne $stored) {
             throw 'Preflight mutated the sample or configuration'
         }
