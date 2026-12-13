@@ -18,20 +18,35 @@ const { fixture } = await loadFixture('./editor-commit-tests.mjs', '\nfunction n
   ["'../adapter.js'", JSON.stringify(new URL('../adapter.js', import.meta.url).href)],
 ]);
 
-test('missing grant acknowledgements back off and Pause cancels before MAIN dispatch', { timeout: 6000 }, async () => {
+for (const stalled of [false, true]) test(
+  `grant backoff and Pause before MAIN dispatch: ${stalled ? 'stalled' : 'rejected'}`, { timeout: 6000 }, async () => {
   const h = await harness();
   const page = fixture();
   const grants = [];
+  let observations = 0;
+  let subscriptions = 0;
+  // Count listeners only on this never-settling chain, not global Promise traffic.
+  function track(promise) {
+    promise.then = (...args) => {
+      subscriptions++;
+      return track(Promise.prototype.then.apply(promise, args));
+    };
+    return promise;
+  }
   let commits = 0;
   const execute = h.chrome.scripting.executeScript;
   const sendMessage = h.chrome.tabs.sendMessage;
   await h.start({ mode: 'queue-loop', queue: [{ text: 'SYNTHETIC_FIRST' }] });
-  h.chrome.tabs.sendMessage = async (id, message) => {
-    if (message.type === 'GRANT_RUN') { grants.push(Date.now()); return { granted: false }; }
+  h.chrome.tabs.sendMessage = (id, message) => {
+    if (message.type === 'GRANT_RUN') {
+      grants.push(Date.now());
+      return stalled ? track(new Promise(() => {})) : Promise.resolve({ granted: false });
+    }
     if (message.type === 'CANCEL_RUN') return { revoked: true, runId: message.runId, resultToken: message.resultToken };
     return sendMessage(id, message);
   };
   h.chrome.scripting.executeScript = async request => {
+    if (request.func?.name === 'pageInvocationState' && grants.length) observations++;
     if (request.world !== 'MAIN') return execute(request);
     const args = request.args[0];
     if (args.phase === 'commit') { commits++; return []; }
@@ -46,8 +61,17 @@ test('missing grant acknowledgements back off and Pause cancels before MAIN disp
   };
   const sending = h.message({ type: 'SEND_NOW' });
   try {
-    await until(() => grants.length >= 3, 'three grant attempts');
-    assert.ok(grants[2] - grants[1] >= 280);
+    await until(() => grants.length > 0, 'initial grant');
+    const initial = subscriptions;
+    const deadline = Date.now() + 3000;
+    while ((stalled ? observations : grants.length) < 3) {
+      assert.ok(Date.now() < deadline, 'expected three observations');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    if (stalled) {
+      assert.equal(grants.length, 1);
+      assert.equal(subscriptions, initial, 'polling must not retain more listeners on a stalled grant');
+    } else assert.ok(grants[2] - grants[1] >= 280);
   } finally {
     await h.message({ type: 'PAUSE' });
     await sending;

@@ -2250,12 +2250,12 @@ async function commitRun(message, sender) {
         deliveryCounter(pending, 'grantRequests');
         grantRequest = request;
         try {
-          request.promise = Promise.resolve(chrome.tabs.sendMessage(pending.tabId,
+          Promise.resolve(chrome.tabs.sendMessage(pending.tabId,
             { type: 'GRANT_RUN', runId: pending.runId, resultToken: pending.resultToken, runDeadline: deadline },
             pending.documentId ? { documentId: pending.documentId } : { frameId: 0 }))
             .then(reply => { request.reply = reply; }, () => undefined)
-            .finally(() => { request.settled = true; });
-        } catch { request.promise = Promise.resolve(); request.settled = true; }
+            .finally(() => { request.settled = true; request.notify?.(); });
+        } catch { request.settled = true; }
       }
       const matchesReply = () => grantRequest?.deadline === deadline && grantRequest.reply?.granted === true
         && grantRequest.reply.runId === pending.runId && grantRequest.reply.resultToken === pending.resultToken
@@ -2273,21 +2273,28 @@ async function commitRun(message, sender) {
         grantReadback = readback;
         const target = { tabId: pending.tabId,
           ...(pending.documentId ? { documentIds: [pending.documentId] } : {}) };
-        readback.promise = Promise.resolve().then(() => chrome.scripting.executeScript({ target, world: 'ISOLATED', func: pageInvocationState,
+        Promise.resolve().then(() => chrome.scripting.executeScript({ target, world: 'ISOLATED', func: pageInvocationState,
           args: [{ runId: pending.runId, resultToken: pending.resultToken }] }))
           .then(frames => { if (grantReadback === readback) readback.value = frames?.find(frame => frame.frameId === 0); }, () => undefined)
-          .finally(() => { readback.settled = true; });
+          .finally(() => { readback.settled = true; readback.notify?.(); });
       }
       // Message delivery and its acknowledgement are independent. Read only
       // this exact isolated invocation; never infer permission from page DOM.
+      const readback = grantReadback;
+      const request = grantRequest;
+      // A stalled browser promise cannot unsubscribe Promise.race listeners.
+      // Keep only the current poll's wakeup, including when both replies stall.
       let timer;
       try {
-        // An empty acknowledgement must not win the race against a fresh readback.
-        const observation = grantReadback.promise;
-        await Promise.race([grantRequest.promise.then(() => matchesReply() ? undefined : observation), observation,
-          new Promise(resolve => { timer = setTimeout(resolve, 150); })]);
-      } finally { clearTimeout(timer); }
-      const readback = grantReadback;
+        await new Promise(resolve => {
+          request.notify = () => { if (matchesReply()) resolve(); };
+          readback.notify = resolve;
+          timer = setTimeout(resolve, 150);
+        });
+      } finally {
+        clearTimeout(timer);
+        request.notify = readback.notify = null;
+      }
       if (readback.settled) grantReadback = null;
       const accepted = matchesReply() || (readback.value?.result?.state === 'running'
         && (!pending.documentId || readback.value.documentId === pending.documentId)
