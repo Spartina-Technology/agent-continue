@@ -1482,6 +1482,10 @@ export function syncNativeProfileShaIfUnpaused({
         !fs.lstatSync(registeredDir).isDirectory()) return false;
     if (dataDir && readBridgePausedFailClosed(dataDir)) return false;
     if (!isRegularNonSymlinkFile(profilePath)) return false;
+    const profileDigest = () => crypto.createHash('sha256').update(fs.readFileSync(profilePath)).digest('hex');
+    const newSha = profileDigest();
+    const profileUnchanged = () => fs.lstatSync(registeredDir).isDirectory() &&
+      isRegularNonSymlinkFile(profilePath) && profileDigest() === newSha;
     const inspected = inspectOfficialProfile({
       profile: alias,
       profileDir: path.dirname(profilePath),
@@ -1491,7 +1495,7 @@ export function syncNativeProfileShaIfUnpaused({
     if (!isStrictBridgeManagedProfile(inspected, mcpScript, platform, runSpawnSync, dataDir)) {
       return false;
     }
-    const newSha = crypto.createHash('sha256').update(fs.readFileSync(profilePath)).digest('hex').toLowerCase();
+    if (!profileUnchanged()) return false;
     const acDir = path.join(env.LOCALAPPDATA, 'AgentContinue');
     const shaHexRe = /^[a-f0-9]{64}$/i;
 
@@ -1622,6 +1626,7 @@ export function syncNativeProfileShaIfUnpaused({
           }
         }
         if (!isRegularNonSymlinkFile(temp) || fs.readFileSync(temp, 'utf8') !== published) return false;
+        if (!profileUnchanged()) return false;
         fs.renameSync(temp, dest);
         originals.set(dest, published);
         staged.delete(temp);

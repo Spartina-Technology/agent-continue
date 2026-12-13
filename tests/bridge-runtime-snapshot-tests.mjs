@@ -1114,7 +1114,7 @@ test('startup staging collision preserves all native snapshots and the foreign t
   // Isolate native disk writes from Windows command validation on non-Windows CI.
   const source = fs.readFileSync(new URL('../bridge/one-click-engine.mjs', import.meta.url), 'utf8');
   const {runInNewContext} = await import('node:vm');
-  let afterStage;
+  let afterStage, duringValidation;
   const disk = {...fs, closeSync(fd) {
     fs.closeSync(fd);
     if (afterStage && fs.existsSync(collision)) afterStage();
@@ -1123,7 +1123,7 @@ test('startup staging collision preserves all native snapshots and the foreign t
     source.indexOf('function changesTunnelBinding')) + ')', {
     fs:disk, path, crypto:{createHash}, process:{pid:process.pid}, spawnSync:assert.fail,
     resolveProfileDir:()=>root, isRegularNonSymlinkFile:()=>true, isSafeRegularFile:()=>true,
-    inspectOfficialProfile:()=>({}), isStrictBridgeManagedProfile:()=>true
+    inspectOfficialProfile:()=>({}), isStrictBridgeManagedProfile:()=>{ duringValidation?.(); return true; }
   });
   const run = () => sync({alias:'test', profilePath, platform:'win32', mcpScript:'fixture',
     env:{APPDATA:root, LOCALAPPDATA:root}});
@@ -1133,6 +1133,18 @@ test('startup staging collision preserves all native snapshots and the foreign t
   assert.deepEqual(read(), initial);
   assert.equal(fs.readFileSync(collision, 'utf8'), 'occupied');
   fs.unlinkSync(collision);
+  duringValidation = () => fs.writeFileSync(profilePath, 'changed during validation');
+  assert.equal(run(), false);
+  assert.deepEqual(read(), initial);
+  assert.equal(fs.readdirSync(dir).length, 3);
+  duringValidation = null;
+  fs.writeFileSync(profilePath, 'fixture');
+  afterStage = () => fs.writeFileSync(profilePath, 'concurrent edit');
+  assert.equal(run(), false);
+  assert.deepEqual(read(), initial);
+  assert.equal(fs.readFileSync(profilePath, 'utf8'), 'concurrent edit');
+  assert.equal(fs.readdirSync(dir).length, 3);
+  fs.writeFileSync(profilePath, 'fixture');
   const paused = {entries:{test:{...entry, paused:true}}};
   afterStage = () => fs.writeFileSync(files[1], JSON.stringify(paused));
   assert.equal(run(), false);
