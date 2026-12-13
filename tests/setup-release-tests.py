@@ -841,6 +841,19 @@ if ($hash.Hash -cne $env:AC_MODULE_EXPECTED -or -not $json.ok -or
                     self.assertFalse((local / "AgentContinue").exists())
                     self.assertFalse((local / "AgentContinueToolchain").exists())
 
+            bridge = local / "AgentContinueBridge"
+            bridge.mkdir()
+            for args in (guided, guided + ["-BrowserManaged"]):
+                result = subprocess.run([ps, "-NoLogo", "-NoProfile", "-File", str(probe), *args],
+                    cwd=root, env=env, input="must not be read\n", capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("agent_continue_install_failed: review_existing_bridge", result.stderr)
+                self.assertIn("Check MCP", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertFalse(marker.exists())
+                self.assertFalse((local / "AgentContinue").exists())
+                self.assertEqual(list(bridge.iterdir()), [])
+
     def check_guided_cmd(self, ps, extracted, root):
         sandbox = root / "guided-cmd"
         local = sandbox / "AppData/Local"

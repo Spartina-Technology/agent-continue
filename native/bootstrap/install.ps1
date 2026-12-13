@@ -187,7 +187,7 @@ function Get-InstallFailureCode([string]$Message) {
         'consent_required', 'invalid_manager_arguments', 'install_argument_missing', 'install_file_missing', 'interactive_terminal_required',
         'setup_request_invalid', 'invalid_extension_id', 'setup_identity_mismatch', 'setup_input_invalid',
         'node_not_found', 'node_version_unreadable', 'node_version_too_old', 'unsupported_architecture',
-        'invalid_isolated_node_arguments',
+        'invalid_isolated_node_arguments', 'review_existing_bridge',
         'invalid_install_root', 'node_download_failed', 'node_archive_digest_mismatch', 'node_archive_invalid',
         'node_provision_existing_invalid', 'node_provision_invalid', 'architecture_mismatch',
         'payload_digest_mismatch', 'payload_integrity_unverified', 'payload_incomplete', 'payload_path_invalid',
@@ -578,6 +578,9 @@ try {
             exit 0
         }
         $code = Get-InstallFailureCode $_.Exception.Message
+        if ($PromptForConnection -and $code -ceq 'review_existing_bridge') {
+            [Console]::Error.WriteLine('Check the existing Windows Bridge in Setup > Check MCP before installing. No connection settings were changed.')
+        }
         if ($PromptForConnection -and $code -ceq 'existing_install_connection_state') {
             [Console]::Error.WriteLine('Your existing connection settings were kept. Open Agent Continue Devices to check the current connection.')
         }
@@ -653,6 +656,9 @@ try {
             if ($env:OS -ne 'Windows_NT') { throw 'unsupported_os' }
             if ($ExtensionId -cnotmatch '\A[a-p]{32}\z') { throw 'invalid_extension_id' }
             if (-not $script:acExistingBrowserInstall) {
+            if (Test-ExistingBrowserInstall ([IO.Path]::Combine($env:LOCALAPPDATA, 'AgentContinueBridge'))) {
+                throw 'review_existing_bridge'
+            }
             if ($Host.Name -cne 'ConsoleHost' -or [Console]::IsInputRedirected) { throw 'interactive_terminal_required' }
             Initialize-InstallerModules -ReportGuidedStartup
             if (-not (Get-AdjacentSetupArchive) -and
