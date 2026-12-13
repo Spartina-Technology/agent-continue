@@ -8,6 +8,8 @@ on:
       - 'native/desktop-commander/windows-full-mcp.mjs'
       - 'tests/bridge-runtime-snapshot-tests.mjs'
       - 'tests/bridge-upgrade-pair-tests.mjs'
+      - 'tests/installed-bridge-labels.test.mjs'
+      - 'scripts/check-installed-bridge-labels.mjs'
       - 'tests/bridge-archive-smoke.mjs'
       - 'tests/test_package.py'
       - 'scripts/package.py'
@@ -25,6 +27,8 @@ on:
       - 'native/desktop-commander/windows-full-mcp.mjs'
       - 'tests/bridge-runtime-snapshot-tests.mjs'
       - 'tests/bridge-upgrade-pair-tests.mjs'
+      - 'tests/installed-bridge-labels.test.mjs'
+      - 'scripts/check-installed-bridge-labels.mjs'
       - 'tests/bridge-archive-smoke.mjs'
       - 'tests/test_package.py'
       - 'scripts/package.py'
@@ -57,7 +61,7 @@ jobs:
         run: python -m unittest discover -s tests -p test_package.py -k WindowsBridgeArchiveTests -v
       - name: Verify Bridge upgrade and rollback policy
         shell: pwsh
-        run: node --test tests/bridge-upgrade-pair-tests.mjs
+        run: node --test tests/bridge-upgrade-pair-tests.mjs tests/installed-bridge-labels.test.mjs
       - name: Verify staged CLI, MCP delivery and restart in temporary workspaces
         shell: pwsh
         run: |
