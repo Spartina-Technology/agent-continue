@@ -1674,6 +1674,32 @@ function changesTunnelBinding(existing, requested) {
   return Boolean(existing.exists && requested && existing.tunnelId !== requested);
 }
 
+// Standalone Bridge releases omit runtime-diagnostics.mjs. Participate in its
+// official lock protocol, leaving stale-lock recovery to the native owner.
+function withOfficialProfileLock(env, run) {
+  const root = path.join(env.LOCALAPPDATA, 'AgentContinue');
+  fs.mkdirSync(root, {recursive:true, mode:0o700});
+  if (!fs.lstatSync(root).isDirectory()) throw new Error('invalid_official_control_state');
+  const file = path.join(root, 'official-runtime.lock');
+  let fd;
+  try { fd = fs.openSync(file, 'wx', 0o600); }
+  catch (error) {
+    throw new Error(error.code === 'EEXIST' ? 'official_control_busy' : 'official_control_lock_failed');
+  }
+  let identity;
+  try {
+    identity = fs.fstatSync(fd, {bigint:true});
+    fs.writeFileSync(fd, JSON.stringify({format:'agent-continue-official-lock',version:1,pid:process.pid}) + '\n');
+    return run();
+  } finally {
+    fs.closeSync(fd);
+    try {
+      const current = fs.lstatSync(file, {bigint:true});
+      if (identity && current.dev === identity.dev && current.ino === identity.ino) fs.unlinkSync(file);
+    } catch { /* never remove an unverified lock */ }
+  }
+}
+
 export function configureOrUpgradeOfficialProfile(options = {}) {
   const dataDir = options.dataDir;
   const alias = String(options.profile || DEFAULT_OPENAI_PROFILE).trim() || DEFAULT_OPENAI_PROFILE;
@@ -1694,6 +1720,15 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
       throw new Error('isolated_bridge_requires_separate_profile_dir');
     }
   }
+  const run = () => configureProfileUnderLock(options, {alias, dataDir, env, platform, runSpawnSync, profileDir, stateDir});
+  if (platform === 'win32' && env.APPDATA && env.LOCALAPPDATA &&
+      !path.win32.relative(resolveProfileDir(env, platform), profileDir)) {
+    return withOfficialProfileLock(env, run);
+  }
+  return run();
+}
+
+function configureProfileUnderLock(options, {alias, dataDir, env, platform, runSpawnSync, profileDir, stateDir}) {
   const target = path.join(profileDir, `${alias}.yaml`);
   const digest = () => crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
   const previousProfileSha = isRegularNonSymlinkFile(target) ? digest() : null;

@@ -1079,6 +1079,34 @@ test('profile change overrides the last good poll before the supervisor pauses',
   assert.equal(observeOfficialHold(status, () => null), null);
 });
 
+test('canonical Bridge setup and native runtime exclude one another', async t => {
+  const {acquireOfficialRuntimeLock} = await import('../native/desktop-commander/runtime-diagnostics.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-native-lock-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const state = path.join(root,'AgentContinue','official-runtime.json');
+  const lock = path.join(root,'AgentContinue','official-runtime.lock');
+  const setup = ()=>configureOrUpgradeOfficialProfile({platform:'win32',profile:'test',
+    env:{APPDATA:root,LOCALAPPDATA:root},dataDir:path.join(root,'data'),stateDir:path.join(root,'state'),
+    tunnelId:'tunnel_synthetic',apiKey:'env:SYNTHETIC',spawnSync:()=>({status:1})});
+  const release = acquireOfficialRuntimeLock(state);
+  try {
+    assert.throws(setup,/official_control_busy/);
+    assert.deepEqual(fs.readdirSync(root),['AgentContinue']);
+    assert.ok(fs.existsSync(lock));
+  } finally { release(); }
+  const sync = fs.fsyncSync;
+  let checked = false;
+  const hook = t.mock.method(fs,'fsyncSync',fd=>{
+    assert.throws(()=>acquireOfficialRuntimeLock(state),/official_control_busy/);
+    checked = true;
+    sync(fd);
+  });
+  try { assert.equal(setup().ok,true); } finally { hook.mock.restore(); }
+  assert.ok(checked);
+  assert.equal(fs.existsSync(lock),false);
+  acquireOfficialRuntimeLock(state)();
+});
+
 test('profile publication preserves a foreign stage, concurrent creation and edits', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'ac-publish-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
