@@ -54,6 +54,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
+          node-version: '22.13.0'
+          package-manager-cache: false
+      - name: Verify packaged process handoff on the minimum supported Node
+        shell: pwsh
+        run: python -m unittest discover -s tests -p test_package.py -k WindowsBridgeArchiveTests -v
+      - uses: actions/setup-node@v7
+        with:
           node-version: '22'
           package-manager-cache: false
       - name: Verify packaged Bridge startup and read-only process handoff

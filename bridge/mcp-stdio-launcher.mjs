@@ -198,7 +198,16 @@ export async function launchMcpStdio({ installDir = null } = {}) {
 }
 
 // Windows can pass an 8.3 alias in argv while ESM resolves the long path.
-if (import.meta.main ?? (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))) {
+function isCliEntry() {
+  if (import.meta.main !== undefined) return import.meta.main;
+  const entry = process.argv[1];
+  if (!entry || entry === '-') return false;
+  try {
+    return fs.realpathSync.native(entry) === fs.realpathSync.native(fileURLToPath(import.meta.url));
+  } catch { return false; }
+}
+
+if (isCliEntry()) {
   launchMcpStdio().catch(err => {
     process.stderr.write(`mcp_launcher_error: ${String(err?.message || err)}\n`);
     process.exit(1);
