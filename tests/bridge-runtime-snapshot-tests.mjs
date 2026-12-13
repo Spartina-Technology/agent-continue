@@ -386,7 +386,166 @@ test('operator API correlates a separate stdio process without counting it as HT
     assert.deepEqual(await check(finish),{ok:true,code:'read-correlated',cleaned:true,clientIdentityVerified:false});
     assert.deepEqual(fs.readdirSync(root),[]);
     assert.equal((await check(finish)).ok,false);
+    const query = {action:'result',id:probe.id};
+    const lookup = extra => fetch(url+'/api/client-read',{method:'POST',headers,body:JSON.stringify(query),...extra});
+    assert.equal((await lookup({headers:{}})).status,403);
+    assert.equal((await lookup({body:JSON.stringify({...query,answer})})).status,400);
+    const auditSize = fs.statSync(audit).size;
+    const response = await lookup();
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    const recovered = await response.json();
+    assert.equal(recovered.code,'read-correlated');
+    assert.equal(recovered.surface,surface);
+    assert.equal(recovered.clientIdentityVerified,false);
+    assert.equal(recovered.expiresAt,probe.expiresAt);
+    assert.ok(recovered.checkedAt >= probe.expiresAt-300000 && recovered.checkedAt < probe.expiresAt);
+    assert.ok(!JSON.stringify(recovered).includes(answer) && !JSON.stringify(recovered).includes(root));
+    assert.deepEqual(await check(query),recovered);
+    assert.equal((await check({action:'current'})).code,'no-active-check');
+    assert.equal((await check({...query,id:randomUUID()})).code,'result-unavailable');
+    assert.equal(fs.statSync(audit).size,auditSize);
     assert.equal((await status()).upgradeBlockers.includes('client-read'),false);
+    assert.equal(JSON.stringify(await status()).includes(probe.id),false);
+    assert.equal((await fetch(url+'/api/pause',{method:'POST',headers,body:'{}'})).status,200);
+    assert.equal((await check(query)).code,'result-unavailable');
+    assert.equal((await fetch(url+'/api/resume',{method:'POST',headers,body:'{}'})).status,200);
+    assert.equal((await check(query)).code,'result-unavailable');
+  }
+});
+
+test('operator panel recovers only the interrupted finish id and never resubmits a marker', async t => {
+  const {runInNewContext} = await import('node:vm');
+  const dataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-panel-reply-')));
+  const bridge = createStreamableHttpBridge({dataDir, port:0, fullAccess:false, profileDir:dataDir});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dataDir,{recursive:true,force:true}); });
+  const {port} = await bridge.start();
+  const view = await (await fetch('http://127.0.0.1:'+port+'/ui')).text();
+  const source = view.slice(view.indexOf('const readEl ='),view.indexOf('const readHash ='));
+  const now = Date.now(), id = randomUUID();
+  const run = {ok:true,id,file:'private/file',surface:'dot',expiresAt:now+50000};
+  const outcome = {ok:true,code:'read-correlated',cleaned:true,clientIdentityVerified:false};
+  const receipt = {...outcome,id,surface:'dot',checkedAt:now,expiresAt:run.expiresAt};
+  const status = {ok:true,clientReadCheckSupported:true,tunnelHealth:{checkedAt:now},
+    clientReadPreflight:{v:1,observedAt:now,code:'verify-client-read'},
+    security:{paused:false,workspaceRoots:['private'],fullAccess:false,workspaceReadOnly:true},
+    workspaceAccess:{canRead:true},capabilities:{workspaceTools:['read_file']}};
+  const memo = new Map();
+  const storage = {getItem:k=>memo.get(k), setItem:(k,v)=>memo.set(k,v), removeItem:k=>memo.delete(k)};
+  const calls = [];
+  const lost = ()=>{throw Error('response lost');};
+  function panel(finish,result,sessionStorage=storage) {
+    const elements = new Map();
+    function getElementById(key) {
+      if (!elements.has(key)) elements.set(key,{value:'',setAttribute(){},get selectedOptions(){return [{textContent:this.value}];}});
+      return elements.get(key);
+    }
+    const ui = runInNewContext(source+'({submitRead,renderClientRead})',{
+      document:{getElementById},lang:'en',currentStatus:status,sessionStorage,
+      api:async (method,route,body)=>{
+        calls.push(JSON.parse(JSON.stringify(body)));
+        if (body.action==='result') return result();
+        if (body.action==='finish') return finish();
+        return {...run};
+      },
+    });
+    return {...ui,el:name=>getElementById('read'+name)};
+  }
+  async function submit(ui) {
+    await ui.submitRead('current');
+    ui.el('Answer').value='private-answer';
+    await ui.submitRead('finish');
+    assert.equal(ui.el('Answer').value,'');
+  }
+  const first=panel(lost,lost);
+  await submit(first);
+  assert.match(first.el('Outcome').textContent,/unavailable/);
+  assert.deepEqual([...memo.values()],[id]);
+  const reload=panel(lost,()=>receipt);
+  await reload.submitRead('current');
+  assert.match(reload.el('Outcome').textContent,/Target dot .*Read matched.*not verified/);
+  assert.equal(memo.size,0);
+  assert.deepEqual(calls.map(c=>c.action),['current','finish','result','result']);
+  for (const c of calls.slice(-2)) assert.deepEqual(c,{action:'result',id});
+  reload.renderClientRead({...status,security:{paused:true}});
+  reload.renderClientRead(status);
+  assert.doesNotMatch(reload.el('Outcome').textContent,/Read matched/);
+  for (const diff of [{id:randomUUID()},{surface:'chatgpt'},{expiresAt:run.expiresAt-1},
+      {clientIdentityVerified:true},{checkedAt:now+5000},{cleaned:undefined}]) {
+    const ui=panel(()=>({}),()=>({...receipt,...diff}));
+    await submit(ui);
+    assert.doesNotMatch(ui.el('Outcome').textContent,/Read matched/);
+    assert.equal(memo.size,0);
+  }
+  const noStorage=panel(lost,()=>receipt,{getItem:lost,setItem:lost,removeItem:lost});
+  await submit(noStorage);
+  assert.match(noStorage.el('Outcome').textContent,/Read matched/);
+  const ordinary=panel(()=>outcome,lost);
+  await submit(ordinary);
+  assert.match(ordinary.el('Outcome').textContent,/Read matched/);
+  assert.equal(calls.at(-1).action,'finish');
+  assert.equal(memo.size,0);
+  let reply;
+  const delayed = panel(()=>new Promise(resolve=>{reply=resolve;}),lost);
+  await delayed.submitRead('current');
+  delayed.el('Answer').value='private-answer';
+  const inflight = delayed.submitRead('finish');
+  delayed.renderClientRead({...status,security:{paused:true}});
+  delayed.renderClientRead(status);
+  reply(outcome);
+  await inflight;
+  assert.doesNotMatch(delayed.el('Outcome').textContent,/Read matched/);
+  assert.equal(memo.size,0);
+  ordinary.renderClientRead({...status,clientReadPreflight:{...status.clientReadPreflight,code:'review-profile'}});
+  ordinary.renderClientRead(status);
+  assert.doesNotMatch(ordinary.el('Outcome').textContent,/Read matched/);
+});
+
+test('only the last read outcome survives a dropped reply, without reviving the check or extending its deadline', t => {
+  const dataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-result-')));
+  const root = fs.mkdtempSync(path.join(dataDir,'work-'));
+  let ts = Date.now(), binding = 'first';
+  const opts = {dataDir,now:()=>ts,context:() => {
+    if (!binding) throw Error('unavailable');
+    return {root,binding};
+  }};
+  const run = createClientReadCheck(opts);
+  const missing = {ok:false,code:'result-unavailable'};
+  t.after(()=>{ run.cancel(); fs.rmSync(dataDir,{recursive:true,force:true}); });
+  const first = run.start('dot');
+  assert.deepEqual(run.result(first.id),missing);
+  assert.equal(run.pending(),true);
+  fs.writeFileSync(first.file,'user-edited');
+  ts = first.expiresAt - 2;
+  run.finish(first.id,'wrong');
+  const expected = {id:first.id,ok:false,code:'unconfirmed',cleaned:false,clientIdentityVerified:false,
+    checkedAt:ts,expiresAt:first.expiresAt,surface:'dot'};
+  assert.deepEqual(run.result(first.id),expected);
+  assert.equal(fs.readFileSync(first.file,'utf8'),'user-edited');
+  assert.deepEqual(createClientReadCheck(opts).result(first.id),missing);
+  assert.deepEqual(run.result('wrong'),missing);
+  ts++;
+  assert.deepEqual(run.result(first.id),expected);
+  ts++;
+  assert.deepEqual(run.result(first.id),missing);
+  for (const cause of ['backwards','context','unavailable','new','cancel','replaced']) {
+    const {id} = run.start('chatgpt');
+    run.finish(id,'wrong');
+    assert.equal(run.result(id).code,'unconfirmed',cause);
+    if (cause === 'backwards') ts--;
+    if (cause === 'context') binding='different';
+    if (cause === 'unavailable') binding=null;
+    if (cause === 'new') run.start('dot');
+    if (cause === 'cancel') run.cancel();
+    if (cause === 'replaced') {
+      fs.renameSync(root,root+'-old');
+      fs.mkdirSync(root);
+    }
+    assert.deepEqual(run.result(id),missing,cause);
+    binding='first';
+    ts++;
+    assert.deepEqual(run.result(id),missing,cause);
+    run.cancel();
   }
 });
 

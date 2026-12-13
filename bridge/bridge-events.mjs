@@ -173,7 +173,31 @@ function readReceipt(audit, run, at) {
 // one read, not the client's identity, future access, or permission to write.
 export function createClientReadCheck({dataDir, context, now = Date.now}) {
   const audit = path.join(dataDir, 'audit.jsonl');
+  const ttl = 300000;
   let active = null;
+  let last = null;
+  function forgetResult() {
+    if (last) clearTimeout(last.timer);
+    last = null;
+  }
+  function fingerprint({root, binding}, stat = probeStat(root, true)) {
+    return crypto.createHash('sha256').update(JSON.stringify([root, binding,
+      String(stat.dev), String(stat.ino), String(stat.birthtimeNs)])).digest('hex');
+  }
+  // A dropped finish reply can be queried by the same operator. Never retain
+  // the challenge, path, profile or audit text in the completed state.
+  function result(id) {
+    const missing = {ok:false, code:'result-unavailable'};
+    if (!last || last.id !== id) return missing;
+    try {
+      const state = context();
+      const at = now();
+      if (state?.root && state.binding && at >= last.value.checkedAt && at < last.value.expiresAt &&
+          fingerprint(state) === last.fingerprint) return {id, ...last.value};
+    } catch { /* No valid context to attribute this receipt to. */ }
+    forgetResult();
+    return missing;
+  }
   function unchanged(run) {
     if (!sameObject(run.rootStat, probeStat(run.root, true)) ||
         !sameObject(run.dirStat, probeStat(run.dir, true))) return false;
@@ -182,6 +206,7 @@ export function createClientReadCheck({dataDir, context, now = Date.now}) {
       stat.ctimeNs === run.fileStat.ctimeNs && readStableRange(run.file, stat, 0n, 128) === run.marker + '\n';
   }
   function cancel() {
+    forgetResult();
     const run = active;
     if (!run) return true;
     active = null;
@@ -194,12 +219,12 @@ export function createClientReadCheck({dataDir, context, now = Date.now}) {
     } catch { return false; } // Never remove another file or recursively remove the directory.
   }
   function describe({id, surface, file, started}) {
-    return {ok:true, id, surface, file, expiresAt:started + 300000};
+    return {ok:true, id, surface, file, expiresAt:started + ttl};
   }
   function current() {
     if (!active) return {ok:false, code:'no-active-check'};
     const at = now();
-    if (at < active.started || at >= active.started + 300000) return {ok:false, code:'expired', cleaned:cancel()};
+    if (at < active.started || at >= active.started + ttl) return {ok:false, code:'expired', cleaned:cancel()};
     let state;
     try { state = context(); }
     catch { return {ok:false, code:'context-changed', cleaned:cancel()}; }
@@ -215,6 +240,7 @@ export function createClientReadCheck({dataDir, context, now = Date.now}) {
   function start(surface) {
     if (!['chatgpt','dot'].includes(surface)) return {ok:false, code:'invalid-client'};
     if (active) return {ok:false, code:'check-in-progress'};
+    forgetResult();
     const state = context();
     if (!state?.root || !state.binding) return {ok:false, code:state?.code || 'not-ready'};
     const {root, binding} = state;
@@ -241,7 +267,7 @@ export function createClientReadCheck({dataDir, context, now = Date.now}) {
       try { if (sameObject(dirStat, probeStat(dir, true))) fs.rmdirSync(dir); } catch { /* Keep unknown contents. */ }
       throw error;
     }
-    const timer = setTimeout(cancel, 300000);
+    const timer = setTimeout(cancel, ttl);
     timer.unref();
     active = {root, binding, rootStat, dir, dirStat, file, fileStat, marker, started, cursor, id, surface, timer};
     return describe(active);
@@ -249,19 +275,31 @@ export function createClientReadCheck({dataDir, context, now = Date.now}) {
   function finish(id, answer) {
     const run = active;
     if (!run || run.id !== id) return {ok:false, code:'no-active-check'};
+    const expiresAt = run.started + ttl;
+    let checkedAt;
     let code = 'unconfirmed';
     try {
       const state = context();
       const at = now();
-      if (at < run.started || at >= run.started + 300000) code = 'expired';
+      if (at < run.started || at >= expiresAt) code = 'expired';
       else if (state?.root !== run.root || state.binding !== run.binding) code = 'context-changed';
-      else if (typeof answer === 'string' && answer.trim() === run.marker &&
-          unchanged(run) && readReceipt(audit, run, at)) code = 'read-correlated';
+      else {
+        checkedAt = at;
+        if (typeof answer === 'string' && answer.trim() === run.marker &&
+            unchanged(run) && readReceipt(audit, run, at)) code = 'read-correlated';
+      }
     } catch { /* No readable evidence is not a positive result. */ }
     const cleaned = cancel();
-    return {ok:code === 'read-correlated', code, cleaned, clientIdentityVerified:false};
+    const outcome = {ok:code === 'read-correlated', code, cleaned, clientIdentityVerified:false};
+    if (checkedAt !== undefined) {
+      last = {id, fingerprint:fingerprint(run, run.rootStat),
+        value:{...outcome, surface:run.surface, checkedAt, expiresAt},
+        timer:setTimeout(forgetResult, expiresAt - checkedAt)};
+      last.timer.unref();
+    }
+    return outcome;
   }
-  return {start, finish, current, cancel, cancelById, pending:() => Boolean(active)};
+  return {start, finish, current, result, cancel, cancelById, pending:() => Boolean(active)};
 }
 export const BRIDGE_EVENT_LEVELS = new Set(['info', 'warn', 'error']);
 export const BRIDGE_EVENT_CATEGORIES = new Set([

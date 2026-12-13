@@ -1,5 +1,17 @@
 # Validation and Evidence Boundaries
 
+## Interrupted read checks, December 13, 2026 UTC
+
+Run `node --test tests/bridge-runtime-snapshot-tests.mjs tests/packaged-mcp-read.test.mjs`.
+One loopback test queries the result of a scoped stdio read by its original
+ID. The read count and audit length must not increase. A separate panel
+test drops the finish and lookup replies and reopens the check with only a
+tab-local ID. It also exercises disabled storage, malformed replies, a
+pause during submission and conflicting profiles. A stale response must
+never restore a positive result. An edited marker must remain untouched.
+These are isolated checks, not proof of ChatGPT or Dot identity, access to
+a hosted workspace, or recovery after the Windows process restarts.
+
 ## Restart and single dispatch, December 13, 2026 UTC
 
 Run `node --test tests/bridge-runtime-snapshot-tests.mjs tests/installation-review-tests.mjs`.

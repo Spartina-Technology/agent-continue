@@ -2842,6 +2842,7 @@ export function createStreamableHttpBridge(options = {}) {
     async function api(method, path, payload) {
       const opts = { method, headers: { 'X-Bridge-Local-Token': LOCAL_TOKEN } };
       if (path === '/api/installation-review') opts.signal = AbortSignal.timeout(8000);
+      if (path === '/api/client-read') opts.signal = AbortSignal.timeout(15000);
       if (payload !== undefined) {
         opts.headers['Content-Type'] = 'application/json';
         opts.body = JSON.stringify(payload);
@@ -3446,6 +3447,47 @@ export function createStreamableHttpBridge(options = {}) {
     const readEl = name => document.getElementById('read' + name);
     const readPanel = document.getElementById('clientReadPanel');
     let readRun = null, readBusy = false, readResult = null, readRestored = false;
+    // Only an interrupted finish needs a tab-local lookup hint, never its answer or path.
+    const lookupKey = 'ac.client-read.pending.v1';
+    let lookupId = '', readGeneration = 0;
+    function rememberLookup(id) {
+      lookupId = id || '';
+      try {
+        if (lookupId) sessionStorage.setItem(lookupKey,lookupId);
+        else sessionStorage.removeItem(lookupKey);
+      } catch { /* Recovery in this page still works without browser storage. */ }
+    }
+    function pendingLookup() {
+      let id = lookupId;
+      try { id ||= sessionStorage.getItem(lookupKey); } catch {}
+      return typeof id === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id) ? id : '';
+    }
+    function readOutcome(data) {
+      return (data?.code === 'read-correlated' || data?.code === 'unconfirmed') &&
+        data.ok === (data.code === 'read-correlated') && typeof data.cleaned === 'boolean' &&
+        data.clientIdentityVerified === false;
+    }
+    const readRequest = payload => api('POST','/api/client-read',payload);
+    async function findReadResult(id, run) {
+      const data = await readRequest({action:'result',id});
+      if (!readOutcome(data) || data.id !== id || !['chatgpt','dot'].includes(data.surface) ||
+          !Number.isSafeInteger(data.checkedAt) || !Number.isSafeInteger(data.expiresAt) ||
+          data.checkedAt >= data.expiresAt || data.expiresAt-data.checkedAt > 300000 ||
+          (run && (data.surface !== run.surface || data.expiresAt !== run.expiresAt))) {
+        return {code:'result-unavailable'};
+      }
+      return data;
+    }
+    async function finishRead(run, answer) {
+      rememberLookup(run.id);
+      let data;
+      try { data = await readRequest({action:'finish',id:run.id,answer}); }
+      catch { /* Only retry the lookup, never the submission. */ }
+      if (readOutcome(data)) return {...data,checkedAt:Date.now(),expiresAt:run.expiresAt};
+      if (['expired','context-changed','no-active-check'].includes(data?.code)) return data;
+      if (lookupId !== run.id) return {code:'result-unavailable'};
+      return findReadResult(run.id,run);
+    }
     function readBlocker(status) {
       if (!status?.ok) return 'not-ready';
       const p = status.clientReadPreflight;
@@ -3460,18 +3502,29 @@ export function createStreamableHttpBridge(options = {}) {
       return '';
     }
     function renderClientRead(status) {
+      const blocker = readBlocker(status);
+      const paused = blocker === 'bridge-paused';
+      if (paused || ['review-profile','review-workspace','official-not-selected','review-upgrade','context-changed'].includes(blocker)) {
+        // A previous reply may still be in flight when access is restored.
+        readGeneration++;
+        if (lookupId || pendingLookup()) rememberLookup('');
+        readRun = null;
+        readResult = readResult?.cleaned === false ? {cleaned:false} : null;
+        readEl('Answer').value = '';
+        readEl('Prompt').textContent = '';
+      }
       if (readPanel.hidden) return;
       const zh = lang === 'zh';
       const security = status?.security;
       const roots = security?.workspaceRoots;
       const scoped = security?.fullAccess === false && Array.isArray(roots) && roots.length === 1 &&
         status.workspaceAccess?.canRead === true && status.capabilities?.workspaceTools?.includes('read_file');
-      const blocker = readBlocker(status);
-      const paused = blocker === 'bridge-paused';
-      if (readRun && (paused || Date.now() >= readRun.expiresAt)) {
+      if (readRun && Date.now() >= readRun.expiresAt) {
         readRun = null;
-        readResult = {code:paused ? 'bridge-paused' : 'expired'};
+        readResult = {code:'expired'};
       }
+      if (readOutcome(readResult) && (Date.now() >= readResult.expiresAt || Date.now() < readResult.checkedAt))
+        readResult = {code:'expired',cleaned:readResult.cleaned};
       const messages = {
         'review-workspace': zh ? '需要单一受限工作区，且启动目录与当前目录一致。' : 'Use one restricted workspace matching the startup directory.',
         'review-profile': zh ? '请先核对官方隧道配置和账号。' : 'Review the official tunnel profile and account first.',
@@ -3487,7 +3540,8 @@ export function createStreamableHttpBridge(options = {}) {
         'wait-for-poll': zh ? '等待隧道恢复轮询。' : 'Waiting for a fresh tunnel poll.',
         'check-pause': zh ? '请核对隧道暂停状态。' : 'Check the tunnel pause state.',
         'check-in-progress': zh ? '已有核验进行中，请返回原页面或等待过期。' : 'Return to the active check or wait for expiry.',
-        'read-correlated': zh ? '本次读取与本机回执匹配。' : 'This read matched the local receipt.',
+        'read-correlated': zh ? '本次读取与本机回执匹配，客户端身份仍需单独确认。' : 'Read matched. Client identity is not verified.',
+        'result-unavailable': zh ? '无法确认上次核对结果。未重新提交。' : 'Previous result unavailable. Nothing was resubmitted.',
         'context-changed': zh ? '配置或连接变化，核验失效。' : 'Connection or configuration changed. Check invalidated.',
         'unconfirmed': zh ? '未匹配到唯一回执。并发调用或日志轮转也会影响核对。' : 'No unique receipt matched. Other calls or log rotation can also affect this check.',
         'no-active-check': zh ? '核验已结束或过期。' : 'Check ended or expired.',
@@ -3511,33 +3565,48 @@ export function createStreamableHttpBridge(options = {}) {
         '\\n' + JSON.stringify(readRun.file) : '';
       const code = blocker ? null : readResult?.code;
       const label = readRun ? (zh ? '有效至 ' : 'Expires at ') + new Date(readRun.expiresAt).toLocaleTimeString() :
-        code === 'read-correlated' ? readResult.client + ' · ' + readResult.time + ' · ' : '';
+        code === 'read-correlated' ? (zh ? '目标 ' : 'Target ') + readResult.client + ' · ' +
+          new Date(readResult.checkedAt).toLocaleTimeString() + ' · ' : '';
       readEl('Outcome').textContent = label + (code ? messages[code] ||
         (zh ? '官方连接尚未就绪，请核对状态。' : 'Check official tunnel readiness.') : '') +
         (readResult?.cleaned === false ? (zh ? ' 临时目录有变动，请手动核对。' : ' Check the changed temporary folder.') : '');
     }
     async function submitRead(action) {
       if (readBusy) return;
+      if ((action === 'cancel' || action === 'finish') && !readRun) return;
       if ((action === 'start' || action === 'finish') && readBlocker(currentStatus)) {
         renderClientRead(currentStatus);
         return;
       }
       readBusy = true;
-      const body = action === 'current' ? {action} : action === 'start' ? {action,surface:readEl('Client').value} :
-        {action,id:readRun?.id,answer:action === 'finish' ? readEl('Answer').value.trim() : undefined};
+      const pending = action === 'current' && pendingLookup();
+      if (action === 'start') rememberLookup('');
+      const run = readRun;
+      const answer = action === 'finish' ? readEl('Answer').value.trim() : '';
+      if (action === 'finish') readEl('Answer').value = '';
       renderClientRead(currentStatus);
+      const generation = readGeneration;
       try {
-        const data = await api('POST','/api/client-read',body);
-        readRun = (action === 'start' || action === 'current') && data.ok ? data : null;
+        let data;
+        if (pending) data = await findReadResult(pending);
+        else if (action === 'finish') data = await finishRead(run,answer);
+        else if (action === 'start') data = await readRequest({action,surface:readEl('Client').value});
+        else if (action === 'cancel') data = await readRequest({action,id:run.id});
+        else data = await readRequest({action:'current'});
+        if (generation !== readGeneration) return;
+        if (pending || action === 'finish') rememberLookup('');
+        readRun = !pending && (action === 'start' || action === 'current') && data.ok ? data : null;
         if (readRun) readEl('Client').value = readRun.surface;
+        if (pending && readOutcome(data)) readEl('Client').value = data.surface;
         readResult = action === 'current' && data.code === 'no-active-check' ? null : data;
         if (data.code === 'read-correlated') {
           readResult.client = readEl('Client').selectedOptions[0].textContent;
-          readResult.time = new Date().toLocaleTimeString();
         }
       } catch {
+        if (generation !== readGeneration) return;
         readRun = null;
-        readResult = {code:'failed'};
+        readRestored = false;
+        readResult = {code:pending || action === 'finish' ? 'result-unavailable' : 'failed'};
       } finally {
         readBusy = false;
         readEl('Answer').value = '';
@@ -4042,6 +4111,8 @@ export function createStreamableHttpBridge(options = {}) {
           try {
             if (body?.action === 'current' && Object.keys(body).length === 1)
               return sendJson(res, 200, clientRead.current(), headers);
+            if (body?.action === 'result' && Object.keys(body).length === 2 && typeof body.id === 'string')
+              return sendJson(res, 200, clientRead.result(body.id), headers);
             if (body?.action === 'start' && Object.keys(body).length === 2)
               return sendJson(res, 200, clientRead.start(body.surface), headers);
             if (body?.action === 'finish' && Object.keys(body).length === 3 && typeof body.id === 'string' && typeof body.answer === 'string')

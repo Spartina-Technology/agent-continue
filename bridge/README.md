@@ -198,13 +198,24 @@ node "$env:LOCALAPPDATA\AgentContinueBridge\launcher\bridge-launcher.mjs" status
 ```
 
 **How the check works.** The operator-only `POST /api/client-read` accepts
-`start(surface)`, `current()`, `finish(id,answer)` and `cancel(id)`. It keeps
+`start(surface)`, `current()`, `finish(id,answer)`, `result(id)` and `cancel(id)`. It keeps
 one five-minute check in memory. Reloading the panel restores the active
 request but not its answer. A matching ID is consumed on finish, including
 a failed attempt. A stale ID cannot cancel another check. Pause, a detected
 configuration change or a Bridge restart invalidate the check. Automatic
 cleanup only removes the original unchanged file and its empty directory.
 After an edit or an abnormal exit, review any leftover test file yourself.
+
+**If a finish reply gets lost:** the panel asks for the original result
+once. It never resends the answer or asks the client to read again. If both
+replies are lost, reopen the check in the same tab before the original five
+minutes expire. While awaiting a reply the tab keeps only the random check
+ID in session storage, when available. An ID alone cannot authorize a query.
+The in-memory result can confirm one past match or report an unconfirmed
+attempt, including whether cleanup succeeded. A lookup cannot extend its
+lifetime. Starting another check, a pause, a detected change of context,
+expiration or a Bridge restart makes the previous result unavailable.
+Unavailable does not mean the client never read the file.
 
 The status preview does not read the full profile comparison. Starting,
 recovering or finishing a check repeats the comparison used by the
