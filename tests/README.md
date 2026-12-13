@@ -25,6 +25,18 @@ xvfb-run -a env TEST_HEADED=1 npm test
 
 `npx playwright install chromium` 也会安装浏览器；Linux 缺少系统库时使用带 `--with-deps` 的形式。
 
+### Windows 离线安装测试
+
+在独立的开发检出中，原生引导测试还需要 `native/desktop-commander` 自己的锁定依赖。根目录的 `npm ci` 不会安装这份依赖。先完成上面的根目录依赖准备，再从仓库根目录运行：
+
+```powershell
+npm ci --prefix native/desktop-commander --ignore-scripts --no-audit --no-fund
+node --test native/bootstrap/bootstrap.test.mjs
+node --test --test-concurrency=1 tests/windows-offline-payload-tests.mjs
+```
+
+在 Windows 上运行最后一项。它使用临时目录和 Windows PowerShell 5.1，不需要运行正式安装程序。保留临时脚本的 UTF-8 编码标记，否则[旧版 PowerShell 可能按本机代码页读取](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding?view=powershell-7.5#the-byte-order-mark)其中的中文路径。
+
 ## 套件
 
 | 脚本 | 场景数 | 运行方式 / 目标 |

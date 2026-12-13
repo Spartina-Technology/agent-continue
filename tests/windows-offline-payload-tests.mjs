@@ -87,7 +87,8 @@ async function runPowerShell(t, root, body, prelude = '') {
   assert.equal(children.started++, 0, 'an offline case must use only one cold PowerShell child within its 20s budget');
   const script = path.join(root, 'harness.ps1');
   const milestones = path.join(root, 'milestones.txt');
-  fs.writeFileSync(script, `$ErrorActionPreference='Stop'
+  // Windows PowerShell 5.1 decodes an unmarked script using the system code page.
+  fs.writeFileSync(script, `\uFEFF$ErrorActionPreference='Stop'
 $fixtureClock = [Diagnostics.Stopwatch]::StartNew()
 function Write-FixtureMilestone([string]$Name) {
   [IO.File]::AppendAllText(${quote(milestones)}, ($Name + '=' + $fixtureClock.ElapsedMilliseconds + [Environment]::NewLine))
@@ -261,6 +262,17 @@ Write-FixtureMilestone 'result-ready'
 `);
   return JSON.parse(result.stdout.trim());
 }
+
+test('offline fixture preserves non-ASCII paths in Windows PowerShell', windows, async t => {
+  const root = fixtureRoot(t);
+  const folder = path.join(root, 'temp');
+  fs.mkdirSync(folder);
+  const file = path.join(folder, "\u6d4b\u8bd5 team's file.txt");
+  fs.writeFileSync(file, 'fixture');
+  await runPowerShell(t, root, `
+if ([IO.File]::ReadAllText(${quote(file)}) -cne 'fixture') { throw 'fixture_path_mismatch' }
+`);
+});
 
 test('offline cleanup extended-prefix normalization preserves drive and UNC roots', windows, async t => {
   const root = fixtureRoot(t);
