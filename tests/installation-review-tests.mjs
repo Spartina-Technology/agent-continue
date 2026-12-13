@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { projectInstallationReview as show } from '../bridge/bridge-events.mjs';
 import { createStreamableHttpBridge } from '../bridge/streamable-http-server.mjs';
-import { reviewFromStatus } from '../bridge/windows-bridge-cli.mjs';
+import { readOnlyMigrationDiff, reviewFromStatus } from '../bridge/windows-bridge-cli.mjs';
 
 const now = Date.parse('2026-12-12T21:00:00.000Z');
 const eligible = {
@@ -53,6 +53,25 @@ test('explicit binding conflicts override an inconsistent ready hint',()=>{
       startupEnabled:true,startupMatchesFile:false,startupMatchesRuntime:false}};
     assert.match(show(drift,now,'en').next,/account and official tunnel/);
   }
+});
+test('migration compares directory separately from build labels and never echoes paths',()=>{
+  const root = 'private-directory';
+  const current = {mode:'restricted',rootCount:1,matchesRequested:true};
+  const disk = eligible.releases.selected;
+  const releases = {selected:disk,previous:{...disk,labels:'LabelsDiffer'}};
+  const migrationDiff = readOnlyMigrationDiff(releases,current,{...current,matchesRequested:false},[root]);
+  assert.deepEqual(migrationDiff,{selected:'declared',previous:'label-conflict',
+    currentDirectory:'matched',startupDirectory:'different'});
+  const input = {...eligible,releases,migrationDiff,nextStep:'review-profile',
+    workspace:{...eligible.workspace,requireReadOnly:true}};
+  const view = show(input,now,'en');
+  assert.equal(view.action,'review-profile');
+  assert.match(view.warnings.join(' '),/labels disagree.*not both confirmed/);
+  assert.doesNotMatch(JSON.stringify(view),/private-directory/);
+  assert.doesNotMatch(show(input,now+35001,'en').warnings.join(' '),/labels disagree/);
+  assert.equal(readOnlyMigrationDiff({},current,current,[]).previous,'unverified');
+  assert.equal(readOnlyMigrationDiff({},current,current,[root,root]).currentDirectory,'single-root-required');
+  assert.equal(readOnlyMigrationDiff({previous:{...disk,declaresReadOnly:false}},current,current,[root]).previous,'not-declared');
 });
 test('exact age boundaries',()=>{
   for (const [ms,expected] of [[-1,false],[0,true],[35000,true],[35001,false]]) {

@@ -116,6 +116,18 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
     t('登记未验证','registration unverified')) ?? t('登记未知','registration unknown')),running && scope(s.workspace?.startup));
   if (!recent) result.warnings.push(t('结果过期或时间无效，已隐藏旧状态。','Stale or invalid time. Prior state hidden.'));
   if (running) {
+    if (s.workspace?.requireReadOnly === true && record(s.migrationDiff)) {
+      const diff = s.migrationDiff;
+      if (diff.previous === 'label-conflict') result.warnings.push(t(
+        '回退版本的组件标签不一致，不能作为只读回退依据。',
+        'Previous component labels disagree. Do not rely on this build for read-only rollback.'));
+      else if (diff.previous !== 'declared') result.warnings.push(t(
+        '尚未核实回退版本的只读能力。','Read-only support in the previous build is unverified.'));
+      if ([diff.currentDirectory,diff.startupDirectory].includes('single-root-required')) result.warnings.push(t(
+        '请指定一个工作区目录以比较当前和开机配置。','Specify one workspace to compare running and startup settings.'));
+      else if (diff.currentDirectory !== 'matched' || diff.startupDirectory !== 'matched') result.warnings.push(t(
+        '未确认当前与开机配置都限定在指定目录。','Running and startup scopes are not both confirmed for the requested directory.'));
+    }
     if (s.autoRecoveryHold === 'profile_changed') result.warnings.push(t(
       '配置已变化，自动恢复会在隧道自检前停止。请先核对原绑定，重启不会消除配置差异。',
       'Profile changed: automatic recovery stops before tunnel verification. Check the original binding; restarting will not reconcile it.'));

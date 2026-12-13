@@ -602,6 +602,23 @@ export async function reviewInstallation(opts, port) {
   return reviewFromStatus(status,dataDir,opts.workspaceRoots,profileHold,observedAt,observeProfileAgreement,opts.workspaceReadOnly);
 }
 
+// Report independent migration obstacles without authorizing a pointer change.
+export function readOnlyMigrationDiff(releases,current,startup,roots) {
+  const build = item => {
+    if (item?.state !== 'files-verified') return 'unverified';
+    if (item.labels === 'LabelsDiffer') return 'label-conflict';
+    if (item.labels !== 'LabelsMatch') return 'unverified';
+    return item.declaresReadOnly === true ? 'declared' : 'not-declared';
+  };
+  const directory = scope => {
+    if (roots.length !== 1) return 'single-root-required';
+    if (scope.mode !== 'restricted') return 'not-scoped';
+    return scope.rootCount === 1 && scope.matchesRequested === true ? 'matched' : 'different';
+  };
+  return {selected:build(releases.selected),previous:build(releases.previous),
+    currentDirectory:directory(current), startupDirectory:directory(startup)};
+}
+
 // Accept the controller's own status without recursively requesting /api/status.
 export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,compare = observeProfileAgreement,requireReadOnly = false) {
   const releases = inspectInstalledReleases(dataDir,status.runningReleaseId);
@@ -637,6 +654,7 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
     observedAt, bridge:'observed', paused:status.security.paused,
     version: typeof status.version === 'string' && /^\d+\.\d+\.\d+$/.test(status.version) ? status.version : null,
     releases, startupRegistered:flag(status.startupRegistrationVerified),
+    ...(requireReadOnly ? {migrationDiff:readOnlyMigrationDiff(releases,current,startup,roots)} : {}),
     localBindingMatches:binding,
     bindingEvidence,
     ...(status.tunnelMode === 'openai' && profileHold === 'profile_changed'

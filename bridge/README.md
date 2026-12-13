@@ -151,6 +151,12 @@ that configuration stops at `BRIDGE_REVIEW_EXISTING_INSTALL` before checking
 the Tunnel. Verify the original binding and plan a separate scope migration;
 do not delete the configuration or retry with broader permissions.
 
+Use `node bridge/windows-bridge-cli.mjs review-install --workspace-read-only --workspace "<directory>"`
+to compare the requested directory with both scopes and inspect selected and
+previous build declarations in `migrationDiff`. Directory matches do not
+prove read-only enforcement. A declaration is not a rollback rehearsal or
+permission to switch releases. No workspace paths appear in the report.
+
 If you see `review-profile`, compare the intended workspace, account and
 official tunnel locally before any switch. The on-demand Windows check can
 flag a different runtime record or an enabled sign-in snapshot even when
