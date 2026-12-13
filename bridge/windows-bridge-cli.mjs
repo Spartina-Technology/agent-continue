@@ -617,7 +617,8 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
     version: typeof status.version === 'string' && /^\d+\.\d+\.\d+$/.test(status.version) ? status.version : null,
     releases, startupRegistered:flag(status.startupRegistrationVerified),
     profileComparison:profile && (reviewProfile || snapshot?.enabled === true) ? {
-      recordsAgree:flag(profile.recordsAgree), fileMatchesRuntime:flag(profile.matchesRuntime),
+      recordsAgree:flag(profile.recordsAgree), fileMatchesRegistry:flag(profile.matchesRegistry),
+      fileMatchesRuntime:flag(profile.matchesRuntime),
       startupEnabled:flag(snapshot?.enabled), startupMatchesFile:flag(snapshot?.matchesFile),
       startupMatchesRuntime:flag(snapshot?.matchesRuntime),
     } : null,

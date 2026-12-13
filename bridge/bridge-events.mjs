@@ -50,6 +50,7 @@ const REVIEW_ACTIONS = {
 const label = value => typeof value === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(value) ? value : null;
 const record = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const agrees = c => c === null || (record(c) &&
+  (!Object.hasOwn(c,'fileMatchesRegistry') || c.fileMatchesRegistry === true) &&
   [c.fileMatchesRuntime, c.startupMatchesFile, c.startupMatchesRuntime, c.recordsAgree, c.startupEnabled]
     .every(value => value === true));
 
@@ -90,6 +91,7 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
   const d = recent && record(s.releases?.selected) ? s.releases.selected : null;
   const p = running ? s.profileComparison : null;
   if (action === 'review-profile' && p?.recordsAgree === true && p.fileMatchesRuntime === true &&
+      (!Object.hasOwn(p,'fileMatchesRegistry') || p.fileMatchesRegistry === true) &&
       p.startupEnabled === true && p.startupMatchesFile === false && p.startupMatchesRuntime === false) {
     result.next = t('当前配置与登记一致。核对开机快照是否属于这条连接，保留原绑定。',
       'Current settings match the registrations. Check whether the startup snapshot belongs to this connection. Preserve the existing binding.');
@@ -115,6 +117,8 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
       ['startupMatchesRuntime','开机配置与运行登记不同。','Startup and runtime settings differ.'],
     ]) if (p?.[key] === false && (key === 'fileMatchesRuntime' || p.startupEnabled !== false))
       result.warnings.push(t(zh,en));
+    if (p?.fileMatchesRegistry === false && !(p.recordsAgree === true && p.fileMatchesRuntime === false))
+      result.warnings.push(t('保存配置与配置登记表不同。','Saved settings differ from the profile registry.'));
     if (p?.recordsAgree === false) result.warnings.push(t('登记的配置记录不一致。','Registered configuration records disagree.'));
     if (s.workspace?.requested === 'request-required') result.warnings.push(t('尚未指定目标目录。','Target directory not specified.'));
     if (s.workspace?.requested === 'mismatch') result.warnings.push(t('目录或权限不匹配。','Scope or permission mismatch.'));

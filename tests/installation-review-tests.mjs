@@ -47,6 +47,14 @@ test('no stale, invalid, unobserved, or conflicting data admission',()=>{
       change('bridge','unobserved'),change('profileComparison',{startupMatchesFile:false})])
     assert.notEqual(show(s,now).action,'verify-client-read');
 });
+test('legacy comparison remains readable but explicit registry uncertainty blocks admission',()=>{
+  const legacy={recordsAgree:true,fileMatchesRuntime:true,startupMatchesFile:true,
+    startupMatchesRuntime:true,startupEnabled:true};
+  const action=p=>show(change('profileComparison',p),now).action;
+  assert.equal(action(legacy),'verify-client-read');
+  for (const fileMatchesRegistry of [false,null,'true'])
+    assert.notEqual(action({...legacy,fileMatchesRegistry}),'verify-client-read');
+});
 test('pause dominates all other conditions',()=>{
   assert.equal(show({...eligible,nextStep:'review-profile',paused:true},now+40000).action,'bridge-paused');
   assert.equal(show({...eligible,nextStep:'bridge-paused'},now).action,'bridge-paused');
@@ -74,7 +82,7 @@ test('manual review catches isolated startup and runtime drift without a file ho
   });
   const drift=review({...matching,startup:{...other,private:alias}});
   assert.equal(drift.nextStep,'review-profile');
-  assert.deepEqual(drift.profileComparison,{recordsAgree:true,fileMatchesRuntime:true,
+  assert.deepEqual(drift.profileComparison,{recordsAgree:true,fileMatchesRegistry:true,fileMatchesRuntime:true,
     startupEnabled:true,startupMatchesFile:false,startupMatchesRuntime:false});
   assert.doesNotMatch(JSON.stringify(drift),/fixture-only|ac-review-records-/);
   assert.match(show(drift,now).next,/开机快照/);
@@ -83,6 +91,12 @@ test('manual review catches isolated startup and runtime drift without a file ho
   const runtime=review({recordsAgree:false,matchesRegistry:true,matchesRuntime:false});
   assert.equal(runtime.nextStep,'review-profile');
   assert.match(show(runtime,now).warnings.join(''),/登记的配置记录不一致/);
+  assert.doesNotMatch(show(runtime,now).warnings.join(''),/配置登记表/);
+  const registry=review({recordsAgree:false,matchesRegistry:false,matchesRuntime:true});
+  assert.match(show(registry,now).warnings.join(''),/配置登记表/);
+  assert.match(show(registry,now,'en').warnings.join(''),/profile registry/);
+  const changed=review({recordsAgree:true,matchesRegistry:false,matchesRuntime:false});
+  assert.equal(show(changed,now).warnings.filter(x=>x.includes('不同')).length,1);
   for (const startup of [undefined,null,{...other,enabled:false},
       {enabled:true,matchesFile:true,matchesRuntime:true}]) {
     const r=review({...matching,startup});
