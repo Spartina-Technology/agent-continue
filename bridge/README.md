@@ -141,6 +141,16 @@ and MCP version labels. It reports scope and a single `nextStep` without
 printing account names, paths, keys or chat text. `files-verified` checks
 local file digests, not the publisher's identity. `unobserved` is not proof
 that a process stopped. The command never activates or rolls back a release.
+
+On Windows, `Install-WindowsBridge.ps1 -PreflightOnly` checks upgrade guards,
+not client readiness. Inspect `SavedWorkspacePolicy` separately: a result of
+`ReadOnlyNotEstablished` means the existing configuration does not establish
+a read-only grant, even if the upgrade guards passed. `TunnelBindingTested`
+and `ActivationTested` are false. A read-only installation request against
+that configuration stops at `BRIDGE_REVIEW_EXISTING_INSTALL` before checking
+the Tunnel. Verify the original binding and plan a separate scope migration;
+do not delete the configuration or retry with broader permissions.
+
 If you see `review-profile`, compare the intended workspace, account and
 official tunnel locally before any switch. The on-demand Windows check can
 flag a different runtime record or an enabled sign-in snapshot even when

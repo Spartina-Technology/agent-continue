@@ -44,7 +44,7 @@ if (!$Uninstall) {
       $WorkspaceReadOnly = $true
       if (!$PSBoundParameters.ContainsKey('Workspace')) { $Workspace = @($savedScope.workspaceRoots[0]) }
     } elseif ($WorkspaceReadOnly) {
-      throw 'BRIDGE_REVIEW_EXISTING_INSTALL'
+      throw 'BRIDGE_REVIEW_EXISTING_INSTALL: The saved installation is not read-only. Upgrade will not replace its access grant. Review the original workspace and Tunnel in the local Bridge before a separate scope migration.'
     }
   }
   if ($WorkspaceReadOnly) {
@@ -469,6 +469,10 @@ if ($PreflightOnly) {
     LocalNodeAvailable = [bool]$nodeExe
     StartupTargetChecked = !$NoPersist
     ActivationTested = $false
+    SavedWorkspacePolicy = $(if (!$hasSavedScope) { 'NotConfigured' }
+      elseif ($savedScope.workspaceReadOnly -eq $true) { 'ReadOnly' }
+      else { 'ReadOnlyNotEstablished' })
+    TunnelBindingTested = $false
   } | ConvertTo-Json -Compress
   return
 }

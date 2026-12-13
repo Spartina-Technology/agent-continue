@@ -40,7 +40,7 @@
   $hasWorkspace = $PSBoundParameters.ContainsKey('Workspace')
   if ($guided -and !$hasWorkspace) {
     if (Test-Path -LiteralPath (Join-Path $InstallDir 'bridge-config.json')) {
-      throw 'BRIDGE_REVIEW_EXISTING_INSTALL: Check the current account and workspace in the local Bridge before upgrading.'
+      throw 'BRIDGE_REVIEW_EXISTING_INSTALL: Existing configuration found. First-time setup will not replace it. Review the saved workspace permissions and original Tunnel in the local Bridge.'
     }
     # Only on the initial, user-invoked setup. Never evaluate the reply or open a file dialog.
     $Workspace = Read-Host 'Full path to an existing EMPTY local test folder (read-only MCP access; blank cancels)'

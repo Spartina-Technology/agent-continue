@@ -75,11 +75,15 @@ try {
         [void][IO.Directory]::CreateDirectory($control)
         $cfg = Join-Path $control 'bridge-config.json'
         [IO.File]::WriteAllText($cfg,'{"fullAccess":true}')
-        Assert-Rejected { & $preflight @params } 'BRIDGE_REVIEW_EXISTING_INSTALL'
+        $refusal = 'BRIDGE_REVIEW_EXISTING_INSTALL: The saved installation is not read-only. Upgrade will not replace its access grant.'
+        Assert-Rejected { & $preflight @params } $refusal
         $env:AC_GUIDE = '5.9.2'
-        Assert-Rejected { & $probe -InstallDir $control } 'BRIDGE_REVIEW_EXISTING_INSTALL'
+        $existing = 'BRIDGE_REVIEW_EXISTING_INSTALL: Existing configuration found.'
+        Assert-Rejected { & $probe -InstallDir $control } $existing
         $stored = @{fullAccess=$false;workspaceRoots=@($root);workspaceReadOnly=$true} | ConvertTo-Json
         [IO.File]::WriteAllText($cfg,$stored)
+        $env:AC_GUIDE = '5.9.2'
+        Assert-Rejected { & $probe -InstallDir $control } $existing
         if ((& $preflight -InstallDir $control) -cne $cli) { throw 'Upgrade lost the existing read-only grant' }
         $mixed = $root.Substring(0,3) + $root.Substring(3).Replace('\','/')
         if ($mixed -ceq $root -or (& $preflight -InstallDir $control -Workspace $mixed) -cne $cli) {
