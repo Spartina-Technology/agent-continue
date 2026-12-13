@@ -53,7 +53,7 @@ test('delayed idle scan coalesces mutations and observes the latest reset', asyn
   vm.runInNewContext(readFileSync(new URL('../content.js', import.meta.url), 'utf8'), context);
   for (; revision < 100; revision++) {
     if (timer) { const fire = timer; timer = null; fire(); }
-    notify([{target:{nodeType:1}}]);
+    notify([{target:{nodeType:1, closest() { assert.fail('pending idle scan must skip DOM traversal'); }}}]);
     if (revision === 50) message({type:'SCAN_DIALOG_CONTEXT', reset:true});
   }
   assert.equal(queue.length, 1);

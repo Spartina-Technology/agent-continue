@@ -1036,6 +1036,8 @@
     const isExemptNode = node => node?.nodeType === 1
       && Boolean(node.closest?.(approvalExemptSelector) || node.matches?.(approvalExemptSelector) || node.querySelector?.(approvalExemptSelector));
     new MutationObserver(records => {
+      // The pending idle callback reads the live DOM; no mutation can advance it.
+      if (idleScanPending) return;
       // A batch reports the final DOM. Reuse negative target checks only
       // within this callback; each record can still add different nodes.
       const ignoredTargets = records?.length > 1 ? new Set() : null;
