@@ -1606,6 +1606,9 @@ export function syncNativeProfileShaIfUnpaused({
 
     // Stage all eligible snapshots before publishing any. Separate renames are not crash-atomic.
     const staged = new Map();
+    const committed = [];
+    let complete = false;
+    const matches = (file, raw) => isRegularNonSymlinkFile(file) && fs.readFileSync(file, 'utf8') === raw;
     try {
       for (const [dest, data] of pending) {
         const temp = `${dest}.tmp.${process.pid}`;
@@ -1625,14 +1628,34 @@ export function syncNativeProfileShaIfUnpaused({
             return false;
           }
         }
-        if (!isRegularNonSymlinkFile(temp) || fs.readFileSync(temp, 'utf8') !== published) return false;
+        if (!matches(temp, published)) return false;
         if (!profileUnchanged()) return false;
         fs.renameSync(temp, dest);
+        committed.push({dest, published, before: originals.get(dest)});
         originals.set(dest, published);
         staged.delete(temp);
         updated = true;
       }
+      complete = true;
     } finally {
+      // Compensate in reverse order, never intentionally replacing a later edit or pause.
+      if (!complete) for (const {dest, published, before} of committed.reverse()) {
+        const undo = `${dest}.rollback.${process.pid}`;
+        let created = false;
+        try {
+          if (!matches(dest, published)) continue;
+          const fd = fs.openSync(undo, 'wx', 0o600);
+          created = true;
+          try { fs.writeFileSync(fd, before, 'utf8'); }
+          finally { fs.closeSync(fd); }
+          if (!matches(undo, before) || !matches(dest, published)) continue;
+          fs.renameSync(undo, dest);
+          created = false;
+        } catch { /* preserve the failed result and attempt remaining restores */ }
+        finally {
+          if (created) try { fs.unlinkSync(undo); } catch { /* best effort */ }
+        }
+      }
       for (const temp of staged.keys()) {
         try { fs.unlinkSync(temp); } catch { /* best effort */ }
       }

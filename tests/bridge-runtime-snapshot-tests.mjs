@@ -1157,9 +1157,27 @@ test('startup staging collision preserves all native snapshots and the foreign t
     if (to === files[0]) fs.writeFileSync(files[1], JSON.stringify(paused));
   };
   assert.equal(run(), false);
-  const partial = read();
-  assert.notEqual(partial[0].profileSha256, entry.profileSha256);
-  assert.deepEqual(partial.slice(1), [paused, initial[2]]);
+  assert.deepEqual(read(), [entry, paused, initial[2]]);
+  assert.equal(fs.readdirSync(dir).length, 3);
+  fs.writeFileSync(files[1], JSON.stringify(initial[1]));
+  for (const failAt of files.slice(1)) {
+    disk.renameSync = (from, to) => {
+      if (to === failAt) throw Error('simulated publication failure');
+      fs.renameSync(from, to);
+    };
+    assert.equal(run(), false);
+    assert.deepEqual(files.map(file => fs.readFileSync(file,'utf8')), initial.map(x=>JSON.stringify(x)));
+    assert.equal(fs.readdirSync(dir).length, 3);
+  }
+  disk.renameSync = (from, to) => {
+    if (to === files[2]) {
+      fs.writeFileSync(files[1], JSON.stringify(paused));
+      throw Error('concurrent pause');
+    }
+    fs.renameSync(from, to);
+  };
+  assert.equal(run(), false);
+  assert.deepEqual(read(), [entry, paused, initial[2]]);
   assert.equal(fs.readdirSync(dir).length, 3);
   disk.renameSync = fs.renameSync;
   files.forEach((file,i) => fs.writeFileSync(file, JSON.stringify(initial[i])));
