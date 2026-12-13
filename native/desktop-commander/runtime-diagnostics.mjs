@@ -27,7 +27,9 @@ function regularBytes(file, limit) {
         before.size < 1n || before.size > BigInt(limit)) return null;
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) return null;
+    const missingVolume = process.platform === 'win32' && before.dev === 0n;
+    if (opened.ino !== before.ino || opened.size !== before.size || opened.birthtimeNs !== before.birthtimeNs ||
+        (missingVolume ? opened.dev === 0n || !sameFileHandle(file, opened) : opened.dev !== before.dev)) return null;
     const bytes = Buffer.alloc(Number(opened.size));
     let offset = 0;
     while (offset < bytes.length) {
@@ -37,7 +39,8 @@ function regularBytes(file, limit) {
     }
     const current = fs.lstatSync(file, { bigint: true });
     if (current.dev !== before.dev || current.ino !== before.ino || current.size !== before.size ||
-        current.mtimeNs !== before.mtimeNs || current.ctimeNs !== before.ctimeNs) return null;
+        current.mtimeNs !== before.mtimeNs || current.ctimeNs !== before.ctimeNs ||
+        (missingVolume && !sameFileHandle(file, opened))) return null;
     return { bytes, mtimeMs: Number(before.mtimeNs) / 1_000_000 };
   } catch (error) {
     if (error.code === 'ENOENT') return null;
@@ -476,7 +479,7 @@ function clearAbandonedOfficialLock(file, isAlive) {
 }
 
 // Compare two handles: older Windows Node builds may report dev=0 for lstat.
-function sameLockFile(file, original) {
+function sameFileHandle(file, original) {
   const current = fs.lstatSync(file, {bigint:true, throwIfNoEntry:false});
   if (!current?.isFile() || current.nlink !== 1n || current.ino !== original.ino ||
       current.birthtimeNs !== original.birthtimeNs || original.ino === 0n) return false;
@@ -504,7 +507,7 @@ function acquireOfficialLock(file, isAlive) {
     fs.closeSync(fd);
     return () => {
       try {
-        if (sameLockFile(file, identity)) fs.unlinkSync(file);
+        if (sameFileHandle(file, identity)) fs.unlinkSync(file);
       } catch { }
     };
   }

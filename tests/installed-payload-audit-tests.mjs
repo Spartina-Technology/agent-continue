@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { buildPackage } from '../native/bootstrap/build-package.mjs';
+import { auditInstalledPayload } from '../native/desktop-commander/runtime-diagnostics.mjs';
 import { parsePayloadAuditResult, renderPayloadAuditResult } from '../setup-payload-audit.js';
 import { runPayloadAudit, stageStartupPayloadHandoff } from '../native/bootstrap/payload-audit.mjs';
 import { PROVIDER, RUNTIME_FILES } from '../native/bootstrap/payload-layout.mjs';
@@ -63,6 +64,29 @@ test('browser status distinguishes installed drift from an invalid installation 
     assert.equal(fs.readFileSync(file, 'utf8'), 'not the installed bytes');
     fs.unlinkSync(file);
     assert.deepEqual(inspect(), { ...invalid, payloadStatus: 'installed-baseline-unverified', changed: false });
+  });
+
+test('Windows payload audit verifies missing path volume IDs with independent handles',
+  {skip:process.platform !== 'win32'}, t => {
+    const f = fixture(t);
+    install(f, f.current);
+    const inspect = () => auditInstalledPayload(f.installDir, f.manifest).status;
+    assert.equal(inspect(), 'current');
+    const lstat = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (...args) => {
+      const info = lstat(...args);
+      if (info?.isFile() && args[1]?.bigint) info.dev = 0n;
+      return info;
+    });
+    assert.equal(inspect(), 'current');
+    const fstat = fs.fstatSync;
+    let calls = 0;
+    t.mock.method(fs, 'fstatSync', (...args) => {
+      const info = fstat(...args);
+      if (++calls === 2) info.dev += 1n;
+      return info;
+    });
+    assert.equal(inspect(), 'invalid');
   });
 
 function install(f, files, { extra = [] } = {}) {

@@ -10,6 +10,7 @@ on:
       - 'tests/bridge-runtime-snapshot-tests.mjs'
       - 'tests/bridge-upgrade-pair-tests.mjs'
       - 'tests/installed-bridge-labels.test.mjs'
+      - 'tests/installed-payload-audit-tests.mjs'
       - 'tests/packaged-mcp-read.test.mjs'
       - 'scripts/check-installed-bridge-labels.mjs'
       - 'tests/bridge-archive-smoke.mjs'
@@ -31,6 +32,7 @@ on:
       - 'tests/bridge-runtime-snapshot-tests.mjs'
       - 'tests/bridge-upgrade-pair-tests.mjs'
       - 'tests/installed-bridge-labels.test.mjs'
+      - 'tests/installed-payload-audit-tests.mjs'
       - 'tests/packaged-mcp-read.test.mjs'
       - 'scripts/check-installed-bridge-labels.mjs'
       - 'tests/bridge-archive-smoke.mjs'
@@ -63,6 +65,9 @@ jobs:
       - name: Verify packaged process handoff on the minimum supported Node
         shell: pwsh
         run: python -m unittest discover -s tests -p test_package.py -k WindowsBridgeArchiveTests -v
+      - name: Verify Windows volume identity during payload audit on minimum Node
+        shell: pwsh
+        run: node --test --test-name-pattern="Windows payload audit verifies" tests/installed-payload-audit-tests.mjs
       - name: Verify direct and aliased MCP read receipts on minimum Node
         shell: pwsh
         run: node --test --test-name-pattern="flat payload produces|canonical Bridge setup|Bridge recovers a terminated" tests/packaged-mcp-read.test.mjs tests/bridge-runtime-snapshot-tests.mjs
