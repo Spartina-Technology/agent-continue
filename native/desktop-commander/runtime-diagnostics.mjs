@@ -942,10 +942,15 @@ export async function readOfficialTunnelStatus(options = {}) {
       return Object.freeze({ ...officialBaseState(), client: 'unknown', mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
     }
   }
-  let client;
-  try { client = io.inspectClient ? io.inspectClient() : inspectScopedOfficialClient(io, control); } catch { client = 'unknown'; }
-  if (!['running', 'stopped', 'ambiguous', 'unknown'].includes(client)) client = 'unknown';
-  const state = { ...officialBaseState(), client };
+  function observeClient() {
+    try {
+      const value = io.inspectClient ? io.inspectClient() : inspectScopedOfficialClient(io, control);
+      return ['running', 'stopped', 'ambiguous'].includes(value) ? value : 'unknown';
+    } catch { return 'unknown'; }
+  }
+  // On bound Windows devices validate the profile before querying processes.
+  const deferClient = io.platform === 'win32' && !!control;
+  const state = { ...officialBaseState(), client: deferClient ? 'unknown' : observeClient() };
   if (control) state.paused = control.paused;
   if (io.platform !== 'win32') return Object.freeze(state);
   let names;
@@ -974,6 +979,7 @@ export async function readOfficialTunnelStatus(options = {}) {
   }
   // A machine-wide process match cannot prove ownership of a changed binding.
   if (!candidates.length) return Object.freeze({ ...state, client: 'unknown', mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
+  const client = deferClient ? observeClient() : state.client;
   const rank = { unknown: 0, 'not-observed': 1, unreachable: 2, stale: 3, ready: 4 };
   let tunnel = 'unknown', readyProfile = null;
   for (const profile of candidates) {

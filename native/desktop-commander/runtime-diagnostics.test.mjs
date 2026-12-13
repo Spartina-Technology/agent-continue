@@ -830,17 +830,21 @@ test('official runtime control exists and adoption binds one profile without sta
 
 test('official status distinguishes a lost profile directory from a fresh device', { skip: !api }, async t => {
   const f = officialRepairFixture(t);
+  let inspections = 0;
   const read = () => api.readOfficialTunnelStatus({
     platform: 'win32', env: {}, profiles: path.join(f.profiles, 'absent'), health: f.health,
-    repairState: f.repairState, inspectClient: () => 'stopped', fetch: assert.fail,
+    repairState: f.repairState, inspectClient: () => { inspections++; return 'running'; }, fetch: assert.fail,
   });
   assert.equal((await read()).configuration, 'missing');
+  assert.equal(inspections, 1);
   writeOfficialProfile(f);
   const adopted = await api.controlOfficialRuntime('adopt', officialRepairOptions(f, { id: 'bind-lost' }));
   assert.equal(adopted.operation.status, 'settled');
   const before = fs.readFileSync(f.repairState);
   const status = await read();
   assert.equal(status.configuration, 'invalid');
+  assert.equal(status.client, 'unknown');
+  assert.equal(inspections, 1);
   assert.equal(status.mcp, 'invalid');
   assert.equal(status.tunnel, 'unknown');
   assert.deepEqual(fs.readFileSync(f.repairState), before);
@@ -878,7 +882,7 @@ test('official status does not probe a saved profile whose bytes have changed', 
   let calls = 0;
   const status = await api.readOfficialTunnelStatus({
     platform: 'win32', env: {}, profiles: f.profiles, health: f.health,
-    repairState: f.repairState, inspectClient: () => 'running',
+    repairState: f.repairState, inspectClient: () => { calls++; return 'running'; },
     fetch: async url => {
       calls++;
       return url.pathname === '/health/mcp' ? mcpHealthResponse('discovered') : { status: 200 };
