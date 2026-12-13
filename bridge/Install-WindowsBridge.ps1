@@ -152,6 +152,10 @@ function Assert-BridgeOwnedTask($Task) {
   $systemLauncher = $action.Execute -ieq $wscriptExe -and ($action.Arguments -ceq $daemonArgs -or ($launcherDaemonArgs -and $action.Arguments -ceq $launcherDaemonArgs)) -and
     $triggers.Count -eq 2 -and $boot.Count -eq 1
   if ($action.WorkingDirectory -ine $InstallDir -or $logon.Count -ne 1 -or -not ($interactive -or $systemLauncher)) {
+    if ($action.WorkingDirectory -is [string] -and $action.WorkingDirectory -ine $InstallDir -and
+        ![string]::IsNullOrWhiteSpace($action.WorkingDirectory)) {
+      throw "$mismatch BRIDGE_STARTUP_DIRECTORY_MISMATCH: The existing sign-in task targets a different directory. Review the original installation first. Changing the port or using -NoPersist does not isolate this task."
+    }
     throw $mismatch
   }
 }
