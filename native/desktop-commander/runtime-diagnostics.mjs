@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -1842,6 +1843,19 @@ export async function upgradeOfficialRuntimeMcp(options = {}) {
       return await result('not-executed');
     }
     const updatedCandidate = { alias: candidate.alias, ...updatedParsed };
+    const profileFile = path.join(io.profiles, candidate.alias + '.yaml');
+    // Health checks and client shutdown can yield to a pause or another setup.
+    const unchanged = expected => {
+      try {
+        const present = fs.lstatSync(io.repairState, { throwIfNoEntry: false });
+        if (Boolean(present) !== Boolean(control)) return false;
+        const live = present ? readOfficialControl(io.repairState) : null;
+        return isDeepStrictEqual(live, control) &&
+          !fleetRecord.entries[candidate.alias]?.paused &&
+          (!io.fleetState || isDeepStrictEqual(readOfficialFleetRecord(io.fleetState), fleetRecord)) &&
+          regularBytes(profileFile, 65536)?.bytes.equals(expected);
+      } catch { return false; }
+    };
 
     const syncStartupDigestIfMatching = () => {
       if (!startupRecord || startupRecord === 'invalid' || typeof io.startupFile !== 'string') return;
@@ -1853,6 +1867,7 @@ export async function upgradeOfficialRuntimeMcp(options = {}) {
           startupRecord.helperPath === helperPath &&
           startupRecord.profileSha256 === oldSha) {
         try {
+          if (!isDeepStrictEqual(readOfficialStartupRecord(io.startupFile), startupRecord)) return;
           writeOfficialStartupRecord(io.startupFile, {
             ...startupRecord,
             helperSha256: helperSha,
@@ -1863,6 +1878,7 @@ export async function upgradeOfficialRuntimeMcp(options = {}) {
     };
 
     const syncBindingFiles = () => {
+      if (!unchanged(nextBytes)) throw new Error('upgrade_context_changed');
       writeOfficialRecord(io.repairState, {
         format: officialControlFormat,
         version: 1,
@@ -1901,7 +1917,10 @@ export async function upgradeOfficialRuntimeMcp(options = {}) {
     try { writeOfficialOperation(operationFile, io.id, action, 'in-progress'); }
     catch { return await result('not-executed'); }
 
-    const profileFile = path.join(io.profiles, candidate.alias + '.yaml');
+    if (!unchanged(candidate.bytes)) {
+      try { writeOfficialOperation(operationFile, io.id, action, 'not-executed'); } catch { }
+      return await result('not-executed');
+    }
     if (!isBuiltInFullWindowsMcpCommand(currentCmd)) {
       try { writeAtomicBytes(profileFile + '.bak', candidate.bytes); }
       catch {
@@ -1932,6 +1951,7 @@ export async function upgradeOfficialRuntimeMcp(options = {}) {
 
     let profileMutated = false;
     try {
+      if (!unchanged(candidate.bytes)) throw new Error('upgrade_context_changed');
       if (!alreadyConfigured) {
         writeAtomicBytes(profileFile, nextBytes);
         profileMutated = true;

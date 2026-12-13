@@ -1871,6 +1871,18 @@ test('upgradeOfficialRuntimeMcp backs up profile, switches to windows-full-mcp.m
 
   let clientState = 'running';
   const calls = [];
+  const interrupted = await api.upgradeOfficialRuntimeMcp(officialRepairOptions(f, {
+    id: 'upgrade-pause-race', execPath: process.execPath, fullMcpScriptPath: scriptCopy,
+    inspectClient: () => {
+      fs.writeFileSync(f.repairState, JSON.stringify({...oldControl, paused:true}));
+      return 'running';
+    },
+    spawn: () => { calls.push('unexpected'); return fakeOfficialChild(); },
+  }));
+  assert.equal(interrupted.operation.status, 'not-executed');
+  assert.equal(JSON.parse(fs.readFileSync(f.repairState,'utf8')).paused,true);
+  assert.deepEqual(calls, []);
+  fs.writeFileSync(f.repairState, JSON.stringify(oldControl));
   const upgraded = await api.upgradeOfficialRuntimeMcp(officialRepairOptions(f, {
     id: 'upgrade-mcp-1',
     currentSid: sid,
