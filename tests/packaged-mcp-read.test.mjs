@@ -88,6 +88,9 @@ test((zipRoot ? 'standalone Bridge ZIP' : alias ? 'aliased flat payload' : 'mode
       const answer = read.structuredContent.content;
       assert.ok(answer.startsWith('AC_HOSTED_READ_' + surface + '_'));
       assert.equal(fs.readFileSync(audit,'utf8').includes(answer.trim()),false);
+      // Let the parent clock advance past the worker's audit tick on Windows.
+      // Never adjust receipt timestamps or retry a rejected challenge.
+      if (process.platform === 'win32') await new Promise(resolve => setTimeout(resolve, 32));
       const result = check.finish(probe.id,answer);
       if (!result.ok) {
         const lines = fs.readFileSync(audit,'utf8').trimEnd().split('\n');
