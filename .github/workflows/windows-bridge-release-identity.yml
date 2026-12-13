@@ -4,6 +4,11 @@ on:
   push:
     paths:
       - 'bridge/Install-WindowsBridge.ps1'
+      - 'bridge/**/*.mjs'
+      - 'native/desktop-commander/windows-full-mcp.mjs'
+      - 'tests/bridge-runtime-snapshot-tests.mjs'
+      - 'tests/installation-review-tests.mjs'
+      - 'tests/mcp-version-contract.test.mjs'
       - 'tests/bridge-startup-target-tests.ps1'
       - 'tests/windows-bridge-release-readiness-tests.ps1'
       - 'scripts/Get-WindowsBridgeTunnelEvidence.ps1'
@@ -12,6 +17,11 @@ on:
   pull_request:
     paths:
       - 'bridge/Install-WindowsBridge.ps1'
+      - 'bridge/**/*.mjs'
+      - 'native/desktop-commander/windows-full-mcp.mjs'
+      - 'tests/bridge-runtime-snapshot-tests.mjs'
+      - 'tests/installation-review-tests.mjs'
+      - 'tests/mcp-version-contract.test.mjs'
       - 'tests/bridge-startup-target-tests.ps1'
       - 'tests/windows-bridge-release-readiness-tests.ps1'
       - 'scripts/Get-WindowsBridgeTunnelEvidence.ps1'
@@ -23,6 +33,35 @@ permissions:
   contents: read
 
 jobs:
+  staged-bridge:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Verify staged CLI, MCP delivery and restart in temporary workspaces
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP ("ac-stage-" + [guid]::NewGuid())
+          $env:AC_TEST_STAGED_READ_RELEASE = node --input-type=module -e '
+            import { stageImmutableRelease } from "./bridge/release-manager.mjs";
+            const result = stageImmutableRelease({
+              installDir: process.env.LOCALAPPDATA + "/AgentContinueBridge",
+              sourceBridgeDir: "bridge",
+              sourceMcpPath: "native/desktop-commander/windows-full-mcp.mjs"
+            });
+            if (!result.ok) throw Error("stage failed");
+            console.log(result.releaseId);
+          '
+          if ($LASTEXITCODE -ne 0 -or !$env:AC_TEST_STAGED_READ_RELEASE) { throw "Missing staged release" }
+          $env:AC_TEST_STAGED_DELIVERY_RELEASE = $env:AC_TEST_STAGED_READ_RELEASE
+          node --test tests/bridge-runtime-snapshot-tests.mjs tests/installation-review-tests.mjs
+
   windows-release-readiness-fixtures:
     runs-on: windows-latest
     timeout-minutes: 5
