@@ -34,6 +34,14 @@ test('view-only eligibility never claims a client receipt or restart',()=>{
   assert.equal(view.rows.length,3);
   assert.match(view.rows[2][1],/登记未知/);
 });
+test('read-only request warns about a writable installation even during a profile hold',()=>{
+  const review={...eligible,nextStep:'review-profile',workspace:{
+    current:'full-access',startup:'full-access',requested:'unrestricted',requireReadOnly:true}};
+  assert.equal(show(review,now).action,'review-profile');
+  assert.match(show(review,now).warnings.join(''),/已请求只读/);
+  assert.match(show(review,now,'en').warnings.join(''),/will not overwrite/);
+  assert.doesNotMatch(show(review,now+35001).warnings.join(''),/已请求只读/);
+});
 test('exact age boundaries',()=>{
   for (const [ms,expected] of [[-1,false],[0,true],[35000,true],[35001,false]]) {
     const r=show(eligible,now+ms);

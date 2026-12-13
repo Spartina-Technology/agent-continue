@@ -249,10 +249,11 @@ export function workspaceSnapshot(security, expected = []) {
 }
 
 // Scope evidence only. Even an exact match is not a client receipt.
-export function workspaceCheck(current, startup) {
+export function workspaceCheck(current, startup, requireReadOnly = false) {
   if ([current, startup].some(s => s?.mode === 'full-access')) return 'unrestricted';
   if ([current, startup].some(s => s?.mode !== 'restricted')) return 'unconfirmed';
   if (current.workspaceReadOnly !== startup.workspaceReadOnly) return 'mismatch';
+  if (requireReadOnly && current.workspaceReadOnly !== true) return 'mismatch';
   if ([current, startup].some(s => s.matchesRequested === false)) return 'mismatch';
   return current.matchesRequested === true && startup.matchesRequested === true
     ? 'matched' : 'request-required';
@@ -592,15 +593,15 @@ export async function reviewInstallation(opts, port) {
     return {observedAt, bridge:'unobserved', releases:inspectInstalledReleases(dataDir,null),
       nextStep:'check-local-bridge'};
   }
-  return reviewFromStatus(status,dataDir,opts.workspaceRoots,profileHold,observedAt);
+  return reviewFromStatus(status,dataDir,opts.workspaceRoots,profileHold,observedAt,observeProfileAgreement,opts.workspaceReadOnly);
 }
 
 // Accept the controller's own status without recursively requesting /api/status.
-export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,compare = observeProfileAgreement) {
+export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,compare = observeProfileAgreement,requireReadOnly = false) {
   const releases = inspectInstalledReleases(dataDir,status.runningReleaseId);
   const current = workspaceSnapshot(status.security,roots);
   const startup = defaultStartupWorkspace(path.join(dataDir,'bridge-config.json'),roots);
-  const requested = workspaceCheck(current,startup);
+  const requested = workspaceCheck(current,startup,requireReadOnly);
   const selected = releases.running === 'selected' && releases.selected.labels === 'LabelsMatch' &&
     releases.selected.bridge === status.version &&
     (!current.workspaceReadOnly || releases.selected.declaresReadOnly);
@@ -640,7 +641,8 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
       startupEnabled:flag(snapshot?.enabled), startupMatchesFile:flag(snapshot?.matchesFile),
       startupMatchesRuntime:flag(snapshot?.matchesRuntime),
     } : null,
-    workspace:{current:scope(current),startup:scope(startup),requested},
+    workspace:{current:scope(current),startup:scope(startup),requested,
+      ...(requireReadOnly === true ? {requireReadOnly:true} : {})},
     clientReadSupported:flag(status.clientReadCheckSupported),
     nextStep:reviewProfile ? 'review-profile' : next.code,
   };
@@ -682,7 +684,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     const { status, profileHold } = await inspectSetupStatus(await localControlRequest(opts.dataDir, controlPort, 'GET', '/api/status'));
     const workspace = workspaceSnapshot(status.security, opts.workspaceRoots);
     const startupWorkspace = defaultStartupWorkspace(configFile, opts.workspaceRoots);
-    const scopeCheck = workspaceCheck(workspace, startupWorkspace);
+    const scopeCheck = workspaceCheck(workspace, startupWorkspace, opts.workspaceReadOnly);
     const mismatch = scopeCheck === 'mismatch' || [workspace, startupWorkspace].some(scope =>
       scope.matchesRequested === false || (!opts.fullAccess && scope.mode !== 'restricted') ||
       (opts.workspaceReadOnly && scope.workspaceReadOnly !== true));
@@ -725,7 +727,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
   if (opts.command === 'print-setup') {
     const { status, profileHold } = await inspectSetupStatus(await localControlRequest(opts.dataDir, controlPort, 'GET', '/api/status'));
     const scopeCheck = workspaceCheck(workspaceSnapshot(status.security, opts.workspaceRoots),
-      defaultStartupWorkspace(configFile, opts.workspaceRoots));
+      defaultStartupWorkspace(configFile, opts.workspaceRoots), opts.workspaceReadOnly);
     const selectedId = readReleasePointer(opts.dataDir).pointer?.releaseId ?? null;
     console.log('=== Agent Continue Windows Bridge Setup ===');
     console.log('Default Mode:        OpenAI Official Managed Tunnel (OS Watchdog Supervised)');

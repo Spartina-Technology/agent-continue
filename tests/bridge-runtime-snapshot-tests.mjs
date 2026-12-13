@@ -1038,6 +1038,11 @@ import { observeProfileHold, discoverOfficialProfiles } from '../bridge/one-clic
 import { workspaceCheck } from '../bridge/windows-bridge-cli.mjs';
 test('workspace check requires explicit agreement on both sides regardless of legacy ok', () => {
   const match = { mode: 'restricted', matchesRequested: true };
+  const readOnly = { ...match, workspaceReadOnly: true };
+  assert.equal(workspaceCheck(match, match, true), 'mismatch');
+  assert.equal(workspaceCheck(readOnly, match, true), 'mismatch');
+  assert.equal(workspaceCheck(match, readOnly, true), 'mismatch');
+  assert.equal(workspaceCheck(readOnly, readOnly, true), 'matched');
   for (const [scope, expected] of [
     [{ mode: 'full-access', matchesRequested: null }, 'unrestricted'],
     [null, 'unconfirmed'],

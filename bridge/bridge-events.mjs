@@ -124,7 +124,9 @@ export function projectInstallationReview(value, nowMs = Date.now(), language = 
       result.warnings.push(t('保存配置与配置登记表不同。','Saved settings differ from the profile registry.'));
     if (p?.recordsAgree === false) result.warnings.push(t('登记的配置记录不一致。','Registered configuration records disagree.'));
     if (s.workspace?.requested === 'request-required') result.warnings.push(t('尚未指定目标目录。','Target directory not specified.'));
-    if (s.workspace?.requested === 'mismatch') result.warnings.push(t('目录或权限不匹配。','Scope or permission mismatch.'));
+    if (s.workspace?.requireReadOnly === true && ['full-access','restricted'].includes(s.workspace.startup))
+      result.warnings.push(t('已请求只读，但保存的权限可写。安装器不会直接覆盖现有权限。','Read-only requested, but the saved scope allows writes. The installer will not overwrite it.'));
+    else if (s.workspace?.requested === 'mismatch') result.warnings.push(t('目录或权限不匹配。','Scope or permission mismatch.'));
     result.warnings.push(t('未验证自然重启后的恢复。','Recovery after restart has not been verified.'));
   }
   return result;
