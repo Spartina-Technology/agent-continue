@@ -957,7 +957,9 @@ export async function readOfficialTunnelStatus(options = {}) {
     if (!info.isDirectory() || info.isSymbolicLink()) return Object.freeze({ ...state, mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
     names = fs.readdirSync(io.profiles).sort();
   } catch (error) {
-    return Object.freeze(error.code === 'ENOENT' ? state : { ...state, mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
+    // A saved binding survives removal of its profile directory.
+    return Object.freeze(error.code === 'ENOENT' && !control ? state :
+      { ...state, mcp: 'invalid', configuration: 'invalid', tunnel: 'unknown' });
   }
   const aliases = names.filter(name => officialProfileName.test(name) &&
     (!control || name === `${control.alias}.yaml`));

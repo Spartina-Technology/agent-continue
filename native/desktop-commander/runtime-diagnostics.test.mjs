@@ -828,6 +828,24 @@ test('official runtime control exists and adoption binds one profile without sta
   assert.equal(status.paused, false);
 });
 
+test('official status distinguishes a lost profile directory from a fresh device', { skip: !api }, async t => {
+  const f = officialRepairFixture(t);
+  const read = () => api.readOfficialTunnelStatus({
+    platform: 'win32', env: {}, profiles: path.join(f.profiles, 'absent'), health: f.health,
+    repairState: f.repairState, inspectClient: () => 'stopped', fetch: assert.fail,
+  });
+  assert.equal((await read()).configuration, 'missing');
+  writeOfficialProfile(f);
+  const adopted = await api.controlOfficialRuntime('adopt', officialRepairOptions(f, { id: 'bind-lost' }));
+  assert.equal(adopted.operation.status, 'settled');
+  const before = fs.readFileSync(f.repairState);
+  const status = await read();
+  assert.equal(status.configuration, 'invalid');
+  assert.equal(status.mcp, 'invalid');
+  assert.equal(status.tunnel, 'unknown');
+  assert.deepEqual(fs.readFileSync(f.repairState), before);
+});
+
 test('official status cannot substitute another ready profile for the saved binding', { skip: !api }, async t => {
   const f = officialRepairFixture(t);
   const boundHealth = writeOfficialProfile(f);
