@@ -1,6 +1,34 @@
 # Trusted publisher policy is byte-pinned in independent verifier code.
 native/bootstrap/native-publishers.json text eol=lf
 
+# Keep source setup ZIP members and SHA256SUMS stable across Windows checkouts.
+native/bootstrap/bin.mjs text eol=lf
+native/bootstrap/bootstrap.mjs text eol=lf
+native/bootstrap/browser-control.mjs text eol=lf
+native/bootstrap/browser-wake-registration.mjs text eol=lf
+native/bootstrap/client-acquisition.mjs text eol=lf
+native/bootstrap/device-enrollment.mjs text eol=lf
+native/bootstrap/device-setup.mjs text eol=lf
+native/bootstrap/payload-layout.mjs text eol=lf
+native/bootstrap/payload-audit.mjs text eol=lf
+native/bootstrap/package.json text eol=lf
+native/bootstrap/install-plan.mjs text eol=lf
+native/bootstrap/registration-guidance.mjs text eol=lf
+native/bootstrap/registration-plan.mjs text eol=lf
+native/bootstrap/registration-render.mjs text eol=lf
+native/bootstrap/registration-status.mjs text eol=lf
+native/bootstrap/registration-status-view.mjs text eol=lf
+native/bootstrap/registration-execution.mjs text eol=lf
+native/bootstrap/registration-writer.mjs text eol=lf
+native/bootstrap/registry-win.mjs text eol=lf
+native/bootstrap/runtime-precheck.mjs text eol=lf
+native/bootstrap/ssh-preflight.mjs text eol=lf
+native/bootstrap/README.md text eol=lf
+native/bootstrap/LICENSE text eol=lf
+native/bootstrap/Prepare-ReleaseNative.ps1 text eol=lf
+native/bootstrap/install.ps1 text eol=lf
+native/bootstrap/install.cmd text eol=lf
+
 # Windows login recovery pins this helper by raw SHA-256.
 native/desktop-commander/official-startup-maintenance.mjs text eol=lf
 

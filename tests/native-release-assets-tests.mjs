@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as packager from '../native/bootstrap/build-package.mjs';
-import { RUNTIME_FILES } from '../native/bootstrap/payload-layout.mjs';
+import { PACKAGE_FILES, RUNTIME_FILES } from '../native/bootstrap/payload-layout.mjs';
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 
 test('bundled publisher policy has a matching independent preparer code pin',()=>{
@@ -31,7 +31,8 @@ test('Windows Git checkout preserves publisher policy and all runtime payload by
   const runtime='native/desktop-commander';
   fs.mkdirSync(path.join(root,runtime));
   fs.mkdirSync(path.join(root,'bridge'));
-  const inputs=[...RUNTIME_FILES.map(name=>runtime+'/'+name),'bridge/mcp-security.mjs'];
+  const inputs=[...RUNTIME_FILES.map(name=>runtime+'/'+name),'bridge/mcp-security.mjs',
+    ...PACKAGE_FILES.map(name=>'native/bootstrap/'+name).filter(file=>file!==policy)];
   const payload=inputs.map(file=>{
     const source=Buffer.from(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8').replaceAll('\r\n','\n'));
     fs.writeFileSync(path.join(root,file),source);
@@ -40,7 +41,7 @@ test('Windows Git checkout preserves publisher policy and all runtime payload by
   fs.writeFileSync(path.join(root,'.gitattributes'),fs.existsSync(attributes)?fs.readFileSync(attributes):'');
   const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true,stdio:'pipe',timeout:10000});
   git('init','--quiet');
-  git('-c','core.autocrlf=false','add','--','.gitattributes',policy,runtime,'bridge');
+  git('-c','core.autocrlf=false','add','--','.gitattributes','native/bootstrap',runtime,'bridge');
   for(const [file] of payload) fs.unlinkSync(path.join(root,file));
   fs.unlinkSync(path.join(root,policy));
   git('-c','core.autocrlf=true','checkout-index','--all','--force');
