@@ -179,6 +179,11 @@ test('read preflight on a live loopback Bridge is advisory and never creates or 
   assert.equal(ready.clientReadPreflight.code,'verify-client-read');
   assert.equal(ready.startupRegistrationVerified,false);
   assert.equal(block(ready),'');
+  for (const change of [{oneClickConflict:true},{oneClick:{tunnelId:'other'}},
+      {officialProfile:{...ready.officialProfile,alias:'other'}},
+      {tunnelHealth:{...ready.tunnelHealth,profileHold:'profile_changed'}}]) {
+    assert.equal(block({...ready,...change}),'review-profile');
+  }
   assert.equal(block({...ready,clientReadPreflight:undefined}),'review-upgrade');
   assert.equal(block({...ready,clientReadPreflight:{...ready.clientReadPreflight,observedAt:Date.now()-36000}}),'refresh-observation');
   assert.equal(clientReadNextStep(ready,null,'request-required',releaseId).code,'review-workspace');
@@ -529,6 +534,14 @@ test('operator panel recovers only the interrupted finish id and never resubmits
   ordinary.renderClientRead({...status,clientReadPreflight:{...status.clientReadPreflight,code:'review-profile'}});
   ordinary.renderClientRead(status);
   assert.doesNotMatch(ordinary.el('Outcome').textContent,/Read matched/);
+  const changed = panel(lost,lost);
+  await changed.submitRead('current');
+  changed.el('Answer').value='private-answer';
+  const count = calls.length;
+  changed.renderClientRead({...status,oneClickConflict:true});
+  assert.equal(changed.el('Answer').value,'');
+  assert.equal(changed.el('Prompt').textContent,'');
+  assert.equal(calls.length,count);
 });
 
 test('only the last read outcome survives a dropped reply, without reviving the check or extending its deadline', t => {

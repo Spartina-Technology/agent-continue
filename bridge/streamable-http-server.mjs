@@ -3493,6 +3493,12 @@ export function createStreamableHttpBridge(options = {}) {
       if (!status?.ok) return 'not-ready';
       const p = status.clientReadPreflight;
       if (status.security?.paused || p?.code === 'bridge-paused') return 'bridge-paused';
+      // Invalidate the old prompt even when the preflight snapshot predates the conflict.
+      const profile = status.officialProfile;
+      if (status.oneClickConflict === true || status.profileHold === 'profile_changed' ||
+          status.tunnelHealth?.profileHold === 'profile_changed' ||
+          (status.oneClick?.tunnelId && status.oneClick.tunnelId !== profile?.tunnelId) ||
+          (profile?.alias && profile.alias !== status.tunnelHealth?.profile)) return 'review-profile';
       if (status.clientReadCheckSupported !== true || !p) return 'review-upgrade';
       if (p.v !== 1 || typeof p.code !== 'string' || !p.code) return 'not-ready';
       const now = Date.now();
