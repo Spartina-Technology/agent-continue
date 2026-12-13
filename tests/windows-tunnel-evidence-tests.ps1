@@ -240,6 +240,96 @@ $parent.ProcessId = 12
 Assert-Fixture ((Compare-WorkerParent $worker $parent $at) -eq 'DifferentParent') 'independent tunnel'
 Assert-Fixture ((Compare-WorkerParent $null $parent $at) -eq 'NotObserved') 'missing worker'
 
+$bridge = @{ProcessId=1720; SessionId=3; CreationDate=$at.UtcDateTime.AddMinutes(-2)}
+$owned = @{ProcessId=1801; ParentProcessId=1720; SessionId=3; CreationDate=$at.UtcDateTime}
+$sibling = $owned + @{}
+$sibling.ProcessId = 1802
+$other = @{ProcessId=1803; ParentProcessId=1700; SessionId=0; CreationDate=$at.UtcDateTime}
+$peer = @{ProcessId=1804; ParentProcessId=1701; SessionId=3; CreationDate=$at.UtcDateTime}
+foreach ($case in @(
+    @{Rows=@(); Label='NoneObserved'; Count=0},
+    @{Rows=@($other); Label='OtherSessionOnly'; Count=0},
+    @{Rows=@($peer); Label='SameSessionUnowned'; Count=0},
+    @{Rows=@($peer,$other); Label='MixedUnowned'; Count=0},
+    @{Rows=@($owned,$peer,$other); Label='OneBridgeChild'; Count=1},
+    @{Rows=@($owned,$sibling); Label='MultipleBridgeChildren'; Count=2},
+    @{Rows=@($owned,$owned); Label='Uncertain'; Count=0}
+)) {
+    $snapshot = Select-TunnelClientSnapshot -Bridge $bridge -Clients $case.Rows
+    Assert-Fixture ($snapshot.Observation -ceq $case.Label -and
+      $snapshot.Children.Count -eq $case.Count) "client attribution: $($case.Label)"
+    if ($case.Count -eq 1) {
+        Assert-Fixture ($snapshot.Children[0].ProcessId -eq $owned.ProcessId) 'one owned child excludes other sessions and unrelated processes'
+    }
+}
+foreach ($change in @(
+    @{CreationDate=$bridge.CreationDate.AddSeconds(-1)}, @{CreationDate=$null},
+    @{SessionId=$null}, @{SessionId=0}, @{ProcessId=0}, @{ParentProcessId=$null}
+)) {
+    $bad = $owned + @{}
+    foreach ($key in $change.Keys) { $bad[$key] = $change[$key] }
+    $snapshot = Select-TunnelClientSnapshot -Bridge $bridge -Clients @($bad)
+    Assert-Fixture ($snapshot.Observation -ceq 'Uncertain' -and !$snapshot.Children.Count) 'unproven ownership cannot select a listener'
+}
+$missing = Get-TunnelClientSnapshot -Bridge $bridge
+Assert-Fixture ($missing.Observation -ceq 'NotObserved' -and !$missing.Children.Count) 'CIM failure is not an empty snapshot'
+
+function Invoke-OwnerFixture([object[]]$Rows, [switch]$Paused, [switch]$Swap, [string]$Mode='openai') {
+    $fixture = @{Rows=$Rows; Owner=$bridge; Child=$owned; Paused=[bool]$Paused; Mode=$Mode; Swap=[bool]$Swap
+      Snapshots=0; TunnelQueries=0; Reads=[Collections.Generic.List[string]]::new()}
+    function Get-ScheduledTask {}
+    function Get-TunnelEvidenceProcess([int]$ProcessId) {
+        if ($ProcessId -eq $fixture.Child.ProcessId) { return $fixture.Child }
+        if ($ProcessId -ne $fixture.Owner.ProcessId) { throw 'Unowned process inspection' }
+        if ($fixture.Swap -and $fixture.Snapshots) {
+            $changed = $fixture.Owner + @{}
+            $changed.SessionId = 4
+            return $changed
+        }
+        return $fixture.Owner
+    }
+    function Get-NetTCPConnection($State, $LocalPort, $OwningProcess) {
+        if ($LocalPort -eq 39140) { return New-ListenerFixture '127.0.0.1' 39140 $fixture.Owner.ProcessId }
+        $fixture.TunnelQueries++
+        if ($LocalPort -ne 41900 -and $OwningProcess -ne $fixture.Child.ProcessId) { throw 'Unowned listener inspection' }
+        if ($State -eq 'Listen') { return New-ListenerFixture '127.0.0.1' 41900 $fixture.Child.ProcessId }
+    }
+    function Get-CimInstance($Query) {
+        $fixture.Snapshots++
+        Assert-Fixture ($Query -ceq "SELECT ProcessId, ParentProcessId, CreationDate, SessionId FROM Win32_Process WHERE Name='tunnel-client.exe'") 'only required process metadata'
+        return $fixture.Rows
+    }
+    function Read-TunnelEvidenceHttp($Client,[uri]$BaseUri,$Path) {
+        $fixture.Reads.Add("$($BaseUri.Port)$Path")
+        if ($BaseUri.Port -eq 39140) {
+            return @{Http=200; Body=(@{bridge=$true;ready=$true;paused=$fixture.Paused;tunnelMode=$fixture.Mode} | ConvertTo-Json)}
+        }
+        if ($BaseUri.Port -ne 41900) { throw 'Unowned health request' }
+        $component = $Path -replace '^/health/',''
+        return @{Http=200;Body=(@{schema_version=1;component=$component;status='unknown'} | ConvertTo-Json)}
+    }
+    $result = Get-WindowsBridgeTunnelEvidence -Port 39140
+    Assert-Fixture ($result.HostedCall -ceq 'NotTested') 'health evidence is not a client call'
+    Assert-Fixture (($result | ConvertTo-Json -Depth 9) -notmatch 'ParentProcessId|CreationDate|SessionId|ProcessId|:\s*(1720|180[1-4])\b') 'omit raw process information'
+    if ($Paused -or $Mode -eq 'local') {
+        Assert-Fixture ($fixture.Snapshots -eq 0) 'no process snapshot when paused or local'
+    }
+    if ($result.Tunnel.Attribution -ne 'BridgeChildVerified') {
+        Assert-Fixture ($fixture.TunnelQueries -eq 0 -and $fixture.Reads.Count -eq 1 -and
+          $fixture.Reads[0] -eq '39140/readyz') 'only the Bridge was contacted'
+    } else {
+        Assert-Fixture (($fixture.Reads -join ',') -ceq '39140/readyz,41900/readyz,41900/health/control-plane,41900/health/mcp') 'only the attributed child was contacted'
+    }
+    return $result.Tunnel
+}
+
+Assert-Fixture ((Invoke-OwnerFixture @($other)).ClientObservation -ceq 'OtherSessionOnly') 'unowned process without health requests'
+Assert-Fixture ((Invoke-OwnerFixture @($owned,$sibling)).Attribution -ceq 'MultipleOwnedClients') 'do not select among competing children'
+Assert-Fixture ((Invoke-OwnerFixture @($owned) -Swap).Attribution -ceq 'ChangedDuringObservation') 'recheck the parent session'
+Assert-Fixture ((Invoke-OwnerFixture @($owned) -Paused).ClientObservation -ceq 'NotObserved') 'skip paused'
+Assert-Fixture ((Invoke-OwnerFixture @($owned) -Mode local).ClientObservation -ceq 'NotObserved') 'skip local'
+Assert-Fixture ((Invoke-OwnerFixture @($peer,$owned,$other)).Attribution -ceq 'BridgeChildVerified') 'retain owned health path'
+
 if ($fixtureFailures.Count -gt 0) {
     throw ("Tunnel evidence fixture failures ({0}):{1}{2}" -f $fixtureFailures.Count,
         [Environment]::NewLine, ($fixtureFailures -join [Environment]::NewLine))

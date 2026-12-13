@@ -129,15 +129,52 @@ function Read-TunnelEvidenceHttp($Client, [Uri]$BaseUri, [string]$Path) {
 }
 
 function Get-TunnelEvidenceProcess([int]$ProcessId) {
-  $query = 'SELECT ProcessId, ParentProcessId, CreationDate FROM Win32_Process WHERE ProcessId={0}' -f $ProcessId
+  $query = 'SELECT ProcessId, ParentProcessId, CreationDate, SessionId FROM Win32_Process WHERE ProcessId={0}' -f $ProcessId
   Get-CimInstance -Query $query -ErrorAction SilentlyContinue
+}
+
+# A desktop session is not an account. Only a direct child from the same
+# session can supply a health endpoint; other rows only explain missing evidence.
+function Select-TunnelClientSnapshot($Bridge, [object[]]$Clients) {
+  $unknown = @{ Observation = 'Uncertain'; Children = @() }
+  if ($null -eq $Clients -or $null -eq $Bridge.SessionId -or $Bridge.ProcessId -le 0 -or
+      $Bridge.CreationDate -isnot [datetime]) { return $unknown }
+  $same = $other = $false
+  $seen = @{}
+  $children = [Collections.Generic.List[object]]::new()
+  foreach ($item in $Clients) {
+    if ($item.ProcessId -le 0 -or $item.ProcessId -eq $Bridge.ProcessId -or
+        $null -eq $item.ParentProcessId -or $null -eq $item.SessionId -or
+        $seen.ContainsKey($item.ProcessId)) { return $unknown }
+    $seen[$item.ProcessId] = $true
+    if ($item.ParentProcessId -eq $Bridge.ProcessId) {
+      if ($item.SessionId -ne $Bridge.SessionId -or $item.CreationDate -isnot [datetime] -or
+          $item.CreationDate -lt $Bridge.CreationDate) { return $unknown }
+      $children.Add($item)
+    } elseif ($item.SessionId -eq $Bridge.SessionId) { $same = $true }
+    else { $other = $true }
+  }
+  $label = if ($children.Count -gt 1) { 'MultipleBridgeChildren' }
+    elseif ($children.Count -eq 1) { 'OneBridgeChild' }
+    elseif ($same -and $other) { 'MixedUnowned' }
+    elseif ($same) { 'SameSessionUnowned' }
+    elseif ($other) { 'OtherSessionOnly' }
+    else { 'NoneObserved' }
+  return @{ Observation = $label; Children = $children.ToArray() }
+}
+
+function Get-TunnelClientSnapshot($Bridge) {
+  $query = "SELECT ProcessId, ParentProcessId, CreationDate, SessionId FROM Win32_Process WHERE Name='tunnel-client.exe'"
+  try { $clients = @(Get-CimInstance -Query $query -ErrorAction Stop) }
+  catch { return @{ Observation = 'NotObserved'; Children = @() } }
+  return Select-TunnelClientSnapshot -Bridge $Bridge -Clients $clients
 }
 
 function Test-TunnelListenerOwner($Endpoint, $Original) {
   if (-not $Original -or -not $Original.CreationDate) { return $false }
   $now = Get-TunnelEvidenceProcess $Endpoint.ProcessId
   if (-not $now -or $now.CreationDate -ne $Original.CreationDate -or
-      $now.ParentProcessId -ne $Original.ParentProcessId) { return $false }
+      $now.ParentProcessId -ne $Original.ParentProcessId -or $now.SessionId -ne $Original.SessionId) { return $false }
   $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Endpoint.Uri.Port -ErrorAction SilentlyContinue)
   return (Get-TunnelListenerOwner $Endpoint.Address $Endpoint.Uri.Port $listeners) -eq $Endpoint.ProcessId
 }
@@ -225,7 +262,8 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port, [switch]$CompareInstall, [i
     ObservedAt = [DateTimeOffset]::UtcNow.ToString('o')
     Bridge = [ordered]@{ Port = $Port; Ready = $false; Mode = $null; Version = $null }
     Startup = [ordered]@{ TaskObserved = $false; LogonTriggerConfigured = $false; RecoveryNotTested = $true }
-    Tunnel = [ordered]@{ Attribution = 'NotObserved'; OwnedClientCount = 0; Ready = $null; ControlPlane = $null; Mcp = $null }
+    Tunnel = [ordered]@{ Attribution = 'NotObserved'; ClientObservation = 'NotObserved'
+      OwnedClientCount = 0; Ready = $null; ControlPlane = $null; Mcp = $null }
     HostedCall = 'NotTested'
   }
   $task = Get-ScheduledTask -TaskPath '\' -TaskName 'AgentContinue Bridge Daemon' -ErrorAction SilentlyContinue
@@ -268,9 +306,13 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port, [switch]$CompareInstall, [i
     }
     if ($result.Bridge.Mode -ne 'openai' -or $result.Bridge.Paused) { return [pscustomobject]$result }
 
-    $childQuery = "SELECT ProcessId, ParentProcessId, CreationDate FROM Win32_Process WHERE Name='tunnel-client.exe' AND ParentProcessId=$bridgeProcessId"
-    $children = @(Get-CimInstance -Query $childQuery -ErrorAction SilentlyContinue |
-      Where-Object { $_.CreationDate -ge $bridgeProc.CreationDate })
+    $snapshot = Get-TunnelClientSnapshot -Bridge $bridgeProc
+    if (!(Test-TunnelListenerOwner $bridgeEndpoint $bridgeProc)) {
+      $result.Tunnel.Attribution = 'ChangedDuringObservation'
+      return [pscustomobject]$result
+    }
+    $result.Tunnel.ClientObservation = $snapshot.Observation
+    $children = $snapshot.Children
     $result.Tunnel.OwnedClientCount = $children.Count
     if ($children.Count -ne 1) {
       if ($children.Count -gt 1) { $result.Tunnel.Attribution = 'MultipleOwnedClients' }

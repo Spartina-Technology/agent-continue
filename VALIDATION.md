@@ -1,5 +1,22 @@
 # Validation and Evidence Boundaries
 
+## Windows connection attribution, December 13, 2026 UTC
+
+Run `tests/windows-tunnel-evidence-tests.ps1` with both Windows PowerShell
+5.1 and PowerShell 7. The offline fixtures exercise the actual dispatcher
+with synthetic process, listener and HTTP data. They distinguish an empty
+snapshot, a failed query, an unrelated client and a single eligible child.
+Only the last case can proceed to the existing listener and health checks.
+No fixture connects to an account.
+
+On Windows, run the [operator diagnostic](scripts/Get-WindowsBridgeTunnelEvidence.ps1)
+with `-CompareDefaultInstall` for the local installation. `ClientObservation`
+describes the process snapshot, not the account. `OtherSessionOnly` means
+no eligible child of this Bridge was observed. Do not reuse the other
+session, start a duplicate or reset trust. Check the intended profile first.
+`Attribution` and individual health components remain separate. A configured
+logon trigger does not establish successful recovery after reboot.
+
 ## MCP read contract, December 13, 2026 UTC
 
 The [earlier installation review](https://github.com/Spartina-Technology/agent-continue/commit/5efcaf856bf4eafe15a7307cf0296e6d6569ebcc)
