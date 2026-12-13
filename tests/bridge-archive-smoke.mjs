@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { activateImmutableRelease, resolveActiveRelease, rollbackImmutableRelease,
@@ -60,7 +60,8 @@ assert.equal((await rollbackImmutableRelease({ installDir })).ok, true);
 assert.equal(resolve().releaseId, prior.releaseId);
 
 const { installed } = installLauncherShims({ installDir, sourceBridgeDir:path.resolve('bridge') });
-const workspace = mkdtempSync(path.resolve('smoke-workspace-'));
+// Read-only grants require canonical roots, even when TEMP contains RUNNER~1.
+const workspace = realpathSync.native(mkdtempSync(path.resolve('smoke-workspace-')));
 const config = path.join(installDir, 'bridge-config.json');
 writeFileSync(config, JSON.stringify({fullAccess:false, workspaceReadOnly:true,
   workspaceRoots:[workspace], computerUseEnabled:false}));
