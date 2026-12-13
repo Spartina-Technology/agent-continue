@@ -10,6 +10,17 @@ import { createInterface } from 'node:readline';
 import { buildPackage } from '../native/bootstrap/build-package.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
+// WindowsSetup embeds mcp-security, whereas the standalone ZIP imports it.
+function checkedZipEntry(root) {
+  assert.ok(path.isAbsolute(root));
+  const main = 'native/desktop-commander/windows-full-mcp.mjs';
+  for (const rel of [main, 'bridge/mcp-security.mjs']) {
+    assert.ok(fs.readFileSync(path.join(root, rel)).equals(fs.readFileSync(new URL('../' + rel, import.meta.url))),
+      'Standalone ZIP differs from source: ' + rel);
+  }
+  return path.join(root, main);
+}
+
 for (const zipRoot of [null, ...(process.env.AC_BRIDGE_ZIP_ROOT ? [process.env.AC_BRIDGE_ZIP_ROOT] : [])])
 test((zipRoot ? 'standalone Bridge ZIP' : 'modern flat payload') +
   ' produces one scoped receipt per fresh local marker, not hosted identity', async t => {
@@ -18,14 +29,10 @@ test((zipRoot ? 'standalone Bridge ZIP' : 'modern flat payload') +
   const pkg = path.join(home, 'kit');
   buildPackage(pkg);
   const filename = 'windows-full-mcp.mjs';
-  // WindowsSetup embeds mcp-security, whereas the standalone ZIP imports it.
-  const localEntry = zipRoot ? new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url)
-    : path.join(pkg, 'payload', filename);
-  if (zipRoot) assert.ok(fs.readFileSync(path.join(zipRoot, 'bridge', 'mcp-security.mjs'))
-    .equals(fs.readFileSync(new URL('../bridge/mcp-security.mjs', import.meta.url))));
-  const entry = zipRoot ? path.join(zipRoot, 'native', 'desktop-commander', filename)
+  const localEntry = path.join(pkg, 'payload', filename);
+  const entry = zipRoot ? checkedZipEntry(zipRoot)
     : path.join(process.env.AC_REHEARSAL_PACKAGE || pkg, 'payload', filename);
-  assert.ok(path.isAbsolute(entry) && fs.readFileSync(entry).equals(fs.readFileSync(localEntry)));
+  if (!zipRoot) assert.ok(path.isAbsolute(entry) && fs.readFileSync(entry).equals(fs.readFileSync(localEntry)));
   const source = fileURLToPath(new URL('../bridge/bridge-events.mjs', import.meta.url));
   const events = zipRoot ? path.join(zipRoot, 'bridge', 'bridge-events.mjs') : source;
   if (zipRoot) assert.ok(fs.readFileSync(events).equals(fs.readFileSync(source)));
@@ -89,15 +96,26 @@ test((zipRoot ? 'standalone Bridge ZIP' : 'modern flat payload') +
   }
 });
 
+for (const mode of ['flat', 'scoped', ...(process.env.AC_BRIDGE_ZIP_ROOT ? ['zip'] : [])])
 for (const loseReceipt of [false, true]) test(
-  'packaged MCP reads fresh fixtures and reverses one delivery across a restart' +
+  mode + ' packaged MCP reads fresh fixtures and reverses one delivery across a restart' +
     (loseReceipt ? ' after an unobserved edit receipt' : ''), async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-local-read-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const pkg = path.join(root, 'bootstrap');
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-local-read-')));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const root = fs.mkdtempSync(path.join(home, 'work-'));
+  const control = fs.mkdtempSync(path.join(home, 'control-'));
+  const scoped = mode !== 'flat';
+  const outside = path.join(home, 'outside.txt');
+  fs.writeFileSync(outside, 'unchanged');
+  if (scoped) fs.writeFileSync(path.join(control, 'bridge-config.json'), JSON.stringify({
+    fullAccess:false, workspaceRoots:[root], computerUseEnabled:false,
+  }));
+  const pkg = path.join(home, 'bootstrap');
   buildPackage(pkg);
   const name = 'windows-full-mcp.mjs';
-  const entry = path.join(root, name);
+  const entry = mode === 'zip'
+    ? checkedZipEntry(process.env.AC_BRIDGE_ZIP_ROOT)
+    : path.join(home, name);
   const manifest = JSON.parse(fs.readFileSync(path.join(pkg, 'payload-manifest.json'), 'utf8'));
   const kit = process.env.AC_REHEARSAL_PACKAGE;
   const bytes = fs.readFileSync(path.join(kit || pkg, 'payload', name));
@@ -109,7 +127,7 @@ for (const loseReceipt of [false, true]) test(
     t.diagnostic('Verified extracted WindowsSetup manifest and MCP entry against fresh build');
   }
   assert.equal(createHash('sha256').update(bytes).digest('hex'), manifest.files.find(f => f.path === name).sha256);
-  fs.writeFileSync(entry, bytes, { flag: 'wx' });
+  if (mode !== 'zip') fs.writeFileSync(entry, bytes, { flag: 'wx' });
   const file = path.join(root, 'probe.txt');
   const task = randomUUID();
   const artifact = path.join(root, task + '.txt');
@@ -122,6 +140,8 @@ for (const loseReceipt of [false, true]) test(
     const child = spawn(process.execPath, [entry], {
       cwd: root, windowsHide: true, timeout: 12000, stdio: ['pipe', 'pipe', 'ignore'],
       env: { HOME: root, TEMP: root, TMP: root, USERPROFILE: root, LOCALAPPDATA: root, APPDATA: root,
+        ...(scoped ? {AC_BRIDGE_POLICY_FILE:path.join(control,'bridge-policy.json'),
+          AC_BRIDGE_AUDIT_LOG:path.join(control,'audit.jsonl')} : {}),
         ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}) },
     });
     const closed = once(child, 'close');
@@ -147,14 +167,19 @@ for (const loseReceipt of [false, true]) test(
       assert.equal(read.isError, false);
       assert.equal(read.structuredContent.content, marker);
       assert.equal(fs.readFileSync(file, 'utf8'), marker);
-      assert.ok(catalog.tools.some(tool => tool.name === 'edit_file'));
+      if (scoped) {
+        assert.deepEqual(catalog.tools.map(tool => tool.name).sort(), ['read_file','write_file']);
+        const denied = await call(6, 'tools/call', {name:'write_file', arguments:{path:outside,content:'changed'}});
+        assert.equal(denied.isError, true);
+        assert.equal(fs.readFileSync(outside,'utf8'), 'unchanged');
+      } else assert.ok(catalog.tools.some(tool => tool.name === 'edit_file'));
       const before = attempt ? delivered : original;
       const after = attempt ? original : delivered;
       const observed = await call(4, 'tools/call', { name: 'read_file', arguments: { path: artifact } });
       assert.equal(observed.isError, false);
       assert.equal(observed.structuredContent.content.replace(/\r\n/g, '\n'), before.replace(/\r\n/g, '\n'));
       assert.deepEqual(fs.readFileSync(artifact), Buffer.from(before));
-      const edit = { name: 'edit_file', arguments: {
+      const edit = scoped ? {name:'write_file', arguments:{path:artifact,content:after,mode:'overwrite'}} : { name: 'edit_file', arguments: {
         path: artifact, edits: [{ target: before.split('\r\n')[1], replacement: after.split('\r\n')[1] }],
       } };
       if (!attempt && loseReceipt) {
