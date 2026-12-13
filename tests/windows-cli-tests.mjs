@@ -1,6 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseWindowsSetupArguments, windowsSetup } from '../cli.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { compareRegisteredId } from '../scripts/compare-windows-tunnel.mjs';
+
+test('local ID comparison uses only the registered alias and never repairs a mismatched profile', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-id-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const env = {LOCALAPPDATA:root, APPDATA:root};
+  const id = 'tunnel_Synthetic';
+  const compare = input => compareRegisteredId(input, env);
+  assert.equal(compare('invalid'), 'InvalidInput');
+  assert.equal(compare(id), 'Unavailable');
+  for (const dir of ['AgentContinue', 'tunnel-client']) fs.mkdirSync(path.join(root,dir));
+  const runtime = path.join(root,'AgentContinue','official-runtime.json');
+  const profile = path.join(root,'tunnel-client','chosen.yaml');
+  const original = JSON.stringify({alias:'chosen',paused:true});
+  fs.writeFileSync(runtime, original);
+  fs.writeFileSync(profile, 'control_plane:\n  tunnel_id: ' + id + '\n');
+  assert.equal(compare(id), 'LocalIdMatches');
+  assert.equal(compare(id.toLowerCase()), 'LocalIdDiffers');
+  assert.equal(fs.readFileSync(runtime,'utf8'),original);
+  fs.writeFileSync(runtime, JSON.stringify({alias:'../tunnel-client/chosen'}));
+  assert.equal(compare(id), 'Unavailable');
+});
 
 const current = ['--account', 'current', '--extension-id', 'a'.repeat(32), '--consent', 'accept-install'];
 const administrator = ['--account', 'administrator', '--extension-id', 'a'.repeat(32),

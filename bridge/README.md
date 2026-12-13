@@ -10,6 +10,16 @@
 
 </div>
 
+### Check an existing Tunnel ID (source checkout only)
+
+From the repository root, run `node scripts/compare-windows-tunnel.mjs` in an
+interactive Windows terminal. Enter only the Tunnel ID from the intended
+official workspace at the hidden prompt, never a key. Do not put it in the
+command line or a support ticket. `LocalIdMatches` means the profile selected
+by the local runtime record has that ID. It does not verify account ownership,
+startup consistency or connectivity. On `LocalIdDiffers`, `InvalidInput` or
+`Unavailable`, preserve the original registration and review it locally.
+
 Standalone Windows companion daemon that supervises your **OpenAI Official Tunnel (`tunnel-client v0.0.22`)** and exposes the full **26-tool current-user Windows + OpenSSH jump-host + consent-gated Desktop Computer Use MCP engine** (`windows-full-mcp.mjs`) with OS-level Windows Task Scheduler persistence, crash/network auto-healing, integrated official `doctor`, a System Tray Kill Switch, live `bridge-policy.json` scope controls, and an on-demand **Public HTTPS MCP + OAuth 2.1 (`PKCE S256`)** channel (`public-endpoint.mjs`) for Google Gemini, Anthropic Claude, and CLI/API MCP hosts. See [`docs/ASSISTANTS.md`](../docs/ASSISTANTS.md).
 
 > [!TIP]
