@@ -2317,7 +2317,7 @@ async function commitRun(message, sender) {
       while (await allowed()) {
         if (pending?.manualSubmission) return { supported: true, dispatched: false, code: 'manual-submission', manualSubmission: true };
         if (phase === 'commit' && pending) {
-          if (!await grantAccepted(pending)) { await new Promise(resolve => setTimeout(resolve, 150)); continue; }
+          if (!await grantAccepted(pending)) { await waitForTransportRetry(); continue; }
           if (!await allowed()) return { supported: true, dispatched: false, code: 'cancelled' };
         }
         if (pending?.manualSubmission) return { supported: true, dispatched: false, code: 'manual-submission', manualSubmission: true };

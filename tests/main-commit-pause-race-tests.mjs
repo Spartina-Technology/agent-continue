@@ -18,6 +18,45 @@ const { fixture } = await loadFixture('./editor-commit-tests.mjs', '\nfunction n
   ["'../adapter.js'", JSON.stringify(new URL('../adapter.js', import.meta.url).href)],
 ]);
 
+test('missing grant acknowledgements back off and Pause cancels before MAIN dispatch', { timeout: 6000 }, async () => {
+  const h = await harness();
+  const page = fixture();
+  const grants = [];
+  let commits = 0;
+  const execute = h.chrome.scripting.executeScript;
+  const sendMessage = h.chrome.tabs.sendMessage;
+  await h.start({ mode: 'queue-loop', queue: [{ text: 'SYNTHETIC_FIRST' }] });
+  h.chrome.tabs.sendMessage = async (id, message) => {
+    if (message.type === 'GRANT_RUN') { grants.push(Date.now()); return { granted: false }; }
+    if (message.type === 'CANCEL_RUN') return { revoked: true, runId: message.runId, resultToken: message.resultToken };
+    return sendMessage(id, message);
+  };
+  h.chrome.scripting.executeScript = async request => {
+    if (request.world !== 'MAIN') return execute(request);
+    const args = request.args[0];
+    if (args.phase === 'commit') { commits++; return []; }
+    page.state.setTime(Date.now());
+    return [{ frameId: 0, result: page.run({ ...args, expectedUrl: page.args.expectedUrl }) }];
+  };
+  h.pageResult = async args => {
+    if (args.mode !== 'send') return { status: 'ready' };
+    await h.message({ type: 'COMMIT_RUN', runId: args.runId,
+      receiptBoundaryToken: '00000000-0000-0000-0000-000000000001' }, h.sender());
+    return { status: 'cancelled' };
+  };
+  const sending = h.message({ type: 'SEND_NOW' });
+  try {
+    await until(() => grants.length >= 3, 'three grant attempts');
+    assert.ok(grants[2] - grants[1] >= 280);
+  } finally {
+    await h.message({ type: 'PAUSE' });
+    await sending;
+  }
+  assert.equal(h.state.local.resumeJob.enabled, false);
+  assert.equal(commits, 0);
+  assert.equal(page.state.metrics.clicks, 0);
+});
+
 for (const boundaryMode of ['synthetically-accept-after-revocation', 'reject-after-revocation']) {
   test(`in-flight MAIN commit after zero-dispatch Pause ACK: ${boundaryMode}`, { timeout: 5000 }, async t => {
     const h = await harness();
