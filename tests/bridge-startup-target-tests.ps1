@@ -1,6 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $file = Join-Path $PSScriptRoot '../bridge/Install-WindowsBridge.ps1'
-$ast = [Management.Automation.Language.Parser]::ParseFile($file,[ref]$null,[ref]$null)
+$parseErrors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($file,[ref]$null,[ref]$parseErrors)
+if ($parseErrors.Count) { throw 'Installation script failed to parse' }
 $guard = $ast.Find({param($a) $a -is [Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Assert-BridgeOwnedTask'},$true)
 . ([scriptblock]::Create($guard.Extent.Text))
 function Resolve-BridgeStartupSid($value) { $value }
@@ -17,7 +19,8 @@ $task=@{TaskName=$taskName;TaskPath='\';State='Ready';Actions=@($action)
 Assert-BridgeOwnedTask $task
 function Expect-Denied([bool]$different) {
     try { Assert-BridgeOwnedTask $task } catch {
-        if (($_.Exception.Message -match 'BRIDGE_STARTUP_DIRECTORY_MISMATCH') -ne $different -or
+        if (!$_.Exception.Message.StartsWith('The root scheduled task does not match the intended Bridge registration; it was preserved.') -or
+            ($_.Exception.Message -match 'BRIDGE_STARTUP_DIRECTORY_MISMATCH') -ne $different -or
             $_.Exception.Message -match 'private-fixture') { throw }
         return
     }
@@ -31,6 +34,14 @@ $task.Principal.UserId=$ownerSid
 $action.WorkingDirectory=$null
 Expect-Denied $false
 $action.WorkingDirectory=$InstallDir
+$task.Triggers[0].Enabled=$false
+Expect-Denied $false
+$task.Triggers[0].Enabled=$true
+$task.Triggers[0].UserId='other'
+Expect-Denied $false
+$task.Triggers[0].UserId=$ownerSid
 $action.Arguments='wrong'
 Expect-Denied $false
-'PASS: matched, alternate directory, wrong owner, missing directory and changed action'
+$action.Arguments=$hiddenPsCmd
+Assert-BridgeOwnedTask $task
+'PASS: startup target, owner, enabled sign-in trigger and action'

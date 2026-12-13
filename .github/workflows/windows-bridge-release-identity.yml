@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'bridge/Install-WindowsBridge.ps1'
+      - 'tests/bridge-startup-target-tests.ps1'
       - 'tests/windows-bridge-release-readiness-tests.ps1'
       - 'scripts/Get-WindowsBridgeTunnelEvidence.ps1'
       - 'tests/windows-tunnel-evidence-tests.ps1'
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - 'bridge/Install-WindowsBridge.ps1'
+      - 'tests/bridge-startup-target-tests.ps1'
       - 'tests/windows-bridge-release-readiness-tests.ps1'
       - 'scripts/Get-WindowsBridgeTunnelEvidence.ps1'
       - 'tests/windows-tunnel-evidence-tests.ps1'
@@ -28,6 +30,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify startup target ownership in Windows PowerShell 5.1
+        shell: powershell
+        run: ./tests/bridge-startup-target-tests.ps1
+      - name: Verify startup target ownership in PowerShell 7
+        shell: pwsh
+        run: ./tests/bridge-startup-target-tests.ps1
       - name: Verify release readback in Windows PowerShell 5.1
         shell: powershell
         run: ./tests/windows-bridge-release-readiness-tests.ps1
