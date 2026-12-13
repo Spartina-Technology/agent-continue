@@ -4,6 +4,33 @@ native/bootstrap/native-publishers.json text eol=lf
 # Windows login recovery pins this helper by raw SHA-256.
 native/desktop-commander/official-startup-maintenance.mjs text eol=lf
 
+# The payload manifest hashes checkout bytes, including line endings.
+native/desktop-commander/device-native-host.mjs text eol=lf
+native/desktop-commander/device-operations.mjs text eol=lf
+native/desktop-commander/device-owner.mjs text eol=lf
+native/desktop-commander/device-server.mjs text eol=lf
+native/desktop-commander/device-ssh.mjs text eol=lf
+native/desktop-commander/host.mjs text eol=lf
+native/desktop-commander/lifecycle.mjs text eol=lf
+native/desktop-commander/official-startup-runtime.mjs text eol=lf
+native/desktop-commander/official-startup.mjs text eol=lf
+native/desktop-commander/operation-receipts.mjs text eol=lf
+native/desktop-commander/package-lock.json text eol=lf
+native/desktop-commander/package.json text eol=lf
+native/desktop-commander/prepared-process.mjs text eol=lf
+native/desktop-commander/process-observation.mjs text eol=lf
+native/desktop-commander/profile.mjs text eol=lf
+native/desktop-commander/research-handoff.mjs text eol=lf
+native/desktop-commander/research-runner.mjs text eol=lf
+native/desktop-commander/runtime-diagnostics.mjs text eol=lf
+native/desktop-commander/runtime.mjs text eol=lf
+native/desktop-commander/setup-cli.mjs text eol=lf
+native/desktop-commander/tunnel-pins.json text eol=lf
+native/desktop-commander/upstream-pin.json text eol=lf
+native/desktop-commander/windows-child.mjs text eol=lf
+native/desktop-commander/windows-full-mcp.mjs text eol=lf
+native/desktop-commander/windows-process-query.cs text eol=lf
+
 # Windows guided installer tests pin this loopback fixture by raw SHA-256.
 native/desktop-commander/test-fixtures/guided-loopback-preload.mjs text eol=lf
 

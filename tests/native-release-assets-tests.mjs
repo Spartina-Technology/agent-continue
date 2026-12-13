@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import * as packager from '../native/bootstrap/build-package.mjs';
+import { RUNTIME_FILES } from '../native/bootstrap/payload-layout.mjs';
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 
 test('bundled publisher policy has a matching independent preparer code pin',()=>{
@@ -19,7 +20,7 @@ test('bundled publisher policy has a matching independent preparer code pin',()=
   assert.ok(source.includes('$signature.TimeStamperCertificate'));
 });
 
-test('Windows Git checkout preserves the independently pinned publisher policy bytes',t=>{
+test('Windows Git checkout preserves publisher policy and all runtime payload bytes',t=>{
   const root=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'ac-publisher-checkout-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const policy='native/bootstrap/native-publishers.json';
@@ -27,13 +28,23 @@ test('Windows Git checkout preserves the independently pinned publisher policy b
   const attributes=new URL('../.gitattributes',import.meta.url);
   fs.mkdirSync(path.join(root,'native/bootstrap'),{recursive:true});
   fs.writeFileSync(path.join(root,policy),bytes);
+  const runtime='native/desktop-commander';
+  fs.mkdirSync(path.join(root,runtime));
+  const payload=RUNTIME_FILES.map(name=>{
+    const file=runtime+'/'+name;
+    const source=Buffer.from(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8').replaceAll('\r\n','\n'));
+    fs.writeFileSync(path.join(root,file),source);
+    return [file,hash(source)];
+  });
   fs.writeFileSync(path.join(root,'.gitattributes'),fs.existsSync(attributes)?fs.readFileSync(attributes):'');
   const git=(...args)=>execFileSync('git',args,{cwd:root,windowsHide:true,stdio:'pipe',timeout:10000});
   git('init','--quiet');
-  git('-c','core.autocrlf=false','add','--','.gitattributes',policy);
+  git('-c','core.autocrlf=false','add','--','.gitattributes',policy,runtime);
+  for(const [file] of payload) fs.unlinkSync(path.join(root,file));
   fs.unlinkSync(path.join(root,policy));
   git('-c','core.autocrlf=true','checkout-index','--all','--force');
   assert.equal(hash(fs.readFileSync(path.join(root,policy))),hash(bytes));
+  for(const [file,digest] of payload) assert.equal(hash(fs.readFileSync(path.join(root,file))),digest,file);
 });
 
 function fixture(t) {
