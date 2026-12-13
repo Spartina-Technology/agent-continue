@@ -1213,7 +1213,7 @@ test('startup staging collision preserves all native snapshots and the foreign t
     assert.equal(record.profileSha256, createHash('sha256').update('fixture').digest('hex'));
 });
 
-test('profile diagnostics agree with discovery without updating trust', t => {
+test('profile diagnostics agree with discovery without updating trust', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-hold-'));
   t.after(() => fs.rmSync(root, { recursive:true, force:true }));
   const env = { LOCALAPPDATA:root, APPDATA:root };
@@ -1252,7 +1252,24 @@ test('profile diagnostics agree with discovery without updating trust', t => {
   fs.unlinkSync(startupFile);
   fs.writeFileSync(runtime, JSON.stringify({...entry, profileSha256:createHash('sha256').update(fs.readFileSync(file)).digest('hex')}));
   assert.deepEqual(compare(), {recordsAgree:false, matchesRegistry:false, matchesRuntime:true});
+  check('profile_changed');
+  fs.writeFileSync(file, original);
+  assert.deepEqual(compare(), {recordsAgree:false, matchesRegistry:true, matchesRuntime:false});
+  check('profile_changed');
+  const {runOneClickSetupAndHeal} = await import('../bridge/one-click-engine.mjs');
+  const before = fs.readFileSync(runtime,'utf8');
+  for (const mode of ['bootVerifyOnly','backgroundRepair']) {
+    const result = await runOneClickSetupAndHeal({env,platform:'win32',dataDir:root,profile:'test',
+      [mode]:true,spawnSync:assert.fail});
+    assert.equal(result.profileHold,'profile_changed');
+    assert.equal(result.tunnelReady,false);
+    assert.equal(result.doctor,null);
+    assert.equal(fs.readFileSync(runtime,'utf8'),before);
+  }
+  fs.writeFileSync(runtime, JSON.stringify({...JSON.parse(before), paused:true}));
+  check('pause_recorded');
   fs.writeFileSync(runtime, JSON.stringify(entry));
+  check(null);
   assert.deepEqual(JSON.parse(fs.readFileSync(runtime)), entry);
   fs.writeFileSync(runtime, JSON.stringify({...entry, paused:true}));
   check('pause_recorded');

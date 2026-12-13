@@ -1058,7 +1058,7 @@ function readLocalPausedAliasesFailClosed(env = process.env, platform = process.
   const registeredHashes = new Map();
   let corruptAllPaused = false;
   if (platform !== 'win32' || !env.LOCALAPPDATA) {
-    return { pausedSet, shaByAlias, corruptAllPaused };
+    return { pausedSet, shaByAlias, corruptAllPaused, registeredHashes, runtimeHashes };
   }
   const acDir = path.join(env.LOCALAPPDATA, 'AgentContinue');
   const tunnelsPath = path.join(acDir, 'official-tunnels.json');
@@ -1142,6 +1142,9 @@ export function observeProfileAgreement(alias, env = process.env, platform = pro
 function profileHold(alias, fullPath, registry) {
   if (registry.corruptAllPaused) return 'registry_invalid';
   if (registry.pausedSet.has(alias)) return 'pause_recorded';
+  // A partial publication may leave the file matching only one registration.
+  if (registry.registeredHashes.has(alias) && registry.runtimeHashes.has(alias) &&
+      registry.registeredHashes.get(alias) !== registry.runtimeHashes.get(alias)) return 'profile_changed';
   const expected = registry.shaByAlias.get(alias);
   if (!expected) return null;
   try {
