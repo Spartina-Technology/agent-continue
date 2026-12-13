@@ -1,8 +1,8 @@
 import './mcp-version-contract.test.mjs';
 import { defaultStartupWorkspace, persistStartupConfig } from '../bridge/windows-bridge-cli.mjs';
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import { acquireSingleInstanceFence } from '../bridge/release-manager.mjs';
+import { acquireSingleInstanceFence, REQUIRED_RELEASE_FILES, verifyImmutableReleaseDir } from '../bridge/release-manager.mjs';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -345,6 +345,26 @@ test('a saved read-only directory cannot silently become writable on restart', t
     workspaceSnapshot({...scope,workspaceReadOnly:false},[root])),'mismatch');
 });
 
+// Opt-in: run only the isolated read checks against a staged Windows release.
+// A local manifest alone is not proof that the candidate came from this checkout.
+function stagedReadEntry(kind) {
+  const id = process.env.AC_TEST_STAGED_READ_RELEASE;
+  if (!id) return null;
+  assert.match(id,/^\d+\.\d+\.\d+-[a-f0-9]{12}$/);
+  assert.equal(process.platform,'win32');
+  const dir = path.join(process.env.LOCALAPPDATA,'AgentContinueBridge');
+  const release = verifyImmutableReleaseDir(dir,id);
+  assert.equal(release.ok,true);
+  assert.equal(release.manifest.workspacePolicyVersion,1);
+  for (const file of REQUIRED_RELEASE_FILES) {
+    const bytes = execFileSync('git',['cat-file','blob','HEAD:'+file],{
+      cwd:fileURLToPath(new URL('../',import.meta.url)),windowsHide:true,timeout:10000
+    });
+    assert.equal(release.manifest.files[file],createHash('sha256').update(bytes).digest('hex'),file);
+  }
+  return release[kind];
+}
+
 test('operator API correlates a separate stdio process without counting it as HTTP or asserting hosted identity', async t => {
   const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-receipt-')));
   const dir = fs.mkdtempSync(path.join(temp,'control-'));
@@ -362,7 +382,7 @@ test('operator API correlates a separate stdio process without counting it as HT
   const check = async body => (await fetch(url+'/api/client-read',{method:'POST',headers,body:JSON.stringify(body)})).json();
   const status = async () => (await fetch(url+'/api/status',{headers})).json();
   fs.writeFileSync(audit, 'ignore prior invalid history'.repeat(3000)+'\n');
-  const entry = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const entry = stagedReadEntry('mcpEntry') ?? fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
   for (const surface of ['chatgpt','dot']) {
     const probe = await check({action:'start',surface});
     assert.equal(probe.ok,true);
@@ -752,7 +772,7 @@ async function restartWithScope(t,readOnly) {
   await once(server, 'listening');
   const port = String(server.address().port);
   await new Promise(resolve => server.close(resolve));
-  const cli = fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url));
+  const cli = (readOnly && stagedReadEntry('cliEntry')) || fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url));
   const args = ['--data-dir', dir, '--port', port];
   const options = isolatedCliOptions(dir);
   function command(name, ...flags) {
