@@ -553,6 +553,8 @@ export function clientReadPreflightCode(status, dataDir, hold) {
 
 function hasProfileConflict(profile) {
   const snapshot = profile?.startup;
+  // Missing on legacy installs; explicit null means present but unverifiable.
+  if (snapshot === null) return true;
   return profile?.recordsAgree === false || profile?.matchesRegistry === false || profile?.matchesRuntime === false ||
     (snapshot?.enabled === true && (snapshot.matchesFile === false || snapshot.matchesRuntime === false));
 }

@@ -296,6 +296,10 @@ test('a single matching workspace and current managed release are required for a
   assert.equal(check({runningReleaseId:'old'}).code,'review-upgrade');
   assert.equal(clientReadContext(status,dir,'profile_changed',assert.fail).code,'review-profile');
   assert.equal(clientReadContext(status,dir,null,()=>false).code,'review-profile');
+  const agreement = {recordsAgree:true,matchesRegistry:true,matchesRuntime:true};
+  const withProfile = profile => clientReadContext(status,dir,null,()=>true,()=>profile);
+  assert.equal(withProfile({...agreement,startup:null}).code,'review-profile');
+  assert.ok(withProfile(agreement).binding);
   // Replacing one file, even with the same final contents, invalidates the previous run.
   const run = createClientReadCheck({dataDir:dir,context:check});
   t.after(() => run.cancel());
