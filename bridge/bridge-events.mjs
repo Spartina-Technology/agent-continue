@@ -61,7 +61,9 @@ function reviewStep(s, recent) {
   if (s.paused !== false || typeof s.nextStep !== 'string' || !Object.hasOwn(REVIEW_ACTIONS,s.nextStep)) return 'not-ready';
   if (s.nextStep !== 'verify-client-read') return s.nextStep;
   const disk = s.releases?.selected;
-  if (!agrees(s.profileComparison)) return 'review-profile';
+  if (s.autoRecoveryHold === 'profile_changed' || s.localBindingMatches === false ||
+      ['receipt-conflict','profile-conflict'].includes(s.bindingEvidence) ||
+      !agrees(s.profileComparison)) return 'review-profile';
   if (!label(s.version) || s.clientReadSupported !== true || s.releases?.running !== 'selected' ||
       disk?.state !== 'files-verified' || disk.labels !== 'LabelsMatch' ||
       ![disk.version,disk.bridge,disk.mcp].every(v => v === s.version) || disk.declaresReadOnly !== true)

@@ -42,6 +42,15 @@ test('read-only request warns about a writable installation even during a profil
   assert.match(show(review,now,'en').warnings.join(''),/will not overwrite/);
   assert.doesNotMatch(show(review,now+35001).warnings.join(''),/已请求只读/);
 });
+test('explicit binding conflicts override an inconsistent ready hint',()=>{
+  for (const evidence of [{localBindingMatches:false},{bindingEvidence:'receipt-conflict'},
+    {bindingEvidence:'profile-conflict'},{autoRecoveryHold:'profile_changed'}]) {
+    const review = {...eligible,...evidence};
+    assert.equal(show(review,now).action,'review-profile');
+    assert.equal(show({...review,paused:true},now).action,'bridge-paused');
+    assert.equal(show(review,now+35001).action,'refresh-observation');
+  }
+});
 test('exact age boundaries',()=>{
   for (const [ms,expected] of [[-1,false],[0,true],[35000,true],[35001,false]]) {
     const r=show(eligible,now+ms);
