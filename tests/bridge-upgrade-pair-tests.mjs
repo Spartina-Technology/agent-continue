@@ -29,17 +29,27 @@ test('one saved read-only grant survives refused downgrade, rollback and reactiv
   const next = stage('0.0.3');
   const activate = releaseId => activateImmutableRelease({installDir, releaseId});
   assert.ok((await activate(old)).ok);
-  assert.ok((await activate(first)).ok);
   const config = path.join(installDir, 'bridge-config.json');
   const grant = JSON.stringify({fullAccess:false, workspaceReadOnly:true, workspaceRoots:[workspace]});
-  fs.writeFileSync(config, grant);
   const check = id => {
     assert.equal(resolveActiveRelease({installDir, allowLegacyFallback:false}).releaseId, id);
     assert.equal(fs.readFileSync(config, 'utf8'), grant);
   };
+  const failed = await activateImmutableRelease({installDir, releaseId:first, preflightCheck() {
+    fs.writeFileSync(config, grant);
+    return false;
+  }});
+  assert.equal(failed.ok, false);
+  assert.equal(failed.rolledBack, false);
+  assert.equal(failed.rollbackError, 'previous_release_workspace_incompatible');
+  assert.equal(failed.error, 'preflight_returned_false');
+  check(first);
   assert.equal((await rollbackImmutableRelease({installDir})).error, 'previous_release_workspace_incompatible');
   check(first);
   await assert.rejects(activate(old), /BRIDGE_WORKSPACE_UPGRADE_REQUIRED/);
+  check(first);
+  const restored = await activateImmutableRelease({installDir, releaseId:next, preflightCheck:() => false});
+  assert.equal(restored.rolledBack, true);
   check(first);
   assert.ok((await activate(next)).ok);
   check(next);
@@ -47,6 +57,14 @@ test('one saved read-only grant survives refused downgrade, rollback and reactiv
   check(first);
   assert.ok((await activate(next)).ok);
   check(next);
+  const damaged = await activateImmutableRelease({installDir, releaseId:first, preflightCheck({priorPointer}) {
+    const previous = verifyImmutableReleaseDir(installDir, priorPointer.releaseId);
+    fs.appendFileSync(previous.cliEntry, '\n// changed during preflight\n');
+    return false;
+  }});
+  assert.equal(damaged.rolledBack, false);
+  assert.match(damaged.rollbackError, /^previous_release_unverified:/);
+  check(first);
 });
 
 test('Bridge identity and read-only support survive Windows Git checkout conversion', t => {

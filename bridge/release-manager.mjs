@@ -809,7 +809,18 @@ export async function activateImmutableRelease({
 
       if (checkError) {
         let rolledBack = false;
-        if (rollbackOnFailure) {
+        let rollbackError;
+        // The grant and the prior release can change while preflight awaits startup.
+        if (rollbackOnFailure && priorPointer) {
+          const prior = verifyImmutableReleaseDir(installDir, priorPointer.releaseId, {
+            expectedManifestSha256: priorPointer.manifestSha256, requiredFiles, platform,
+          });
+          if (!prior.ok) rollbackError = `previous_release_unverified:${prior.error}`;
+          else if (!supportsSavedWorkspace(installDir, prior.manifest)) {
+            rollbackError = 'previous_release_workspace_incompatible';
+          }
+        }
+        if (rollbackOnFailure && !rollbackError) {
           // Preserve the last usable fallback until current is confirmed restored.
           restoreReleasePointer(installDir, CURRENT_RELEASE_FILENAME, priorPointer);
           if (previousUpdated) {
@@ -820,6 +831,7 @@ export async function activateImmutableRelease({
         return {
           ok: false,
           rolledBack,
+          ...(rollbackError ? {rollbackError} : {}),
           failedReleaseId: releaseId,
           activeReleaseId: rolledBack ? (priorPointer?.releaseId ?? null) : releaseId,
           previousReleaseId: (rolledBack ? priorPreviousPointer : fallback)?.releaseId ?? null,
