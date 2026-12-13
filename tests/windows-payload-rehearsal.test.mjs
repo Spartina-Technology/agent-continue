@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { runPayloadAudit } from '../native/bootstrap/payload-audit.mjs';
+import { maintainNativePair } from '../scripts/startup-payload-transaction.mjs';
 
 const installed = process.env.AC_REHEARSAL_INSTALL;
 const source = process.env.AC_REHEARSAL_PACKAGE;
@@ -57,6 +58,34 @@ test('isolated payload replacement and interrupted update rollback', {
   copy(source, '', manifest);
   assert.equal(audit(scratch).status, 'current');
   restore();
+  const handoffDir = process.env.AC_REHEARSAL_HANDOFF;
+  const receiptSha256 = process.env.AC_REHEARSAL_RECEIPT_SHA256;
+  if (handoffDir || receiptSha256) {
+    assert.ok(handoffDir && path.isAbsolute(handoffDir));
+    assert.match(receiptSha256 ?? '', /^[a-f0-9]{64}$/);
+    // Only the unregistered temporary copy is isolated from real launchers.
+    const isolated = fs.realpathSync.native(scratch);
+    assert.notEqual(isolated, fs.realpathSync.native(installed));
+    const pair = {installDir:isolated, handoffDir, receiptSha256};
+    assert.equal(maintainNativePair({...pair, action:'apply'}).status, 'launch-exclusion-unverified');
+    const run = (action, afterReplace) => maintainNativePair({...pair, action, afterReplace,
+      verifyLaunchExclusion: root => root === isolated}).status;
+    for (const stop of [1, 2]) {
+      assert.throws(() => run('apply', (_, count) => {
+        if (count === stop) throw new Error('simulated interruption');
+      }), /simulated interruption/);
+      assert.equal(run('inspect'), 'mixed');
+      assert.equal(run('rollback'), 'previous');
+      assert.deepEqual(audit(scratch), baseline);
+    }
+    assert.equal(run('apply'), 'candidate');
+    assert.equal(run('apply'), 'already-candidate');
+    assert.equal(audit(scratch).status, 'current');
+    assert.equal(run('rollback'), 'previous');
+    assert.equal(run('rollback'), 'already-previous');
+    assert.deepEqual(audit(scratch), baseline);
+    t.diagnostic('Native pair verified at both interruption points and on repeated apply/rollback');
+  }
   assert.deepEqual(audit(installed), before);
   t.diagnostic(JSON.stringify({ files: names.length, changed: before.drifted, liveSwitch: false }));
 });
