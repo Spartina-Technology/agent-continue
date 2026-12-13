@@ -108,7 +108,17 @@ test((zipRoot ? 'standalone Bridge ZIP' : alias ? 'aliased flat payload' : 'mode
       assert.deepEqual(fs.readdirSync(root),[]);
     }
     assert.equal(fs.readFileSync(audit,'utf8').trim().split('\n').length,2);
+    // A client may keep tool descriptors from a previous, broader policy.
+    const file = path.join(root,'policy-check.txt');
+    fs.writeFileSync(file,'unchanged');
+    const write = await request('tools/call',{name:'write_file',
+      arguments:{path:file,mode:'overwrite',content:'unexpected'}});
+    assert.equal(write.isError,true);
+    assert.equal(fs.readFileSync(file,'utf8'),'unchanged');
     fs.writeFileSync(config, JSON.stringify({...scope,paused:true}));
+    const paused = await request('tools/call',{name:'read_file',arguments:{path:file}});
+    assert.equal(paused.isError,true);
+    assert.ok(!JSON.stringify(paused).includes('unchanged'));
     assert.deepEqual((await request('tools/list')).tools,[]);
   } finally {
     check.cancel();
