@@ -475,6 +475,19 @@ function clearAbandonedOfficialLock(file, isAlive) {
   }
 }
 
+// Compare two handles: older Windows Node builds may report dev=0 for lstat.
+function sameLockFile(file, original) {
+  const current = fs.lstatSync(file, {bigint:true, throwIfNoEntry:false});
+  if (!current?.isFile() || current.nlink !== 1n || current.ino !== original.ino ||
+      current.birthtimeNs !== original.birthtimeNs || original.ino === 0n) return false;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const opened = fs.fstatSync(fd, {bigint:true});
+    return opened.dev === original.dev && opened.ino === original.ino &&
+      opened.birthtimeNs === original.birthtimeNs && opened.nlink === 1n;
+  } finally { fs.closeSync(fd); }
+}
+
 function acquireOfficialLock(file, isAlive) {
   const bytes = JSON.stringify({ format: officialLockFormat, version: 1, pid: process.pid }) + '\n';
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -491,8 +504,7 @@ function acquireOfficialLock(file, isAlive) {
     fs.closeSync(fd);
     return () => {
       try {
-        const current = fs.lstatSync(file, { bigint: true });
-        if (current.dev === identity.dev && current.ino === identity.ino) fs.unlinkSync(file);
+        if (sameLockFile(file, identity)) fs.unlinkSync(file);
       } catch { }
     };
   }

@@ -1696,9 +1696,21 @@ function recoverOfficialProfileLock(file) {
   } finally {
     const original = fs.fstatSync(fd, {bigint:true});
     fs.closeSync(fd);
-    const current = fs.lstatSync(guard, {bigint:true, throwIfNoEntry:false});
-    if (current?.dev === original.dev && current.ino === original.ino) fs.unlinkSync(guard);
+    if (sameLockFile(guard, original)) fs.unlinkSync(guard);
   }
+}
+
+// Compare two handles: older Windows Node builds may report dev=0 for lstat.
+function sameLockFile(file, original) {
+  const current = fs.lstatSync(file, {bigint:true, throwIfNoEntry:false});
+  if (!current?.isFile() || current.nlink !== 1n || current.ino !== original.ino ||
+      current.birthtimeNs !== original.birthtimeNs || original.ino === 0n) return false;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const opened = fs.fstatSync(fd, {bigint:true});
+    return opened.dev === original.dev && opened.ino === original.ino &&
+      opened.birthtimeNs === original.birthtimeNs && opened.nlink === 1n;
+  } finally { fs.closeSync(fd); }
 }
 
 function withOfficialProfileLock(env, run) {
@@ -1723,8 +1735,7 @@ function withOfficialProfileLock(env, run) {
   } finally {
     fs.closeSync(fd);
     try {
-      const current = fs.lstatSync(file, {bigint:true});
-      if (identity && current.dev === identity.dev && current.ino === identity.ino) fs.unlinkSync(file);
+      if (identity && sameLockFile(file, identity)) fs.unlinkSync(file);
     } catch { /* never remove an unverified lock */ }
   }
 }

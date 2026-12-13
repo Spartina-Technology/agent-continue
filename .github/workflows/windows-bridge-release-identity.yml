@@ -6,6 +6,7 @@ on:
       - 'bridge/Install-WindowsBridge.ps1'
       - 'bridge/**/*.mjs'
       - 'native/desktop-commander/windows-full-mcp.mjs'
+      - 'native/desktop-commander/runtime-diagnostics.mjs'
       - 'tests/bridge-runtime-snapshot-tests.mjs'
       - 'tests/bridge-upgrade-pair-tests.mjs'
       - 'tests/installed-bridge-labels.test.mjs'
@@ -26,6 +27,7 @@ on:
       - 'bridge/Install-WindowsBridge.ps1'
       - 'bridge/**/*.mjs'
       - 'native/desktop-commander/windows-full-mcp.mjs'
+      - 'native/desktop-commander/runtime-diagnostics.mjs'
       - 'tests/bridge-runtime-snapshot-tests.mjs'
       - 'tests/bridge-upgrade-pair-tests.mjs'
       - 'tests/installed-bridge-labels.test.mjs'
@@ -63,7 +65,7 @@ jobs:
         run: python -m unittest discover -s tests -p test_package.py -k WindowsBridgeArchiveTests -v
       - name: Verify direct and aliased MCP read receipts on minimum Node
         shell: pwsh
-        run: node --test --test-name-pattern="flat payload produces" tests/packaged-mcp-read.test.mjs
+        run: node --test --test-name-pattern="flat payload produces|canonical Bridge setup|Bridge recovers a terminated" tests/packaged-mcp-read.test.mjs tests/bridge-runtime-snapshot-tests.mjs
       - uses: actions/setup-node@v7
         with:
           node-version: '22'

@@ -138,6 +138,19 @@ function probeStat(file, directory = false) {
   const stat = fs.lstatSync(file, { bigint: true });
   if (stat.ino === 0n || fs.realpathSync.native(file) !== file ||
       !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n)) throw Error('unverified_path');
+  // Some Windows Node 22 builds omit the volume ID from path-based stats.
+  // Recover it from a separately opened handle, never wildcard a missing ID.
+  if (!directory && process.platform === 'win32' && stat.dev === 0n) {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const handle = fs.fstatSync(fd, {bigint:true});
+      if (!handle.isFile() || handle.dev === 0n || handle.nlink !== 1n ||
+          handle.ino !== stat.ino || handle.birthtimeNs !== stat.birthtimeNs ||
+          handle.ctimeNs !== stat.ctimeNs || handle.mtimeNs !== stat.mtimeNs ||
+          handle.size !== stat.size) throw Error('unverified_path');
+      return handle;
+    } finally { fs.closeSync(fd); }
+  }
   return stat;
 }
 
