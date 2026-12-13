@@ -571,14 +571,15 @@ function render() {
   renderInstall(releaseEntryAvailable);
 }
 
-function existingMcpConfigured() {
+function existingMcpNeedsPreservation() {
   const value = existingMcpDiagnostic?.state;
-  return value?.mcp === 'configured' && value?.configuration === 'configured';
+  return Boolean(value && (value.mcp !== 'missing' || value.configuration !== 'missing' || value.paused === true));
 }
 
 function existingMcpReady() {
   const value = existingMcpDiagnostic?.state;
-  return existingMcpConfigured() && value.client === 'running' && value.tunnel === 'ready' && value.paused !== true;
+  return value?.mcp === 'configured' && value.configuration === 'configured' && value.mcpHealth === 'ready' &&
+    value.client === 'running' && value.tunnel === 'ready' && value.paused !== true;
 }
 
 function renderExistingMcp() {
@@ -593,7 +594,7 @@ function renderExistingMcp() {
   }
   $('existingChatState').textContent = t('未观测');
   $('existingMcpFeedback').textContent = t(existingMcpReady() ? '检测到现有 MCP 与官方隧道；请复用现有连接并在设备页维护，无需重新安装。此状态不代表对话授权或远端调用成功。' :
-    existingMcpConfigured() ? '检测到现有 MCP 配置；请先在设备页检查或修复，不要覆盖安装。' : existingMcpDiagnosticFeedback);
+    existingMcpNeedsPreservation() ? '检测到现有 MCP 配置；请先在设备页检查或修复，不要覆盖安装。' : existingMcpDiagnosticFeedback);
   $('existingMcpSummaryState').textContent = value ? ' · ' + t(OFFICIAL_STATE_LABELS[value.tunnel]) : '';
   $('checkExistingMcp').setAttribute('aria-disabled', String(!initialized || existingMcpDiagnosticBusy));
   $('checkExistingMcp').setAttribute('aria-busy', String(existingMcpDiagnosticBusy));
@@ -603,9 +604,9 @@ function renderInstall(releaseEntryAvailable = hasWindowsReleaseEntry()) {
   // The install panel answers "install this device's bridge", so it is scoped
   // to its own OS switch and never rewrites the setup target or its review.
   const plan = installPlan(installOs);
-  const existingConfigured = existingMcpConfigured();
-  if (existingConfigured) installConsent = false;
-  $('installSection').hidden = existingConfigured;
+  const preserveExisting = existingMcpNeedsPreservation();
+  if (preserveExisting) installConsent = false;
+  $('installSection').hidden = preserveExisting;
   $('install-title').textContent = t(installOs === 'windows' ? '设置 Windows' : '安装 AgentContinue');
   for (const [elementId, os] of OS_SWITCHES) {
     const element = $(elementId);
@@ -906,7 +907,7 @@ async function checkExistingMcp({ requestPermission = false, trusted = false } =
         ['host-absent', 'transport'].includes(result.reason)) {
       const fallback = await readOfficialTunnelStatus(runtime, undefined, 5000, BROWSER_WAKE_HOST, { retryTransportOnce: true });
       if (sequence !== existingMcpDiagnosticSequence) return;
-      if (fallback.kind === 'observed') result = fallback;
+      if (fallback.kind === 'observed' || (result.reason === 'host-absent' && fallback.reason !== 'host-absent')) result = fallback;
     }
     if (sequence !== existingMcpDiagnosticSequence) return;
     if (result.kind === 'observed') {

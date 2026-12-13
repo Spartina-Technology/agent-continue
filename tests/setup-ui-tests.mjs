@@ -918,6 +918,22 @@ async function probeExistingMcpDiagnostics() {
     });
   }
 
+  await withFixture({uiLanguage:'en', granted:true, officialStatus:'host-absent', officialWakeStatus:'transport'}, async ({page}) => {
+    await page.waitForFunction(() => /unavailable/i.test(document.getElementById('existingMcpFeedback').textContent));
+    const observed = await state(page);
+    assert.equal(new Set(observed.calls.map(c=>c.host)).size, 2);
+    assert.deepEqual(observed.setup, []);
+  });
+  for (const partial of [{mcp:'invalid'}, {configuration:'missing'}, {mcpHealth:'failed'}, {mcpHealth:'unknown'}]) {
+    await withFixture({ uiLanguage:'en', granted:true, officialStatus:{...ready, ...partial} }, async ({page}) => {
+      await page.waitForFunction(() => document.getElementById('existingTunnelState').textContent === 'Ready');
+      const observed = await state(page);
+      assert.equal(observed.installHidden, true);
+      assert.equal(observed.consent, false);
+      assert.match(observed.feedback, /repair/i);
+      assert.deepEqual(observed.setup, []);
+    });
+  }
   await withFixture({ uiLanguage: 'en', granted: true, officialStatus: { ...ready,
     client: 'stopped', tunnel: 'unreachable' } }, async ({ page }) => {
     await page.waitForFunction(() => document.getElementById('existingTunnelState').textContent === 'Unreachable');
