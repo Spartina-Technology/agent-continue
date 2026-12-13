@@ -136,7 +136,7 @@ function Get-TunnelEvidenceProcess([int]$ProcessId) {
 # A desktop session is not an account. Only a direct child from the same
 # session can supply a health endpoint; other rows only explain missing evidence.
 function Select-TunnelClientSnapshot($Bridge, [object[]]$Clients) {
-  $unknown = @{ Observation = 'Uncertain'; Children = @() }
+  $unknown = @{ Observation = 'Uncertain'; UnownedObservation = 'Uncertain'; Children = @() }
   if ($null -eq $Clients -or $null -eq $Bridge.SessionId -or $Bridge.ProcessId -le 0 -or
       $Bridge.CreationDate -isnot [datetime]) { return $unknown }
   $same = $other = $false
@@ -154,19 +154,20 @@ function Select-TunnelClientSnapshot($Bridge, [object[]]$Clients) {
     } elseif ($item.SessionId -eq $Bridge.SessionId) { $same = $true }
     else { $other = $true }
   }
-  $label = if ($children.Count -gt 1) { 'MultipleBridgeChildren' }
-    elseif ($children.Count -eq 1) { 'OneBridgeChild' }
-    elseif ($same -and $other) { 'MixedUnowned' }
+  $unowned = if ($same -and $other) { 'MixedUnowned' }
     elseif ($same) { 'SameSessionUnowned' }
     elseif ($other) { 'OtherSessionOnly' }
     else { 'NoneObserved' }
-  return @{ Observation = $label; Children = $children.ToArray() }
+  $label = if ($children.Count -gt 1) { 'MultipleBridgeChildren' }
+    elseif ($children.Count -eq 1) { 'OneBridgeChild' }
+    else { $unowned }
+  return @{ Observation = $label; UnownedObservation = $unowned; Children = $children.ToArray() }
 }
 
 function Get-TunnelClientSnapshot($Bridge) {
   $query = "SELECT ProcessId, ParentProcessId, CreationDate, SessionId FROM Win32_Process WHERE Name='tunnel-client.exe'"
   try { $clients = @(Get-CimInstance -Query $query -ErrorAction Stop) }
-  catch { return @{ Observation = 'NotObserved'; Children = @() } }
+  catch { return @{ Observation = 'NotObserved'; UnownedObservation = 'NotObserved'; Children = @() } }
   return Select-TunnelClientSnapshot -Bridge $Bridge -Clients $clients
 }
 
@@ -263,6 +264,7 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port, [switch]$CompareInstall, [i
     Bridge = [ordered]@{ Port = $Port; Ready = $false; Mode = $null; Version = $null }
     Startup = [ordered]@{ TaskObserved = $false; LogonTriggerConfigured = $false; RecoveryNotTested = $true }
     Tunnel = [ordered]@{ Attribution = 'NotObserved'; ClientObservation = 'NotObserved'
+      UnownedObservation = 'NotObserved'
       OwnedClientCount = 0; Ready = $null; ControlPlane = $null; Mcp = $null }
     HostedCall = 'NotTested'
   }
@@ -312,6 +314,7 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port, [switch]$CompareInstall, [i
       return [pscustomobject]$result
     }
     $result.Tunnel.ClientObservation = $snapshot.Observation
+    $result.Tunnel.UnownedObservation = $snapshot.UnownedObservation
     $children = $snapshot.Children
     $result.Tunnel.OwnedClientCount = $children.Count
     if ($children.Count -ne 1) {
@@ -346,7 +349,12 @@ function Get-WindowsBridgeTunnelEvidence([int]$Port, [switch]$CompareInstall, [i
         $_.State -eq 'Established' -and (Test-NonLoopbackAddress $_.RemoteAddress)
       }).Count
     } catch { $external = $null }
-    if (!(Test-TunnelListenerOwner $endpoint $child) -or !(Test-TunnelListenerOwner $bridgeEndpoint $bridgeProc)) {
+    # A second child can appear without changing either listener.
+    $finalSnapshot = Get-TunnelClientSnapshot -Bridge $bridgeProc
+    if ($finalSnapshot.Children.Count -ne 1 -or
+        $finalSnapshot.Children[0].ProcessId -ne $child.ProcessId -or
+        $finalSnapshot.Children[0].CreationDate -ne $child.CreationDate -or
+        !(Test-TunnelListenerOwner $endpoint $child) -or !(Test-TunnelListenerOwner $bridgeEndpoint $bridgeProc)) {
       $result.Tunnel.Attribution = 'ChangedDuringObservation'
       return [pscustomobject]$result
     }

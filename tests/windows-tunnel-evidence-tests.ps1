@@ -274,7 +274,7 @@ foreach ($change in @(
 $missing = Get-TunnelClientSnapshot -Bridge $bridge
 Assert-Fixture ($missing.Observation -ceq 'NotObserved' -and !$missing.Children.Count) 'CIM failure is not an empty snapshot'
 
-function Invoke-OwnerFixture([object[]]$Rows, [switch]$Paused, [switch]$Swap, [string]$Mode='openai') {
+function Invoke-OwnerFixture([object[]]$Rows, [switch]$Paused, [switch]$Swap, [string]$Mode='openai', [object[]]$FinalRows) {
     $fixture = @{Rows=$Rows; Owner=$bridge; Child=$owned; Paused=[bool]$Paused; Mode=$Mode; Swap=[bool]$Swap
       Snapshots=0; TunnelQueries=0; Reads=[Collections.Generic.List[string]]::new()}
     function Get-ScheduledTask {}
@@ -297,6 +297,7 @@ function Invoke-OwnerFixture([object[]]$Rows, [switch]$Paused, [switch]$Swap, [s
     function Get-CimInstance($Query) {
         $fixture.Snapshots++
         Assert-Fixture ($Query -ceq "SELECT ProcessId, ParentProcessId, CreationDate, SessionId FROM Win32_Process WHERE Name='tunnel-client.exe'") 'only required process metadata'
+        if ($fixture.Snapshots -gt 1 -and $null -ne $FinalRows) { return $FinalRows }
         return $fixture.Rows
     }
     function Read-TunnelEvidenceHttp($Client,[uri]$BaseUri,$Path) {
@@ -314,7 +315,7 @@ function Invoke-OwnerFixture([object[]]$Rows, [switch]$Paused, [switch]$Swap, [s
     if ($Paused -or $Mode -eq 'local') {
         Assert-Fixture ($fixture.Snapshots -eq 0) 'no process snapshot when paused or local'
     }
-    if ($result.Tunnel.Attribution -ne 'BridgeChildVerified') {
+    if ($result.Tunnel.Attribution -ne 'BridgeChildVerified' -and $null -eq $FinalRows) {
         Assert-Fixture ($fixture.TunnelQueries -eq 0 -and $fixture.Reads.Count -eq 1 -and
           $fixture.Reads[0] -eq '39140/readyz') 'only the Bridge was contacted'
     } else {
@@ -328,7 +329,11 @@ Assert-Fixture ((Invoke-OwnerFixture @($owned,$sibling)).Attribution -ceq 'Multi
 Assert-Fixture ((Invoke-OwnerFixture @($owned) -Swap).Attribution -ceq 'ChangedDuringObservation') 'recheck the parent session'
 Assert-Fixture ((Invoke-OwnerFixture @($owned) -Paused).ClientObservation -ceq 'NotObserved') 'skip paused'
 Assert-Fixture ((Invoke-OwnerFixture @($owned) -Mode local).ClientObservation -ceq 'NotObserved') 'skip local'
-Assert-Fixture ((Invoke-OwnerFixture @($peer,$owned,$other)).Attribution -ceq 'BridgeChildVerified') 'retain owned health path'
+$mixed = Invoke-OwnerFixture @($peer,$owned,$other)
+Assert-Fixture ($mixed.Attribution -ceq 'BridgeChildVerified' -and $mixed.UnownedObservation -ceq 'MixedUnowned') 'retain both ownership observations'
+$race = Invoke-OwnerFixture @($owned) -FinalRows @($owned,$sibling)
+Assert-Fixture ($race.Attribution -ceq 'ChangedDuringObservation' -and $null -eq $race.Mcp -and
+    $null -eq $race.ControlPlane -and $null -eq $race.Ready) 'discard health when another child arrives'
 
 if ($fixtureFailures.Count -gt 0) {
     throw ("Tunnel evidence fixture failures ({0}):{1}{2}" -f $fixtureFailures.Count,
