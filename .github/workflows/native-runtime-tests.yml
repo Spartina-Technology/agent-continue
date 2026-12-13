@@ -10,6 +10,7 @@ on:
       - 'package.json'
       - 'scripts/prepare-npm-payload.mjs'
       - 'tests/npm-package-tests.mjs'
+      - 'tests/packaged-mcp-read.test.mjs'
       - 'tests/windows-installer-recovery-tests.mjs'
       - 'tests/windows-offline-payload-tests.mjs'
       - 'tests/npm-native-release-snapshot-tests.mjs'
@@ -92,6 +93,7 @@ on:
       - 'package.json'
       - 'scripts/prepare-npm-payload.mjs'
       - 'tests/npm-package-tests.mjs'
+      - 'tests/packaged-mcp-read.test.mjs'
       - 'tests/windows-installer-recovery-tests.mjs'
       - 'tests/windows-offline-payload-tests.mjs'
       - 'tests/npm-native-release-snapshot-tests.mjs'
@@ -281,6 +283,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows preview kit regression tests failed' }
           python scripts/build-windows-preview-kit.py --output dist/windows-preview-kit
           if ($LASTEXITCODE -ne 0) { throw 'Windows preview kit build failed' }
+      - name: Verify MCP delivery and lost receipt recovery from the built Windows kit
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: pwsh
+        run: |
+          $kit = './dist/windows-preview-kit/agent-continue-windows-preview-kit.zip'
+          $stage = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          Expand-Archive -LiteralPath $kit -DestinationPath $stage -ErrorAction Stop
+          $env:AC_REHEARSAL_PACKAGE = Join-Path $stage 'WindowsSetup'
+          node --test tests/packaged-mcp-read.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows MCP delivery check failed' }
       - name: Verify Windows hosted launch handoff and preflight the exact built kit
         if: runner.os == 'Windows'
         working-directory: .

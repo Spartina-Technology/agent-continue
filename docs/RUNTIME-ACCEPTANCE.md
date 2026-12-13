@@ -1,6 +1,10 @@
 # Runtime Acceptance Pre-Check (read-only)
 
-## Current Checkpoint (2026-11-17)
+For the 5.9.2 candidate, start with the [read-only installation review](../bridge/README.md),
+the [handoff checklist](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md) and the [validation record](../VALIDATION.md).
+Verify the actual running build and the protected workspace before collecting a client receipt.
+
+## Historical checkpoint (2026-11-17)
 
 The new item 3.0.22 is now Published - public and its public Store page is
 accessible, including the owner's GitHub and LinkedIn profile links. This
@@ -4630,6 +4634,17 @@ an instruction to reinstall the Windows device.
    chat on each surface and the named private test app. Approve only the
    intended `read_file` call. Do not paste the expected marker, tool grants,
    runtime key, or unrelated files into the chat.
+   For a restricted workspace, put `--workspace "<absolute canonical directory>"`
+   before each command (`prepare`, `compare`, `audit`, `history`). Use the same
+   existing non-root directory throughout. For example:
+   `node scripts/hosted-read-acceptance.mjs --workspace "C:\Work\Probe" prepare`.
+   For ChatGPT and Dot read probes longer than 120 path characters, the updated
+   runtime records a SHA-256 digest of the full UTF-8 path instead of a truncated
+   prefix. Older truncated audit rows cannot establish a match. Use a shorter
+   allowed workspace or upgrade the runtime and prepare a fresh probe.
+   This selects the fixture location only; it does not grant access or change
+   Bridge settings. Keep the full probe file path within the 120-character
+   audit limit; a truncated summary cannot verify the call.
 4. Check the actual tool record (the named app, `read_file` and that surface's
    exact file path) and compare its returned text using
    `node scripts/hosted-read-acceptance.mjs compare <runDir> <chatgpt|dot>`

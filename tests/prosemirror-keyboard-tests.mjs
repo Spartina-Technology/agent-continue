@@ -5409,10 +5409,10 @@ try {
     assert.ok(heartbeat.ticks > 0);
     assert.ok(heartbeat.maxGap < 2000);
   });
-  await scenario('One slow chunk automatically continues from the confirmed prefix without replaying or submitting early', async page => {
+  async function verifyChunkRecovery(page, delayMs, reduced) {
     const largePrompt = 'SYNTHETIC_SLOW_AUTOCONTINUE_' + 'c'.repeat(6000);
     const started = await start(page, { prompt: largePrompt, sendMethod: 'auto', intervalMinutes: 30 });
-    await worker.evaluate(async tabId => chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => {
+    await worker.evaluate(async ({tabId, delayMs}) => chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', args: [delayMs], func: delay => {
       const original = document.execCommand.bind(document);
       globalThis.slowContinue = { lengths: [] };
       document.execCommand = (name, ui, value) => {
@@ -5420,12 +5420,12 @@ try {
           slowContinue.lengths.push(value.length);
           if (slowContinue.lengths.length === 1) {
             const begin = performance.now();
-            while (performance.now() - begin < 2100) {}
+            while (performance.now() - begin < delay) {}
           }
         }
         return original(name, ui, value);
       };
-    } }), started.job.tabId);
+    } }), {tabId: started.job.tabId, delayMs});
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
     const counts = await worker.evaluate(async tabId => {
@@ -5435,15 +5435,18 @@ try {
     const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
     assert.equal(counts.lengths.reduce((total, length) => total + length, 0), largePrompt.length);
     assert.equal(counts.lengths[0], 1000);
-    assert.deepEqual(counts.lengths.slice(1, 5), [250, 250, 250, 250]);
-    assert.ok(counts.lengths.includes(500), 'Fast confirmed writes should recover after an isolated stall');
-    assert.ok(counts.lengths.slice(5).every(length => length <= 500));
-    assert.equal(trace.counters.slowChunks, 1);
+    assert.deepEqual(counts.lengths.slice(1, 5), Array(4).fill(reduced));
+    assert.ok(counts.lengths.slice(5).includes(reduced * 2), 'Fast confirmed writes should recover after an isolated stall');
+    assert.ok(counts.lengths.slice(5).every(length => length <= reduced * 2));
+    assert.equal(trace.counters.slowChunks, delayMs >= 2000 ? 1 : 0);
     assert.equal(trace.counters.textChunks, counts.lengths.length);
+    assert.equal(trace.reason, 'receipt-confirmed');
     assert.equal(result.job.sentCount, 1, result.job.statusText);
     assert.deepEqual(observed.sentTexts, [largePrompt]);
     assert.equal(observed.submits, 1);
-  });
+  }
+  await scenario('One slow chunk automatically continues from the confirmed prefix without replaying or submitting early',
+    page => verifyChunkRecovery(page, 2100, 250));
   await scenario('A delayed rewrite during a slow chunk is adopted before one submission', async page => {
     const largePrompt = 'SYNTHETIC_DELAYED_SLOW_' + 'n'.repeat(4500);
     const started = await start(page, { prompt: largePrompt, sendMethod: 'auto', intervalMinutes: 30 });
@@ -8110,6 +8113,8 @@ try {
       });
     }
   });
+  await scenario('A moderate first write returns to full chunks with one confirmed submission',
+    page => verifyChunkRecovery(page, 600, 500));
   const resultCount = executedCases;
   assert.ok(resultCount > 0, 'No selected ProseMirror MV3 scenario was executed');
   console.log(`RESULT ${resultCount}/${resultCount} official ProseMirror MV3 scenarios passed`);

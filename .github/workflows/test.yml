@@ -25,6 +25,8 @@ jobs:
       - run: npm run vendor
       - run: node --input-type=module -e "import { prepareCompatibilityPayload } from './scripts/prepare-npm-payload.mjs'; prepareCompatibilityPayload();"
       - run: npm run test:pdf-vendor
+      - run: node --test tests/bridge-upgrade-pair-tests.mjs tests/content-mutation-cost-tests.mjs
+      - run: pwsh -NoProfile -File tests/bootstrap-workspace-tests.ps1
       - run: npx playwright install --with-deps chromium
       # A headless background tab is not sufficient evidence of hidden-page
       # behavior. The MV3 and ProseMirror suites assert visibility explicitly.

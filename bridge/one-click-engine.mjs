@@ -6,8 +6,9 @@ import { execFile, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
-import { resolveActiveRelease, isRegularNonSymlinkFile as isSafeRegularFile } from './release-manager.mjs';
-import { sanitizeAuditString } from './mcp-security.mjs';
+import { readReleasePointer, resolveActiveRelease, isRegularNonSymlinkFile as isSafeRegularFile } from './release-manager.mjs';
+import { createSecurityGuard, sanitizeAuditString } from './mcp-security.mjs';
+import { resolveWorkspaceScope } from '../native/desktop-commander/windows-full-mcp.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -300,6 +301,11 @@ export function analyzeTunnelProcessEntries(procCheck, targetProfile = DEFAULT_O
     sameAliasEntries,
     otherAliasEntries,
     sameAliasAmbiguous: sameAliasEntries.length > 1,
+    // Classification is diagnostic only; it does not confer ownership.
+    processScope: !ok || entries.length < 2 ? null
+      : sameAliasEntries.length > 1 ? 'same_profile_multiple'
+      : otherAliasEntries.some(e => !e.alias) ? 'unidentified'
+      : sameAliasEntries.length === 1 ? 'distinct_from_target' : 'target_not_seen',
     totalAmbiguous: entries.length > 1,
     ambiguous: entries.length > 1,
   };
@@ -1048,6 +1054,8 @@ export function inspectOfficialProfile(options = {}) {
 function readLocalPausedAliasesFailClosed(env = process.env, platform = process.platform) {
   const pausedSet = new Set();
   const shaByAlias = new Map();
+  const runtimeHashes = new Map();
+  const registeredHashes = new Map();
   let corruptAllPaused = false;
   if (platform !== 'win32' || !env.LOCALAPPDATA) {
     return { pausedSet, shaByAlias, corruptAllPaused };
@@ -1066,7 +1074,10 @@ function readLocalPausedAliasesFailClosed(env = process.env, platform = process.
             break;
           }
           if (entry.paused) pausedSet.add(k);
-          if (typeof entry.profileSha256 === 'string') shaByAlias.set(k, entry.profileSha256.toLowerCase());
+          if (typeof entry.profileSha256 === 'string') {
+            registeredHashes.set(k, entry.profileSha256.toLowerCase());
+            shaByAlias.set(k, entry.profileSha256.toLowerCase());
+          }
         }
       }
     }
@@ -1082,6 +1093,7 @@ function readLocalPausedAliasesFailClosed(env = process.env, platform = process.
         corruptAllPaused = true;
       } else {
         if (rt.paused === true) pausedSet.add(rt.alias);
+        if (typeof rt.profileSha256 === 'string') runtimeHashes.set(rt.alias, rt.profileSha256.toLowerCase());
         if (typeof rt.profileSha256 === 'string' && !shaByAlias.has(rt.alias)) {
           shaByAlias.set(rt.alias, rt.profileSha256.toLowerCase());
         }
@@ -1090,7 +1102,60 @@ function readLocalPausedAliasesFailClosed(env = process.env, platform = process.
   } catch {
     corruptAllPaused = true;
   }
-  return { pausedSet, shaByAlias, corruptAllPaused };
+  return { pausedSet, shaByAlias, corruptAllPaused, registeredHashes, runtimeHashes };
+}
+
+// Evidence only: never repair a mismatch or return profile material.
+export function observeProfileAgreement(alias, env = process.env, platform = process.platform) {
+  if (platform !== 'win32' || !env.APPDATA || !env.LOCALAPPDATA ||
+      typeof alias !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(alias)) return null;
+  const registry = readLocalPausedAliasesFailClosed(env, platform);
+  if (registry.corruptAllPaused || registry.pausedSet.has(alias)) return null;
+  const registered = registry.registeredHashes.get(alias);
+  const runtime = registry.runtimeHashes.get(alias);
+  if (![registered, runtime].every(v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v))) return null;
+  try {
+    const file = path.join(resolveProfileDir(env, platform), alias + '.yaml');
+    if (!fs.lstatSync(file).isFile()) return null;
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    const result = { recordsAgree: registered === runtime, matchesRegistry: actual === registered, matchesRuntime: actual === runtime };
+    // Startup is a separate snapshot without an alias. Never infer ownership or trust from it.
+    const startupPath = path.join(env.LOCALAPPDATA, 'AgentContinue', 'official-runtime-startup.json');
+    try {
+      const stat = fs.lstatSync(startupPath);
+      result.startup = null;
+      if (!stat.isFile() || stat.size > 4096) return result;
+      const snapshot = JSON.parse(fs.readFileSync(startupPath, 'utf8'));
+      if (snapshot?.format === 'agent-continue-official-startup' && snapshot.version === 1 &&
+          typeof snapshot.enabled === 'boolean' && typeof snapshot.profileSha256 === 'string' &&
+          /^[a-f0-9]{64}$/i.test(snapshot.profileSha256)) {
+        const digest = snapshot.profileSha256.toLowerCase();
+        result.startup = { enabled: snapshot.enabled, matchesRuntime: digest === runtime, matchesFile: digest === actual };
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') result.startup = null;
+    }
+    return result;
+  } catch { return null; }
+}
+
+function profileHold(alias, fullPath, registry) {
+  if (registry.corruptAllPaused) return 'registry_invalid';
+  if (registry.pausedSet.has(alias)) return 'pause_recorded';
+  const expected = registry.shaByAlias.get(alias);
+  if (!expected) return null;
+  try {
+    if (!fs.lstatSync(fullPath).isFile()) return 'profile_unreadable';
+    const actual = crypto.createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
+    return actual === expected ? null : 'profile_changed';
+  } catch { return 'profile_unreadable'; }
+}
+
+export function observeProfileHold(alias, env = process.env, platform = process.platform) {
+  if (typeof alias !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(alias)) return 'unknown';
+  const dir = resolveProfileDir(env, platform);
+  if (!dir) return 'unknown';
+  return profileHold(alias, path.join(dir, alias + '.yaml'), readLocalPausedAliasesFailClosed(env, platform));
 }
 
 export function discoverOfficialProfiles(options = {}) {
@@ -1098,7 +1163,7 @@ export function discoverOfficialProfiles(options = {}) {
   const platform = options.platform ?? process.platform;
   const profileDir = options.profileDir ?? resolveProfileDir(env, platform);
   if (!profileDir || !fs.existsSync(profileDir)) return [];
-  const { pausedSet, shaByAlias, corruptAllPaused } = readLocalPausedAliasesFailClosed(env, platform);
+  const registry = readLocalPausedAliasesFailClosed(env, platform);
   const profiles = [];
   let dirEntries = [];
   try {
@@ -1113,17 +1178,7 @@ export function discoverOfficialProfiles(options = {}) {
     const alias = fname.slice(0, -5);
     if (!/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(alias)) continue;
     const fullPath = path.join(profileDir, fname);
-    let shaDrift = false;
-    const expectedSha = shaByAlias.get(alias);
-    if (expectedSha) {
-      try {
-        const rawBytes = fs.readFileSync(fullPath);
-        const actualSha = crypto.createHash('sha256').update(rawBytes).digest('hex').toLowerCase();
-        if (actualSha !== expectedSha) shaDrift = true;
-      } catch {
-        shaDrift = true;
-      }
-    }
+    const hold = profileHold(alias, fullPath, registry);
     const inspected = inspectOfficialProfile({ profile: alias, profileDir, env, platform });
     if (!inspected.exists) continue;
     profiles.push({
@@ -1136,7 +1191,8 @@ export function discoverOfficialProfiles(options = {}) {
       initGateEnabled: Boolean(inspected.initGateEnabled),
       healthUrlFile: inspected.healthUrlFile || null,
       healthUrlCandidates: inspected.healthUrlCandidates || [],
-      paused: Boolean(corruptAllPaused || pausedSet.has(alias) || shaDrift),
+      paused: Boolean(hold),
+      profileHold: hold,
     });
   }
   return profiles;
@@ -1344,16 +1400,22 @@ function isStrictBridgeManagedProfile(inspected, mcpScript, platform = process.p
     const appCandidate = path.join(rootDir, 'app', 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     if (isSafeRegularFile(appCandidate)) addCandidateScript(appCandidate);
     try {
+      if (!readReleasePointer(rootDir).exists) continue;
       const active = resolveActiveRelease({
         installDir: rootDir,
-        verifyIntegrity: false,
+        verifyIntegrity: true,
         allowLegacyFallback: false,
         platform,
       });
-      if (active?.ok && typeof active.mcpEntry === 'string' && isSafeRegularFile(active.mcpEntry)) {
-        addCandidateScript(active.mcpEntry);
+      if (!active.ok) return false;
+      // The installed launcher is outside the immutable release tree.
+      if (fs.existsSync(launcherCandidate)) {
+        const source = path.join(active.releaseDir, 'bridge', 'mcp-stdio-launcher.mjs');
+        if (!isSafeRegularFile(launcherCandidate, fs.statSync(source).size) ||
+            !fs.readFileSync(source).equals(fs.readFileSync(launcherCandidate))) return false;
       }
-    } catch { /* ignore inactive or invalid release pointers */ }
+      addCandidateScript(active.mcpEntry);
+    } catch { return false; }
   }
 
   if (parts.length === 3) {
@@ -1390,6 +1452,17 @@ function isRegularNonSymlinkFile(filePath) {
   return isSafeRegularFile(filePath);
 }
 
+// Diagnostic only: command compatibility does not establish account ownership.
+export function observeManagedCommand(alias, dataDir, env = process.env, platform = process.platform) {
+  if (platform !== 'win32' || !env.APPDATA || !dataDir || typeof alias !== 'string' ||
+      !/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(alias)) return null;
+  try {
+    const inspected = inspectOfficialProfile({ profile: alias, env, platform });
+    if (!inspected.exists || !readReleasePointer(dataDir).exists) return null;
+    return isStrictBridgeManagedProfile(inspected, defaultWindowsMcpScriptPath(dataDir), platform, spawnSync, dataDir);
+  } catch { return null; }
+}
+
 export function syncNativeProfileShaIfUnpaused({
   alias,
   profilePath,
@@ -1401,7 +1474,12 @@ export function syncNativeProfileShaIfUnpaused({
   runSpawnSync = spawnSync,
 } = {}) {
   try {
-    if (platform !== 'win32' || !env?.LOCALAPPDATA || !alias || !profilePath || !mcpScript) return false;
+    if (platform !== 'win32' || !env?.LOCALAPPDATA || !env.APPDATA || !alias || !profilePath || !mcpScript) return false;
+    // Native registration belongs to the user's canonical profile, not a same-name staging copy.
+    if (!/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(alias) || !path.isAbsolute(env.APPDATA)) return false;
+    const registeredDir = resolveProfileDir(env, platform);
+    if (path.relative(path.join(registeredDir, alias + '.yaml'), profilePath) !== '' ||
+        !fs.lstatSync(registeredDir).isDirectory()) return false;
     if (dataDir && readBridgePausedFailClosed(dataDir)) return false;
     if (!isRegularNonSymlinkFile(profilePath)) return false;
     const inspected = inspectOfficialProfile({
@@ -1418,12 +1496,19 @@ export function syncNativeProfileShaIfUnpaused({
     const shaHexRe = /^[a-f0-9]{64}$/i;
 
     const rtPath = path.join(acDir, 'official-runtime.json');
+    const originals = new Map();
+    const readSnapshot = file => {
+      const raw = fs.readFileSync(file, 'utf8');
+      const parsed = JSON.parse(raw);
+      originals.set(file, raw);
+      return parsed;
+    };
     let rt = null;
     let preSyncRtSha = null;
     if (fs.existsSync(rtPath)) {
       if (!isRegularNonSymlinkFile(rtPath)) return false;
       try {
-        rt = JSON.parse(fs.readFileSync(rtPath, 'utf8'));
+        rt = readSnapshot(rtPath);
       } catch {
         return false;
       }
@@ -1443,7 +1528,7 @@ export function syncNativeProfileShaIfUnpaused({
     if (fs.existsSync(tunnelsPath)) {
       if (!isRegularNonSymlinkFile(tunnelsPath)) return false;
       try {
-        tunnelsData = JSON.parse(fs.readFileSync(tunnelsPath, 'utf8'));
+        tunnelsData = readSnapshot(tunnelsPath);
       } catch {
         return false;
       }
@@ -1462,6 +1547,7 @@ export function syncNativeProfileShaIfUnpaused({
     }
 
     let updated = false;
+    const pending = [];
 
     if (
       rt
@@ -1471,10 +1557,7 @@ export function syncNativeProfileShaIfUnpaused({
       && rt.profileSha256.toLowerCase() !== newSha
     ) {
       const nextRt = { ...rt, profileSha256: newSha };
-      const tmpRt = `${rtPath}.tmp.${process.pid}`;
-      fs.writeFileSync(tmpRt, JSON.stringify(nextRt) + '\n', 'utf8');
-      fs.renameSync(tmpRt, rtPath);
-      updated = true;
+      pending.push([rtPath, nextRt]);
     }
 
     if (
@@ -1490,10 +1573,7 @@ export function syncNativeProfileShaIfUnpaused({
           [alias]: { ...targetEntry, profileSha256: newSha },
         },
       };
-      const tmpTunnels = `${tunnelsPath}.tmp.${process.pid}`;
-      fs.writeFileSync(tmpTunnels, JSON.stringify(nextData) + '\n', 'utf8');
-      fs.renameSync(tmpTunnels, tunnelsPath);
-      updated = true;
+      pending.push([tunnelsPath, nextData]);
     }
 
     const expectedStartupPrevSha = typeof previousProfileSha === 'string' && shaHexRe.test(previousProfileSha)
@@ -1502,7 +1582,7 @@ export function syncNativeProfileShaIfUnpaused({
     const startupPath = path.join(acDir, 'official-runtime-startup.json');
     if (expectedStartupPrevSha && isSafeRegularFile(startupPath, 4096)) {
       try {
-        const startup = JSON.parse(fs.readFileSync(startupPath, 'utf8'));
+        const startup = readSnapshot(startupPath);
         if (
           startup
           && typeof startup === 'object'
@@ -1515,19 +1595,52 @@ export function syncNativeProfileShaIfUnpaused({
           && startup.profileSha256.toLowerCase() === expectedStartupPrevSha
           && startup.profileSha256.toLowerCase() !== newSha
         ) {
-          const nextStartup = { ...startup, profileSha256: newSha };
-          const tmpStartup = `${startupPath}.tmp.${process.pid}`;
-          fs.writeFileSync(tmpStartup, JSON.stringify(nextStartup) + '\n', 'utf8');
-          fs.renameSync(tmpStartup, startupPath);
-          updated = true;
+          pending.push([startupPath, { ...startup, profileSha256: newSha }]);
         }
       } catch { /* ignore malformed or inaccessible official-runtime-startup.json */ }
+    }
+
+    // Stage all eligible snapshots before publishing any. Separate renames are not crash-atomic.
+    const staged = new Map();
+    try {
+      for (const [dest, data] of pending) {
+        const temp = `${dest}.tmp.${process.pid}`;
+        const fd = fs.openSync(temp, 'wx', 0o600);
+        const published = JSON.stringify(data) + '\n';
+        staged.set(temp, {dest, published});
+        try { fs.writeFileSync(fd, published, 'utf8'); }
+        finally { fs.closeSync(fd); }
+      }
+      for (const [temp, {dest, published}] of staged) {
+        // A pause or reconfiguration can arrive during staging or between renames.
+        if (dataDir && readBridgePausedFailClosed(dataDir)) return false;
+        for (const file of [rtPath, tunnelsPath, startupPath]) {
+          if (!originals.has(file)) {
+            if (file !== startupPath && fs.existsSync(file)) return false;
+          } else if (!isRegularNonSymlinkFile(file) || fs.readFileSync(file, 'utf8') !== originals.get(file)) {
+            return false;
+          }
+        }
+        if (!isRegularNonSymlinkFile(temp) || fs.readFileSync(temp, 'utf8') !== published) return false;
+        fs.renameSync(temp, dest);
+        originals.set(dest, published);
+        staged.delete(temp);
+        updated = true;
+      }
+    } finally {
+      for (const temp of staged.keys()) {
+        try { fs.unlinkSync(temp); } catch { /* best effort */ }
+      }
     }
 
     return updated;
   } catch {
     return false;
   }
+}
+
+function changesTunnelBinding(existing, requested) {
+  return Boolean(existing.exists && requested && existing.tunnelId !== requested);
 }
 
 export function configureOrUpgradeOfficialProfile(options = {}) {
@@ -1541,6 +1654,15 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const profileDir = options.profileDir ?? resolveProfileDir(env, platform);
   const stateDir = options.stateDir ?? resolveStateDir(env);
+  // A sandbox or secondary bridge must not take over the desktop's shared profile.
+  if (platform === 'win32' && process.env.APPDATA) {
+    const shared = resolveProfileDir(process.env, 'win32');
+    if (path.win32.relative(shared, profileDir) === '' &&
+        (!process.env.LOCALAPPDATA || !dataDir ||
+         path.win32.relative(path.join(process.env.LOCALAPPDATA, 'AgentContinueBridge'), dataDir) !== '')) {
+      throw new Error('isolated_bridge_requires_separate_profile_dir');
+    }
+  }
   const existing = inspectOfficialProfile({ profile: alias, profileDir, env, platform });
 
   const inputTunnelId = typeof options.tunnelId === 'string' ? options.tunnelId.trim() : '';
@@ -1550,13 +1672,34 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
     throw new Error('invalid_tunnel_id: Tunnel ID must start with tunnel_');
   }
 
+  if (changesTunnelBinding(existing, inputTunnelId)) {
+    throw new Error('tunnel_binding_requires_separate_profile');
+  }
   let effectiveTunnelId = inputTunnelId || existing.tunnelId || '';
   let effectiveApiKeyRef = existing.parsed?.control_plane?.api_key || '';
+
+  let backupReady = false;
+  function ensureProfileBackup() {
+    if (!existing.exists || backupReady) return;
+    const backup = existing.profilePath + '.bak';
+    const temp = backup + '.tmp.' + crypto.randomUUID();
+    try {
+      if (!isRegularNonSymlinkFile(existing.profilePath)) throw new Error();
+      fs.copyFileSync(existing.profilePath, temp, fs.constants.COPYFILE_EXCL);
+      if (!fs.readFileSync(temp).equals(fs.readFileSync(existing.profilePath))) throw new Error();
+      fs.renameSync(temp, backup);
+      backupReady = true;
+    } catch {
+      try { fs.unlinkSync(temp); } catch { /* not created */ }
+      throw new Error('official_profile_backup_failed');
+    }
+  }
 
   if (inputApiKey) {
     if (inputApiKey.startsWith('file:') || inputApiKey.startsWith('env:')) {
       effectiveApiKeyRef = inputApiKey;
     } else {
+      ensureProfileBackup();
       const secretsDir = path.join(dataDir, 'secrets');
       fs.mkdirSync(secretsDir, { recursive: true });
       const keyFile = path.join(secretsDir, `${alias}.key`);
@@ -1635,10 +1778,7 @@ export function configureOrUpgradeOfficialProfile(options = {}) {
   fs.mkdirSync(path.join(stateDir, 'health'), { recursive: true });
   fs.mkdirSync(path.join(stateDir, 'logs'), { recursive: true });
 
-  if (existing.exists) {
-    const bakPath = `${existing.profilePath}.bak`;
-    try { fs.copyFileSync(existing.profilePath, bakPath); } catch { /* ignore */ }
-  }
+  ensureProfileBackup();
 
   const baseObj = existing.parsed && typeof existing.parsed === 'object'
     ? JSON.parse(JSON.stringify(existing.parsed))
@@ -1812,19 +1952,40 @@ export async function probeTunnelLoopbackHealth(healthUrlOrCandidates, fetchImpl
     if (!/^http:\/\/127\.0\.0\.1:\d+$/i.test(baseUrl)) continue;
     sawUnreachableUrl = true;
     try {
-      const readyRes = await fetchImpl(`${baseUrl}/readyz`, { signal: AbortSignal.timeout(3000) });
+      const readyRes = await fetchImpl(`${baseUrl}/readyz`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
       let mcpState = 'not_observed';
+      let mcpObservation = null;
       try {
-        const mcpRes = await fetchImpl(`${baseUrl}/health/mcp`, { signal: AbortSignal.timeout(3000) });
+        const mcpRes = await fetchImpl(`${baseUrl}/health/mcp`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
         const mcpJson = await mcpRes.json().catch(() => null);
-        if (mcpJson && typeof mcpJson.status === 'string') mcpState = mcpJson.status;
-        else if (mcpJson && typeof mcpJson.state === 'string') mcpState = mcpJson.state;
-        else if (mcpRes.ok) mcpState = 'ready';
+        // Tunnel 0.0.22 can report HTTP 200 with status=unknown, state=not_observed.
+        if (mcpRes.ok && mcpJson && (mcpJson.component === undefined || mcpJson.component === 'mcp')) {
+          const detail = mcpJson.state ?? mcpJson.status;
+          const info = mcpJson.details;
+          if (info && typeof info === 'object' && !Array.isArray(info)) {
+            const list = info.tools_list;
+            // Only discovery metadata; never retain tool names, identity or call payloads.
+            mcpObservation = {
+              initializeOk: info.initialize?.ok === true,
+              serverDiscoverOk: info.server_discover?.ok === true,
+              toolsListComplete: list?.ok === true && list.complete === true &&
+                !list.partial && !list.limited && !mcpJson.limited,
+              retainedToolCount: Number.isSafeInteger(list?.retained_count) && list.retained_count >= 0
+                ? list.retained_count : null,
+            };
+          }
+          if (mcpJson.limited === true) mcpState = 'limited';
+          else if (typeof detail === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(detail)) {
+            mcpState = detail === 'ready' && ['unknown', 'error', 'failed', 'degraded'].includes(mcpJson.status)
+              ? mcpJson.status : detail;
+          }
+        }
       } catch { /* optional endpoint */ }
       return {
         reachable: true,
         ready: readyRes.ok,
         mcpState,
+        mcpObservation,
         healthUrl: baseUrl,
         urlFile: healthUrlFile,
       };
@@ -1833,15 +1994,48 @@ export async function probeTunnelLoopbackHealth(healthUrlOrCandidates, fetchImpl
   return { reachable: false, ready: false, mcpState: sawUnreachableUrl ? 'unreachable' : 'not_observed' };
 }
 
+export function controlPollRetrying(data) {
+  const failures = data?.details?.consecutive_failures;
+  return data?.schema_version === 1 && data.component === 'control-plane' &&
+    data.state === 'polling' && Number.isSafeInteger(failures) && failures > 0;
+}
+
+export async function checkSetupControlPlane(health, fetchImpl = globalThis.fetch) {
+  if (!health.ready || !/^http:\/\/127\.0\.0\.1:\d+$/.test(health.healthUrl)) return health;
+  try {
+    const res = await fetchImpl(health.healthUrl + '/health/control-plane', {
+      signal: AbortSignal.timeout(1500), redirect: 'error',
+    });
+    if (res.status !== 200) return health;
+    const data = await res.json();
+    const {current_poll_age_seconds: age, deadline_seconds: deadline} = data?.details ?? {};
+    if (data?.schema_version === 1 && data.component === 'control-plane' &&
+        data.state === 'polling' && Number.isFinite(age) && Number.isFinite(deadline) &&
+        deadline > 0 && age > deadline) {
+      return {...health, ready:false, pollOverdue:true, mcpState:'not_observed', mcpObservation:null};
+    }
+    if (controlPollRetrying(data)) {
+      return {...health, ready:false, pollRetrying:true, mcpState:'not_observed', mcpObservation:null};
+    }
+  } catch { /* Older clients may not expose control-plane timing. */ }
+  return health;
+}
+
 export function verifyMcpToolsHandshake(options = {}) {
   const dataDir = options.dataDir;
+  // Listing tools can succeed while execution is paused. Re-read after the child exits.
+  const held = () => dataDir && createSecurityGuard({
+    policyFilePath: path.join(dataDir, 'bridge-policy.json'),
+  }).isPaused();
+  const unavailable = { ok:false, tools:0, detail:'Bridge paused or local policy unreadable.' };
+  if (held()) return unavailable;
   const mcpScript = options.mcpScriptPath || defaultWindowsMcpScriptPath(dataDir);
   const runSpawnSync = options.spawnSync ?? spawnSync;
   if (!fs.existsSync(mcpScript)) {
     return { ok: false, tools: 0, detail: 'windows-full-mcp.mjs not found.' };
   }
   const input = [
-    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'one-click-doctor', version: '5.9.1' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'one-click-doctor', version: '5.9.2' } } }),
     JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
   ].join('\n') + '\n';
@@ -1859,15 +2053,34 @@ export function verifyMcpToolsHandshake(options = {}) {
       } : {}),
     },
   });
+  if (held()) return unavailable;
   const lines = String(r.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   let toolCount = 0;
+  let names = [];
+  let replies = 0;
   for (const line of lines) {
     try {
       const msg = JSON.parse(line);
+      if (msg.id === 2) replies++;
       if (msg.id === 2 && Array.isArray(msg.result?.tools)) {
         toolCount = msg.result.tools.length;
+        if (!msg.error && !msg.result.nextCursor) names = msg.result.tools.map(tool => tool?.name);
       }
     } catch { /* ignore */ }
+  }
+  if (dataDir) {
+    let config;
+    try {
+      config = JSON.parse(fs.readFileSync(path.join(dataDir, 'bridge-config.json'), 'utf8'));
+    } catch { /* No verified workspace configuration. */ }
+    const scope = resolveWorkspaceScope(config, dataDir);
+    if (scope) {
+      const ok = scope.active.length > 0 && r.status === 0 && !r.error && replies === 1 &&
+        names.length === scope.active.length && scope.active.every(name => names.includes(name));
+      return { ok, tools: toolCount, restricted: true,
+        detail: ok ? (config.workspaceReadOnly ? 'Workspace MCP read-only tool list verified.' :
+          'Workspace MCP read/write tool list verified.') : 'Workspace MCP scope or tool list unverified.' };
+    }
   }
   return {
     ok: toolCount >= 18,
@@ -2004,15 +2217,18 @@ export function ensureWindowsPersistenceTask(options = {}) {
     const flags = new Map();
     for (let i = 0; i < argv.length; i++) {
       const flag = argv[i] === '--profile' ? '--openai-profile' : argv[i];
-      if (flag === '--workspace-only') {
+      if (flag === '--workspace-only' || flag === '--workspace-read-only') {
+        if (flags.has(flag)) return null;
         flags.set(flag, true);
         continue;
       }
       if (!['--mode', '--port', '--openai-profile', '--data-dir', '--public-url', '--cloudflare-token', '--workspace'].includes(flag)) return null;
       const value = argv[++i];
       if (!value || value.startsWith('--') || (flags.has(flag) && flag !== '--workspace')) return null;
+      if (flag === '--workspace' && flags.has(flag) && argv.includes('--workspace-read-only')) return null;
       flags.set(flag, value);
     }
+    if (flags.has('--workspace-read-only') && !flags.has('--workspace')) return null;
     const registeredPort = flags.get('--port');
     if (flags.get('--mode') !== (mode === 'auto' ? 'openai' : mode)
       || !samePath(flags.get('--data-dir'), dataDir)
@@ -2063,7 +2279,7 @@ export function ensureWindowsPersistenceTask(options = {}) {
     const disabledTask = task?.state === 'Disabled';
     // The automatic installer invocation does not round-trip these launch options.
     const protectedOptions = [taskFlags, shortcutFlags].some((flags) => flags
-      && ['--workspace-only', '--workspace', '--public-url', '--cloudflare-token'].some((flag) => flags.has(flag)));
+      && ['--workspace-only', '--workspace-read-only', '--workspace', '--public-url', '--cloudflare-token'].some((flag) => flags.has(flag)));
     const clear = observed && !conflict && !duplicate && settingsAgree;
     const canRepair = clear && !protectedOptions && !disabledTask;
     if (clear && task && ['Running', 'Ready'].includes(task.state)) {
@@ -2189,6 +2405,25 @@ export async function runOneClickSetupAndHeal(options = {}) {
     };
   }
 
+  const currentHold = () => profileHold(profile, path.join(profileDir, profile + '.yaml'),
+    readLocalPausedAliasesFailClosed(options.env ?? process.env, options.platform ?? process.platform));
+  const heldResult = reason => {
+    const summary = 'Official profile held: ' + reason;
+    steps.push({ id: 'profile', title: 'Official Tunnel Profile', titleZh: '官方隧道配置',
+      status: 'action_needed', detail: summary });
+    return { ok: false, paused: true, error: 'profile_held', profileHold: reason,
+      needsInput: false, needs: [], profile, mode, steps, durationMs: Date.now() - startedAt,
+      doctor: null, mcpTools: 0, tunnelReady: false, mcpHealth: 'not_observed',
+      summary, summaryZh: '隧道配置处于保护状态，未继续启动。' };
+  };
+  const before = currentHold();
+  if (before && (options.bootVerifyOnly || options.backgroundRepair || before !== 'profile_changed')) return heldResult(before);
+  if (before === 'profile_changed') {
+    const inspected = inspectOfficialProfile({ profile, profileDir, env: options.env, platform: options.platform });
+    if (!isStrictBridgeManagedProfile(inspected, options.mcpScriptPath || defaultWindowsMcpScriptPath(dataDir),
+      options.platform ?? process.platform, options.spawnSync ?? spawnSync, dataDir)) return heldResult(before);
+  }
+
   // Step 1: Environment check
   const envInfo = detectEnvironment(options);
   steps.push({
@@ -2223,9 +2458,6 @@ export async function runOneClickSetupAndHeal(options = {}) {
   const existingProfile = inspectOfficialProfile({ profile, profileDir, env: options.env, platform: options.platform });
   const inputTunnelId = typeof options.tunnelId === 'string' ? options.tunnelId.trim() : '';
   const inputApiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : '';
-  const effectiveKeyRef = inputApiKey || (existingProfile.parsed?.control_plane?.api_key || '');
-  const resolvedKeyLiteral = readSecretFromRefOrLiteral(effectiveKeyRef);
-  const isAdminKey = classifyOpenAIKey(resolvedKeyLiteral) === 'admin';
 
   if (inputTunnelId && !/^tunnel_[a-zA-Z0-9_-]{6,128}$/.test(inputTunnelId)) {
     steps.push({
@@ -2250,6 +2482,17 @@ export async function runOneClickSetupAndHeal(options = {}) {
     };
   }
 
+  if (changesTunnelBinding(existingProfile, inputTunnelId)) {
+    return {
+      ok: false, needsInput: true, needs: ['profile'], code: 'tunnel_binding_requires_separate_profile',
+      durationMs: Date.now() - startedAt, profile, mode, steps, doctor: null, mcpTools: 0,
+      summary: 'This profile belongs to another tunnel or its binding is unknown. Choose a separate profile.',
+      summaryZh: '当前配置已绑定其他隧道或绑定关系不明。请为目标隧道选择独立配置。',
+    };
+  }
+  const effectiveKeyRef = inputApiKey || (existingProfile.parsed?.control_plane?.api_key || '');
+  const resolvedKeyLiteral = readSecretFromRefOrLiteral(effectiveKeyRef);
+  const isAdminKey = classifyOpenAIKey(resolvedKeyLiteral) === 'admin';
   let tunnelRes = { ok: false, needsApiKey: true };
   if (!resolvedKeyLiteral) {
     steps.push({
@@ -2324,21 +2567,9 @@ export async function runOneClickSetupAndHeal(options = {}) {
     tunnelId: tunnelRes.tunnelId,
   });
 
-  // Step 4: Profile & 26-tool Windows + SSH + Computer Use MCP auto-config
+  // Profile configuration is separate from the tool handshake and active scope.
   let profileRes;
   if (options.bootVerifyOnly && existingProfile.valid && existingProfile.hasFullMcp && existingProfile.initGateEnabled) {
-    if (!pausedNow && !readBridgePausedFailClosed(dataDir)) {
-      const verifyMcpScript = options.mcpScriptPath || defaultWindowsMcpScriptPath(dataDir);
-      syncNativeProfileShaIfUnpaused({
-        alias: profile,
-        profilePath: existingProfile.profilePath,
-        mcpScript: verifyMcpScript,
-        dataDir,
-        env: options.env ?? process.env,
-        platform: options.platform ?? process.platform,
-        runSpawnSync: options.spawnSync ?? spawnSync,
-      });
-    }
     profileRes = {
       ok: true,
       action: 'verified',
@@ -2347,7 +2578,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
       profilePath: existingProfile.profilePath,
       healthUrlFile: existingProfile.healthUrlFile,
       healthUrlCandidates: existingProfile.healthUrlCandidates,
-      detail: `Official profile '${profile}' verified read-only (26-tool MCP + 409 init gate).`,
+      detail: `Official profile '${profile}' verified without changes (managed MCP + 409 init gate).`,
     };
   } else {
     try {
@@ -2364,6 +2595,9 @@ export async function runOneClickSetupAndHeal(options = {}) {
     }
   }
 
+  // A verified command alone does not prove native registration was synchronized.
+  const remainingHold = currentHold();
+  if (remainingHold) return heldResult(remainingHold);
   if (profileRes.needsInput) {
     steps.push({
       id: 'profile',
@@ -2410,12 +2644,12 @@ export async function runOneClickSetupAndHeal(options = {}) {
     state: persistRes.state,
   });
 
-  // Step 6: 26-Tool Windows + OpenSSH + Computer Use MCP Handshake + Official `tunnel-client doctor --json`
+  // Step 6: Check the tool set for the configured scope independently of tunnel health.
   const mcpCheck = verifyMcpToolsHandshake({ ...options, dataDir });
   steps.push({
     id: 'mcp',
-    title: 'Windows + SSH + Computer Use MCP Self-Test',
-    titleZh: 'Windows + SSH + Computer Use MCP 握手校验',
+    title: mcpCheck.restricted ? 'Workspace MCP Self-Test' : 'Windows + SSH + Computer Use MCP Self-Test',
+    titleZh: mcpCheck.restricted ? '工作区 MCP 握手校验' : 'Windows + SSH + Computer Use MCP 握手校验',
     status: mcpCheck.ok ? 'pass' : 'fail',
     detail: sanitizeAuditString(mcpCheck.detail, 180),
     tools: mcpCheck.tools,
@@ -2446,11 +2680,12 @@ export async function runOneClickSetupAndHeal(options = {}) {
     platform: options.platform,
   });
   let externalProcAlive = procCheck.ok && reconcileRes.sameAliasAliveAfter;
-  let healed = false;
+  let healAttempted = false;
   const wantsHeal = !health.ready
     || (!options.bootVerifyOnly && !externalProcAlive && (profileRes.action === 'created' || profileRes.action === 'upgraded' || binaryRes.action === 'upgraded'));
   if (wantsHeal && !pausedNow && !externalProcAlive && typeof options.onHealTunnel === 'function') {
     try {
+      healAttempted = true;
       await options.onHealTunnel({
         mode,
         profile,
@@ -2458,7 +2693,6 @@ export async function runOneClickSetupAndHeal(options = {}) {
         profileDir: profileRes.profilePath ? path.dirname(profileRes.profilePath) : resolveProfileDir(options.env ?? process.env, options.platform ?? process.platform),
         healthUrlFile: profileRes.healthUrlFile,
       });
-      healed = true;
       health = await probeTunnelLoopbackHealth(healthCandidates, options.fetch ?? globalThis.fetch);
       procCheck = inspectRunningTunnelProcesses(options);
     } catch { /* doctor will report */ }
@@ -2478,6 +2712,9 @@ export async function runOneClickSetupAndHeal(options = {}) {
         profile,
       });
 
+  // Only affect the reported outcome, never authorize termination from a slow poll.
+  health = await checkSetupControlPlane(health, options.fetch ?? globalThis.fetch);
+  const healed = healAttempted && health.ready === true;
   const isAuthFailureWithAdminKey = isAdminKey
     && !doctorRes.ok
     && ((doctorRes.failedIds || []).some(id => /auth|key|control|permission|tunnel/i.test(id))
@@ -2521,8 +2758,11 @@ export async function runOneClickSetupAndHeal(options = {}) {
     id: 'doctor',
     title: 'Integrated Official Doctor & Live Tunnel',
     titleZh: '集成官方 Doctor 与实时隧道健康',
-    status: doctorRes.ok ? (healed ? 'fixed' : 'pass') : (health.ready ? 'warn' : 'fail'),
-    detail: sanitizeAuditString(`${doctorRes.detail}${health.ready ? ' · Loopback /readyz OK' : ''}`, 180),
+    status: health.pollOverdue ? 'fail' : health.pollRetrying ? 'warn' : !health.ready ? 'fail' : doctorRes.ok ? (healed ? 'fixed' : 'pass') : 'warn',
+    detail: health.pollOverdue ? 'Control-plane poll exceeded its deadline; local HTTP is reachable.'
+      : health.pollRetrying ? 'Control-plane retry in progress; waiting for a successful poll.'
+      : !health.ready && doctorRes.ok ? 'Configuration passed; local tunnel readiness not confirmed.'
+      : sanitizeAuditString(`${doctorRes.detail}${health.ready ? ' · Loopback /readyz OK' : ''}`, 180),
     passed: doctorRes.passed,
     failed: doctorRes.failed,
     skipped: doctorRes.skipped,
@@ -2533,7 +2773,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
     binaryRes.ok &&
     profileRes.ok &&
     mcpCheck.ok &&
-    (doctorRes.ok || health.ready)
+    !health.pollOverdue && !health.pollRetrying && health.ready === true
   );
 
   const sanitizedSteps = steps.map(s => ({
@@ -2546,6 +2786,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
     needsInput: false,
     needs: [],
     healed,
+    healAttempted,
     durationMs: Date.now() - startedAt,
     profile,
     mode,
@@ -2553,6 +2794,8 @@ export async function runOneClickSetupAndHeal(options = {}) {
     tunnelClientVersion: binaryRes.version || null,
     mcpTools: mcpCheck.tools,
     tunnelReady: health.ready,
+    pollOverdue: health.pollOverdue ?? null,
+    pollRetrying: health.pollRetrying ?? null,
     reachable: health.reachable,
     mcpHealth: health.mcpState,
     tunnelProcesses: {

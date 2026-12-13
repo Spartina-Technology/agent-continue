@@ -132,9 +132,24 @@ test('existing adoption preserves paused and revoked state and never dispatches 
   }
 });
 
-test('wrong extension, partial installation, denied access and unconfirmed registration stay distinct', windows, async t => {
-  for (const kind of ['extension', 'partial', 'denied', 'registry', 'payload', 'configuration']) {
+test('missing setup receipt preserves protected runtime markers without trusting their contents', windows, async t => {
+  for (const marker of ['official-runtime.json', 'official-runtime-startup.json']) {
     const f = await fixture(t);
+    fs.unlinkSync(path.join(f.install, 'setup-receipt.json'));
+    fs.writeFileSync(path.join(f.install, marker), 'not a valid profile');
+    const before = snapshot(f.install);
+    const result = await withoutMutations(() => f.module.inspectExistingBrowserWake({ installDir: f.install, extensionId }));
+    assert.equal(result.status, 'existing-partial');
+    assert.equal(result.reason, 'receipt-missing-protected');
+    assert.equal(result.ok, false);
+    assert.deepEqual(snapshot(f.install), before);
+  }
+});
+
+test('wrong extension, partial installation, denied access and unconfirmed registration stay distinct', windows, async t => {
+  for (const kind of ['extension', 'partial', 'binding', 'denied', 'registry', 'payload', 'configuration']) {
+    const f = await fixture(t);
+    if (kind === 'binding') fs.unlinkSync(path.join(f.app, 'device-native-binding.json'));
     if (kind === 'partial') fs.unlinkSync(path.join(f.install, 'setup-receipt.json'));
     if (kind === 'registry') f.registry.error = Error('private registry failure');
     if (kind === 'payload') f.provider.error = Error('provider_stage_invalid');
@@ -149,7 +164,9 @@ test('wrong extension, partial installation, denied access and unconfirmed regis
       extensionId: kind === 'extension' ? 'c'.repeat(32) : extensionId }); }
     finally { fs.lstatSync = original; }
     assert.equal(result.ok, false, kind);
-    assert.equal(result.status, { extension: 'existing-incompatible', partial: 'existing-partial',
+    if (kind === 'partial') assert.equal(result.reason, 'receipt-missing');
+    if (kind === 'binding') assert.equal(result.reason, 'binding-missing');
+    assert.equal(result.status, { extension: 'existing-incompatible', partial: 'existing-partial', binding: 'existing-partial',
       denied: 'existing-denied', registry: 'existing-unconfirmed', payload: 'existing-unconfirmed',
       configuration: 'existing-unconfirmed' }[kind]);
     assert.equal(result.mutationPerformed, false);

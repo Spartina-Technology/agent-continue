@@ -442,7 +442,14 @@ try {
         ? 'Use an existing MCP connection' : '使用已有 MCP 连接' });
       assert.equal(await shortcut.count(), 1, `${uiLanguage}: Devices has one existing MCP shortcut`);
       assert.equal(await shortcut.evaluate(element => element === document.querySelector('main').firstElementChild), true);
-      const link = shortcut.getByRole('link', { name: uiLanguage === 'en' ? /ChatGPT Plugins/ : /ChatGPT 插件/ });
+      const link = shortcut.getByRole('link', {
+        name: uiLanguage === 'en' ? 'Open ChatGPT Plugins' : '打开 ChatGPT 插件', exact: true
+      });
+      const settings = shortcut.getByRole('link', {
+        name: uiLanguage === 'en' ? 'Manage installed ChatGPT plugins' : '管理已安装的 ChatGPT 插件', exact: true
+      });
+      assert.equal(await settings.count(), 1, `${uiLanguage}: one installed-plugin settings link`);
+      assert.equal(await settings.getAttribute('href'), 'https://chatgpt.com/settings/plugins-settings');
       assert.equal(await link.count(), 1, `${uiLanguage}: shortcut names its ChatGPT Plugins destination`);
       assert.equal(await link.getAttribute('href'), pluginsUrl);
       assert.equal(await link.getAttribute('target'), '_blank');
@@ -2965,7 +2972,7 @@ try {
   assert.deepEqual(f.network, []);
   assert.deepEqual(await page.locator('a[href^="http"]').evaluateAll(links => links.map(link => link.href)),
     ['https://chatgpt.com/plugins', 'https://platform.openai.com/settings/organization/tunnels',
-      'https://platform.openai.com/settings/organization/api-keys', 'https://chatgpt.com/#settings/Connectors']);
+      'https://platform.openai.com/settings/organization/api-keys', 'https://chatgpt.com/settings/plugins-settings']);
   assert.equal(await page.locator('a[download],iframe,img,section section').count(), 0);
   pass('only the official external navigation; no scheduling writes, remote resources, downloads, or nested sections');
   await f.context.close();
@@ -3334,7 +3341,16 @@ try {
       assert.equal(await page.locator('#officialRuntimeAutoRepair').isChecked(), true);
       assert.equal(await page.locator('#officialFleetAutoRepair').isChecked(), true);
       assert.match(await page.locator('#officialMcpTools').textContent(), /^18 tools:/);
+      assert.match(await page.locator('#turnkeyStepSummary').textContent(), /MCP: 18 tools discovered/);
       assert.equal(await page.locator('#turnkeyStepSummary li').count(), 4);
+      assert.match(await page.locator('#turnkeyFeedback').textContent(), /Verify calls separately in ChatGPT and Dot/);
+      assert.equal(await page.locator('#turnkeyCopyPrompt').isVisible(), true);
+      await page.evaluate(() => {
+        __deviceMock.officialState = { ...__deviceMock.officialState, paused: true };
+        document.querySelector('#checkOfficialTunnelStatus').click();
+      });
+      await page.waitForFunction(() => document.querySelector('#turnkeyFeedback').textContent.includes('Tunnel paused.'));
+      assert.equal(await page.locator('#turnkeyCopyPrompt').isVisible(), false);
       assert.ok(await page.evaluate(() => __deviceMock.doctorCalls.length >= 1), '#turnkeyFullSetup automatically integrates official doctor');
       assert.equal(await page.evaluate(() => __deviceMock.data.officialRuntimeRepairBlockedV1 ?? null), null);
       assert.ok(await page.evaluate(() => __deviceMock.officialControlCalls.some(c => c.request.action === 'official-runtime-upgrade-mcp')));

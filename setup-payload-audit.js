@@ -17,12 +17,21 @@ export function parsePayloadAuditResult(input) {
   try { value = JSON.parse(input); } catch { fail(); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail();
   if (value.ok === false) {
+    if (exactKeys(value, ['ok','error','payloadStatus','replacementBlocked','changed']) &&
+        value.error === 'browser_wake_invalid_install' && value.changed === false &&
+        value.replacementBlocked === 'existing_install_connection_state' &&
+        ['upgrade-required','installed-baseline-unverified'].includes(value.payloadStatus)) {
+      return Object.freeze({kind:'protected', status:'replacement-blocked', payloadStatus:value.payloadStatus});
+    }
     if (!exactKeys(value, ['ok','status','error']) || !['absent','invalid'].includes(value.status) ||
         typeof value.error !== 'string' || !/^[a-z_]{1,80}$/.test(value.error)) fail();
     return Object.freeze({kind:'invalid',status:value.status,error:value.error});
   }
   const keys = ['ok','status','currentFiles','installedFiles','installedProviderVersion',
     'missing','drifted','extra','manifestDrift','manifestMatches'];
+  if (value.replacementBlocked === 'existing_install_connection_state' && value.status === 'upgrade-required') {
+    keys.push('replacementBlocked');
+  }
   if (!exactKeys(value, keys) || value.ok !== true || !['current','upgrade-required'].includes(value.status) ||
       !Number.isInteger(value.currentFiles) || value.currentFiles < 1 || value.currentFiles > 256 ||
       !Number.isInteger(value.installedFiles) || value.installedFiles < 1 || value.installedFiles > 256 ||
@@ -44,6 +53,8 @@ export function parsePayloadAuditResult(input) {
   const hasDrift = result.installedFiles !== result.currentFiles || !result.manifestMatches ||
     result.missing.length || result.drifted.length || result.extra.length || result.manifestDrift.length;
   if (result.status === 'current' ? hasDrift : !hasDrift) fail();
+  if (value.replacementBlocked) return Object.freeze({...result, kind:'protected',
+    status:'replacement-blocked', payloadStatus:'drift-detected'});
   return Object.freeze(result);
 }
 
@@ -71,6 +82,14 @@ export function renderRuntimePayloadState(payload, language = 'en') {
 
 export function renderPayloadAuditResult(value, language = 'en') {
   const zh = language === 'zh_CN' || language === 'zh-CN';
+  if (value.kind === 'protected') {
+    const drift = value.payloadStatus !== 'installed-baseline-unverified';
+    return zh
+      ? (drift ? '运行组件与候选包不一致。' : '无法核实本机安装文件。') +
+        '为保护现有连接，已阻止替换安装。请在「设备」中核对绑定和登录恢复配置。未修改任何文件。'
+      : (drift ? 'Runtime differs from the candidate package. ' : 'Installed files could not be verified. ') +
+        'Replacement blocked to protect existing connections. Review binding and sign-in recovery in Devices. No files changed.';
+  }
   if (value.kind === 'invalid') {
     return value.status === 'absent'
       ? (zh ? '未检测到安装：没有载荷清单。未修改任何文件或连接。' : 'Installation absent: no payload manifest was found. No files or connections were changed.')

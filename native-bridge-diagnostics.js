@@ -145,6 +145,16 @@ export function nativeBridgeEvent(diagnostic) {
   return diagnostic?.outcome === 'observed' && !operationFailed && !payloadFailed ? 'ready' : 'error';
 }
 
+// Retain the newest 128 distinct observations, not every operation in a burst.
+export function isDuplicateBridgeDiagnostic(times, key, now) {
+  const previous = times.get(key);
+  if (previous !== undefined && now >= previous && now - previous < 300000) return true;
+  times.delete(key);
+  times.set(key, now);
+  while (times.size > 128) times.delete(times.keys().next().value);
+  return false;
+}
+
 export function nativeBridgeDedupKey(diagnostic) {
   const state = diagnostic?.officialState ?? diagnostic?.startupState ?? diagnostic?.runtimeState ?? diagnostic?.deviceState ?? null;
   return JSON.stringify([diagnostic?.action, diagnostic?.host, diagnostic?.outcome, diagnostic?.reason,

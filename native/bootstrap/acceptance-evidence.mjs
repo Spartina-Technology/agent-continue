@@ -396,7 +396,11 @@ export function verifyBootReadiness(value, startupObservation = undefined) {
     autoLoginObserved <= observed && autoLoginObserved <= loginObserved, 'acceptance_boot_auto_login');
   const tunnelCreatedAt = value.TunnelClientProcesses[0]?.CreationDate;
   const tunnelStarted = validOffsetTime(tunnelCreatedAt) ? Date.parse(tunnelCreatedAt) : NaN;
-  add('tunnel-process', value.TunnelClientProcesses.length === 1 && tunnelStarted > boot && tunnelStarted <= observed,
+  const client = value.TunnelClientProcesses[0];
+  // Legacy projections omitted the path. An explicit null means Windows denied visibility.
+  const visible = client?.ExecutablePath === undefined ||
+    (typeof client.ExecutablePath === 'string' && /[\\/]tunnel-client\.exe$/i.test(client.ExecutablePath));
+  add('tunnel-process', value.TunnelClientProcesses.length === 1 && visible && tunnelStarted > boot && tunnelStarted <= observed,
     'acceptance_boot_tunnel');
   const taskState = name => value.ScheduledTasks.find(task => task?.TaskName === name)?.State;
   add('mcp-autostart', ['Ready', 'Running', 'Queued'].includes(taskState('Private Research MCP Admin')) &&
@@ -405,11 +409,18 @@ export function verifyBootReadiness(value, startupObservation = undefined) {
   const split = value.LatestReconcileReceipt;
   const splitAt = validOffsetTime(split?.At) ? Date.parse(split.At) : NaN;
   add('split-verified', split?.State === 'VerifiedSplit' &&
-    split.RolledBack === false && splitAt > boot && splitAt <= observed,
+    split.RolledBack === false && split.CampusDnsVerified === true &&
+    splitAt > boot && splitAt >= autoLoginObserved && splitAt <= observed,
     'acceptance_boot_split');
   const health = Date.parse(value.TunnelHealthFile?.LastWriteTime);
   const audit = Date.parse(value.McpAuditFile?.LastWriteTime);
-  add('health-fresh', health > boot && health <= observed, 'acceptance_boot_health');
+  // Older v5 observations had no listener field. Explicit null is an unsuccessful lookup.
+  const owner = value.TunnelHealthFile?.ListenerProcessId;
+  const ownerMatches = owner === undefined || (Number.isSafeInteger(owner) && owner > 0 &&
+    value.TunnelClientProcesses.filter(p => p?.ProcessId === owner &&
+      validOffsetTime(p.CreationDate) && Date.parse(p.CreationDate) <= health &&
+      Date.parse(p.CreationDate) > boot).length === 1);
+  add('health-fresh', ownerMatches && health > boot && health <= observed, 'acceptance_boot_health');
   add('audit-fresh', audit > boot && audit <= observed, 'acceptance_boot_audit');
   const startup = startupObservation === undefined ? value : startupObservation.snapshot;
   const startupTime = Date.parse(startup?.ObservedAt);

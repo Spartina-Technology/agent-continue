@@ -41,6 +41,25 @@ class WindowsPreviewKitTests(unittest.TestCase):
                                 check=True, capture_output=True, text=True)
         self.assertIn("integrity verified", result.stdout)
 
+    def test_rehashed_mixed_kit_is_not_installable(self):
+        for name, error in (
+            ("AgentContinue/native/bootstrap/payload-manifest.json", "preview_payload_manifest_mismatch"),
+            ("WindowsSetup/payload/windows-full-mcp.mjs", "preview_payload_mismatch"),
+            ("WindowsSetup/payload/unlisted.mjs", "unexpected_preview_payload"),
+        ):
+            with self.subTest(name=name):
+                members = kit.read_archive(self.archive)
+                members.pop(kit.CHECKSUMS)
+                members[name] = members.get(name, b"") + b" "
+                members["WindowsSetup/SHA256SUMS.txt"] = kit.checksums({
+                    key.removeprefix("WindowsSetup/"): data for key, data in members.items()
+                    if key.startswith("WindowsSetup/") and key != "WindowsSetup/SHA256SUMS.txt"
+                })
+                target = self.root / "mixed.zip"
+                self.write_archive(target, members)
+                with self.assertRaisesRegex(ValueError, error):
+                    kit.verify(target)
+
     def test_rejects_unsafe_members_and_collisions(self):
         for name in ("WindowsSetup/setup.exe", "AgentContinue/../escape", "WindowsSetup/NUL.txt",
                      "AgentContinue/setup.html/child", "agentcontinue/SETUP.HTML"):

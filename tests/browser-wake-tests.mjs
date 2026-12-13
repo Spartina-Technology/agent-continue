@@ -1231,6 +1231,27 @@ test('a malformed native reply is not treated as an acknowledgement', async () =
   assert.equal(f.disconnected, 1);
 });
 
+test('recovery registration retries once under the same name unless permission disappears', async () => {
+  for (const mode of ['transient', 'ambiguous', 'persistent', 'revoked']) {
+    const f = extension(), names = [], create = f.api.alarms.create;
+    f.api.alarms.create = async (name, options) => {
+      names.push(name);
+      if (mode === 'revoked') f.setGrant(false);
+      if (mode === 'ambiguous' || names.length > 1 && mode === 'transient') await create(name, options);
+      if (names.length === 1 || mode === 'persistent') throw new Error('registration failed');
+    };
+    bindBrowserWake(f.api);
+    await tick();
+    f.native.onMessage.emit({ ...f.messages[0], ok: true });
+    f.native.onDisconnect.emit();
+    await tick();
+    assert.equal(names.length, mode === 'revoked' ? 1 : 2);
+    assert.equal(new Set(names).size, 1);
+    assert.equal(f.attempts.length, 1);
+    assert.equal(f.alarms.size, ['transient', 'ambiguous'].includes(mode) ? 1 : 0);
+  }
+});
+
 test('acknowledged port loss schedules exactly one fresh wake, even after a worker restart', async () => {
   const f = extension();
   bindBrowserWake(f.api);

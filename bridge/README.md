@@ -17,7 +17,18 @@ Standalone Windows companion daemon that supervises your **OpenAI Official Tunne
 
 ---
 
-## Literal One-Click Setup & Auto-Heal
+## Guided setup or manual installation
+
+For a new test, prefer **First installation** on the extension connection
+page. The candidate pins its bootstrapper and bundle to the same release.
+Do not substitute the latest release when those files are unavailable. Use
+one existing, empty directory on a fixed local drive, separate from the
+Bridge installation. A blank response cancels setup. Verify the effective
+scope on the local Bridge before connecting a client.
+
+The manual options below are not the guided workflow. Without workspace
+restrictions a new manual installation can grant desktop and write access.
+For an existing installation, check the running version and grant first.
 
 On **any brand-new Windows 10/11 PC** (zero Git, zero Node.js preinstall required), paste one command into Windows PowerShell:
 
@@ -34,7 +45,7 @@ This single command automatically:
 3. **Extension Pairing (`/ext/*`), Re-Pair Flow & Auto Tunnel Setup** — supports origin-allowlisted browser extension pairing (`connect.html`, single-use 30-minute pair codes, plus on-demand 3-minute local `/ui` pair codes for fresh browser profiles without re-installing), and automatic OpenAI Tunnel creation when an Admin API Key (`sk-admin-...`) is supplied.
 4. **26-Tool MCP Profile Upgrade & Multi-Profile Parallel Fleet** — configures `%APPDATA%\tunnel-client\<profile>.yaml` (supporting both JSON and indented YAML 1.2) with `windows-full-mcp.mjs` and `mcp.stdio_send_initialized_notification: true` (auto-backing up prior profiles to `.yaml.bak`), checks running OS `tunnel-client*` processes and dual `%LOCALAPPDATA%\state` / `.local\state` `/readyz` files so existing elevated daemons are never duplicated, and supervises validated secondary profiles in parallel.
 5. **OS-Level Persistent Watchdog & Silent Boot Auto-Heal (`bridge-events.jsonl`)** — registers **`AgentContinue Bridge Daemon`** in Windows Task Scheduler (`AtLogOn` + `AtStartup` when elevated + infinite `RestartOnFailure`), runs non-blocking 3s boot verification and 15-minute self-heal checks (strictly gated on Kill Switch `paused === false`), exposes sanitized diagnostics at `/ext/logs` and `/api/logs` alongside `bridge-events.jsonl`, installs the System Tray Kill Switch, and shares `bridge-policy.json` live between Streamable HTTP and `tunnel-client` stdio.
-6. **Integrated Official Doctor & Auto-Heal** — runs `tunnel-client doctor --json`, verifies the 26-tool MCP stdio handshake, and starts/heals the live tunnel.
+6. **Integrated Official Doctor & Auto-Heal** checks the MCP stdio tool set for the configured scope, not a universal tool count. A successful local check does not verify client access.
 
 The Windows installer reports the prepared release separately from the running
 release. An existing authenticated daemon may be reused without restarting it;
@@ -87,7 +98,97 @@ Note on **Cloudflare Workers Relay & Zero-Quota Failover** (`cloudflare-worker` 
 
 ---
 
+## Workspace read check
+
+Use this first with an existing installation. A download, a running daemon,
+a working tunnel and a successful read from a particular client are four
+different observations. The public release may predate this candidate.
+
+From the candidate source directory, run `node bridge/windows-bridge-cli.mjs review-install`.
+This on-demand check compares the running release ID with the selected and
+previous packages, verifies their required files, and compares the Bridge
+and MCP version labels. It reports scope and a single `nextStep` without
+printing account names, paths, keys or chat text. `files-verified` checks
+local file digests, not the publisher's identity. `unobserved` is not proof
+that a process stopped. The command never activates or rolls back a release.
+If you see `review-profile`, verify the intended account and tunnel locally
+before any switch. Startup registration alone is not a reboot test.
+
+**What the connection page checks.** Before pairing, check the local Bridge
+or expand **First install**. After pairing, the official channel shows the
+next step and keeps the channel selection, diagnostics, pause and revocation
+controls under **Settings, diagnostics and pause**. The four signals are
+independent. A connected tunnel does not mean the client has read a file.
+
+| Next step | What to do |
+| --- | --- |
+| Paused, account changed or tunnel uncertain | Review the connection on the PC. Do not change trust, resume or create a second tunnel just to test it. |
+| No fresh observation or delayed poll | Refresh status. This does not start a new pairing. |
+| Review workspace or version | Check the selected build, saved directory and effective scope locally. Older Bridges without the check cannot authorize the shortcut. |
+| Verify client read | Open the local panel. Creating a test file is a separate, explicit action. |
+
+The authenticated `/ext/status` and local `/api/status` may include
+`clientReadPreflight: {v:1, observedAt, code}`. The added object contains
+only a millisecond timestamp, schema version and fixed reason. Both the
+observation and the tunnel sample must be at most 35 seconds old to offer
+the shortcut. A successful check here is advisory, not a grant or a client
+receipt. Status does not run package integrity verification, expose a
+challenge or create files. The local action rechecks the current settings
+and managed launcher before use. A profile, scope or installation change
+can invalidate a previously displayed action.
+
+1. Check the running package against the selected package. For the default
+   managed installation, use the read-only command below. A registration is
+   not evidence of a successful restart. Respect pause and review a changed
+   official profile with its owner before attempting a connection.
+2. Confirm **one** existing restricted workspace, also saved for startup.
+   Guided read-only mode exposes only `read_file` over managed stdio.
+   Existing read/write workspaces still offer `write_file`; requesting a read
+   does not narrow that grant. Local HTTP also retains a diagnostic `echo`,
+   which cannot confirm workspace access. A Bridge that does not report
+   its effective mode cannot establish read-only access.
+3. Choose **Verify client read** on the extension connection page, or
+   **Verify client** on the local Bridge. Select one client and create the
+   test file. The command includes the local path, not the answer. Share it
+   only with the intended, authorized client. If it cannot use the tool, stop.
+4. Paste only the returned marker in the local panel. Record a positive
+   result only if you observed the requested client return the value **and**
+   the local check matched. Repeat separately with a fresh file on each client.
+
+```powershell
+node "$env:LOCALAPPDATA\AgentContinueBridge\launcher\bridge-launcher.mjs" status --workspace "C:\Projects\Example"
+```
+
+**How the check works.** The operator-only `POST /api/client-read` accepts
+`start(surface)`, `current()`, `finish(id,answer)` and `cancel(id)`. It keeps
+one five-minute check in memory. Reloading the panel restores the active
+request but not its answer. A matching ID is consumed on finish, including
+a failed attempt. A stale ID cannot cancel another check. Pause, a detected
+configuration change or a Bridge restart invalidate the check. Automatic
+cleanup only removes the original unchanged file and its empty directory.
+After an edit or an abnormal exit, review any leftover test file yourself.
+
+The Bridge matches the marker to a single new successful official stdio
+read of that file in the local audit. Other calls, log rotation or more
+than 64 KiB of new records leave the result unconfirmed. HTTP counters are
+process-local and do not count a separate stdio process. A match does **not**
+authenticate the client name, prove future access or certify a write.
+
 ## Built-In Security Guardrails
+
+From the repository root, check the running Bridge before a scoped client test:
+
+```powershell
+node bridge/windows-bridge-cli.mjs status --workspace "C:\Projects\Example"
+```
+
+Repeat `--workspace` for every expected root. This is read-only. Require exit code
+zero **and** `workspace.matchesRequested === true`; older CLIs may ignore this
+check. Full access, missing scope evidence, or extra roots do not match. The
+comparison uses resolved path strings, including case, not filesystem aliases.
+Without requested roots, `status --workspace-only` checks for restricted mode
+only. Neither check proves effective tool isolation, tunnel readiness or client
+authorization. Check `nextStep` separately before making a read-only call.
 
 - **OAuth 2.1 + PKCE (`S256`)** with RFC 9728 / 8414 / 7591 discovery, RFC 9207 `iss`, `client_secret_basic` support, null-prototype token maps (`Object.hasOwn`), 10-attempt PIN brute-force lockout (`429`), and Operator PIN consent gate.
 - **Strict Loopback Control Plane**: `/ui`, `/api/*`, and `/ext/*` reject any request carrying proxy headers (`Cf-Connecting-Ip`, `Cf-Ray`, `X-Forwarded-For`, `X-Forwarded-Host`, `Tailscale-User-Login`, `X-Agent-Continue-Relay`, etc.) or non-loopback `Host` with `403`. `/ext/reveal-secrets` requires paired extension origin/token, returns `Cache-Control: no-store`, and writes an audit record.

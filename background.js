@@ -7,10 +7,10 @@ import { DEFAULT_CONFIG, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, no
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { pageAction, pageInvocationState, translatePageResult } from './adapter.js';
 import { editorCommit } from './editor-commit.js';
-import { createDeliveryTrace, updateDeliveryTrace, sanitizeDeliveryDiagnostics } from './delivery-diagnostics.js';
+import { createDeliveryTrace, updateDeliveryTrace, sanitizeDeliveryDiagnostics, evictionCounts } from './delivery-diagnostics.js';
 import { BUNDLED_PROMPT } from './preset.js';
 /* @cws-device-start */
-import { sanitizeNativeBridgeDiagnostic, nativeBridgeEvent, nativeBridgeDedupKey } from './native-bridge-diagnostics.js';
+import { sanitizeNativeBridgeDiagnostic, nativeBridgeEvent, nativeBridgeDedupKey, isDuplicateBridgeDiagnostic } from './native-bridge-diagnostics.js';
 import { bindBrowserWake, BROWSER_DEVICE_MESSAGE } from './browser-wake.js';
 import { bindAdministratorBrowser, ADMIN_BROWSER_MESSAGE, ADMIN_BROWSER_PAUSE, ADMIN_BROWSER_PAUSE_RECONCILE,
   ADMIN_BROWSER_PAUSE_STATUS, ADMIN_BROWSER_RESTORE } from './admin-browser.js';
@@ -356,6 +356,16 @@ function jobLogContext(job, trace = null, extra = {}) {
   if (Number.isFinite(trace?.timings?.maxDomWriteMs)) ctx.maxDomWriteMs = Math.max(0, trace.timings.maxDomWriteMs);
   return { ...ctx, ...extra };
 }
+function retainIncidentTraces(items) {
+  const ordered = items.sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence);
+  if (ordered.length <= 20) return ordered;
+  // Reserve up to half for unsuccessful deliveries; fill all other slots by recency.
+  const reserved = new Set(ordered.filter(item => item.state !== 'sent').slice(-10));
+  const recent = ordered.filter(item => !reserved.has(item)).slice(reserved.size - 20);
+  const kept = new Set([...reserved, ...recent]);
+  return ordered.filter(item => kept.has(item));
+}
+
 function isIncidentTrace(trace) {
   if (!trace || typeof trace !== 'object' || Array.isArray(trace) || trace.state === 'running') return false;
   if (trace.state !== 'sent') return true;
@@ -383,7 +393,7 @@ function clearDeliveryDiagnostics() {
   const priorWrite = diagnosticStorageWrite;
   diagnosticClearBarrier = Promise.all([diagnosticClearBarrier.catch(() => undefined), priorHealth.catch(() => undefined), priorWrite.catch(() => undefined)])
     .then(async () => {
-      await chrome.storage.local.remove(['deliveryDiagnostics', 'incidentDeliveries', 'diagnosticsHealth']);
+      await chrome.storage.local.remove(['deliveryDiagnostics', 'incidentDeliveries', 'diagnosticsHealth', 'deliveryEvictions']);
       await chrome.storage.session.remove('diagnosticsHealth');
       if (epoch === diagnosticEpoch) {
         diagnosticDiscardPrevious = false;
@@ -418,7 +428,7 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
       const signal = diagnosticReadInvalidation;
       const healthTimer = setTimeout(() => diagnosticFailure(currentEpoch), 2000);
       try {
-        const result = await readUntilInvalidated(() => chrome.storage.local.get('deliveryDiagnostics'), signal);
+        const result = await readUntilInvalidated(() => chrome.storage.local.get(['deliveryDiagnostics', 'deliveryEvictions']), signal);
         if (result.invalidated || currentEpoch !== diagnosticEpoch) continue;
         if (result.error) throw result.error;
         const stored = result.value;
@@ -444,7 +454,7 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
               const sanitizedPrev = prevInc.map(sanitizeDeliveryDiagnostics).filter(Boolean).filter(isIncidentTrace);
               const freshIncKeys = new Set(freshIncidents.map(item => `${item.sequence}:${item.startedAt}`));
               const keptInc = sanitizedPrev.filter(item => !freshIncKeys.has(`${item.sequence}:${item.startedAt}`));
-              const nextInc = [...keptInc, ...freshIncidents].sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence).slice(-20);
+              const nextInc = retainIncidentTraces([...keptInc, ...freshIncidents]);
               const rawChanged = rawStored === undefined
                 ? nextInc.length > 0
                 : (!Array.isArray(rawStored) || JSON.stringify(nextInc) !== JSON.stringify(rawStored));
@@ -455,7 +465,9 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
             }
           } catch { diagnosticFailure(currentEpoch); }
         }
-        const write = chrome.storage.local.set({ deliveryDiagnostics: [...traces, ...fresh].sort((a, b) => a.sequence - b.sequence).slice(-20),
+        const ordered = [...traces, ...fresh].sort((a, b) => a.sequence - b.sequence);
+        const write = chrome.storage.local.set({ deliveryDiagnostics: ordered.slice(-20),
+          deliveryEvictions: evictionCounts(diagnosticDiscardPrevious ? null : stored.deliveryEvictions, ordered.slice(0, -20)),
           ...incidentUpdate,
           diagnosticsHealth: { persistence: diagnosticWriteFailures ? 'degraded' : 'available', writeFailures: diagnosticWriteFailures } });
         diagnosticStorageWrite = write;
@@ -725,7 +737,7 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
     if (typeof diagnostic.maxDomWriteMs === 'number' && Number.isFinite(diagnostic.maxDomWriteMs)) {
       detail.diagnostic.maxDomWriteMs = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, diagnostic.maxDomWriteMs));
     }
-    for (const key of ['enabled', 'autoAllow', 'autoAuthorizeTakeover', 'tabBound', 'composerPresent']) {
+    for (const key of ['enabled', 'autoAllow', 'autoAuthorizeTakeover', 'tabBound', 'composerPresent', 'manualReply']) {
       if (typeof diagnostic[key] === 'boolean') detail.diagnostic[key] = diagnostic[key];
     }
   }
@@ -903,11 +915,20 @@ function isPublicEndpointActive(pe) {
     : '';
   return Boolean(primaryUrl || backupUrl) && (state === 'running' || state === 'failover_active' || pe.backup?.activeFailover === true);
 }
+function bridgePaused(payload) {
+  return payload?.security?.paused === true || payload?.capabilities?.paused === true ||
+    payload?.layers?.L6_revocation?.paused === true;
+}
+function officialHold(payload) {
+  return payload?.tunnelMode === 'openai' &&
+    (payload.tunnelHealth?.paused === true || payload.tunnelHealth?.ambiguous === true || Boolean(payload.tunnelHealth?.profileHold));
+}
 function isBridgePayloadReady(payload) {
-  if (!payload || payload.ok !== true || payload.security?.paused === true) return false;
+  if (!payload || payload.ok !== true || bridgePaused(payload)) return false;
   if (isPublicEndpointActive(payload.publicEndpoint)) return true;
+  if (officialHold(payload)) return false;
   if (payload.tunnelHealth && typeof payload.tunnelHealth === 'object') {
-    return Boolean(payload.tunnelHealth.ready || payload.tunnelHealth.healthy)
+    return (payload.tunnelHealth.ready ?? payload.tunnelHealth.healthy) === true
       && (payload.tunnelMode !== 'openai' || Boolean(payload.officialProfile?.valid));
   }
   if (payload.oneClick) return Boolean(payload.oneClick.ok === true || payload.oneClick.tunnelReady === true);
@@ -970,7 +991,7 @@ async function probeLocalBridgeState() {
     const payload = await res.json().catch(() => null);
     return {
       ready: isBridgePayloadReady(payload),
-      paused: payload?.security?.paused === true,
+      paused: bridgePaused(payload) || officialHold(payload),
       granted,
       wasPairedOrConfigured,
       payload,
@@ -1025,7 +1046,8 @@ async function ensureConnectPageIfDisconnected(reason) {
 }
 function classifyBridgeHealth(payload) {
   if (!payload || payload.ok !== true) return 'unreachable';
-  if (payload.security?.paused === true) return 'paused';
+  if (bridgePaused(payload)) return 'paused';
+  if (officialHold(payload) && !isPublicEndpointActive(payload.publicEndpoint)) return 'paused';
   return isBridgePayloadReady(payload) ? 'ok' : 'degraded';
 }
 async function runBridgeSelfHealCheck() {
@@ -1640,6 +1662,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
                 renewed.statusText = t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。');
                 await recordActivityEvent('busy', t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。'),
                   { code: rejectedResult ? 'execution-exception' : missingResult ? 'no-valid-result' : 'adapter-result',
+                    sequence: traceEpoch === diagnosticEpoch ? trace?.sequence : undefined,
                     durationMs: Date.now() - current.lastRunAt, ...executionDiagnostic() });
                 waitingReported = true;
               }
@@ -1779,6 +1802,10 @@ async function receivePageResult(message, sender) {
         if (pending.delivery?.ambiguousRecovery) {
           await pauseLocked(job, t('提交结果未确认；已暂停，请检查会话后再继续。'), 'unconfirmed', { code: 'document-replaced' });
         } else {
+          // A page receipt can settle before the lifecycle builds its trace summary.
+          if (pending.delivery && pending.trace && pending.diagnosticEpoch === diagnosticEpoch) {
+            pending.delivery.traceSummary ??= { sequence: pending.trace.sequence };
+          }
           receiptSettlement = await finishRoundLocked(job, {
             status: value.status,
             identity: typeof value.identity === 'string' ? value.identity.slice(0, 500) : null,
@@ -2528,15 +2555,20 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       job.assistantToken = result.assistantToken ?? job.assistantToken;
       job.assistantCount = result.assistantCount ?? job.assistantCount;
       job.nextAt = now + (job.awaitingReply ? RETRY_MS : job.intervalMinutes * 60_000);
-      job.statusText = t('已自动发送接管与登录授权回复，等待 Dot 继续执行。');
-      await recordActivityEvent('takeover-replied', t('已自动发送接管与登录授权回复，等待 Dot 继续执行。'),
-        buildRoundDiag('takeover-replied', job));
+      const manualReply = result.status === 'manual-sent';
+      job.statusText = manualReply ? t('已检测到手动发送的接管回复，等待 Dot 继续执行。')
+        : t('已自动发送接管与登录授权回复，等待 Dot 继续执行。');
+      await recordActivityEvent('takeover-replied', job.statusText,
+        { ...buildRoundDiag('takeover-replied', job), manualReply });
     } else if (['sent', 'manual-sent'].includes(result.status)) {
       if (result.status === 'sent') job.sentCount += 1;
       else job.manualSentCount = (job.manualSentCount || 0) + 1;
       job.promptDelivery = null;
       job.consecutiveTakeoverReplies = 0;
       if (job.mode !== 'repeat') job.queueIndex += 1;
+      // Count the confirmed delivery even when this round immediately pauses.
+      await recordActivityEvent(result.status, result.status === 'manual-sent' ? t('已确认手动提交本轮提示词；停止重复填写，按原间隔继续。') : t('已在目标会话确认新消息。'),
+        buildRoundDiag(result.diagnosticCode || 'adapter-result', job, result.status === 'manual-sent' ? { trigger: 'manual-send' } : {}));
       if (job.maxSends > 0 && job.sentCount + (job.manualSentCount || 0) >= job.maxSends) {
         const paused = await pauseLocked(job, t`已确认发送 ${job.sentCount + (job.manualSentCount || 0)} 次，达到你设置的上限。`, 'limit-reached',
           buildRoundDiag('limit-reached', job));
@@ -2554,8 +2586,6 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       job.nextAt = now + (job.awaitingReply ? RETRY_MS : job.intervalMinutes * 60_000);
       job.statusText = result.status === 'manual-sent' ? t('已确认手动提交本轮提示词；停止重复填写，按原间隔继续。')
         : job.awaitingReply ? t('已确认发送，等待 Agent 回复完成后开始下一间隔。') : t`已确认发送 ${job.sentCount} 次；约 ${job.intervalMinutes} 分钟后继续。`;
-      await recordActivityEvent(result.status, result.status === 'manual-sent' ? t('已确认手动提交本轮提示词；停止重复填写，按原间隔继续。') : t('已在目标会话确认新消息。'),
-        buildRoundDiag(result.diagnosticCode || 'adapter-result', job, result.status === 'manual-sent' ? { trigger: 'manual-send' } : {}));
     } else if (result.status === 'reply-complete') {
       job.awaitingReply = false;
       job.nextAt = now + job.intervalMinutes * 60_000;
@@ -3044,12 +3074,9 @@ async function initialize() {
           if (initDiagnosticEpoch === diagnosticEpoch && !incidentDiscardPrevious) incidentDeliveriesCleaned = true;
           return;
         }
-        const cleanedInit = (Array.isArray(rawInit) ? rawInit : [])
+        const cleanedInit = retainIncidentTraces((Array.isArray(rawInit) ? rawInit : [])
           .map(sanitizeDeliveryDiagnostics)
-          .filter(Boolean)
-          .filter(item => item.state !== 'running' && isIncidentTrace(item))
-          .sort((a, b) => a.startedAt - b.startedAt || a.sequence - b.sequence)
-          .slice(-20);
+          .filter(isIncidentTrace));
         if (!Array.isArray(rawInit) || JSON.stringify(cleanedInit) !== JSON.stringify(rawInit)) {
           if (initDiagnosticEpoch !== diagnosticEpoch || incidentDiscardPrevious) return;
           const initWrite = chrome.storage.local.set({ incidentDeliveries: cleanedInit });
@@ -3459,12 +3486,7 @@ async function dispatch(message, sender, version) {
     if (!diagnostic) throw fail(t('无效诊断。'));
     const now = Date.now();
     const key = nativeBridgeDedupKey(diagnostic);
-    const previous = nativeBridgeDiagnosticTimes.get(key) ?? 0;
-    if (now - previous < 300000) return { ok: true, deduped: true };
-    nativeBridgeDiagnosticTimes.set(key, now);
-    if (nativeBridgeDiagnosticTimes.size > 128) {
-      for (const [entry, at] of nativeBridgeDiagnosticTimes) if (now - at >= 300000) nativeBridgeDiagnosticTimes.delete(entry);
-    }
+    if (isDuplicateBridgeDiagnostic(nativeBridgeDiagnosticTimes, key, now)) return { ok: true, deduped: true };
     const observed = nativeBridgeEvent(diagnostic) === 'ready';
     await recordActivityEvent(observed ? 'ready' : 'error',
       observed ? t('本机控制桥调用完成。') : t('本机控制桥调用失败。'), diagnostic);
@@ -3561,6 +3583,9 @@ async function dispatch(message, sender, version) {
         }
         await setJob(null);
         verifiedTopDocuments.clear();
+        /* @cws-device-start */
+        nativeBridgeDiagnosticTimes.clear();
+        /* @cws-device-end */
         await chrome.storage?.session?.remove?.(VERIFIED_TOP_DOCS_KEY).catch(() => undefined);
         clearing = clearDeliveryDiagnostics();
         activityClearing = clearActivityLog();

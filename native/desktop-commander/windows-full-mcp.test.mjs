@@ -355,11 +355,31 @@ test('Win32 windows_powershell preserves UTF-8 Chinese, multiline try/catch bloc
   assert.match(exitRes.structuredContent.stdout, /BEFORE_EXIT/);
 });
 
+test('managed stdio without a workspace configuration exposes no tools', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-missing-scope-'));
+  const mcp = spawnMcpServer({ AC_BRIDGE_POLICY_FILE: path.join(tmp, 'bridge-policy.json') });
+  try {
+    mcp.sendNdjson({jsonrpc:'2.0', id:1, method:'tools/list', params:{}});
+    const list = await mcp.waitFor(m => m.body?.id === 1, 5000);
+    assert.deepEqual(list.body.result.tools, []);
+    mcp.sendNdjson({jsonrpc:'2.0', id:2, method:'tools/call',
+      params:{name:'echo', arguments:{message:'fixture'}}});
+    const call = await mcp.waitFor(m => m.body?.id === 2, 5000);
+    assert.equal(call.body.result.isError, true);
+    assert.match(call.body.result.content[0].text, /Managed workspace scope/);
+  } finally {
+    await mcp.close();
+    fs.rmSync(tmp, {recursive:true, force:true});
+  }
+});
+
 test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/screenshot checks', async t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cu-policy-'));
   const policyFile = path.join(tmp, 'bridge-policy.json');
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
+  // Exercise tool-specific validation past the independent workspace gate.
+  fs.writeFileSync(path.join(tmp, 'bridge-config.json'), JSON.stringify({fullAccess:true}));
   const mcp = spawnMcpServer({ AC_BRIDGE_POLICY_FILE: policyFile });
   t.after(() => mcp.close());
 
@@ -440,6 +460,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
     path.join(installedBridgeDir, 'mcp-security.mjs'),
   );
   fs.writeFileSync(path.join(installRoot, 'bridge-policy.json'), JSON.stringify({ paused: true, computerUseEnabled: false }), 'utf8');
+  fs.writeFileSync(path.join(installRoot, 'bridge-config.json'), JSON.stringify({fullAccess:true}));
 
   let launchScript = installedMcpScript;
   if (process.platform === 'win32') {
@@ -463,11 +484,12 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.9.1');
+  assert.equal(SERVER_VERSION, '5.9.2');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
   const auditFile = path.join(tmp, 'custom-audit.jsonl');
+  fs.writeFileSync(path.join(tmp, 'bridge-config.json'), JSON.stringify({fullAccess:true}));
 
   // Direct createWindowsFullMcpRuntime defaults enforceSecurity=false (streamable-http-server avoids double audit)
   const runtimeNoSec = createWindowsFullMcpRuntime({ policyFilePath: policyFile, auditLogPath: auditFile });
@@ -503,7 +525,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.9.1');
+  assert.equal(discRes.serverInfo.version, '5.9.2');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 

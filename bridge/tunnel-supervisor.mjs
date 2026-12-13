@@ -1,8 +1,11 @@
 import fs from 'node:fs';
+import net from 'node:net';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import {
   analyzeTunnelProcessEntries,
+  controlPollRetrying,
   discoverOfficialProfiles,
   inspectOfficialProfile,
   inspectRunningTunnelProcesses,
@@ -99,6 +102,35 @@ export function parseTailscaleDnsName(statusJsonText) {
 export function parseQuickTunnelUrl(chunkText) {
   const match = QUICK_TUNNEL_RE.exec(String(chunkText || ''));
   return match ? match[0].toLowerCase() : null;
+}
+
+export function observeStdioActivity(id, parent) {
+  if (process.platform !== 'win32' || !/^[a-f0-9]{32}$/.test(id ?? '') ||
+      !Number.isSafeInteger(parent) || parent < 1) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const socket = net.createConnection('\\\\.\\pipe\\ac-stdio-' + id);
+    const timeout = setTimeout(() => finish(null), 500);
+    let data = '';
+    function finish(result) {
+      clearTimeout(timeout);
+      socket.destroy();
+      resolve(result);
+    }
+    socket.on('error', () => finish(null));
+    socket.on('data', chunk => {
+      if (data.length + chunk.length > 128) return finish(null);
+      data += chunk.toString('utf8');
+    });
+    socket.on('end', () => {
+      try {
+        const snapshot = JSON.parse(data);
+        if (snapshot.parent === parent && typeof snapshot.idle === 'boolean') {
+          return finish(snapshot.idle ? 'idle' : 'busy');
+        }
+      } catch { /* incomplete snapshot */ }
+      finish(null);
+    });
+  });
 }
 
 export async function startTunnelSupervisor(options = {}) {
@@ -295,6 +327,7 @@ export async function startTunnelSupervisor(options = {}) {
         tunnelId: meta.tunnelId || null,
         valid: Boolean(meta.valid),
         paused: Boolean(meta.paused),
+        profileHold: meta.profileHold ?? null,
         hasFullMcp: Boolean(meta.hasFullMcp),
         initGateEnabled: Boolean(meta.initGateEnabled),
         isPrimary: alias === profile,
@@ -330,6 +363,7 @@ export async function startTunnelSupervisor(options = {}) {
         primarySlot.tunnelId = pMeta.tunnelId || null;
         primarySlot.valid = Boolean(pMeta.valid);
         primarySlot.paused = Boolean(pMeta.paused);
+        primarySlot.profileHold = pMeta.profileHold ?? null;
         primarySlot.hasFullMcp = Boolean(pMeta.hasFullMcp);
         primarySlot.initGateEnabled = Boolean(pMeta.initGateEnabled);
         primarySlot.healthUrlCandidates = pMeta.healthUrlCandidates || primarySlot.healthUrlCandidates;
@@ -342,6 +376,7 @@ export async function startTunnelSupervisor(options = {}) {
           s.tunnelId = p.tunnelId || null;
           s.valid = Boolean(p.valid);
           s.paused = Boolean(p.paused);
+          s.profileHold = p.profileHold ?? null;
           s.hasFullMcp = Boolean(p.hasFullMcp);
           s.initGateEnabled = Boolean(p.initGateEnabled);
           s.healthUrlCandidates = p.healthUrlCandidates || s.healthUrlCandidates;
@@ -385,6 +420,7 @@ export async function startTunnelSupervisor(options = {}) {
 
     function updateSlotProcessTelemetry(slot, runningProcs) {
       const analysis = analyzeTunnelProcessEntries(runningProcs, slot.alias);
+      slot.processScope = analysis.processScope;
       if (runningProcs?.ok) {
         slot.processCount = analysis.totalCount;
         slot.sameAliasProcessCount = analysis.sameAliasCount;
@@ -433,22 +469,39 @@ export async function startTunnelSupervisor(options = {}) {
         slot.managed = false;
         return;
       }
+      slot.activityId = randomBytes(16).toString('hex');
       const spawnEnv = {
         ...env,
+        AC_STDIO_OBSERVATION_ID: slot.activityId,
         ...(policyFilePath ? { AC_BRIDGE_POLICY_FILE: policyFilePath } : {}),
         ...(auditLogPath ? { AC_BRIDGE_AUDIT_LOG: auditLogPath } : {}),
       };
-      const proc = runSpawn(activeExe, ['run', '--profile-dir', profileDir, '--profile', slot.alias, '--log.file', ''], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-        env: spawnEnv,
-      });
+      let proc;
+      try {
+        proc = runSpawn(activeExe, ['run', '--profile-dir', profileDir, '--profile', slot.alias, '--log.file', ''], {
+          // No consumer for raw client logs: an unread pipe can block the poller.
+          stdio: 'ignore',
+          windowsHide: true,
+          env: spawnEnv,
+        });
+      } catch {
+        scheduleReconnect(slot, null, true);
+        return;
+      }
       slot.child = proc;
+      proc.once('exit', code => {
+        if (slot.child === proc) scheduleReconnect(slot, code, false);
+      });
+      proc.on('error', () => {
+        // A failed launch may never emit exit. Errors after launch do not prove death.
+        if (slot.child === proc && !proc.pid) scheduleReconnect(slot, null, true);
+      });
       slot.managed = true;
-      slot.healthy = true;
-      slot.ready = true;
+      slot.healthy = slot.ready = slot.reachable = false;
+      slot.mcpState = 'not_observed';
+      slot.mcpObservation = null;
       if (slot.isPrimary) {
-        emitPrimaryState(`OpenAI Official Secure MCP Tunnel active (profile: ${slot.alias}, OS watchdog supervised).`, { healthy: true });
+        emitPrimaryState(`OpenAI tunnel starting (profile: ${slot.alias}); awaiting health check.`, { healthy: false });
       }
       onEvent({
         level: 'info',
@@ -456,25 +509,30 @@ export async function startTunnelSupervisor(options = {}) {
         code: slot.isPrimary ? 'tunnel_started' : 'fleet_tunnel_started',
         message: `Supervised OpenAI tunnel started for profile '${slot.alias}'.`,
       });
-      proc.once('exit', code => {
-        if (slot.child === proc) slot.child = null;
+    }
+
+    function scheduleReconnect(slot, code, launchFailed) {
+        slot.child = null;
+        slot.healthy = slot.ready = slot.reachable = slot.managed = false;
+        slot.lastAnnouncedHealthy = null;
+        slot.mcpState = 'not_observed';
+        slot.mcpObservation = null;
         if (stopped || checkPaused() || slot.paused) {
-          slot.healthy = false;
-          slot.ready = false;
-          slot.managed = false;
           return;
         }
         slot.restarts += 1;
         const delay = slot.backoffMs;
         slot.backoffMs = Math.min(maxBackoffMs, Math.round(slot.backoffMs * 1.8));
         if (slot.isPrimary) {
-          emitPrimaryState(`OpenAI tunnel-client exited (code ${code}); auto-reconnecting in ${Math.round(delay / 1000)}s (attempt #${slot.restarts}).`, { healthy: false });
+          const reason = launchFailed ? 'failed to launch' : `exited (code ${code})`;
+          emitPrimaryState(`OpenAI tunnel-client ${reason}; auto-reconnecting in ${Math.round(delay / 1000)}s (attempt #${slot.restarts}).`, { healthy: false });
         }
         onEvent({
           level: 'warn',
           category: slot.isPrimary ? 'tunnel' : 'fleet',
-          code: 'tunnel_exited',
-          message: `Tunnel '${slot.alias}' exited (code ${code}); scheduling reconnect in ${Math.round(delay / 1000)}s.`,
+          code: launchFailed ? 'tunnel_spawn_failed' : 'tunnel_exited',
+          message: launchFailed ? 'Tunnel launch failed; retry scheduled.' :
+            `Tunnel '${slot.alias}' exited (code ${code}); scheduling reconnect in ${Math.round(delay / 1000)}s.`,
         });
         if (slot.restartTimer) clearTimeout(slot.restartTimer);
         slot.restartTimer = setTimeout(async () => {
@@ -482,13 +540,15 @@ export async function startTunnelSupervisor(options = {}) {
           if (stopped || checkPaused() || slot.paused || slot.busy) return;
           slot.busy = true;
           try {
-            const h = await probeTunnelLoopbackHealth(slot.healthUrlCandidates, fetchImpl);
+            const h = await probeSlot(slot);
+            if (stopped || checkPaused() || slot.paused || (h.ready && (slot.pollOverdue || slot.pollRetrying))) return;
             const procs = inspectRunningTunnelProcesses({ platform, env, inspectProcesses: options.inspectProcesses, spawnSync: runSpawnSync });
             const hasExt = procs.ok && procs.entries.some(e => e.alias === slot.alias);
             if (h.ready || hasExt) {
               slot.ready = h.ready;
               slot.reachable = h.reachable;
               slot.mcpState = h.mcpState;
+              slot.mcpObservation = h.mcpObservation ?? null;
               slot.healthy = h.ready;
               slot.managed = Boolean(slot.child);
               slot.backoffMs = initialBackoffMs;
@@ -504,17 +564,81 @@ export async function startTunnelSupervisor(options = {}) {
           }
         }, delay);
         slot.restartTimer.unref?.();
-      });
+    }
+
+    function controlTime(value) {
+      return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value)
+        ? Date.parse(value) : NaN;
+    }
+
+    async function probeSlot(slot) {
+      const h = await probeTunnelLoopbackHealth(slot.healthUrlCandidates, fetchImpl);
+      if (!h.ready || stopped || checkPaused() || slot.paused) return h;
+      // Legacy clients may lack this endpoint. Missing evidence cannot clear a known stall.
+      try {
+        const res = await fetchImpl(h.healthUrl + '/health/control-plane', {
+          signal: AbortSignal.timeout(1500), redirect: 'error',
+        });
+        const data = res.status === 200 ? await res.json() : null;
+        if (stopped || checkPaused() || slot.paused) return h;
+        const { current_poll_age_seconds: age, deadline_seconds: deadline } = data?.details ?? {};
+        if (data?.schema_version === 1 && data.component === 'control-plane' &&
+            data.state === 'polling' && Number.isFinite(age) && age >= 0 &&
+            Number.isFinite(deadline) && deadline > 0) {
+          if (controlPollRetrying(data)) {
+            if (!slot.pollRetrying && !slot.pollOverdue) slot.stallObservedAt = Date.now();
+            slot.pollRetrying = true;
+          }
+          if (age > deadline) {
+            if (!slot.pollOverdue) slot.stallObservedAt = Date.now();
+            slot.pollOverdue = true;
+          } else if (data.status === 'ok') {
+            // A retry resets the poll age even when the previous request failed.
+            const success = controlTime(data.details.last_success);
+            const snapshot = controlTime(data.snapshot_at);
+            if ((!slot.pollOverdue && !slot.pollRetrying) || (data.details.consecutive_failures === 0 &&
+                success > slot.stallObservedAt && success <= snapshot && snapshot <= Date.now())) {
+              slot.pollOverdue = false;
+              slot.pollRetrying = false;
+              slot.stallObservedAt = null;
+            }
+          }
+        }
+      } catch { /* retain previous observation */ }
+      // Do not feed a control-plane delay into the process termination path.
+      if (slot.pollOverdue || slot.pollRetrying) {
+        slot.ready = slot.healthy = false;
+        slot.reachable = true;
+        slot.checkedAt = Date.now();
+        slot.mcpObservation = null;
+        slot.mcpState = 'not_observed';
+        if (slot.lastAnnouncedHealthy !== false && !stopped && !checkPaused() && !slot.paused) {
+          slot.lastAnnouncedHealthy = false;
+          const message = slot.pollOverdue ? 'Control-plane poll exceeded its deadline.' : 'Waiting for a successful control-plane retry.';
+          onEvent({ level: 'warn', category: slot.isPrimary ? 'tunnel' : 'fleet',
+            code: slot.pollOverdue ? 'tunnel_poll_overdue' : 'tunnel_poll_retrying', message });
+          if (slot.isPrimary) emitPrimaryState(message, { healthy: false });
+        }
+      }
+      return h;
     }
 
     async function probeAndMaintainSlot(slot, runningProcs, { isStartup = false } = {}) {
       if (stopped || slot.busy) return;
       slot.busy = true;
       try {
-        const h = await probeTunnelLoopbackHealth(slot.healthUrlCandidates, fetchImpl);
+        const child = slot.child;
+        const h = await probeSlot(slot);
+        if (child && child === slot.child && !stopped && !checkPaused() && !slot.paused) {
+          const state = await observeStdioActivity(slot.activityId, child.pid);
+          if (child !== slot.child) return;
+          slot.activity = { child, state, at:Date.now() };
+        }
+        if (stopped || checkPaused() || slot.paused || (h.ready && (slot.pollOverdue || slot.pollRetrying))) return;
         slot.ready = h.ready;
         slot.reachable = h.reachable;
         slot.mcpState = h.mcpState;
+        slot.mcpObservation = h.mcpObservation ?? null;
         slot.checkedAt = Date.now();
         let effectiveProcs = runningProcs;
         const procAnalysis = updateSlotProcessTelemetry(slot, effectiveProcs);
@@ -636,18 +760,29 @@ export async function startTunnelSupervisor(options = {}) {
 
     const getHealth = () => {
       const p = slots.get(profile);
+      const sample = p?.activity;
+      const age = Date.now() - sample?.at;
+      const observed = !stopped && p?.child && p.child === sample?.child && !p.paused &&
+        !checkPaused() && age >= 0 && age <= Math.min(35000, healthIntervalMs + 5000);
       return {
-        ready: Boolean(p?.ready),
+        ready: Boolean(p?.ready && !p.paused && !checkPaused()),
+        pollOverdue: p?.pollOverdue ?? null,
+        pollRetrying: p?.pollRetrying ?? null,
+        stdioActivity: observed ? sample.state : null,
+        stdioObservedAt: observed && sample.state ? sample.at : null,
         reachable: Boolean(p?.reachable),
-        mcpState: p?.mcpState || 'not_observed',
-        healthy: Boolean(p?.healthy),
+        mcpState: p?.paused || checkPaused() ? 'not_observed' : p?.mcpState || 'not_observed',
+        mcpObservation: p?.ready && !p.paused && !checkPaused() ? p.mcpObservation ?? null : null,
+        healthy: Boolean(p?.healthy && !p.paused && !checkPaused()),
         paused: checkPaused() || Boolean(p?.paused),
+        profileHold: p?.profileHold ?? null,
         managed: Boolean(p?.managed),
         restarts: p?.restarts || 0,
         profile,
         processCount: p?.processCount || 0,
         sameAliasProcessCount: p?.sameAliasProcessCount || 0,
         ambiguous: Boolean(p?.ambiguous),
+        processScope: p?.processScope ?? null,
         checkedAt: p?.checkedAt ?? null,
       };
     };
@@ -660,10 +795,13 @@ export async function startTunnelSupervisor(options = {}) {
         paused: Boolean(s.paused),
         hasFullMcp: Boolean(s.hasFullMcp),
         initGateEnabled: Boolean(s.initGateEnabled),
-        ready: Boolean(s.ready),
+        ready: Boolean(s.ready && !s.paused && !checkPaused()),
+        pollOverdue: s.pollOverdue ?? null,
+        pollRetrying: s.pollRetrying ?? null,
         reachable: Boolean(s.reachable),
-        mcpState: s.mcpState || 'not_observed',
-        healthy: Boolean(s.healthy),
+        mcpState: s.paused || checkPaused() ? 'not_observed' : s.mcpState || 'not_observed',
+        mcpObservation: s.ready && !s.paused && !checkPaused() ? s.mcpObservation ?? null : null,
+        healthy: Boolean(s.healthy && !s.paused && !checkPaused()),
         managed: Boolean(s.managed),
         restarts: s.restarts || 0,
         isPrimary: Boolean(s.isPrimary),
@@ -728,6 +866,9 @@ export async function startTunnelSupervisor(options = {}) {
         while (slot.busy) {
           await new Promise(r => setTimeout(r, 50));
         }
+        if (stopped || checkPaused() || slot.paused) {
+          return { healthy: false, paused: checkPaused() || Boolean(slot.paused) };
+        }
         slot.busy = true;
         try {
           if (slot.child) {
@@ -740,12 +881,14 @@ export async function startTunnelSupervisor(options = {}) {
           slot.backoffMs = initialBackoffMs;
           slot.consecutiveFailures = 0;
           const procs = inspectRunningTunnelProcesses({ platform, env, inspectProcesses: options.inspectProcesses, spawnSync: runSpawnSync });
-          const preHealth = await probeTunnelLoopbackHealth(slot.healthUrlCandidates, fetchImpl);
+          const preHealth = await probeSlot(slot);
+          if (stopped || checkPaused() || slot.paused || (preHealth.ready && (slot.pollOverdue || slot.pollRetrying))) return { healthy: false };
           if (preHealth.ready) {
             const cleanReady = reconcileSlotProcesses(slot, procs, { healthReady: true, terminateHung: false });
             slot.ready = true;
             slot.reachable = true;
             slot.mcpState = preHealth.mcpState;
+            slot.mcpObservation = preHealth.mcpObservation ?? null;
             slot.healthy = true;
             slot.checkedAt = Date.now();
             return { healthy: true, killedPids: cleanReady.reconcile.killedPids };
@@ -755,11 +898,13 @@ export async function startTunnelSupervisor(options = {}) {
             spawnSlotChild(slot, cleaned.procs);
             for (let i = 0; i < 12; i++) {
               await new Promise(r => setTimeout(r, 500));
-              const h = await probeTunnelLoopbackHealth(slot.healthUrlCandidates, fetchImpl);
+              const h = await probeSlot(slot);
+              if (stopped || checkPaused() || slot.paused || (h.ready && (slot.pollOverdue || slot.pollRetrying))) return { healthy: false };
               if (h.ready) {
                 slot.ready = true;
                 slot.reachable = true;
                 slot.mcpState = h.mcpState;
+                slot.mcpObservation = h.mcpObservation ?? null;
                 slot.healthy = true;
                 slot.checkedAt = Date.now();
                 return { healthy: true };

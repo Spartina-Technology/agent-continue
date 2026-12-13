@@ -1,6 +1,50 @@
+import { officialStartupReady, hasOrphanedStartupRegistration, confirmOrphanedStartup, startupChangeConfirmed } from '../device-control.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+test('orphan recheck is read-only, pinned and rejects stale registration or lost transport', async () => {
+  const original = {enabled:'enabled', user:'current', helper:'valid', profile:'drift',
+    mechanism:'none', task:'not-observed', entry:'not-observed'};
+  const host = 'com.agentcontinue.device_wake';
+  for (const change of [{}, {task:'ready'}, {profile:'bound'}, {helper:'missing'}, null]) {
+    const calls = [];
+    const runtime = {async sendNativeMessage(target, request) {
+      calls.push([target,request.action]);
+      if (!change) throw new Error('offline');
+      return {...request,ok:true,state:{...original,...change}};
+    }};
+    assert.equal(await confirmOrphanedStartup(runtime,host,original), !!change && !Object.keys(change).length);
+    assert.deepEqual(calls, [[host,'official-startup-status']]);
+  }
+  assert.equal(startupChangeConfirmed('enable', original), false);
+  assert.equal(startupChangeConfirmed('disable', original), false);
+  const disabled = {...original,enabled:'disabled'};
+  assert.equal(startupChangeConfirmed('disable', disabled), true);
+  assert.equal(startupChangeConfirmed('disable', {...disabled,entry:'ready'}), false);
+});
+
+test('only confirmed missing sign-in entries permit orphan cleanup for the current user', () => {
+  const state = {enabled:'enabled', user:'current', helper:'valid', profile:'drift',
+    mechanism:'none', task:'not-observed', entry:'not-observed'};
+  assert.equal(hasOrphanedStartupRegistration(state), true);
+  for (const change of [{user:'mismatch'}, {user:'unknown'}, {task:'unknown'}, {entry:'unknown'},
+    {entry:'conflict'}, {task:'disabled'}, {mechanism:'unknown'}, {enabled:'disabled'}]) {
+    assert.equal(hasOrphanedStartupRegistration({...state,...change}), false);
+  }
+});
+
+test('sign-in recovery requires the matching live mechanism and current binding', () => {
+  const base = {enabled:'enabled', user:'current', helper:'valid', profile:'bound',
+    mechanism:'task-scheduler', task:'ready', entry:'not-observed'};
+  assert.equal(officialStartupReady(base), true);
+  assert.equal(officialStartupReady({...base,mechanism:'startup-folder',entry:'ready',task:'disabled'}), true);
+  for (const change of [{profile:'drift',mechanism:'none',task:'not-observed'}, {profile:'drift'},
+    {task:'disabled'}, {entry:'ready'}, {entry:'unknown'}, {task:'not-observed'},
+    {mechanism:'startup-folder'}, {helper:'invalid'}, {user:'mismatch'}, {enabled:'disabled'}]) {
+    assert.equal(officialStartupReady({...base,...change}), false);
+  }
+});
+
 import { BROWSER_WAKE_HOST } from '../browser-wake.js';
 import { sanitizeNativeBridgeDiagnostic } from '../native-bridge-diagnostics.js';
 

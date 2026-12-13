@@ -1008,7 +1008,7 @@ export async function readOfficialMcpTools(options = {}) {
     try {
       if (fs.lstatSync(io.repairState, { throwIfNoEntry: false })) {
         control = readOfficialControl(io.repairState);
-        if (!control) return unavailable;
+        if (!control || control.paused) return unavailable;
       }
     } catch { return unavailable; }
   }
@@ -1028,12 +1028,12 @@ export async function readOfficialMcpTools(options = {}) {
     if (remaining <= 0) break;
     const tunnel = await officialTunnelState(profile, io, Math.min(750, remaining));
     if (tunnel === 'ready') { selected = profile; break; }
-    if (!selected) selected = profile;
   }
   if (!selected) return unavailable;
   const remaining = io.diagnosticTimeoutMs - (Date.now() - diagnosticStarted);
   const endpoint = remaining > 0 ? await readOfficialMcpEndpoint(selected, io, Math.min(750, remaining)) : { details: null };
   const details = endpoint.details;
+  if (!details) return unavailable;
   return Object.freeze({
     available: true,
     profileInitNotification: selected.value.mcp.stdio_send_initialized_notification === true,

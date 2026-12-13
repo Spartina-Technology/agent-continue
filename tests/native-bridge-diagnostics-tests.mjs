@@ -1,7 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { controlDevice, readOfficialTunnelStatus } from '../device-control.js';
-import { sanitizeNativeBridgeDiagnostic, nativeBridgeEvent, nativeBridgeDedupKey } from '../native-bridge-diagnostics.js';
+import { sanitizeNativeBridgeDiagnostic, nativeBridgeEvent, nativeBridgeDedupKey, isDuplicateBridgeDiagnostic } from '../native-bridge-diagnostics.js';
+
+test('diagnostic bursts stay bounded and clock rollback does not hide new events', () => {
+  const times = new Map();
+  for (let i = 0; i < 10000; i++) {
+    assert.equal(isDuplicateBridgeDiagnostic(times, String(i), i), false);
+    assert.ok(times.size <= 128);
+  }
+  assert.equal(times.size, 128);
+  assert.equal(times.has('0'), false);
+  assert.equal(isDuplicateBridgeDiagnostic(times, '9999', 309998), true);
+  assert.equal(isDuplicateBridgeDiagnostic(times, '9999', 309999), false);
+  assert.equal(isDuplicateBridgeDiagnostic(times, '9999', 123), false);
+  times.clear();
+  assert.equal(isDuplicateBridgeDiagnostic(times, '9999', 124), false);
+});
 
 const secret = 'SYNTHETIC_PRIVATE C:\\private\\path sk-test-secret';
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));

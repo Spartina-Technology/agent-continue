@@ -1,3 +1,4 @@
+import { officialStartupReady, hasOrphanedStartupRegistration, confirmOrphanedStartup, startupChangeConfirmed } from './device-control.js';
 import { createTranslator, initializeLanguage, subscribeLanguage, setLanguage, getLanguage } from './i18n.js';
 import { createDeviceController, deviceScope, HOST, PENDING_KEY, PRIORITY_PAUSE_KEY, REVISION_KEY, readRuntimeStatus, readOfficialTunnelStatus, readOfficialTunnelDoctor, readOfficialMcpTools, readOfficialTunnelFleet, controlOfficialTunnelAlias, provisionOfficialTunnelAlias, recoverOfficialTunnelFleet, controlOfficialRuntime, upgradeOfficialRuntimeMcp, readOfficialStartupStatus, readOfficialStartupOperation, observeOfficialStartupBridge, controlOfficialStartup, canResolveOfficialStartupUnknown, hasOwnedStartupDuplicate, OFFICIAL_STARTUP_OPERATION_KEY, createOfficialStartupJournal, sameStartupReceipt, unresolvedOfficialStartup } from './device-control.js';
 import { BROWSER_WAKE_HOST, controlPrepared, validPreparedReference } from './browser-wake.js';
@@ -20,11 +21,11 @@ Do not expose keys, credentials, local paths, or private audit contents.
 10. When the MCP server's tool names, descriptions, schemas, annotations or UI resources change, restart the local MCP host, then ask the user to open ChatGPT Plugins, select the existing connection, and select Refresh; confirm the advertised tool list changed and rerun the affected tests in a new conversation. Do not re-register the connector or add a duplicate custom MCP server for a metadata update, and do not treat a model reply as proof that the refreshed tool list is live.
 11. When assisting on initial setup, PowerShell/OpenSSH access, or recurring tasks after tools respond: confirm current-user environment paths ($HOME, $env:USERPROFILE, ~/.ssh/config, and Windows ssh.exe), run read-only preflight checks (such as node .\\bin.mjs ssh-preflight --local-only --check-split-routing and optional target checks) to inspect EasyConnect VNIC status and split-routing without altering OS routes, confirm mcp.stdio_send_initialized_notification: true in the tunnel profile when diagnosing 409 initialization gates, and configure recurring scheduled tasks only after explicit user approval while keeping device revocation separate from prompt schedules.
 12. Multi-account ChatGPT / Multi-Dot / Multi-Browser sharing on this Windows device: one current-user tunnel-client installation and profile (with current-account native wake hosts registered for Chrome, Edge, and Firefox, or administrator HKLM fallback) can serve multiple browser profiles and multiple ChatGPT/Dot accounts in the same OpenAI Organization when each account connects and authorizes its plugin against that Organization tunnel on chatgpt.com/plugins. Keep the same Extension ID installed across browser profiles, do NOT add duplicate connectors for the same organization tunnel, and remember that each --profile manages one active tunnel_id (for independent non-Organization accounts with separate tunnel_ids, use separate --profile <alias> entries in Parallel Multi-Account Tunnel Fleet).
-13. When upgraded to Agent Continue's built-in 18-tool current-user Windows control MCP (windows-full-mcp.mjs), the tunnel exposes full current-user capabilities without directory sandboxing: echo, windows_status, UTF-8 multiline-safe windows_powershell (up to 3600s), persistent interactive process sessions (start_process, interact_with_process, read_process_output, list_processes, kill_process), full filesystem access across all user-accessible drives (read_file, write_file, edit_file, create_directory, list_directory, move_file, stat_file, search_files), and OpenSSH jump-host execution to Linux/remote servers (ssh_exec and research_ssh). After upgrading, open chatgpt.com/plugins, select the existing connector, and click Refresh so ChatGPT/Dot discovers all 18 tools.`;
+13. When upgraded to Agent Continue's built-in current-user Windows control MCP (windows-full-mcp.mjs), the tunnel exposes full current-user capabilities without directory sandboxing: echo, windows_status, UTF-8 multiline-safe windows_powershell (up to 3600s), persistent interactive process sessions (start_process, interact_with_process, read_process_output, list_processes, kill_process), full filesystem access across all user-accessible drives (read_file, write_file, edit_file, create_directory, list_directory, move_file, stat_file, search_files), and OpenSSH jump-host execution to Linux/remote servers (ssh_exec and research_ssh). After upgrading, open chatgpt.com/plugins, select the existing connector, and click Refresh so ChatGPT/Dot discovers the available tools.`;
 const catalog = {
   '使用已有 MCP 连接': 'Use an existing MCP connection',
   '打开 ChatGPT 插件': 'Open ChatGPT Plugins',
-  '在 ChatGPT 或 Dot 中选择已配置的插件。': 'Select your plugin in ChatGPT or Dot.',
+  '在当前工作区核对已安装的插件。找不到时先检查账号和工作区，无需重装本机组件。': 'Check installed plugins in this workspace. If missing, check the account and workspace before reinstalling anything.',
   '只读识别当前用户已有的官方 MCP 配置与隧道健康；不安装、不重连、不修改现有连接。':
     "Read-only detection of the current user's official MCP configuration and tunnel health. It does not install, reconnect or modify an existing connection.",
   'MCP 配置': 'MCP configuration',
@@ -48,12 +49,12 @@ const catalog = {
   'OpenAI 隧道编号（tunnel_...）': 'OpenAI tunnel ID (tunnel_...)',
   '密钥引用（仅填 file: 路径或 env: 变量名）': 'Key reference (file: path or env: variable only)',
   'MCP 服务命令（留空复用现有主命令）': 'MCP server command (leave blank to reuse existing command)',
-  'MCP 服务命令（留空默认内置 18 工具完整 Windows 控制 MCP）': 'MCP server command (leave blank for built-in 18-tool Windows MCP)',
+  'MCP 服务命令（留空默认内置完整 Windows 控制 MCP）': 'MCP server command (leave blank for built-in Windows MCP)',
   '快速打通：完整 Windows 控制与开机/浏览器自愈': 'Express setup: full Windows control & auto-recovery',
-  '步骤 1：勾选同意并运行下方配置（完成桥接授权、内置完整 MCP 升级与自愈） → 步骤 2：在上方 ChatGPT 插件页绑定隧道或点击刷新 → 步骤 3：复制下方维护提示词交给 Dot 自检与操控。':
+  '先完成本机配置。首次绑定：ChatGPT 插件 → 添加 → 添加自定义 MCP 服务器 → 隧道，选择已核对的隧道。已绑定时刷新原插件，不要重复添加。ChatGPT 和 Dot 分别验证。':
     'Step 1: Check consent and run express setup below (bridge access, built-in full MCP upgrade, and auto-recovery) → Step 2: Bind your tunnel or click Refresh in ChatGPT Plugins above → Step 3: Copy the maintenance prompt below for Dot.',
-  '同时将当前隧道升级为内置 18 工具完整当前用户 Windows 控制 MCP（含无限制 PowerShell、全盘文件读写编辑、长时交互进程与任意 OpenSSH 跳板，自动备份原配置）':
-    'Also upgrade the active tunnel to the built-in 18-tool current-user Windows control MCP (PowerShell, filesystem, background processes, and OpenSSH jump-host; backs up previous profile)',
+  '同时将当前隧道升级为内置完整当前用户 Windows 控制 MCP（含无限制 PowerShell、全盘文件读写编辑、长时交互进程与任意 OpenSSH 跳板，自动备份原配置）':
+    'Also upgrade the active tunnel to the built-in current-user Windows control MCP (PowerShell, filesystem, background processes, and OpenSSH jump-host; backs up previous profile)',
   '我理解当前账户完整本机控制及恢复已暂停/已撤销官方运行时访问的风险，并同意授权本机桥接、升级所选 MCP 及开启登录与浏览器自动恢复。':
     'I understand the risks of current-account device control and restoring paused or revoked official runtime access, and consent to local bridge access, selected MCP upgrade, and sign-in plus browser auto-recovery.',
   '全自动打通完整 Windows 控制与自愈': 'Set up full Windows control & auto-recovery',
@@ -63,8 +64,8 @@ const catalog = {
   '正在请求浏览器原生消息权限…': 'Requesting browser native messaging permission...',
   '正在检查本机桥接与官方隧道状态…': 'Checking local bridge and official tunnel status...',
   '正在绑定并恢复当前用户官方隧道访问…': 'Adopting current-user official tunnel profile...',
-  '正在升级为内置 18 工具完整 Windows 控制 MCP 并重连隧道…':
-    'Upgrading to built-in 18-tool Windows control MCP and reconnecting tunnel...',
+  '正在升级为内置完整 Windows 控制 MCP 并重连隧道…':
+    'Upgrading to built-in Windows control MCP and reconnecting tunnel...',
   '正在配置 Windows 登录后自动恢复与浏览器启动自愈…':
     'Configuring Windows sign-in recovery and browser-open auto-repair...',
   '正在校验隧道就绪状态与 MCP 工具集…': 'Verifying tunnel readiness and discovered MCP tools...',
@@ -74,20 +75,19 @@ const catalog = {
     'No configured official tunnel-client profile found; create one in the form below or follow the Installation guide.',
   '无法联系本机桥接；请先通过安装指南注册当前用户的 Windows 本机桥接。':
     'Could not contact the local bridge; register the current-user Windows bridge via the Installation guide first.',
-  '快速配置已完成：内置完整 Windows 控制 MCP、开机登录恢复与浏览器启动自愈均已开启，当前隧道已就绪。请在 ChatGPT 插件页点击刷新以加载最新 18 个工具。':
-    'Express setup complete: built-in full Windows MCP, sign-in recovery, and browser auto-repair are active, and the tunnel is ready. Click Refresh in ChatGPT Plugins to load all 18 tools.',
-  '快速配置已完成：开机登录恢复与浏览器启动自愈均已开启，当前隧道已就绪。':
-    'Express setup complete: sign-in recovery and browser auto-repair are active, and the tunnel is ready.',
+  '本机快速配置已完成。ChatGPT 与 Dot 的实际调用需分别验证。':
+    'Express setup complete on this PC. Verify calls separately in ChatGPT and Dot.',
+  '本机配置已保存，当前隧道已暂停。': 'Local settings saved. Tunnel paused.',
   '已完成自愈与配置，但当前隧道尚未报告就绪；请检查网络或运行官方 doctor。':
     'Configuration and auto-recovery saved, but the tunnel is not reporting ready yet; check network connectivity or run official doctor.',
   '内置完整 Windows 控制 MCP 升级未完成；请查看下方官方运行时状态后重试。':
     'Built-in full Windows MCP upgrade did not complete; check official runtime status below before retrying.',
   '升级为内置完整 Windows 控制 MCP': 'Upgrade to built-in full Windows MCP',
   '正在升级为内置完整 Windows 控制 MCP。': 'Upgrading to built-in full Windows MCP.',
-  '已升级为内置 18 工具完整 Windows 控制 MCP 并开启 409 初始化开关；请在 ChatGPT 插件页对现有连接点击刷新。':
-    'Upgraded to the built-in 18-tool full Windows MCP with 409 init notification enabled; click Refresh on your existing connector in ChatGPT Plugins.',
-  '升级会将当前已启用官方 profile 备份为 .yaml.bak，切换为内置 18 工具完整当前用户 Windows 控制 MCP，开启 409 初始化开关并重连隧道；不会更改提示词调度或对话授权。升级后请在 ChatGPT 插件页对现有连接点击刷新。是否继续？':
-    'Upgrade backs up the active official profile to .yaml.bak, switches to the built-in 18-tool current-user Windows MCP, enables the 409 init notification flag, and reconnects the tunnel. It does not change prompt scheduling or chat grants. Click Refresh in ChatGPT Plugins afterward. Continue?',
+  '已升级为内置完整 Windows 控制 MCP 并开启 409 初始化开关；请在 ChatGPT 插件页对现有连接点击刷新。':
+    'Upgraded to the built-in full Windows MCP with 409 init notification enabled; click Refresh on your existing connector in ChatGPT Plugins.',
+  '升级会将当前已启用官方 profile 备份为 .yaml.bak，切换为内置完整当前用户 Windows 控制 MCP，开启 409 初始化开关并重连隧道；不会更改提示词调度或对话授权。升级后请在 ChatGPT 插件页对现有连接点击刷新。是否继续？':
+    'Upgrade backs up the active official profile to .yaml.bak, switches to the built-in current-user Windows MCP, enables the 409 init notification flag, and reconnects the tunnel. It does not change prompt scheduling or chat grants. Click Refresh in ChatGPT Plugins afterward. Continue?',
   '首次安装：打开 Windows 安装指南': 'First-time setup: Open Installation guide',
   '复制交给 Dot 的自检与操控提示词': 'Copy prompt for Dot self-check & control',
   '自检与操控提示词已复制；可直接粘贴给 Dot 或 ChatGPT。': 'Maintenance & control prompt copied; paste it into Dot or ChatGPT.',
@@ -197,7 +197,7 @@ const catalog = {
   '检查现有 MCP 与官方隧道': 'Check existing MCP and official tunnel',
   'OpenAI 隧道管理': 'OpenAI tunnel management',
   'OpenAI API 密钥': 'OpenAI API keys',
-  'ChatGPT 连接器设置': 'ChatGPT connector settings',
+  '管理已安装的 ChatGPT 插件': 'Manage installed ChatGPT plugins',
   '交给 Dot 或 ChatGPT 维护': 'Hand off maintenance to Dot or ChatGPT',
   '复制内置提示词，让对话端使用官方 CLI 检查、修复并维护现有隧道；不要粘贴密钥或私人审计内容。':
     'Copy the built-in prompt so the chat can inspect, repair and maintain the existing tunnel with the official CLI. Do not paste keys or private audit contents.',
@@ -237,6 +237,10 @@ const catalog = {
     'Sign-in recovery checks completed; tunnel startup or a successful chat call is not established.',
   '登录恢复诊断不可用；未创建、启用或停用计划任务。':
     'Sign-in recovery diagnostics are unavailable; no scheduled task or Startup entry was created, enabled or disabled.',
+  '已停用残留登记，未观测到计划任务或启动快捷方式。': 'Registration disabled. No scheduled task or Startup shortcut was observed.',
+  '启动登记已变化或无法复查，未发送停用请求。': 'Registration changed or could not be checked. No disable request was sent.',
+  '操作已返回，但登录恢复状态未核实，请重新检查。': 'The operation returned but sign-in recovery is unverified. Check again.',
+  '已登记，恢复未就绪': 'Registered, recovery not ready',
   '正在启用登录恢复。': 'Enabling sign-in recovery.',
   '正在停用登录恢复。': 'Disabling sign-in recovery.',
   '登录恢复已启用；需在一次自然登录后验证，不代表隧道或调用已成功。':
@@ -594,7 +598,7 @@ let runtimeDiagnostic = null, runtimeDiagnosticBusy = false, runtimeDiagnosticSe
 let runtimeDiagnosticPromise = null, runtimeDiagnosticPromiseAudited = false;
 let runtimeDiagnosticFeedback = '尚未检查 MCP 与隧道。';
 let turnkeyBusy = false, turnkeyFeedback = '请先勾选上方风险同意后再运行快速配置。', turnkeySummaryItems = [];
-let turnkeyShowSetupGuide = false, turnkeyShowCopyPrompt = false;
+let turnkeyShowSetupGuide = false;
 let officialTunnelDiagnostic = null, officialTunnelDiagnosticBusy = false, officialTunnelDiagnosticSequence = 0, officialTunnelDiagnosticStale = false;
 let officialMcpToolsDiagnostic = null, officialMcpToolsBusy = false, officialMcpToolsSequence = 0;
 let officialTunnelDiagnosticFeedback = '尚未检查现有 MCP 与官方隧道。';
@@ -638,7 +642,7 @@ const officialActionRisk = {
   repair: '修复只复用已绑定的 profile、隧道编号、MCP 命令和设备端密钥引用；不会解除撤销或授予对话权限。是否继续？',
   revoke: '撤销会禁止此官方运行时的后续设备访问，并停止当前活动隧道、中断 Dot 的设备调用；不会暂停提示词调度或更改对话授权。是否继续？',
   'enable-recovery': '将按需绑定当前用户的官方 profile，开启浏览器的重启/开机后自动修复开关，并在未启用时配置当前用户登录后恢复（优先 AtLogon 计划任务，若被拒则用精确 Startup 快捷方式），并在隧道未就绪时尝试修复；不会创建新隧道、请求管理员提权或修改提示词调度/对话授权。是否继续？',
-  'upgrade-mcp': '升级会将当前已启用官方 profile 备份为 .yaml.bak，切换为内置 18 工具完整当前用户 Windows 控制 MCP，开启 409 初始化开关并重连隧道；不会更改提示词调度或对话授权。升级后请在 ChatGPT 插件页对现有连接点击刷新。是否继续？',
+  'upgrade-mcp': '升级会将当前已启用官方 profile 备份为 .yaml.bak，切换为内置完整当前用户 Windows 控制 MCP，开启 409 初始化开关并重连隧道；不会更改提示词调度或对话授权。升级后请在 ChatGPT 插件页对现有连接点击刷新。是否继续？',
 };
 let officialStartupDiagnostic = null, officialStartupDiagnosticBusy = false, officialStartupDiagnosticSequence = 0, officialStartupDiagnosticStale = false;
 let officialStartupDiagnosticPromise = null;
@@ -1598,7 +1602,7 @@ function renderOfficialTunnelDiagnostics(state = controller.getState()) {
   text('officialInitGate', tools?.available
     ? (tools.profileInitNotification === true ? t('已开启（409 已免疫）') : tools.profileInitNotification === false ? t('未开启（Legacy 409 风险）') : t('未验证'))
     : t('未验证'));
-  text('officialMcpTools', tools?.available
+  text('officialMcpTools', discoveredToolCount(tools) !== null
     ? (tools.toolNames?.length ? t`${tools.toolCount} 个工具：${tools.toolNames.join(', ')}` : t`${tools.toolCount} 个工具`)
     : t('未验证'));
   text('officialFeedback', t(officialTunnelDiagnosticFeedback));
@@ -1641,6 +1645,7 @@ function officialStartupActionPermitted(action, state = controller.getState(), {
       !officialStartupJournal.supported || !officialStartupJournalReady ||
       !sameStartupReceipt(officialStartupDiagnostic.journalReceipt, officialStartupOperation) ||
       officialStartupOutcomeUnresolved() || pendingAction || pendingOfficialAction) return false;
+  if (action === 'disable' && hasOrphanedStartupRegistration(value)) return true;
   if (action === 'disable') return ['enabled', 'disabled'].includes(value.enabled) &&
     (['ready', 'disabled'].includes(value.task) || value.entry === 'ready') &&
     (['task-scheduler', 'startup-folder', 'none'].includes(value.mechanism) ||
@@ -1662,6 +1667,9 @@ function renderOfficialStartup(state = controller.getState()) {
   for (const [id, key] of [['startupEnabled', 'enabled'], ['startupTask', 'task'], ['startupEntry', 'entry'],
     ['startupMechanism', 'mechanism'], ['startupHelper', 'helper'], ['startupProfile', 'profile'], ['startupUser', 'user']]) {
     text(id, t(value ? officialStartupLabelKeys[value[key]] : '未验证'));
+  }
+  if (value?.enabled === 'enabled' && !officialStartupReady(value)) {
+    text('startupEnabled', t('已登记，恢复未就绪'));
   }
   text('startupFeedback', t(officialStartupControlFeedback));
   $('checkOfficialStartup').disabled = !runtimeDiagnosticEligible(state) || officialStartupDiagnosticBusy || officialStartupControlBusy || officialControlBusy || turnkeyBusy;
@@ -1783,6 +1791,8 @@ async function checkOfficialStartupStatus({ preferredFallbackHost = null, automa
 
 async function executeOfficialStartupControl(action) {
   if (!officialStartupActionPermitted(action)) return;
+  const original = officialStartupDiagnostic.state;
+  const orphaned = action === 'disable' && hasOrphanedStartupRegistration(original);
   const revision = ++officialStartupControlSequence, id = crypto.randomUUID();
   const { host, journalReceipt } = officialStartupDiagnostic;
   officialStartupControlBusy = true;
@@ -1809,6 +1819,16 @@ async function executeOfficialStartupControl(action) {
       await refreshOfficialStartupJournal();
       return;
     }
+    if (orphaned && (!await confirmOrphanedStartup(globalThis.chrome?.runtime, host, original) ||
+        !stillEligible() || !await permit().catch(() => false))) {
+      await officialStartupJournal.cancelUnsent(pending);
+      await refreshOfficialStartupJournal();
+      if (stillEligible()) {
+        officialStartupDiagnosticStale = true;
+        officialStartupControlFeedback = '启动登记已变化或无法复查，未发送停用请求。';
+      }
+      return;
+    }
     const result = await controlOfficialStartup(globalThis.chrome?.runtime, action, id, 45000, host);
     const saved = result.kind === 'observed' ? await officialStartupJournal.recordReply(pending, result.operation) : null;
     await refreshOfficialStartupJournal();
@@ -1817,7 +1837,10 @@ async function executeOfficialStartupControl(action) {
       officialStartupDiagnostic = { ...result, host, journalReceipt: saved };
       officialStartupControlFeedback = result.operation.status === 'unknown' ? '登录恢复操作结果未知；不会自动重试。' :
         result.operation.status === 'not-executed' ? '未执行登录恢复变更。' :
+        !startupChangeConfirmed(action, result.state) ? '操作已返回，但登录恢复状态未核实，请重新检查。' :
         action === 'enable' ? '登录恢复已启用；需在一次自然登录后验证，不代表隧道或调用已成功。' :
+        orphaned && result.state?.enabled === 'disabled' && result.state.mechanism === 'none' ?
+          '已停用残留登记，未观测到计划任务或启动快捷方式。' :
         '登录恢复已停用；已停用匹配的计划任务，仅移除本应用拥有的精确 Startup 快捷方式；未更改设备访问或提示词调度。';
     } else {
       officialStartupDiagnostic = null;
@@ -2078,7 +2101,7 @@ async function executeOfficialControl(action, automatic = false) {
               ? '未执行；未建立就绪或对话访问。'
               : upgradeResult.operation.status === 'in-progress'
                 ? '官方运行时操作仍在进行；结果未确认。'
-                : '已升级为内置 18 工具完整 Windows 控制 MCP 并开启 409 初始化开关；请在 ChatGPT 插件页对现有连接点击刷新。';
+                : '已升级为内置完整 Windows 控制 MCP 并开启 409 初始化开关；请在 ChatGPT 插件页对现有连接点击刷新。';
           if (upgradeResult.operation.status === 'settled') {
             await checkOfficialStartupStatus({ preferredFallbackHost: activeHost });
             await inspectOfficialMcpTools({ fromTurnkey: true });
@@ -2194,16 +2217,7 @@ async function executeOfficialControl(action, automatic = false) {
         }
 
         const verifiedSt = officialStartupDiagnostic?.state;
-        const startupVerified = Boolean(
-          verifiedSt &&
-          verifiedSt.profile === 'bound' &&
-          verifiedSt.enabled === 'enabled' &&
-          verifiedSt.helper === 'valid' &&
-          verifiedSt.user === 'current' &&
-          ['task-scheduler', 'startup-folder'].includes(verifiedSt.mechanism) &&
-          verifiedSt.task !== 'conflict' &&
-          verifiedSt.entry !== 'conflict'
-        );
+        const startupVerified = officialStartupReady(verifiedSt);
         if (!startupVerified) {
           officialControlFeedback = '启用登录恢复未完成；自动修复保持关闭。';
           return;
@@ -2405,6 +2419,7 @@ async function scanOfficialFleet({ fromTurnkey = false } = {}) {
   if (!runtimeDiagnosticEligible(state) || officialFleetBusy || officialControlBusy || (!fromTurnkey && turnkeyBusy)) return;
   const revision = ++officialFleetSequence;
   officialFleetBusy = true;
+  officialFleetDiagnostic = null;
   setOfficialFleetFeedback('正在扫描全部独立账号隧道配置。');
   render();
   try {
@@ -2414,6 +2429,7 @@ async function scanOfficialFleet({ fromTurnkey = false } = {}) {
       officialFleetDiagnostic = result;
       if (!result.fleet.aliases.length) setOfficialFleetFeedback('未发现任何官方 tunnel-client profile。');
       else setOfficialFleetFeedback('已扫描 {0} 个隧道配置（运行中进程：{1}）。', result.fleet.aliases.length, result.fleet.clientCount);
+      return result.fleet;
     } else {
       setOfficialFleetFeedback('无法读取多账号隧道列表；请确认本机桥接可用。');
     }
@@ -2665,10 +2681,16 @@ async function checkOfficialTunnelStatus({ automatic = false, retryTransportOnce
   return run;
 }
 
+function discoveredToolCount(state) {
+  return state?.available === true && state.serverDiscoverOk === true &&
+    Number.isSafeInteger(state.toolCount) && state.toolCount >= 0 ? state.toolCount : null;
+}
+
 async function inspectOfficialMcpTools({ fromTurnkey = false } = {}) {
   const state = controller.getState();
   if (!runtimeDiagnosticEligible(state) || officialMcpToolsBusy || (!fromTurnkey && (officialControlBusy || turnkeyBusy))) return;
   const revision = ++officialMcpToolsSequence;
+  officialMcpToolsDiagnostic = null;
   officialMcpToolsBusy = true;
   officialTunnelDiagnosticFeedback = '正在只读检查 409 初始化开关与 MCP 工具列表。';
   render();
@@ -2689,6 +2711,7 @@ async function inspectOfficialMcpTools({ fromTurnkey = false } = {}) {
     if (result.kind === 'observed') {
       officialMcpToolsDiagnostic = result;
       officialTunnelDiagnosticFeedback = '409 开关与 MCP 工具只读检查已完成；不代表对话授权或远端调用成功。';
+      return result.state;
     } else {
       officialTunnelDiagnosticFeedback = '无法检查 409 开关与 MCP 工具；请确认本机桥接与官方隧道正在运行。';
     }
@@ -2822,16 +2845,17 @@ function invalidateRuntimeDiagnostics(feedback = '尚未检查 MCP 与隧道。'
   render();
 }
 
+function turnkeyTunnelReady(diagnostic, stale) {
+  const state = diagnostic?.state;
+  return diagnostic?.kind === 'observed' && !stale && state?.paused === false &&
+    state.configuration === 'configured' && state.mcp === 'configured' &&
+    state.tunnel === 'ready' && state.mcpHealth !== 'failed';
+}
+
 function renderTurnkeyHero(state = controller.getState()) {
   const busy = turnkeyBusy || officialControlBusy || officialStartupControlBusy ||
     state.requestingPermission || adminPermissionRefreshing;
-  const tunnelReady = Boolean(
-    officialTunnelDiagnostic?.kind === 'observed' &&
-    !officialTunnelDiagnosticStale &&
-    officialTunnelDiagnostic.state?.paused === false &&
-    officialTunnelDiagnostic.state?.tunnel === 'ready' &&
-    officialTunnelDiagnostic.state?.mcpHealth !== 'failed'
-  );
+  const tunnelReady = turnkeyTunnelReady(officialTunnelDiagnostic, officialTunnelDiagnosticStale);
   const bridgeMissing = Boolean(
     state.permission === 'granted' &&
     ((officialTunnelDiagnostic && officialTunnelDiagnostic.kind !== 'observed') ||
@@ -2844,9 +2868,12 @@ function renderTurnkeyHero(state = controller.getState()) {
     !$('turnkeyConsent').checked || busy;
   $('turnkeyOpenSetup').hidden = !(turnkeyShowSetupGuide || bridgeMissing);
   $('turnkeyOpenSetup').disabled = !state.initialized || busy;
-  $('turnkeyCopyPrompt').hidden = !(turnkeyShowCopyPrompt || tunnelReady);
+  $('turnkeyCopyPrompt').hidden = !tunnelReady;
   $('turnkeyCopyPrompt').disabled = !state.initialized || busy;
-  text('turnkeyFeedback', t(turnkeyFeedback));
+  const pausedAfterSetup = !busy && turnkeySummaryItems.length > 0 &&
+    officialTunnelDiagnostic?.kind === 'observed' && !officialTunnelDiagnosticStale &&
+    officialTunnelDiagnostic.state?.paused === true;
+  text('turnkeyFeedback', t(pausedAfterSetup ? '本机配置已保存，当前隧道已暂停。' : turnkeyFeedback));
   const summaryEl = $('turnkeyStepSummary');
   if (summaryEl) {
     if (Array.isArray(turnkeySummaryItems) && turnkeySummaryItems.length) {
@@ -2868,6 +2895,7 @@ async function runTurnkeyFullSetup() {
   if (!initialState.initialized || !validSelection || target !== null || !$('turnkeyConsent').checked ||
       turnkeyBusy || officialControlBusy || officialStartupControlBusy ||
       initialState.requestingPermission || adminPermissionRefreshing) return;
+  turnkeySummaryItems = [];
 
   if (initialState.permission !== 'granted') {
     if (!initialState.journalHealthy || Boolean(initialState.priorityPause || initialState.pending) ||
@@ -3011,7 +3039,7 @@ async function runTurnkeyFullSetup() {
           turnkeyFeedback = '无法保存官方运行时安全记录；修复保持禁用。';
           return;
         }
-        turnkeyFeedback = '正在升级为内置 18 工具完整 Windows 控制 MCP 并重连隧道…';
+        turnkeyFeedback = '正在升级为内置完整 Windows 控制 MCP 并重连隧道…';
         render();
         const upgradeResult = await upgradeOfficialRuntimeMcp(runtime, upgradeId, 45000, activeHost);
         officialLastRepairAt = Date.now();
@@ -3032,7 +3060,7 @@ async function runTurnkeyFullSetup() {
           officialOperation = upgradeResult.operation;
           tunnelState = upgradeResult.state;
           if (upgradeResult.operation.status === 'settled') {
-            officialControlFeedback = '已升级为内置 18 工具完整 Windows 控制 MCP 并开启 409 初始化开关；请在 ChatGPT 插件页对现有连接点击刷新。';
+            officialControlFeedback = '已升级为内置完整 Windows 控制 MCP 并开启 409 初始化开关；请在 ChatGPT 插件页对现有连接点击刷新。';
           }
         } else {
           officialOperation = { id: upgradeId, action: 'repair', status: 'unknown' };
@@ -3088,24 +3116,15 @@ async function runTurnkeyFullSetup() {
       }
 
       const verifiedSt = officialStartupDiagnostic?.state;
-      const startupVerified = Boolean(
-        verifiedSt &&
-        verifiedSt.profile === 'bound' &&
-        verifiedSt.enabled === 'enabled' &&
-        verifiedSt.helper === 'valid' &&
-        verifiedSt.user === 'current' &&
-        ['task-scheduler', 'startup-folder'].includes(verifiedSt.mechanism) &&
-        verifiedSt.task !== 'conflict' &&
-        verifiedSt.entry !== 'conflict'
-      );
+      const startupVerified = officialStartupReady(verifiedSt);
       if (!startupVerified) {
         turnkeyFeedback = '启用登录恢复未完成；自动修复保持关闭。';
         return;
       }
 
-      await scanOfficialFleet({ fromTurnkey: true });
+      const scannedFleet = await scanOfficialFleet({ fromTurnkey: true });
       if (!stillCurrent()) return;
-      const multiAliasFleet = (officialFleetDiagnostic?.fleet?.aliases?.length ?? 0) > 1;
+      const multiAliasFleet = (scannedFleet?.aliases?.length ?? 0) > 1;
       const storageUpdates = {
         [OFFICIAL_AUTO_REPAIR_KEY]: true,
         ...(multiAliasFleet ? { [OFFICIAL_FLEET_AUTO_REPAIR_KEY]: true } : {}),
@@ -3140,38 +3159,29 @@ async function runTurnkeyFullSetup() {
           fromOnboarding: true,
         });
       }
-      await inspectOfficialMcpTools({ fromTurnkey: true });
+      const discovery = await inspectOfficialMcpTools({ fromTurnkey: true });
       if (!stillCurrent()) return;
       try { await runOfficialDoctor(); } catch { /* non-fatal */ }
       if (!stillCurrent()) return;
-      const finalState = officialTunnelDiagnostic?.state;
-      const isReady = Boolean(
-        finalState &&
-        finalState.paused === false &&
-        finalState.mcp === 'configured' &&
-        finalState.configuration === 'configured' &&
-        finalState.tunnel === 'ready' &&
-        finalState.mcpHealth !== 'failed'
-      );
+      const isReady = turnkeyTunnelReady(officialTunnelDiagnostic, officialTunnelDiagnosticStale);
       const isZh = getLanguage() === 'zh_CN';
       const doctorChecks = officialDoctorDiagnostic?.doctor?.checks;
       const docPass = Array.isArray(doctorChecks) ? doctorChecks.filter(c => c.status === 'PASS').length : 0;
       const docFail = Array.isArray(doctorChecks) ? doctorChecks.filter(c => c.status === 'FAIL').length : 0;
-      const toolCount = officialMcpToolsDiagnostic?.tools?.length || 0;
+      const toolCount = discoveredToolCount(discovery);
       turnkeySummaryItems = [
-        isZh ? `✓ 本机桥接与官方配置已验证 (${isReady ? '隧道就绪' : '待复查'})` : `✓ Local bridge & official profile verified (${isReady ? 'tunnel ready' : 'check status'})`,
-        isZh ? `✓ 内置 Windows MCP：${toolCount ? toolCount + ' 个工具就绪' : '已配置'}` : `✓ Built-in Windows MCP: ${toolCount ? toolCount + ' tools ready' : 'configured'}`,
+        isReady ? (isZh ? '✓ 配置时本机隧道就绪' : '✓ Local tunnel ready at setup')
+          : (isZh ? '• 本机隧道待复查' : '• Local tunnel needs review'),
+        toolCount === null ? (isZh ? '• MCP 工具数量未验证' : '• MCP tool count unverified')
+          : (isZh ? `MCP：配置时发现 ${toolCount} 个工具` : `MCP: ${toolCount} tools discovered at setup`),
         isZh ? '✓ 开机登录自动恢复与浏览器自愈：已启用' : '✓ Sign-in auto-recovery & browser auto-repair: enabled',
         Array.isArray(doctorChecks) && doctorChecks.length
-          ? (isZh ? `✓ 集成官方 Doctor：${docPass} PASS / ${docFail} FAIL` : `✓ Integrated Official Doctor: ${docPass} PASS / ${docFail} FAIL`)
+          ? `${docFail ? '•' : '✓'} Doctor: ${docPass} PASS / ${docFail} FAIL`
           : (isZh ? '• 官方 Doctor：本机桥接未返回结构化诊断' : '• Official Doctor: no structured checks returned'),
       ];
       turnkeyShowSetupGuide = false;
-      turnkeyShowCopyPrompt = isReady;
       turnkeyFeedback = isReady
-        ? (wantFullMcpUpgrade
-          ? '快速配置已完成：内置完整 Windows 控制 MCP、开机登录恢复与浏览器启动自愈均已开启，当前隧道已就绪。请在 ChatGPT 插件页点击刷新以加载最新 18 个工具。'
-          : '快速配置已完成：开机登录恢复与浏览器启动自愈均已开启，当前隧道已就绪。')
+        ? '本机快速配置已完成。ChatGPT 与 Dot 的实际调用需分别验证。'
         : '已完成自愈与配置，但当前隧道尚未报告就绪；请检查网络或运行官方 doctor。';
     });
   } finally {
@@ -3573,6 +3583,7 @@ $('turnkeyOpenSetup').addEventListener('click', () => {
   if (typeof globalThis.location?.assign === 'function') globalThis.location.assign('setup.html');
 });
 $('turnkeyCopyPrompt').addEventListener('click', async () => {
+  if ($('turnkeyCopyPrompt').disabled || !turnkeyTunnelReady(officialTunnelDiagnostic, officialTunnelDiagnosticStale)) return;
   try {
     if (typeof globalThis.navigator?.clipboard?.writeText !== 'function') throw new Error('clipboard_unavailable');
     await globalThis.navigator.clipboard.writeText(officialMaintenancePrompt);

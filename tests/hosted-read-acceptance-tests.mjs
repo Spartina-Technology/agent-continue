@@ -8,6 +8,49 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {prepareHostedAppendProbe, prepareHostedShellProbe, summarizeHostedReadEvidence, hostedReadGate} from '../scripts/hosted-read-acceptance.mjs';
 
+import {localReadPreflight} from '../scripts/hosted-read-acceptance.mjs';
+
+test('local readiness never certifies a hosted read', () => {
+  const scope = {mode:'restricted', matchesRequested:true, rootCount:1};
+  const status = {
+    ok:true, paused:false, scopeCheck:'matched', workspace:scope, startupWorkspace:scope,
+    releaseMatches:true, runningReleaseId:'a', selectedReleaseId:'a',
+    tunnelMode:'openai', nextStep:{code:'verify-client-read'},
+    tunnelObservation:{checkedAt:50000, ready:true, healthy:true, reachable:true}
+  };
+  assert.deepEqual(localReadPreflight(status, 50000), {
+    localPrerequisitesMet:true, blockers:[], nextAction:'verify-client-read', clientRead:'not-tested'
+  });
+  for (const now of [49999, 85001])
+    assert.deepEqual(localReadPreflight(status, now).blockers, ['official-path-unverified']);
+  assert.equal(localReadPreflight(null).localPrerequisitesMet, false);
+  for (const [code,blocker,action=code] of [
+    ['bridge-paused','pause-not-cleared','check-pause'], ['review-profile','profile-held'],
+    ['review-workspace','workspace-not-matched'], ['review-upgrade','release-not-matched'],
+    ['wait-for-poll','official-path-unverified'], ['resolve-ambiguity','official-path-unverified'],
+    ['refresh-observation','official-path-unverified'], ['official-not-selected','official-path-unverified'],
+    ['context-changed','status-unverified','refresh-observation'],
+    ['unexpected private text','status-unverified','refresh-observation'],
+    [undefined,'status-unverified','refresh-observation']
+  ]) {
+    const input = {...status,nextStep:{code}};
+    assert.deepEqual(localReadPreflight(input,50000),{
+      localPrerequisitesMet:false,blockers:[blocker],nextAction:action,clientRead:'not-tested'
+    });
+    assert.equal(localReadPreflight({...input,paused:true},50000).nextAction,'check-pause');
+  }
+  for (const flag of ['paused', 'ambiguous', 'stale']) {
+    const tunnelObservation = {...status.tunnelObservation, [flag]:true};
+    assert.equal(localReadPreflight({...status, tunnelObservation}, 50000).nextAction, 'check-tunnel');
+  }
+  const held = {...status, profileHold:'profile_changed', scopeCheck:'mismatch', releaseMatches:false};
+  assert.equal(localReadPreflight(held, 50000).nextAction, 'review-profile');
+  assert.equal(localReadPreflight({...held, paused:true}, 50000).nextAction, 'check-pause');
+  assert.deepEqual(localReadPreflight({...status, profileHold:'private', selectedReleaseId:'b',
+    startupWorkspace:{mode:'unrestricted'}}, 50000).blockers,
+    ['profile-held', 'workspace-not-matched', 'release-not-matched']);
+});
+
 const cli = fileURLToPath(new URL('../scripts/hosted-read-acceptance.mjs', import.meta.url));
 const surfaces = ['chatgpt', 'dot'];
 const stdinLimit = 64 * 1024;
@@ -118,8 +161,48 @@ function fixture(t) {
     return JSON.parse(result.stdout);
   }
 
-  return {prepare, compare, challenges, history, invoke, assertRedacted};
+  return {prepare, compare, challenges, history, invoke, assertRedacted, env, scratch};
 }
+
+test('explicit workspace binds hosted read probes to one canonical directory', t => {
+  const {invoke, scratch} = fixture(t);
+  const workspace = path.join(scratch, 'Scoped work');
+  mkdirSync(workspace);
+  const flags = ['--workspace', workspace];
+  const prepared = invoke([...flags, 'prepare']);
+  assert.equal(prepared.status, 0);
+  const {runDir} = JSON.parse(prepared.stdout);
+  assert.equal(path.dirname(runDir), workspace);
+  for (const surface of surfaces) {
+    const marker = readFileSync(path.join(runDir, surface + '.txt'), 'utf8');
+    const args = ['compare', runDir, surface];
+    const result = invoke([...flags, ...args], marker);
+    assert.equal(result.status, 0);
+    assert.equal(JSON.parse(result.stdout).toolInvocationVerified, false);
+    assert.equal(invoke(['--workspace', scratch, ...args], marker).status, 2);
+    assert.equal(invoke(args, marker).status, 2);
+  }
+  assert.equal(invoke(['--workspace', '.', 'prepare']).status, 2);
+});
+
+test('compare rejects a local marker changed while awaiting the client', t => {
+  const {prepare, env, assertRedacted} = fixture(t);
+  const run = prepare();
+  const result = spawnSync(process.execPath, ['-e', `
+    process.stdin[Symbol.asyncIterator] = async function* () {
+      const file = require('node:path').join(process.argv[3], 'dot.txt');
+      const fs = require('node:fs');
+      const original = fs.readFileSync(file);
+      fs.writeFileSync(file, 'changed');
+      yield original;
+    };
+    import(require('node:url').pathToFileURL(process.argv[1]).href);
+  `, cli, 'compare', run.dir, 'dot'], {env, encoding: 'utf8', windowsHide: true, timeout: 10000});
+  assert.ifError(result.error);
+  assertRedacted(result);
+  assert.equal(result.status, 2);
+  assert.equal(JSON.parse(result.stderr).error, 'INVALID_MARKER_FILE');
+});
 
 function auditFixture(t, surface = 'chatgpt') {
   const {prepare, invoke, assertRedacted} = fixture(t);
@@ -170,10 +253,17 @@ for (const surface of surfaces) {
   });
 }
 
-test('a real local runtime read can correlate without proving a hosted invocation', async t => {
+for (const scoped of [false, true]) test('a real local runtime read can correlate without proving a hosted invocation: ' +
+    (scoped ? 'workspace' : 'temporary'), async t => {
   const {createWindowsFullMcpRuntime} = await import('../native/desktop-commander/windows-full-mcp.mjs');
-  const {prepare, invoke, assertRedacted} = fixture(t);
-  const {dir, probes} = prepare();
+  const {prepare, invoke, assertRedacted, scratch, challenges} = fixture(t);
+  const workspace = path.join(scratch, '研究-' + 'w'.repeat(Math.max(1, 121 - scratch.length)));
+  if (scoped) mkdirSync(workspace);
+  const flags = scoped ? ['--workspace', workspace] : [];
+  const prepared = scoped ? JSON.parse(invoke([...flags, 'prepare']).stdout) : prepare();
+  const dir = prepared.runDir ?? prepared.dir;
+  const {probes} = prepared;
+  if (scoped) challenges.add(readFileSync(probes.chatgpt.file, 'utf8').trim());
   const runtime = createWindowsFullMcpRuntime({
     env: {}, homedir: dir, enforceSecurity: true, fullAccess: false, workspaceRoots: [dir],
     policyFilePath: path.join(dir, 'test-policy.json'), auditLogPath: path.join(dir, 'audit.jsonl'),
@@ -184,14 +274,21 @@ test('a real local runtime read can correlate without proving a hosted invocatio
     params: {name: 'read_file', arguments: {path: probes.chatgpt.file}},
   });
   assert.equal(result.isError, false);
-  const receipt = invoke(['audit', dir, 'chatgpt', String(start), String(Date.now())], result.content[0].text);
+  const receipt = invoke([...flags, 'audit', dir, 'chatgpt', String(start), String(Date.now())], result.content[0].text);
   assertRedacted(receipt);
-  const fullPathFits = probes.chatgpt.file.length <= 120;
-  assert.equal(receipt.status, fullPathFits ? 0 : 1);
+  assert.equal(receipt.status, 0);
   assert.deepEqual(JSON.parse(receipt.stdout), {
-    surface: 'chatgpt', correlated: fullPathFits, toolInvocationVerified: false,
-    markerMatched: true, callsInWindow: 1, auditMatched: fullPathFits,
+    surface: 'chatgpt', correlated: true, toolInvocationVerified: false,
+    markerMatched: true, callsInWindow: 1, auditMatched: true,
   });
+  if (scoped) {
+    assert.equal(probes.chatgpt.file.slice(0, 120), probes.dot.file.slice(0, 120));
+    const other = invoke([...flags, 'audit', dir, 'dot', String(start), String(Date.now())],
+      readFileSync(probes.dot.file, 'utf8'));
+    assert.equal(other.status, 1);
+    assert.equal(JSON.parse(other.stdout).auditMatched, false);
+    assert.equal(JSON.parse(other.stdout).markerMatched, true);
+  }
 });
 
 test('audit checks the returned marker independently of the selected probe path', t => {
@@ -326,6 +423,21 @@ test('comparison separates preview attribution and catches alternate-tool reads 
     {...expected, otherReadCalls: 1, markerMatched: false});
   history(run, surface, [{...valid, arguments: {paths: [file, run.probes.dot.file]}}],
     {exactCalls: 0, otherReadCalls: 1, matchingCalls: 0, markerMatched: false});
+});
+
+test('Windows case variants count as traffic but cannot prove a read', {skip: process.platform !== 'win32'}, t => {
+  const {prepare, history} = fixture(t);
+  const run = prepare(true);
+  for (const surface of ['chatgpt', 'dot', 'chatgpt-control']) {
+    const {file, raw} = run.probes[surface];
+    const alias = file === file.toUpperCase() ? file.toLowerCase() : file.toUpperCase();
+    const multi = surface === 'chatgpt-control';
+    history(run, surface, [{timestamp: new Date(1500).toISOString(),
+      toolName: multi ? 'read_multiple_files' : 'read_file',
+      arguments: multi ? {paths: [alias]} : {path: alias},
+      output: {content: [{type: 'text', text: raw}]}}],
+      {exactCalls: 0, otherReadCalls: 1, matchingCalls: 0, markerMatched: false});
+  }
 });
 
 test('a UI preview is transport evidence, never a passing single read', t => {
@@ -488,9 +600,27 @@ test('guarded append also requires an ordered provider read and independently ob
     output: {content: [{type: 'text', text: 'ok'}]}};
   const read = {timestamp: new Date(1600).toISOString(), toolName: 'read_file', arguments: readRequest,
     output: {content: [{type: 'text', text: 'header\n' + expected}]}};
-  for (const events of [[write], [read, write], [write, read, read], [write, {...read, output: write.output}]]) {
+  const batch = {...read, toolName: 'read_multiple_files', arguments: {paths: [request.path]}};
+  record(write, batch, read);
+  const duplicate = verify(window, {browserDigest});
+  assert.equal(duplicate.readCalls, 2);
+  assert.equal(duplicate.verified, false);
+  for (const events of [[write], [read, write], [write, read, read], [write, {...read, output: write.output}],
+    [write, batch], [write, {...read, timestamp: new Date(1400).toISOString()}],
+    [write, {...read, arguments: {...readRequest, origin: 'ui'}}]]) {
     record(...events);
     assert.equal(verify(window, {browserDigest}).verified, false);
+  }
+  if (process.platform === 'win32') {
+    const alias = request.path.toUpperCase();
+    assert.notEqual(alias, request.path);
+    for (const event of [write, read]) {
+      const variant = {...event, arguments: {...event.arguments, path: alias}};
+      record(write, variant, read);
+      assert.equal(verify(window, {browserDigest}).verified, false);
+      record(event === write ? variant : write, event === read ? variant : read);
+      assert.equal(verify(window, {browserDigest}).verified, false);
+    }
   }
   record(write, read);
   assert.equal(verify(window).verified, false);

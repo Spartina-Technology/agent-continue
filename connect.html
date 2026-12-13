@@ -20,9 +20,9 @@
         </svg>
       </div>
       <div>
-        <span id="connectEyebrow" class="eyebrow">CONNECT · 03 STEPS</span>
+        <span id="connectEyebrow" class="eyebrow">WINDOWS</span>
         <h1>Agent Continue</h1>
-        <p id="pageSubtitle">3-step browser-guided Windows setup — ChatGPT, Gemini, Claude &amp; MCP clients</p>
+        <p id="pageSubtitle">Connect this Windows PC and verify the workspace in your client.</p>
       </div>
     </div>
     <div class="top-actions">
@@ -37,6 +37,30 @@
     </div>
   </header>
 
+  <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+  <section id="readGuide" class="read-guide" aria-labelledby="readGuideTitle" hidden>
+    <dl class="read-track">
+      <div><dt id="readDeviceLabel">This computer</dt><dd id="readDevice"></dd></div>
+      <div><dt id="readRouteLabel">Official tunnel</dt><dd id="readRoute"></dd></div>
+      <div><dt id="readFolderLabel">Workspace</dt><dd id="readFolder"></dd></div>
+      <div><dt id="readHostLabel">Client read</dt><dd id="readHost"></dd></div>
+    </dl>
+    <div class="read-next">
+      <div role="status" aria-atomic="true">
+        <h2 id="readGuideTitle"></h2>
+        <p id="readGuideDetail"></p>
+      </div>
+      <a id="clientReadLink" class="primary-btn link-btn" target="_blank" rel="noopener noreferrer" hidden>Verify client read</a>
+      <a id="readReview" class="primary-btn link-btn" target="_blank" rel="noopener noreferrer" hidden>Review locally</a>
+      <button id="readAction" class="primary-btn" type="button" hidden>Refresh status</button>
+    </div>
+    <button type="button" id="readMore" aria-expanded="false" aria-controls="connectionDetails">
+      <span id="readMoreLabel">Settings, diagnostics and pause</span>
+      <span id="readRegistration"></span>
+    </button>
+  </section>
+
+  <div id="connectionDetails" class="needs-pair">
   <section id="statusBarSection" class="status-bar" aria-label="Live status bar">
     <div class="status-chips">
       <div class="chip">
@@ -63,13 +87,14 @@
     <div class="status-actions">
       <button id="repairBtn" type="button" class="secondary-btn">One-Click Repair</button>
     </div>
+    <p id="clientReadNotice" role="status" hidden></p>
   </section>
 
-  <section id="layerMatrixSection" class="layer-matrix-wrap" aria-label="6-Layer Architecture Diagnostics">
+  <details id="layerMatrixSection" class="layer-matrix-wrap">
+    <summary id="layerMatrixTitle" class="layer-matrix-title">Connection diagnostics</summary>
     <div class="layer-matrix-head">
-      <h2 id="layerMatrixTitle" class="layer-matrix-title">6-Layer Verification Architecture (L1–L6)</h2>
       <div class="cta-row">
-        <button id="runSelfTestBtn" type="button" class="secondary-btn small" disabled>Run Bounded Self-Test (L5 &amp; L6)</button>
+        <button id="runSelfTestBtn" type="button" class="secondary-btn small" disabled>Test Bridge</button>
       </div>
     </div>
     <div class="layer-grid">
@@ -95,8 +120,8 @@
       </div>
       <div class="layer-cell" id="layerCellL5" data-state="muted">
         <span class="layer-code" id="layerCodeL5">L5 · Tools</span>
-        <strong class="layer-val" id="layerValL5">26 Tools</strong>
-        <span class="layer-sub" id="layerSubL5">18 Core + 8 Computer Use</span>
+        <strong class="layer-val" id="layerValL5">--</strong>
+        <span class="layer-sub" id="layerSubL5">--</span>
       </div>
       <div class="layer-cell" id="layerCellL6" data-state="muted">
         <span class="layer-code" id="layerCodeL6">L6 · Safety</span>
@@ -111,7 +136,7 @@
       </div>
       <div id="selfTestChecks" class="self-test-checks"></div>
     </div>
-  </section>
+  </details>
 
   <div id="offlineNotice" class="offline-banner" hidden>
     <div class="offline-text">
@@ -124,6 +149,7 @@
       </div>
     </div>
     <div class="offline-actions">
+      <a id="reviewProfileLink" class="secondary-btn small link-btn" target="_blank" rel="noopener noreferrer" hidden>Open Local Bridge</a>
       <button id="ladderRePairBtn" type="button" class="primary-btn" hidden>Open Local Console &amp; Re-Pair</button>
       <button id="ladderHealTunnelBtn" type="button" class="primary-btn" hidden>Heal Tunnel Only</button>
       <button id="ladderProbeBtn" type="button" class="secondary-btn">Re-scan Ports 39140–39150</button>
@@ -132,8 +158,6 @@
     </div>
   </div>
 
-  <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
-
   <main class="steps-container">
     <!-- Step 1 -->
     <section class="step-card" id="cardStep1" aria-labelledby="step1Title">
@@ -141,7 +165,7 @@
         <span class="step-num">01</span>
         <div class="step-title-group">
           <h2 id="step1Title">Connect to the local Bridge</h2>
-          <p id="step1Desc">Already installed? Check for the running Bridge and pair this browser. For a new installation, copy the install command.</p>
+          <p id="step1Desc">Already installed? Check for Bridge first.</p>
         </div>
         <span class="step-badge pending" id="badgeStep1">Pending</span>
       </div>
@@ -149,10 +173,16 @@
       <div class="step-body">
         <div class="cta-row">
           <button id="detectBridgeBtn" type="button" class="primary-btn">Check for Bridge</button>
-          <button id="copyInstallBtn" type="button" class="secondary-btn">Copy Install Command</button>
-          <a id="cmdFallbackLink" class="subtle-link" href="#cmd-installer" download="install-agent-continue-bridge.cmd">Download .cmd Installer</a>
-          <a id="zipFallbackLink" class="subtle-link" href="https://github.com/Spartina-Technology/agent-continue/releases/latest/download/agent-continue-windows-bridge.zip" target="_blank" rel="noopener noreferrer">Download ZIP Installer</a>
         </div>
+        <details id="firstInstall" class="first-install" hidden>
+          <summary id="firstInstallTitle">First installation</summary>
+          <p id="firstInstallDesc">Guided setup requires an empty local test folder. The client can only read it.</p>
+          <div class="cta-row">
+            <button id="copyInstallBtn" type="button" class="secondary-btn">Copy Install Command</button>
+            <a id="cmdFallbackLink" class="subtle-link" href="#cmd-installer" download="install-agent-continue-bridge.cmd">Download .cmd Installer</a>
+            <a id="zipFallbackLink" class="subtle-link" href="https://github.com/Spartina-Technology/agent-continue/releases/download/v5.9.2/agent-continue-windows-bridge.zip" target="_blank" rel="noopener noreferrer">Manual ZIP v5.9.2 (configure access separately)</a>
+          </div>
+        </details>
 
         <div id="installGuide" class="kbd-guide" aria-label="Keyboard setup steps" hidden>
           <div class="kbd-step">
@@ -208,6 +238,8 @@
         </div>
 
         <div id="step2OpenaiBox">
+          <details id="openaiSetup" class="connection-settings" hidden>
+          <summary id="openaiSetupTitle">OpenAI tunnel settings</summary>
           <div class="field-head">
             <label for="apiKeyInput" id="lblApiKey">OpenAI API Key</label>
             <a id="adminKeyLink" class="inline-link" href="https://platform.openai.com/settings/organization/admin-keys" target="_blank" rel="noopener noreferrer">Get Admin Key →</a>
@@ -227,6 +259,7 @@
             <p class="muted-hint" id="tunnelIdHint">Enter an existing Tunnel ID, then click &quot;One-Click Setup &amp; Connect&quot; again.</p>
           </div>
 
+          </details>
           <div id="pipelineWrap" class="pipeline-wrap" hidden>
             <p id="pipelineSummary" class="pipeline-summary"></p>
             <ul id="pipelineSteps" class="pipeline-steps"></ul>
@@ -255,7 +288,7 @@
         <span class="step-num">03</span>
         <div class="step-title-group">
           <h2 id="step3Title">Connect AI assistants &amp; authorize</h2>
-          <p id="step3Desc">Attach ChatGPT / Dot (OpenAI Managed Tunnel), Google Gemini, Anthropic Claude, or DeepSeek / Kimi / GLM / MiniMax CLI &amp; MCP hosts.</p>
+          <p id="step3Desc">A ready channel does not confirm client access. Verify each client separately.</p>
         </div>
         <span class="step-badge pending" id="badgeStep3">Pending</span>
       </div>
@@ -316,9 +349,9 @@
           </div>
 
           <ol class="checklist" id="chatgptChecklist">
-            <li id="chk1">Open <strong>Plugins</strong> in the target workspace. If already set up, skip to verification.</li>
+            <li id="chk1">Check <strong>Plugins → Manage</strong> in the target workspace for your custom name. If this device is already set up, skip to verification.</li>
             <li id="chk2">First setup: <strong>Add → Add custom MCP server → Tunnel</strong>.</li>
-            <li id="chk3">Match the <strong>Tunnel ID</strong> above, configure authentication and review access before choosing <strong>Create as a plugin</strong>.</li>
+            <li id="chk3">Enter a name (e.g. AgentContinue Work PC) and paste the <strong>Tunnel ID</strong> above. Configure authentication and review access before choosing <strong>Create as a plugin</strong>.</li>
             <li id="chk4">Run one read-only test in each client. Compare the tool result with the local record.</li>
           </ol>
 
@@ -541,6 +574,7 @@
         <span id="diagBadge" class="quiet-tag">Offline / Unpaired</span>
       </summary>
       <div class="diag-body">
+        <div id="diagExtension" class="muted-hint" role="status"></div>
         <div class="diag-toolbar">
           <span id="diagSummaryLine" class="muted-hint">Loads live daemon telemetry on open (browser probe timeline &amp; JSON export also work offline); sanitized with zero secrets.</span>
           <div class="cta-row">
@@ -583,6 +617,7 @@
       </div>
     </details>
   </main>
+  </div>
 
   <script type="module" src="connect.js"></script>
 </body>

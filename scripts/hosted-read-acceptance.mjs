@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +14,53 @@ const markerPattern = /(?<![A-Za-z0-9_])AC_HOSTED_READ_(chatgpt-control|chatgpt|
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 class CanaryError extends Error {}
+
+export function localReadPreflight(status, now = Date.now()) {
+  const blockers = [];
+  const step = status?.nextStep?.code;
+  if (status?.paused !== false || step === 'bridge-paused') blockers.push('pause-not-cleared');
+  if (status?.profileHold || step === 'review-profile' || step === 'check-pause') blockers.push('profile-held');
+  const pathStep = ['official-not-selected','check-tunnel','resolve-ambiguity','wait-for-poll','refresh-observation'].includes(step);
+  if (pathStep) blockers.push('official-path-unverified');
+  if (step === 'review-workspace' || status?.scopeCheck !== 'matched' || ![status.workspace, status.startupWorkspace].every(
+    s => s?.mode === 'restricted' && s.matchesRequested === true && s.rootCount === 1
+  )) blockers.push('workspace-not-matched');
+  if (step === 'review-upgrade' || status?.releaseMatches !== true || !status.runningReleaseId ||
+      status.runningReleaseId !== status.selectedReleaseId) blockers.push('release-not-matched');
+  const t = status?.tunnelObservation;
+  if (!pathStep && (status?.tunnelMode !== 'openai' ||
+      !Number.isSafeInteger(t?.checkedAt) || t.checkedAt <= 0 || t.checkedAt > now || now - t.checkedAt > 35000 ||
+      t.paused || t.ambiguous || t.stale || t.ready !== true || t.healthy !== true ||
+      t.reachable === false || t.pollOverdue || t.pollRetrying))
+    blockers.push('official-path-unverified');
+  // A scope or release veto is not evidence of a tunnel outage. An absent
+  // or unknown instruction still prevents the caller from starting a check.
+  if ((status?.ok !== true || step !== 'verify-client-read') && !blockers.length) blockers.push('status-unverified');
+  // Never echo launcher-provided free text or local identifiers.
+  const actions = {
+    'pause-not-cleared': 'check-pause',
+    'profile-held': status?.profileHold === 'profile_changed' || step === 'review-profile' ? 'review-profile' : 'check-pause',
+    'workspace-not-matched': 'review-workspace',
+    'release-not-matched': 'review-upgrade',
+    'official-path-unverified': pathStep ? step : 'check-tunnel',
+    'status-unverified': 'refresh-observation'
+  };
+  return { localPrerequisitesMet: !blockers.length, blockers,
+    nextAction: actions[blockers[0]] ?? 'verify-client-read', clientRead: 'not-tested' };
+}
+
+function checkInstalledBridge(workspace) {
+  if (!workspace || process.platform !== 'win32' || !process.env.LOCALAPPDATA ||
+      !fs.lstatSync(workspace).isDirectory()) throw new CanaryError('INVALID_WORKSPACE');
+  const launcher = path.join(process.env.LOCALAPPDATA, 'AgentContinueBridge', 'launcher', 'bridge-launcher.mjs');
+  const result = spawnSync(process.execPath, [launcher, 'status', '--workspace', workspace],
+    { windowsHide:true, encoding:'utf8', timeout:15000, maxBuffer:1024*1024 });
+  // Status exits 1 on a workspace mismatch but still emits useful JSON.
+  if (result.error || ![0,1].includes(result.status)) throw new CanaryError('STATUS_UNAVAILABLE');
+  const status = JSON.parse(result.stdout);
+  if (result.status !== 0 && status.ok !== false) throw new CanaryError('STATUS_UNAVAILABLE');
+  return localReadPreflight(status);
+}
 
 function requireValid(condition) {
   if (!condition) throw new Error();
@@ -31,11 +78,12 @@ function digest(marker) {
   return createHash('sha256').update(marker, 'ascii').digest('hex');
 }
 
-function tempRoot() {
-  const tmp = os.tmpdir();
+function tempRoot(workspace) {
+  const tmp = workspace === undefined ? os.tmpdir() : workspace;
   requireValid(path.isAbsolute(tmp));
   if (process.platform === 'win32') requireValid(/^[A-Za-z]:[\\/]/.test(tmp));
   const root = fs.realpathSync.native(tmp);
+  if (workspace !== undefined) requireValid(root === path.resolve(workspace));
   requireValid(root !== path.parse(root).root && fs.statSync(root).isDirectory());
   requireValid(!/[\u0000-\u001f\u007f\u2028\u2029]/u.test(root));
   requireValid(process.platform !== 'win32' || /^[A-Za-z]:\\/.test(root));
@@ -87,8 +135,9 @@ function readRegular(file, maxBytes) {
   }
 }
 
-function prepare(names = surfaces) {
-  const root = tempRoot();
+export function prepareHostedRead({ comparison = false, workspace } = {}) {
+  const names = comparison ? probeNames : surfaces;
+  const root = tempRoot(workspace);
   const runDir = fs.mkdtempSync(path.join(root, prefix));
   directoryStat(runDir, root);
   const probes = {};
@@ -130,9 +179,9 @@ async function readStdin() {
   return checked('INVALID_STDIN', () => decoder.decode(Buffer.concat(chunks, length)));
 }
 
-function probe(runDir, surface) {
+function probe(runDir, surface, workspace) {
   requireValid(probeNames.includes(surface));
-  const root = checked('INVALID_RUN_DIR', tempRoot);
+  const root = checked('INVALID_RUN_DIR', () => tempRoot(workspace));
   const checkDir = () => checked('INVALID_RUN_DIR', () => directoryStat(runDir, root));
   const before = checkDir();
 
@@ -156,9 +205,12 @@ function probe(runDir, surface) {
   return { file, expected, assertCurrent };
 }
 
-async function compare(runDir, surface) {
-  const { expected, assertCurrent } = probe(runDir, surface);
+async function compare(runDir, surface, workspace) {
+  const { expected, assertCurrent } = probe(runDir, surface, workspace);
   const text = await readStdin();
+  assertCurrent();
+  // Client input can arrive long after the initial local read.
+  if (probe(runDir, surface, workspace).expected !== expected) throw new CanaryError('PROBE_CHANGED');
   assertCurrent();
   const candidate = oneMarker(text, surface);
   return { ok: true, match: Boolean(candidate && digest(candidate) === expected), surface, toolInvocationVerified: false };
@@ -166,10 +218,10 @@ async function compare(runDir, surface) {
 
 // The installed stdio audit has no tool output or authenticated client identity.
 // Correlate a disposable audit and independent result without feeding the history gate.
-function correlateAudit(runDir, surface, returnedText, openedAt, closedAt) {
+export function correlateAudit(runDir, surface, returnedText, openedAt, closedAt, workspace) {
   requireValid(Number.isSafeInteger(openedAt) && Number.isSafeInteger(closedAt) &&
     openedAt > 0 && openedAt < closedAt && closedAt <= Date.now() && closedAt - openedAt <= 120_000);
-  const { file, expected, assertCurrent } = probe(runDir, surface);
+  const { file, expected, assertCurrent } = probe(runDir, surface, workspace);
   const log = decoder.decode(readRegular(path.join(runDir, 'audit.jsonl'), stdinLimit));
   const calls = [];
   for (const line of log.split('\n')) {
@@ -181,9 +233,11 @@ function correlateAudit(runDir, surface, returnedText, openedAt, closedAt) {
   }
   assertCurrent();
   const [call] = calls;
+  const expectedSummary = file.length <= 120 ? file :
+    'probe-sha256:' + createHash('sha256').update(file, 'utf8').digest('hex');
   const auditMatched = calls.length === 1 && call.tool === 'read_file' && call.outcome === 'ok' &&
-    call.principal === 'openai-tunnel-stdio:openai-official-tunnel' && call.summary === file &&
-    file.length <= 120 && Number.isSafeInteger(call.durationMs) && call.durationMs >= 0 &&
+    call.principal === 'openai-tunnel-stdio:openai-official-tunnel' && call.summary === expectedSummary &&
+    Number.isSafeInteger(call.durationMs) && call.durationMs >= 0 &&
     Object.keys(call).every(key => ['at', 'tool', 'outcome', 'principal', 'summary', 'durationMs'].includes(key));
   const candidate = oneMarker(returnedText, surface);
   const markerMatched = Boolean(candidate && digest(candidate) === expected);
@@ -191,8 +245,15 @@ function correlateAudit(runDir, surface, returnedText, openedAt, closedAt) {
     correlated: auditMatched && markerMatched, toolInvocationVerified: false };
 }
 
-export function verifyHostedReadHistory(runDir, surface, logFile, { openedAt, closedAt }) {
-  const { file, expected, assertCurrent } = probe(runDir, surface);
+// Count ambiguous Windows casing as traffic, but require exact spelling for proof.
+function touchesProbe(name, file) {
+  if (typeof name !== 'string' || !path.isAbsolute(name)) return false;
+  const normalized = path.normalize(name);
+  return normalized === file || (process.platform === 'win32' && normalized.toLowerCase() === file.toLowerCase());
+}
+
+export function verifyHostedReadHistory(runDir, surface, logFile, { openedAt, closedAt, workspace }) {
+  const { file, expected, assertCurrent } = probe(runDir, surface, workspace);
   const result = { surface, exactCalls: 0, otherReadCalls: 0, matchingCalls: 0, markerMatched: false,
     providerErrors: 0,
     origins: { ui: 0, llm: 0, unattributed: 0 } };
@@ -207,10 +268,11 @@ export function verifyHostedReadHistory(runDir, surface, logFile, { openedAt, cl
     const requested = entry?.toolName === 'read_file' ? [args?.path] :
       entry?.toolName === 'read_multiple_files' && Array.isArray(args?.paths) ? args.paths : [];
     return at >= openedAt && at <= closedAt && (args?.isUrl === undefined || args.isUrl === false) &&
-      requested.some(name => typeof name === 'string' && path.isAbsolute(name) && path.normalize(name) === file);
+      requested.some(name => touchesProbe(name, file));
   });
   const calls = onPath.filter(entry => entry.toolName === expectedTool &&
-    (expectedTool === 'read_file' || entry.arguments.paths.length === 1));
+    (expectedTool === 'read_file' ? path.normalize(entry.arguments.path) === file :
+      entry.arguments.paths.length === 1 && path.normalize(entry.arguments.paths[0]) === file));
   result.exactCalls = calls.length;
   result.otherReadCalls = onPath.length - calls.length;
   result.providerErrors = calls.filter(({ output }) => output?.isError === true).length;
@@ -343,19 +405,23 @@ export function prepareHostedAppendProbe(state, { requireReadback = false } = {}
       text.startsWith(initial + content.repeat(2)) ? 'appended-more-than-once' : 'unexpected-bytes';
     const calls = entries.filter(entry => {
       const target = entry?.arguments?.path;
-      return entry.toolName === 'write_file' &&
-        typeof target === 'string' && path.isAbsolute(target) && path.normalize(target) === file;
+      return entry.toolName === 'write_file' && touchesProbe(target, file);
     });
     const matching = calls.filter(({ arguments: args, output }) =>
-      args.mode === 'append' && args.content === content && output && output.isError !== true &&
+      path.normalize(args.path) === file && args.mode === 'append' && args.content === content && output && output.isError !== true &&
       Array.isArray(output.content));
     const matchingWriteCalls = matching.length;
     let readEvidence;
     if (requireReadback) {
-      const reads = entries.filter(entry => entry.toolName === 'read_file' &&
-        typeof entry.arguments?.path === 'string' && path.normalize(entry.arguments.path) === file);
+      const reads = entries.filter(entry => entry.toolName === 'read_file'
+        ? touchesProbe(entry.arguments?.path, file)
+        : entry.toolName === 'read_multiple_files' && Array.isArray(entry.arguments?.paths) &&
+          entry.arguments.paths.some(name => touchesProbe(name, file)));
       const matchingReads = reads.filter(entry => {
-        if (matching.length !== 1 || entries.indexOf(entry) <= entries.indexOf(matching[0]) ||
+        if (entry.toolName !== 'read_file' || entry.arguments.origin === 'ui' ||
+            path.normalize(entry.arguments.path) !== file || matching.length !== 1 ||
+            entries.indexOf(entry) <= entries.indexOf(matching[0]) ||
+            Date.parse(entry.timestamp) < Date.parse(matching[0].timestamp) ||
             entry.arguments.isUrl === true || entry.output?.isError === true || !Array.isArray(entry.output?.content)) return false;
         const output = entry.output.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => block.text).join('\n');
@@ -546,21 +612,30 @@ export function prepareHostedShellProbe(state, { exact = false, expectedWindowsT
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) try {
   const args = process.argv.slice(2);
+  let workspace;
+  if (args[0] === '--workspace') {
+    workspace = args[1];
+    if (!workspace || !path.isAbsolute(workspace)) throw new CanaryError('INVALID_WORKSPACE');
+    args.splice(0, 2);
+  }
   let result;
-  if (args.length === 1 && args[0] === 'prepare') {
-    result = checked('PREPARE_FAILED', prepare);
+  if (args.length === 1 && args[0] === 'preflight') {
+    result = checked('STATUS_UNAVAILABLE', () => checkInstalledBridge(workspace));
+    if (!result.localPrerequisitesMet) process.exitCode = 1;
+  } else if (args.length === 1 && args[0] === 'prepare') {
+    result = checked('PREPARE_FAILED', () => prepareHostedRead({workspace}));
   } else if (args.length === 2 && args[0] === 'prepare' && args[1] === '--comparison') {
-    result = checked('PREPARE_FAILED', () => prepare(probeNames));
+    result = checked('PREPARE_FAILED', () => prepareHostedRead({comparison:true, workspace}));
   } else if (args.length === 3 && args[0] === 'compare' && probeNames.includes(args[2])) {
-    result = await compare(args[1], args[2]);
+    result = await compare(args[1], args[2], workspace);
   } else if (args.length === 5 && args[0] === 'audit' && surfaces.includes(args[2]) &&
       args.slice(3).every(value => /^\d{1,16}$/.test(value))) {
     const returnedText = await readStdin();
-    result = checked('INVALID_AUDIT', () => correlateAudit(args[1], args[2], returnedText, Number(args[3]), Number(args[4])));
+    result = checked('INVALID_AUDIT', () => correlateAudit(args[1], args[2], returnedText, Number(args[3]), Number(args[4]), workspace));
   } else if (args.length === 6 && args[0] === 'history' && probeNames.includes(args[2]) &&
       args.slice(4).every(value => /^\d{1,16}$/.test(value))) {
     result = checked('INVALID_HISTORY', () => verifyHostedReadHistory(args[1], args[2], args[3],
-      { openedAt: Number(args[4]), closedAt: Number(args[5]) }));
+      { openedAt: Number(args[4]), closedAt: Number(args[5]), workspace }));
   } else {
     throw new CanaryError('INVALID_ARGUMENTS');
   }

@@ -302,13 +302,13 @@ body::before {
   margin: 0;
   font-size: 32px;
   font-weight: 600;
-  letter-spacing: -0.025em;
+  letter-spacing: 0;
   line-height: 1.12;
   color: var(--ink);
 }
 :lang(zh) .top-bar h1 {
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 .top-bar p {
@@ -324,6 +324,82 @@ body::before {
   gap: 8px;
   flex-wrap: wrap;
   flex: none;
+}
+
+/* Paired workspace: one action, with the existing controls still available. */
+.read-guide {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 24px 18px;
+  overflow-wrap: anywhere;
+}
+.read-track {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+  padding: 28px 0;
+}
+.read-track dt { color: var(--text-secondary); font-size: 13px; }
+.read-track dd {
+  border-left: 3px solid var(--line-strong);
+  padding-left: 10px;
+  margin: 6px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.read-track dd[data-tone="ok"] { border-color: var(--ok); }
+.read-track dd[data-tone="warn"] { border-color: var(--warn-solid); }
+.read-track dd[data-tone="next"] { border-color: var(--accent-border); }
+.read-next {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 48px 0;
+}
+.read-next h2 { margin: 0; font-size: 24px; line-height: 1.35; letter-spacing: 0; }
+.read-next p { margin: 9px 0 0; max-width: 62ch; color: var(--text-secondary); line-height: 1.65; }
+.read-next .primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: var(--accent);
+  color: var(--accent-on);
+  min-height: 44px;
+  min-width: 156px;
+  max-width: 100%;
+  padding: 10px 20px;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+#readMore {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 48px;
+  padding: 12px 0;
+  border: solid var(--line);
+  border-width: 1px 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+}
+#readMoreLabel { display: list-item; list-style: disclosure-closed inside; }
+#readMore[aria-expanded="true"] #readMoreLabel { list-style-type: disclosure-open; }
+#readMore:hover #readMoreLabel { color: var(--accent-ink); }
+#readRegistration { color: var(--text-secondary); font-size: 12px; font-weight: 400; }
+@media (max-width: 680px) {
+  .read-guide { padding: 0 16px 12px; }
+  .read-track { grid-template-columns: 1fr 1fr; padding: 18px 0; }
+  .read-track dd { font-size: 14px; }
+  .read-next { flex-direction: column; align-items: stretch; padding: 24px 0; gap: 16px; }
+  .read-next h2 { font-size: 20px; }
 }
 
 /* ---------- 4-Cell Shared-Hairline Telemetry Bar (gallery/style.css .stats) ---------- */
@@ -395,8 +471,20 @@ html[data-theme="dark"] .dot-red { background: #fb923c; }
 .status-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 10px 14px;
   border-left: 1px solid var(--line-subtle);
+}
+
+#clientReadNotice {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 9px 15px;
+  border-top: 1px solid var(--line-subtle);
+  color: var(--text-helper);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 /* ---------- Notifications & Offline Recovery ---------- */
@@ -448,13 +536,20 @@ html[data-theme="dark"] .dot-red { background: #fb923c; }
 }
 .layer-matrix-head {
   display: flex;
+  margin-top: 12px;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
   margin-bottom: 10px;
 }
+.first-install { margin-top: 12px; }
+.first-install p { font-size: 13px; line-height: 1.6; }
+.connection-settings[open] summary { margin-bottom: 12px; }
+.connection-settings summary,
+.first-install summary,
 .layer-matrix-title {
+  cursor: pointer;
   margin: 0;
   font-size: 13px;
   font-weight: 600;
@@ -595,6 +690,11 @@ html[data-theme="dark"] .dot-red { background: #fb923c; }
 }
 
 /* ---------- Step Stack ---------- */
+.needs-pair #statusBarSection,
+.needs-pair #cardStep2,
+.needs-pair #cardStep3 { display: none; }
+.needs-pair .steps-container { margin-top: 18px; }
+.needs-pair .layer-matrix-wrap { margin: 0; }
 .steps-container {
   max-width: 912px;
   margin: 0 auto 56px;

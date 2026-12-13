@@ -1,4 +1,4 @@
-import { sanitizeDeliveryDiagnostics } from './delivery-diagnostics.js';
+import { sanitizeDeliveryDiagnostics, evictionCounts } from './delivery-diagnostics.js';
 /* @cws-device-start */
 import { sanitizeNativeBridgeDiagnostic } from './native-bridge-diagnostics.js';
 /* @cws-device-end */
@@ -30,7 +30,7 @@ const SURFACES = new Set(['modal', 'inline-card', 'assistant-turn', 'page', 'com
 const OPTION_KINDS = new Set(['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other']);
 const EVIDENCE_FLAGS = new Set(['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'multiple-composers', 'composer-present', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal']);
 const BOUNDED_DIAG_COUNTS = ['sentCount', 'manualSentCount', 'unknownCount', 'consecutiveTakeoverReplies', 'suppressedCount', 'domWrites', 'textChunks'];
-const BOUNDED_DIAG_FLAGS = ['enabled', 'autoAllow', 'autoAuthorizeTakeover', 'tabBound', 'composerPresent'];
+const BOUNDED_DIAG_FLAGS = ['enabled', 'autoAllow', 'autoAuthorizeTakeover', 'tabBound', 'composerPresent', 'manualReply'];
 
 const validTime = value => Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -118,11 +118,12 @@ function sanitizeLogCollection(source) {
   return { sourceCount, entries: output };
 }
 
+const DELIVERY_LIMIT = 20;
 function sanitizeDeliveryCollection(source) {
   const list = Array.isArray(source) ? source : [];
   const count = own(list, 'length') ?? 0;
   const retained = [];
-  for (let index = count - 1; index >= 0 && retained.length < 20; index--) {
+  for (let index = count - 1; index >= 0 && retained.length < DELIVERY_LIMIT; index--) {
     const value = sanitizeDeliveryDiagnostics(own(list, index));
     if (value) retained.push(value);
   }
@@ -197,6 +198,15 @@ function summarizeNativeBridge(entries) {
     ...(Object.keys(countsByPayloadStatus).length ? { countsByPayloadStatus } : {}) } : null;
 }
 
+export async function readExportHealth(session, stored) {
+  try {
+    return (await session.get('diagnosticsHealth')).diagnosticsHealth || stored;
+  } catch {
+    // A persisted snapshot cannot establish current health after a session read failure.
+    return { writeFailures: stored?.writeFailures, persistence: 'unknown' };
+  }
+}
+
 export function buildActivityExport(options = {}) {
   const input = record(options) ? options : null;
   const logs = own(input, 'logs');
@@ -243,7 +253,23 @@ export function buildActivityExport(options = {}) {
       activeSnapshots: retained.filter(entry => entry.state === 'running').length },
   };
   const summary = activityStats !== undefined ? sanitizeSummary(activityStats, includeTimestamps, origin) : null;
+  // Event counters and the rolling trace buffer have no shared per-send key.
+  const sentEvents = summary?.countsByEvent?.sent;
+  const sentSnapshots = retained.filter(entry => entry.state === 'sent');
+  coverage.deliveryWindow = {
+    omittedScope: 'export-input-only',
+    atRetentionLimit: retained.length === DELIVERY_LIMIT,
+    summarySentEvents: sentEvents ?? null,
+    retainedSentSnapshots: sentSnapshots.length,
+    retainedConfirmedSnapshots: evictionCounts(null, sentSnapshots).confirmedReceipts,
+    historyCoverage: sentEvents > sentSnapshots.length ? 'insufficient-snapshots' : 'unverified',
+  };
   const nativeBridge = summarizeNativeBridge(output);
+  const evicted = own(input, 'deliveryEvictions');
+  if (record(evicted)) {
+    coverage.evictedSnapshots = evictionCounts(evicted);
+    coverage.retainedSnapshots = evictionCounts(null, retained);
+  }
   return {
     format: 'agent-continue-activity', version: 7,
     extensionVersion: versionMatch?.[0] === extensionVersion ? extensionVersion : 'unknown',
@@ -251,7 +277,7 @@ export function buildActivityExport(options = {}) {
     ...(includeTimestamps ? { exportedAt: new Date(now).toISOString() } : {}),
     ...(environment ? { environment } : {}),
     excludedEntries: sourceCount - output.length,
-    retention: { logs: 200, deliveries: 20, incidentLogs: 200, incidentDeliveries: 20 },
+    retention: { logs: 200, deliveries: DELIVERY_LIMIT, incidentLogs: 200, incidentDeliveries: DELIVERY_LIMIT },
     logs: formatLogs(output),
     deliveries: formatDeliveries(retained),
     ...(hasIncidentInputs ? {

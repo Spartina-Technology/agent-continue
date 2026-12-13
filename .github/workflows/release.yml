@@ -111,6 +111,8 @@ jobs:
       - name: Run release syntax, bridge, and packaging checks
         run: |
           npm run check
+          node --test tests/bridge-upgrade-pair-tests.mjs tests/content-mutation-cost-tests.mjs
+          pwsh -NoProfile -File tests/bootstrap-workspace-tests.ps1
           python3 scripts/check_version_parity.py
           python3 -m unittest discover -s tests -p test_package.py
           python3 -m unittest tests.test_engineering_diagrams -v

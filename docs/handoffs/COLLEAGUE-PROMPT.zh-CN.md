@@ -1,4 +1,8 @@
-# 给接手同事的入口（2026-12-06 · v3.8.3）
+# 给接手同事的入口
+
+先读 [5.9.2 候选交接与验收清单](./2026-12-12-v5.9.2-HANDOFF.zh-CN.md)，再看[测试边界](../../VALIDATION.md)。从最新的 `main` 接手，先检查运行、选中和开机配置。旧机有冲突时不要借验收重装、重绑或扩大授权。合并源码不代表客户端已实际连接、设备已升级或商店已发布。
+
+## 历史交接（2026-12-06 · v3.8.3）
 
 请先读 [v3.8.3 开发与交接文档](./2026-12-06-v3.8.1-HANDOFF.zh-CN.md)。当前已同步推进 **`cd30c38`**（`v3.8.1`）、**`d050563`**（无限推进模式、隧道自愈/409 门禁、Edge/Firefox 三端原生宿主支持）与 **`v3.8.3`（多独立账号并行隧道集群 Multi-Tunnel Fleet + 自适应防坍缩注入加速 + Dot 复合底栏发送识别 + 零写入预提交防误锁 + 冻结标签无损保活）**。
 
@@ -14,7 +18,7 @@
 
 按[开发环境说明](../DEVELOPMENT-SETUP.md)配置隔离环境。仓库根目录临时加载仅用于开发调试；正式验收与跨端校验须测试真实打包产物（Chrome/Edge/Firefox）并保留清晰的操作边界。更新 `%LOCALAPPDATA%\AgentContinue\app\` 时注意保护运行中的 `official-runtime*.json`、`state/` 与在途 `tunnel-client` 进程。
 
-## 当前核心进展与严禁破坏的不变量（v3.8.1+）
+## 历史进展与兼容性约束（v3.8.1+）
 
 1. **无限制 Agent Continue 推进引擎（`config.js` / `background.js` / `adapter.js` / `content.js` / `popup.*`）**：
    - 新增默认关闭的 `unlimitedTakeover` 与 `autoContinueGeneration`，以及一键启用按钮 `#enableUnlimitedMode`（同时开启无限发送、清空停止标记、自动授权常规权限、无限接管与继续生成/错误重试）。

@@ -31,15 +31,20 @@ export async function pageAction(args) {
     const invocations = globalThis.__agentContinuePageInvocationsV1 ??= new Map();
     const previous = invocations.get(args.resultToken);
     if (previous) return previous.runId === args.runId ? previous.promise : { status: 'cancelled' };
+    // Never evict an in-flight submission or allocate another listener when full.
+    for (const [key, entry] of invocations) {
+      if (invocations.size < 8) break;
+      if (entry.state === 'settled') invocations.delete(key);
+    }
+    if (invocations.size >= 8) return {
+      status: 'busy', diagnosticCode: 'agent-busy', retryable: true,
+      diagnosticProgress: { counters: { pageAdmissions: 0, dispatchAttempts: 0, manualIntents: 0 } },
+    };
     // Reserve synchronously before the first await: concurrent or late injection
     // requests must join this exact execution, never run another submission.
     const promise = new Promise(resolve => { completeInvocation = resolve; });
     invocation = { runId: args.runId, state: 'running', promise };
     invocations.set(args.resultToken, invocation);
-    for (const [key, entry] of invocations) {
-      if (invocations.size <= 8) break;
-      if (key !== args.resultToken && entry.state === 'settled') invocations.delete(key);
-    }
   }
   const startedAt = Date.now();
   let stageStartedAt = startedAt;
@@ -149,14 +154,16 @@ export async function pageAction(args) {
   const yieldFrame = () => {
     if (document.visibilityState !== 'visible' || typeof requestAnimationFrame !== 'function') return Promise.resolve();
     return new Promise(resolve => {
-      let settled = false;
-      const done = () => { if (!settled) { settled = true; resolve(); } };
-      const timer = setTimeout(done, 32);
+      let frame;
+      const timer = setTimeout(() => {
+        resolve();
+        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+      }, 32);
       try {
-        requestAnimationFrame(() => { clearTimeout(timer); done(); });
+        frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
       } catch {
         clearTimeout(timer);
-        done();
+        resolve();
       }
     });
   };
@@ -1149,7 +1156,11 @@ export async function pageAction(args) {
     if (errorRetryBtn) {
       const turnKey = messageKey(lastMessageNode('assistant', scope)) || 'no-turn';
       const turnState = errorTurnCounts.get(turnKey) || { count: 0, lastAt: 0 };
-      if (turnState.count < 5) {
+      // Never evict an exhausted turn: a remount must not reset its retry budget.
+      if (turnState.count >= 5 || (!errorTurnCounts.has(turnKey) && errorTurnCounts.size >= 256)) {
+        metrics.observations.busy = true;
+        return result('busy', '自动重试已达上限，请先处理页面上的生成错误。', 'agent-busy');
+      } else {
         if (turnState.lastAt > 0 && nowMs - turnState.lastAt < 15_000) {
           metrics.observations.busy = true;
           return result('busy', '检测到瞬时生成错误，已自动点击重试继续推进。', 'auto-retried-error', { surface: 'assistant-turn', evidenceFlags: ['generation-error-retry'] });
@@ -2553,7 +2564,7 @@ export async function pageAction(args) {
       let differences = [];
       let prevSlowRate = 0;
       let fixedOverheadDetected = false;
-      let fastChunks = 0;
+      let fastUnits = 0;
       let recoveryProbeUsed = false;
       const readChunkDraft = () => {
         const draft = plainDraft(editor, true);
@@ -2567,10 +2578,12 @@ export async function pageAction(args) {
         let end = Math.min(offset + chunkSize, logicalValue.length);
         if (end < logicalValue.length) {
           const minimum = offset + Math.floor(chunkSize / 2);
-          const paragraph = logicalValue.lastIndexOf('\n\n', end - 2);
-          const line = logicalValue.lastIndexOf('\n', end - 1);
-          if (paragraph >= minimum) end = paragraph + 2;
-          else if (line >= minimum) end = line + 1;
+          // A newline-free prompt must not rescan its entire prefix on every write.
+          const tail = logicalValue.slice(minimum, end);
+          const paragraph = tail.lastIndexOf('\n\n');
+          const line = tail.lastIndexOf('\n');
+          if (paragraph >= 0) end = minimum + paragraph + 2;
+          else if (line >= 0) end = minimum + line + 1;
         }
         const prior = logicalValue.charCodeAt(end - 1);
         const next = logicalValue.charCodeAt(end);
@@ -2579,14 +2592,16 @@ export async function pageAction(args) {
         const chunk = logicalValue.slice(offset, end);
         let inputObserved = false;
         const observeInput = () => { inputObserved = true; };
-        editor.addEventListener('input', observeInput, { capture: true });
         let accepted;
         const chunkStarted = performance.now();
-        // Selection settling can collapse or narrow the initial replacement.
-        // Reassert it synchronously; later chunks keep their verified caret.
-        if (offset === 0 && args.persistentDelivery === true) selectContents();
-        try { accepted = write('domWrites', () => document.execCommand('insertText', false, chunk)); }
-        finally { editor.removeEventListener('input', observeInput, { capture: true }); }
+        editor.addEventListener('input', observeInput, { capture: true });
+        try {
+          // Reassert the initial replacement; later chunks keep their verified caret.
+          if (offset === 0 && args.persistentDelivery === true) selectContents();
+          accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
+        } finally {
+          editor.removeEventListener('input', observeInput, { capture: true });
+        }
         const chunkElapsed = performance.now() - chunkStarted;
         if (!accepted || !inputObserved) { metrics.counters.rejectedChunks++; throw unconfirmedChunk; }
         metrics.counters.textChunks++;
@@ -2638,25 +2653,29 @@ export async function pageAction(args) {
         }
         actualExpected = logicalActual;
         // Probe once after an isolated stall, never after rejection or a rewrite.
-        if (!recoveryProbeUsed && !fixedOverheadDetected && prevSlowRate > 0 &&
-            chunkSize === 250 && metrics.counters.slowChunks === 1 &&
+        const isolatedStall = prevSlowRate > 0 && chunkSize === 250 && metrics.counters.slowChunks === 1;
+        const moderateBackoff = chunkSize >= 128 && chunkSize < 1000 && metrics.counters.slowChunks === 0;
+        if (!recoveryProbeUsed && !fixedOverheadDetected && (isolatedStall || moderateBackoff) &&
             !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts &&
-            !metrics.counters.chunkDifferences && chunk.length === 250 && chunkElapsed < 200) {
-          if (++fastChunks === 4) {
+            !metrics.counters.chunkDifferences && chunkElapsed < 200) {
+          // Paragraph boundaries shorten writes. Require four full windows of confirmed text.
+          fastUnits += chunk.length;
+          if (fastUnits >= 4 * chunkSize) {
             recoveryProbeUsed = true;
-            chunkSize = 500;
+            chunkSize = chunkSize === 128 ? 250 : chunkSize * 2;
           }
         } else {
-          fastChunks = 0;
+          fastUnits = 0;
         }
         if (chunkElapsed >= 2000) {
           metrics.counters.slowChunks++;
           const rate = chunkElapsed / Math.max(1, chunk.length);
           if (!fixedOverheadDetected) {
-            if (prevSlowRate === 0 && chunkSize > 250) {
-              chunkSize = Math.min(chunkSize, Math.max(250, Math.floor(chunkSize / 4)));
+            if (prevSlowRate === 0) {
+              // Establish a baseline even if moderate delays already shrank the window.
+              chunkSize = Math.min(chunkSize, 250);
               prevSlowRate = rate;
-            } else if (chunkSize <= 250 && chunkElapsed >= 1500 && rate >= prevSlowRate * 1.5) {
+            } else if (chunkSize <= 250 && rate >= prevSlowRate * 1.5) {
               fixedOverheadDetected = true;
               chunkSize = 1000;
             } else {

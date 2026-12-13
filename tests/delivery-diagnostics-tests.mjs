@@ -1,7 +1,47 @@
+import { evictionCounts } from '../delivery-diagnostics.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeDeliveryDiagnostics, createDeliveryTrace, updateDeliveryTrace } from '../delivery-diagnostics.js';
-import { buildActivityExport } from '../activity-export.js';
+import { buildActivityExport, readExportHealth } from '../activity-export.js';
+
+test('session read failure preserves local diagnostics without claiming current health', async () => {
+  const stored = { writeFailures: 2, persistence: 'available' };
+  const live = { writeFailures: 4, persistence: 'degraded' };
+  assert.equal(await readExportHealth({ get: async () => ({ diagnosticsHealth: live }) }, stored), live);
+  assert.equal(await readExportHealth({ get: async () => ({}) }, stored), stored);
+  for (const session of [undefined, { get: async () => { throw new Error(secret); } }]) {
+    const report = exportActivity({ diagnosticsHealth: await readExportHealth(session, stored) });
+    assert.deepEqual(report.diagnosticsHealth, { writeFailures: 2, persistence: 'unknown' });
+    assert.ok(!JSON.stringify(report).includes(secret));
+  }
+});
+
+test('rolling eviction totals retain only bounded state and receipt counts', () => {
+  const totals = evictionCounts({sent: 110, error: -1, secret: 'private'}, [
+    {state:'sent',stage:'receipt',reason:'receipt-confirmed'},
+    {state:'unknown'}, {state:'running'}, {state:'error'}, {state:'sent',stage:'dispatch'}
+  ]);
+  const exported = exportActivity({deliveryEvictions:{...totals, extra:'private'}});
+  assert.deepEqual(exported.coverage.evictedSnapshots, {
+    sent:112, 'manual-sent':0, unknown:1, running:1, error:1, blocked:0,
+    interrupted:0, cancelled:0, confirmedReceipts:1, automaticReceipts:1, manualReceipts:0, unclassifiedReceipts:0
+  });
+});
+
+test('130 sends across rolling windows preserve receipt source without attributing legacy totals', () => {
+  let totals = { confirmedReceipts: 7, sent: 7 };
+  for (let i = 0; i < 130; i++) {
+    totals = evictionCounts(totals, [i % 10 === 0
+      ? { state: 'manual-sent', stage: 'receipt', reason: 'manual-receipt-confirmed' }
+      : { state: 'sent', stage: 'receipt', reason: 'receipt-confirmed' }]);
+  }
+  const counts = exportActivity({ deliveryEvictions: totals }).coverage.evictedSnapshots;
+  assert.equal(counts.confirmedReceipts, 137);
+  assert.equal(counts.automaticReceipts, 117);
+  assert.equal(counts.manualReceipts, 13);
+  assert.equal(counts.unclassifiedReceipts, 7);
+  assert.equal(evictionCounts({ ...counts, manualReceipts: 900 }).unclassifiedReceipts, 137);
+});
 
 const now = Date.UTC(2026, 10, 10, 12);
 const secret = 'SYNTHETIC_PRIVATE https://example.invalid/private C:\\private\\prompt.txt';
@@ -381,9 +421,36 @@ test('v7 export retains the latest 20 valid snapshots with coverage and default 
   assert.equal(output.deliveries.length, 20);
   assert.equal(output.deliveries[0].sequence, 6);
   assert.equal(output.deliveries.at(-1).sequence, 25);
-  assert.deepEqual(output.coverage, { logs: { retained: 0, omitted: 0 }, deliveries: { retained: 20, omitted: 7, activeSnapshots: 20 } });
+  assert.deepEqual(output.coverage, { logs: { retained: 0, omitted: 0 }, deliveries: { retained: 20, omitted: 7, activeSnapshots: 20 },
+    deliveryWindow: { omittedScope: 'export-input-only', atRetentionLimit: true, summarySentEvents: null,
+      retainedSentSnapshots: 0, retainedConfirmedSnapshots: 0, historyCoverage: 'unverified' } });
   assert.deepEqual(output.diagnosticsHealth, { writeFailures: 0, persistence: 'unknown' });
   assert.deepEqual(deliveries, before);
+});
+
+test('snapshot rotation preserves manual and automatic receipt semantics', () => {
+  const deliveries = [
+    ['sent', 'receipt-confirmed'], ['manual-sent', 'manual-receipt-confirmed'],
+    ['sent', 'manual-receipt-confirmed'], ['manual-sent', 'receipt-confirmed'],
+  ].map(([state, reason], n) => updateDeliveryTrace(createDeliveryTrace(n + 1, now - 1),
+    {state, stage:'receipt', reason}, now));
+  const {coverage} = exportActivity({deliveries, deliveryEvictions:evictionCounts(null, deliveries)});
+  assert.equal(coverage.deliveryWindow.retainedConfirmedSnapshots, 1);
+  assert.equal(coverage.retainedSnapshots.confirmedReceipts, 2);
+  assert.equal(coverage.retainedSnapshots['manual-sent'], 2);
+  assert.deepEqual(coverage.retainedSnapshots, coverage.evictedSnapshots);
+});
+
+test('zero export omissions cannot imply complete history after trace rotation', () => {
+  const deliveries = Array.from({ length: 20 }, (_, n) => updateDeliveryTrace(
+    createDeliveryTrace(n + 1, now - 1), {state:'sent', stage:'receipt', reason:'receipt-confirmed'}, now));
+  const activityStats = { totalLogged: 148, countsByEvent: { sent: 130 }, firstEventAt: now - 1, lastEventAt: now };
+  const {coverage} = exportActivity({deliveries, activityStats});
+  assert.equal(coverage.deliveries.omitted, 0);
+  assert.deepEqual(coverage.deliveryWindow, { omittedScope:'export-input-only', atRetentionLimit:true,
+    summarySentEvents:130, retainedSentSnapshots:20, retainedConfirmedSnapshots:20, historyCoverage:'insufficient-snapshots' });
+  activityStats.countsByEvent.sent = 20;
+  assert.equal(exportActivity({deliveries, activityStats}).coverage.deliveryWindow.historyCoverage, 'unverified');
 });
 
 test('relative exports use one origin for log and delivery epochs without leaking wall clocks', () => {

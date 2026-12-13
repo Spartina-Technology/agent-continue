@@ -40,7 +40,7 @@ function event() {
   const listeners=[];
   return {listeners,addListener:fn=>listeners.push(fn),emit(...args){for(const fn of listeners) fn(...args);}};
 }
-async function harness(seed={}) {
+async function harness(seed={}, workerRoot=root) {
   const state={
     session:copy(seed.session||{}),local:copy(seed.local||{}),
     alarms:new Map(seed.alarms||[]),
@@ -97,13 +97,51 @@ async function harness(seed={}) {
   globalThis.chrome=chrome;
   // Use the actual shared translator; legacy assertions intentionally use Chinese.
   await setLanguage(seed.language || 'zh_CN');
-  await import(pathToFileURL(path.join(root,'background.js')).href+`?test=${++importId}`);
+  await import(pathToFileURL(path.join(workerRoot,'background.js')).href+`?test=${++importId}`);
   if(!seed.skipReady) await h.message({type:'GET_STATE'});
   return h;
 }
 async function scenario(name,body){
+  if(process.argv.includes('--migration-only') && !name.startsWith('Package migration:')) return;
   try{await body();results.push({name,status:'PASS'});console.log('PASS '+name);}
   catch(error){results.push({name,status:'FAIL',error:error.stack});console.error('FAIL '+name+': '+error.message);}
+}
+
+// Opt-in migration run: point both roots at matching extracted developer packages.
+if (process.argv.includes('--migration-only')) assert.ok(process.env.PREVIOUS_EXTENSION_ROOT);
+if (process.env.PREVIOUS_EXTENSION_ROOT) {
+  const previous = path.resolve(process.env.PREVIOUS_EXTENSION_ROOT);
+  const manifest = dir => JSON.parse(readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  const identity = m => m.key || m.browser_specific_settings?.gecko?.id;
+  assert.ok(process.env.EXTENSION_ROOT && identity(manifest(root)));
+  assert.equal(identity(manifest(previous)), identity(manifest(root)));
+  assert.notEqual(manifest(previous).version, manifest(root).version);
+  for (const mode of ['pause', 'unknown', 'idle']) {
+    await scenario('Package migration: local-only restore after ' + mode, async () => {
+      const first = await harness({}, previous);
+      await first.start({intervalMinutes:37, maxSends:6});
+      if (mode === 'pause') await first.message({type:'PAUSE'});
+      if (mode === 'unknown') {
+        first.pageResult = async () => ({status:'unknown', message:'Unconfirmed'});
+        await first.message({type:'SEND_NOW'});
+      }
+      const job = first.state.local.resumeJob;
+      assert.ok(job.id);
+      assert.equal(job.enabled, mode === 'idle');
+      const h = await harness({local:copy(first.state.local)});
+      const next = h.state.session.job;
+      assert.equal(next.id, job.id);
+      assert.equal(next.intervalMinutes, 37);
+      assert.equal(next.maxSends, 6);
+      assert.equal(next.prompt, 'Continue mock task.');
+      assert.equal(next.enabled, job.enabled);
+      assert.equal(next.unknownCount, mode === 'unknown' ? 1 : 0);
+      assert.deepEqual(next.promptDelivery, job.promptDelivery);
+      assert.equal(h.state.alarms.size, mode === 'idle' ? 1 : 0);
+      if (mode === 'unknown') assert.equal((await h.message({type:'SEND_NOW'})).ok, false);
+      assert.equal(h.state.injections.length, 0);
+    });
+  }
 }
 
 await scenario('Starting schedules the first send after the interval',async()=>{
@@ -1599,6 +1637,26 @@ await scenario('syncAlarm realigns early and overdue 1-minute retries to job.nex
   }
 });
 
+await scenario('slow successful deliveries cannot evict all blocked evidence across startup and new writes', async () => {
+  const incidentDeliveries = Array.from({ length: 36 }, (_, i) => ({
+    sequence: i + 1, startedAt: 100 + i, updatedAt: 101 + i,
+    state: i < 12 ? 'blocked' : 'sent', reason: i < 12 ? 'composer-unavailable' : 'receipt-confirmed',
+    stage: 'dispatch', resultChannel: 'execute-script', counters: { slowChunks: 1 }, timings: {}, history: [],
+  }));
+  const h = await harness({ local: { incidentDeliveries } });
+  await until(() => h.state.local.incidentDeliveries.length === 20);
+  assert.deepEqual(Array.from(h.state.local.incidentDeliveries, x => x.sequence),
+    [3,4,5,6,7,8,9,10,11,12,27,28,29,30,31,32,33,34,35,36]);
+  await h.start({ intervalMinutes: 10 });
+  h.pageResult = async () => ({ status: 'sent', assistantToken: 'a-1', assistantCount: 1,
+    diagnosticProgress: { counters: { slowChunks: 1 } } });
+  await h.message({ type: 'SEND_NOW' });
+  await until(() => h.state.local.incidentDeliveries.at(-1).startedAt > 135);
+  assert.equal(h.state.local.incidentDeliveries.length, 20);
+  assert.equal(h.state.local.incidentDeliveries.filter(x => x.state === 'blocked').length, 10);
+  await h.message({ type: 'PAUSE' });
+});
+
 await scenario('incidentDeliveries excludes running snapshots, prunes legacy running/corrupt records across early returns, avoids redundant writes, and prevents initWrite resurrection', async () => {
   // 1. Clean normal send leaves zero 'running' / 'unsupported-view' in incidentDeliveries; blocked is retained
   {
@@ -1909,6 +1967,25 @@ await scenario('Bridge v5.0.0 self-heal codes, incident exclusion, badge priorit
   assert.strictEqual(isBridgePayloadReady({ ok: true, tunnelMode: 'openai', officialProfile: { valid: true }, tunnelHealth: { ready: true } }), true);
   assert.equal(classifyBridgeHealth({ ok: true, security: { paused: true } }), 'paused');
   assert.equal(classifyBridgeHealth(null), 'unreachable');
+  assert.equal(isBridgePayloadReady({ok:true, tunnelHealth:{ready:false, healthy:true}}), false);
+  const writes = [], requests = [];
+  evalCtx.chrome.storage.local.get = async () => ({acExtToken:'synthetic'});
+  evalCtx.chrome.storage.local.set = async row => writes.push(row);
+  evalCtx.getSupportedBridgePorts = () => [39140];
+  evalCtx.fetch = async url => { requests.push(url); };
+  const runCheck = runInNewContext(`${bridgeHelperSrc}
+    hasBridgeOriginAccess = async () => true;
+    fetchExtStatusWithRetry = async () => ({ok:true,status:200,json:async () => syntheticStatus});
+    runBridgeSelfHealCheck`, evalCtx);
+  for (const flag of ['paused', 'ambiguous']) {
+    evalCtx.syntheticStatus = {ok:true, tunnelMode:'openai', officialProfile:{valid:true},
+      tunnelHealth:{ready:true, healthy:true, [flag]:true}};
+    assert.equal(isBridgePayloadReady(evalCtx.syntheticStatus), false);
+    await runCheck();
+    assert.equal(writes.at(-1).acBridgeHealth.state, 'paused');
+  }
+  assert.deepEqual(requests, []);
+  badgeCalls.length = 0;
 
   // Active scheduler job badge always wins over degraded bridge alert
   evalCtx.mockJob = { id: 'job-active', enabled: true };

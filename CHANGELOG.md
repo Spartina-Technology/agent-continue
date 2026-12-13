@@ -1,5 +1,15 @@
 # Changelog
 
+## [5.9.2] - Unreleased
+
+- Guided Windows setup starts with a single empty read-only workspace. Existing installations keep their configured scope. The local `review-install` check compares running, selected and startup evidence without switching installations.
+- Paired connection guidance shows one next step and expires stale observations. The local read check correlates a one-time marker with a receipt; the client name is not proof of who made the call.
+
+- The Windows setup wizard distinguishes a ready local tunnel from a verified ChatGPT call. If the configured and running Tunnel IDs disagree, the wizard disables copying until they agree.
+- Windows setup recognizes an existing Windows PowerShell launcher after PowerShell 7 is installed. A prepared release is not reported as running solely because an older daemon is ready.
+- After restart, unconfirmed manual sends pause for review instead of being submitted again automatically.
+- The editor can recover larger writes after an isolated stall. Closed dialog elements are released, and preview-only reads are distinguished from completed calls.
+
 ## [5.9.1] - 2026-12-10
 ### Added, Polished & Synchronized
 - **Porcelain Swiss UI & Engineering Diagram Upgrades (`connect.css`, `popup.css`, `support.css`, `scripts/render_drawio_svg.py`, `docs/figures/`)**:

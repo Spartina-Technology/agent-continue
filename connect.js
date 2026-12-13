@@ -5,13 +5,26 @@ import {
   getDeclaredBridgeHostPattern,
   getDeclaredBridgeHostPatterns,
   getSupportedBridgePorts,
+  normalizeBridgePort,
   originForPort,
 } from './bridge-origin.mjs';
+import { reportedBridgeVersion } from './bridge-origin.mjs';
+export { reportedBridgeVersion };
+
+export function reportedDesktopScope(status) {
+  if (status?.security?.fullAccess === false || status?.security?.workspaceRoots?.length) return null;
+  const flags = [status?.capabilities, status?.security, status?.layers?.L5_tools]
+    .map(source => source?.computerUseEnabled).filter(value => value !== undefined);
+  return typeof flags[0] === 'boolean' && flags.every(value => value === flags[0]) ? flags[0] : null;
+}
 
 export const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 export const BRIDGE_HOST_PATTERN = DEFAULT_BRIDGE_HOST_PATTERN;
-export const BRIDGE_ZIP_URL = 'https://github.com/Spartina-Technology/agent-continue/releases/latest/download/agent-continue-windows-bridge.zip';
-export const INSTALL_PS1_URL = 'https://github.com/Spartina-Technology/agent-continue/releases/latest/download/install-bridge.ps1';
+// Pin the bootstrapper and its payload to one release, including the CMD fallback.
+const BRIDGE_RELEASE = '5.9.2';
+const BRIDGE_ASSETS = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v' + BRIDGE_RELEASE + '/';
+export const BRIDGE_ZIP_URL = BRIDGE_ASSETS + 'agent-continue-windows-bridge.zip';
+export const INSTALL_PS1_URL = BRIDGE_ASSETS + 'install-bridge.ps1';
 export const CHATGPT_CONNECTORS_URL = 'https://chatgpt.com/plugins';
 
 export function resolveConnectLocale(storedUiLanguage, navigatorLanguage = '') {
@@ -30,16 +43,18 @@ export function generatePairCode() {
 }
 
 export function buildInstallCommand(pairCode) {
-  return `powershell -NoP -EP Bypass -c "try{$env:AC_PAIR='${pairCode}';irm ${INSTALL_PS1_URL}|iex}catch{''+$_|tee ~\\ac.log;pause}"`;
+  if (!/^[A-Za-z0-9_-]{32}$/.test(pairCode)) throw new Error('invalid_pair_code');
+  return `powershell -NoP -EP Bypass -c "try{$env:AC_PAIR='${pairCode}';$env:AC_GUIDE='${BRIDGE_RELEASE}';irm ${INSTALL_PS1_URL}|iex}catch{''+$_|tee ~\\ac.log;pause}"`;
 }
 
 export function buildCmdInstallerScript(pairCode) {
-  const safeCode = String(pairCode || '').replace(/[^A-Za-z0-9_-]/g, '');
+  if (!/^[A-Za-z0-9_-]{32}$/.test(pairCode)) throw new Error('invalid_pair_code');
   return [
     '@echo off',
     'setlocal',
     'echo Starting Agent Continue Bridge installer...',
-    `set "AC_PAIR=${safeCode}"`,
+    `set "AC_PAIR=${pairCode}"`,
+    `set "AC_GUIDE=${BRIDGE_RELEASE}"`,
     `powershell -NoProfile -ExecutionPolicy Bypass -Command "try{[Net.ServicePointManager]::SecurityProtocol=3072;irm '${INSTALL_PS1_URL}'|iex}catch{''+$_|tee ~\\ac.log;pause;exit 1}"`,
     'if errorlevel 1 pause',
   ].join('\r\n') + '\r\n';
@@ -61,9 +76,17 @@ function publicDiscoveryIdentity(pe) {
   return pe.backup?.state === 'running' ? pe.backup.url || null : null;
 }
 
+function officialHold(status) {
+  const blocked = ['bridge-paused', 'check-pause', 'review-profile', 'resolve-ambiguity']
+    .includes(status?.clientReadPreflight?.code);
+  return status?.tunnelMode === 'openai' &&
+    (blocked || status.tunnelHealth?.paused === true || status.tunnelHealth?.ambiguous === true || Boolean(status.tunnelHealth?.profileHold || status.profileHold));
+}
+
 export function isBridgeStatusReady(status) {
   if (!status || status.ok !== true || isBridgePaused(status)) return false;
   if (isPublicEndpointActive(status.publicEndpoint)) return true;
+  if (officialHold(status)) return false;
   if (status.layers?.L3_transport?.anyChannelReady === true) return true;
   if (status.tunnelHealth && typeof status.tunnelHealth === 'object') {
     return (status.tunnelHealth.ready ?? status.tunnelHealth.healthy) === true
@@ -81,6 +104,7 @@ export function resolveTunnelId(status) {
 
 export function readOpenAiTunnelReadiness(status) {
   if (status?.tunnelMode !== 'openai') return null;
+  if (officialHold(status) || isBridgePaused(status)) return null;
   if (resolveTunnelId(status) === null) return null;
   const observed = status?.layers?.L3_transport?.openaiTunnel?.ready;
   if (typeof observed === 'boolean') return observed;
@@ -90,7 +114,7 @@ export function readOpenAiTunnelReadiness(status) {
 }
 
 function isBridgePaused(status) {
-  return status?.capabilities?.paused === true || status?.security?.paused === true
+  return status?.clientReadPreflight?.code === 'bridge-paused' || status?.paused === true || status?.capabilities?.paused === true || status?.security?.paused === true
     || status?.layers?.L6_revocation?.paused === true;
 }
 
@@ -117,11 +141,6 @@ export function generateWorkerSecretString() {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-// Do not substitute the extension's own release number for a missing Bridge version.
-export function reportedBridgeVersion(status) {
-  const candidates = [status?.layers?.L2_device?.version, status?.version];
-  return candidates.find(v => typeof v === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(v)) ?? null;
-}
 
 export function hasVerifiedStartupRegistration(status) {
   if (status?.ok !== true) return false;
@@ -161,21 +180,24 @@ export function sanitizeConnectDiagString(value, maxLen = 180) {
 
 const I18N = {
   zh_CN: {
-    connectEyebrow: '本地接入 · 03 步',
-    layerMatrixTitle: '6 层全链路状态校验矩阵（L1–L6）',
+    connectEyebrow: 'Windows 本地接入',
+    layerMatrixTitle: '连接诊断',
     layerCodeL1: 'L1 · 浏览器',
     layerCodeL2: 'L2 · 本机进程',
     layerCodeL3: 'L3 · 隧道通道',
     layerCodeL4: 'L4 · 配对与 OAuth',
     layerCodeL5: 'L5 · MCP 工具集',
     layerCodeL6: 'L6 · 急停与吊销',
-    runSelfTestBtn: '运行有界自检 (L5 & L6)',
-    runningSelfTestToast: '正在运行 6 层有界闭环自检（401/404/echo/windows_status/423）…',
-    selfTestPassedToast: '全链路有界自检全部通过！',
+    runSelfTestBtn: '运行 Bridge 自检',
+    selfTestScope: 'Bridge 自检 · 未测试外部客户端调用',
+    runningSelfTestToast: '正在检查 Bridge…',
+    selfTestBusyToast: 'Bridge 自检正在运行。',
+    selfTestInvalidToast: '未收到有效的 Bridge 自检结果。',
+    selfTestPassedToast: 'Bridge 自检通过，未测试外部客户端调用',
     selfTestFailedToast: '自检发现异常，请查看上方标红层级回执。',
     themeToDark: '深色',
     themeToLight: '浅色',
-    pageSubtitle: '3 步从浏览器连接本地 Windows · 支持 ChatGPT、Gemini、Claude 与 CLI / Agent',
+    pageSubtitle: '连接这台 Windows 电脑，在目标客户端验证工作区。',
     langToggle: 'English',
     lblConnector: '连接器',
     lblTunnel: '隧道 / 通道',
@@ -187,6 +209,13 @@ const I18N = {
     offlineL4Title: 'L4 配对凭据已过期 — 仅需重新配对浏览器（无需重装）',
     offlineL4Desc: port => `本机连接器仍在 127.0.0.1:${port} 运行中（/readyz 正常），但浏览器配对令牌已失效。点击下方按钮获取 3 分钟配对码即可直接恢复。`,
     offlineL3Title: 'L3 官方隧道离线',
+    profileReviewTitle: '官方隧道配置已变化',
+    reviewProfileLink: '打开本机 Bridge 核对',
+    clientReadLink: '验证客户端读回',
+    clientReadVersion: '尚未验证客户端：当前运行的 Bridge 未提供读回核验。请先核对运行版本。',
+    clientReadWorkspace: '尚未验证客户端：请在本机 Bridge 核对一个受限工作目录。',
+    clientReadPending: '尚未验证客户端：正在等待可核对的本机与隧道状态。',
+    profileReviewDesc: '请在本机 Bridge 中核对目标账户和隧道配置。确认前不会自动重连。',
     offlineL3Desc: port => `已配对本机连接器 127.0.0.1:${port}，但官方隧道未就绪。可重新检查并修复配置，无需重装连接器。`,
     offlineStatusUnverifiedTitle: '连接器可达，但状态未确认',
     offlineStatusUnverifiedDesc: '还没有取得已配对连接器的状态。现有配对已保留，可重新检查。',
@@ -199,7 +228,9 @@ const I18N = {
     ladderOpenLogsBtn: '查看诊断日志',
     repairCopyCmdBtn: '兜底方案：复制完整重装命令',
     step1Title: '连接本机 Bridge',
-    step1Desc: '已安装？先检测正在运行的 Bridge，再配对此浏览器。首次安装可直接复制安装命令。',
+    step1Desc: '已安装过？先检测本机连接。',
+    firstInstallTitle: '首次安装',
+    firstInstallDesc: `引导安装使用 Bridge v${BRIDGE_RELEASE}。请选择一个空的本机测试目录，客户端仅可读取。`,
     copyInstallBtn: '一键复制安装命令',
     cmdFallbackLink: '下载 .cmd 安装脚本',
     cmdDownloadRequested: '已请求下载。请在浏览器中确认下载结果。',
@@ -207,12 +238,13 @@ const I18N = {
     copyFailed: '复制失败，请检查剪贴板权限后重试。',
     versionUnknown: '版本未知',
     clientUnverified: '客户端调用未验证',
-    zipFallbackLink: '下载安装包 (ZIP)',
+    zipFallbackLink: `手动包 v${BRIDGE_RELEASE}（需自行配置权限）`,
     kbd1Label: '打开“运行”框',
     kbd2Label: '粘贴命令',
-    kbd3Label: '回车自动装好并回连本页',
+    kbd3Label: '确认空测试目录',
     step2Title: '选择并激活你的 AI 连接通道',
-    step2Desc: '按需选择 ChatGPT / Your Dot（OpenAI 官方隧道）、Google Gemini / Claude（Workers Relay + OAuth 2.1）或本机 CLI / IDE（18 核心 + 8 可切换 Computer Use = 26 工具）。',
+    openaiSetupTitle: 'OpenAI 隧道设置',
+    step2Desc: '选择 ChatGPT / Your Dot、Gemini / Claude 或本机 CLI / IDE。可用工具取决于本机授权。',
     chanOpenaiBtn: 'ChatGPT / Dot [OpenAI 隧道]',
     chanRelayBtn: 'Gemini / Claude [Workers 中转 + OAuth]',
     chanCliBtn: '本机 CLI / IDE [回环直连]',
@@ -250,7 +282,7 @@ const I18N = {
     tunnelsLink: '打开 OpenAI Tunnels ↗',
     tunnelIdHint: '填入已有 Tunnel ID 后再次点击“一键配置并接通”。',
     step3Title: '在 AI 助手完成连接与授权',
-    step3Desc: '支持 ChatGPT / Dot（OpenAI 官方托管隧道）、Google Gemini、Anthropic Claude，以及 DeepSeek / Kimi / GLM / MiniMax CLI 与 Agent 客户端。',
+    step3Desc: '通道就绪不代表客户端已经接入。请在每个客户端分别验证。',
     accentSwatchesAria: '主题强调色',
     statusBarAria: '实时状态栏',
     diagFilterGroupAria: '日志筛选',
@@ -268,9 +300,9 @@ const I18N = {
     tabCustomMcpCmd: 'LOCAL HTTP MCP',
     lblCurrentTunnel: '当前 Tunnel ID：',
     copyTunnelIdBtn: '复制',
-    chk1: '在目标工作区打开<strong>插件</strong>。已有对应插件时直接验证，无需重复创建。',
+    chk1: '在目标工作区打开<strong>插件 → 管理</strong>，按自定义名称查找。已有本机插件时直接验证，无需重复创建。',
     chk2: '首次设置：<strong>添加 → 添加自定义 MCP 服务器 → 隧道</strong>。',
-    chk3: '核对上方 <strong>Tunnel ID</strong>，配置身份验证并审阅权限，再选择<strong>创建为插件</strong>。',
+    chk3: '填写名称（例如 AgentContinue 工作机），粘贴上方 <strong>Tunnel ID</strong> 到“隧道 ID”。配置身份验证并审阅权限，再选择<strong>创建为插件</strong>。',
     chk4: '在各客户端分别发起一次只读测试，对照工具返回值与本机记录。',
     openChatGptBtn: '打开 ChatGPT 插件',
     copyDotPromptBtn: '复制交接提示词给 Dot/ChatGPT',
@@ -381,24 +413,29 @@ const I18N = {
     persistActive: '上次已确认',
     persistUnknown: '未确认',
     toolsUnit: '{0} 个工具',
-    waitPolling: '命令已复制到剪贴板！请按 Win+R → Ctrl+V → Enter，安装完成后这里会自动变成“已完成”。',
+    waitPolling: '命令已复制。运行后输入本机空目录的完整路径，留空取消。安装后本页会检查配对。',
     permissionMissingHint: '检测需要浏览器允许访问本机连接器（127.0.0.1:39140–39150）。授权访问不会自动配对。',
     permissionDenied: '需要先允许访问本机连接器地址（http://127.0.0.1:39140），请点击重试并选择“允许”。',
     enterKeyPrompt: '请先输入你的 OpenAI API Key（sk-admin-... 或 sk-proj-...）。',
     pairingSuccess: '此浏览器已与本机连接器配对。',
     repairing: '正在执行一键自检与修复…',
-    configuring: '正在全自动安装隧道客户端、配置 26 工具 MCP（含 Computer Use）并运行官方 Doctor…',
+    configuring: '正在配置隧道客户端并检查 MCP 工具权限…',
     copiedTunnelId: '已复制 Tunnel ID。',
     conflictingTunnelId: 'Tunnel ID 不一致，请刷新状态。',
-    copiedPrompt: '已复制交接提示词，可直接粘贴发送给 Dot / ChatGPT 验证 26 个 Windows + Computer Use 工具。',
-    statusPaused: '已急停暂停',
+    copiedPrompt: '已复制交接提示词，尚未验证客户端连接。',
+    statusPaused: '已暂停',
     scopeTitle: '授权范围与本机安全控制',
     scopeDesc: '严格以当前登录的 Windows 用户身份运行（无静默提权），可随时按类别关闭 Computer Use、急停暂停或立即撤销全部授权。',
-    badgeScopeAuthorized: '已授权',
+    badgeScopeAuthorized: '完整访问',
+    badgeScopeWorkspace: '工作区模式',
+    badgeScopeReadOnly: '工作区 · 只读',
+    badgeScopeReadWrite: '工作区 · 可读写',
     badgeScopePaused: '急停生效中',
     badgeScopeShell: 'PowerShell & 文件',
     badgeScopeSsh: 'SSH 跳板',
-    badgeScopeCuOn: '桌面 Computer Use (8 工具)',
+    badgeScopeCuOn: '桌面 Computer Use (已开启)',
+    badgeScopeCuUnknown: '桌面 Computer Use (未确认)',
+    cuUnknown: '权限未确认',
     badgeScopeCuOff: '桌面 Computer Use (已关闭)',
     badgeScopeHeal: '登录自启已注册',
     disableCuBtn: '关闭 Computer Use',
@@ -407,7 +444,7 @@ const I18N = {
     resumeBtn: '恢复远程访问',
     revokeBtn: '撤销全部授权',
     cuDisabledMsg: '已关闭桌面 Computer Use 工具（保留 PowerShell / 文件 / SSH）。',
-    cuEnabledMsg: '已开启桌面 Computer Use 工具（26 工具全部就绪）。',
+    cuEnabledMsg: '已开启桌面 Computer Use 工具。',
     pausedMsg: '已触发急停暂停：所有远程 MCP 调用均已被拦截。',
     resumedMsg: '已恢复远程 MCP 工具访问。',
     revokedMsg: '已撤销全部扩展与 OAuth 授权并触发急停暂停，如需使用请重新配对。',
@@ -417,6 +454,7 @@ const I18N = {
     submitManualPairBtn: '验证并配对',
     openLocalUiLink: '打开本机控制台获取配对码 ↗',
     statusRunningNeedPair: '已运行 · 待配对',
+    pairingUnknown: '配对状态未知',
     badgeRunningNeedPair: '已运行 · 待配对',
     detectOnlineToast: '已连接正在运行的本机连接器。',
     detectNeedPairToast: '检测到本机连接器正在运行，请生成或粘贴一次性配对码完成配对。',
@@ -454,21 +492,24 @@ const I18N = {
     stepStatus: { pass: '通过', fixed: '已修复', action_needed: '待输入', warn: '注意', fail: '失败' },
   },
   en: {
-    connectEyebrow: 'CONNECT · 03 STEPS',
-    layerMatrixTitle: '6-Layer Verification Architecture (L1–L6)',
+    connectEyebrow: 'WINDOWS',
+    layerMatrixTitle: 'Connection diagnostics',
     layerCodeL1: 'L1 · Browser',
     layerCodeL2: 'L2 · Device',
     layerCodeL3: 'L3 · Transport',
     layerCodeL4: 'L4 · Identity',
     layerCodeL5: 'L5 · Tools',
     layerCodeL6: 'L6 · Safety',
-    runSelfTestBtn: 'Run Bounded Self-Test (L5 & L6)',
-    runningSelfTestToast: 'Running bounded 6-layer self-test (401/404/echo/windows_status/423)...',
-    selfTestPassedToast: 'Bounded 6-layer self-test passed!',
+    runSelfTestBtn: 'Test Bridge',
+    selfTestScope: 'Bridge check · Hosted client calls not tested',
+    runningSelfTestToast: 'Testing Bridge…',
+    selfTestBusyToast: 'Bridge check already in progress.',
+    selfTestInvalidToast: 'No valid Bridge check result received.',
+    selfTestPassedToast: 'Bridge passed. Hosted client calls not tested.',
     selfTestFailedToast: 'Bounded self-test found a failing layer; see receipt above.',
     themeToDark: 'Dark',
     themeToLight: 'Light',
-    pageSubtitle: '3-step browser-guided Windows setup — ChatGPT, Gemini, Claude & MCP clients',
+    pageSubtitle: 'Connect this Windows PC and verify the workspace in your client.',
     langToggle: '简体中文',
     lblConnector: 'Connector',
     lblTunnel: 'Tunnel / Channel',
@@ -480,6 +521,13 @@ const I18N = {
     offlineL4Title: 'L4 Pairing Expired — Re-pair browser only (no reinstall)',
     offlineL4Desc: port => `Local bridge is still running on 127.0.0.1:${port} (/readyz 200), but this browser pairing token expired. Pair with a 3-minute code below instead of reinstalling.`,
     offlineL3Title: 'L3 Tunnel Down',
+    profileReviewTitle: 'Official tunnel configuration changed',
+    reviewProfileLink: 'Review in Local Bridge',
+    clientReadLink: 'Verify client read',
+    clientReadVersion: 'Client not verified. The running Bridge does not offer a read check. Check its version first.',
+    clientReadWorkspace: 'Client not verified. Review one restricted workspace in the local Bridge.',
+    clientReadPending: 'Client not verified. Waiting for a current Bridge and tunnel status.',
+    profileReviewDesc: 'Review the target account and tunnel configuration in the local Bridge. Automatic reconnect is on hold.',
     offlineL3Desc: port => `The bridge at 127.0.0.1:${port} is paired, but the official tunnel is not ready. Check and repair setup without reinstalling.`,
     offlineStatusUnverifiedTitle: 'Bridge Status Unverified',
     offlineStatusUnverifiedDesc: 'The bridge is reachable, but its authenticated status is unavailable. Pairing was kept. Check again.',
@@ -492,7 +540,9 @@ const I18N = {
     ladderOpenLogsBtn: 'Inspect Logs',
     repairCopyCmdBtn: 'Fallback: Full Reinstall Command',
     step1Title: 'Connect to the local Bridge',
-    step1Desc: 'Already installed? Check for the running Bridge and pair this browser. For a new installation, copy the install command.',
+    step1Desc: 'Already installed? Check for Bridge first.',
+    firstInstallTitle: 'First installation',
+    firstInstallDesc: `Guided setup uses Bridge v${BRIDGE_RELEASE}. Choose an empty local test folder. The client can only read it.`,
     copyInstallBtn: 'Copy Install Command',
     cmdFallbackLink: 'Download .cmd Installer',
     cmdDownloadRequested: 'Download requested. Check your browser for the result.',
@@ -500,12 +550,13 @@ const I18N = {
     copyFailed: 'Copy failed. Check clipboard access and try again.',
     versionUnknown: 'Version unknown',
     clientUnverified: 'Client call unverified',
-    zipFallbackLink: 'Download ZIP Installer',
+    zipFallbackLink: `Manual ZIP v${BRIDGE_RELEASE} (configure access separately)`,
     kbd1Label: 'Open Run box',
     kbd2Label: 'Paste command',
-    kbd3Label: 'Auto-install & pair',
+    kbd3Label: 'Confirm empty folder',
     step2Title: 'Choose & activate your AI channel',
-    step2Desc: 'Select ChatGPT / Your Dot (OpenAI Tunnel), Google Gemini / Claude (Workers Relay + OAuth 2.1), or Local CLI / IDE (18 core + 8 toggleable Computer Use = 26 tools).',
+    openaiSetupTitle: 'OpenAI tunnel settings',
+    step2Desc: 'Select ChatGPT / Your Dot, Gemini / Claude, or local CLI / IDE. Available tools depend on local permissions.',
     chanOpenaiBtn: 'ChatGPT / Your Dot [OpenAI Tunnel]',
     chanRelayBtn: 'Google Gemini / Claude [Workers Relay + OAuth]',
     chanCliBtn: 'Local CLI / IDE [Loopback HTTP]',
@@ -543,7 +594,7 @@ const I18N = {
     tunnelsLink: 'Open OpenAI Tunnels ↗',
     tunnelIdHint: 'Enter an existing Tunnel ID, then click "One-Click Setup & Connect" again.',
     step3Title: 'Connect AI assistants & authorize',
-    step3Desc: 'Attach ChatGPT / Dot (OpenAI Managed Tunnel), Google Gemini, Anthropic Claude, or DeepSeek / Kimi / GLM / MiniMax CLI & MCP hosts.',
+    step3Desc: 'A ready channel does not confirm client access. Verify each client separately.',
     accentSwatchesAria: 'Color accent',
     statusBarAria: 'Live status bar',
     diagFilterGroupAria: 'Log filter',
@@ -561,9 +612,9 @@ const I18N = {
     tabCustomMcpCmd: 'LOCAL HTTP MCP',
     lblCurrentTunnel: 'Tunnel ID:',
     copyTunnelIdBtn: 'Copy',
-    chk1: 'Open <strong>Plugins</strong> in the target workspace. If already set up, skip to verification.',
+    chk1: 'Check <strong>Plugins → Manage</strong> in the target workspace for your custom name. If this device is already set up, skip to verification.',
     chk2: 'First setup: <strong>Add → Add custom MCP server → Tunnel</strong>.',
-    chk3: 'Match the <strong>Tunnel ID</strong> above, configure authentication and review access before choosing <strong>Create as a plugin</strong>.',
+    chk3: 'Enter a name (e.g. AgentContinue Work PC) and paste the <strong>Tunnel ID</strong> above. Configure authentication and review access before choosing <strong>Create as a plugin</strong>.',
     chk4: 'Run one read-only test in each client. Compare the tool result with the local record.',
     openChatGptBtn: 'Open ChatGPT Plugins',
     copyDotPromptBtn: 'Copy Handoff Prompt for Dot / ChatGPT',
@@ -674,24 +725,29 @@ const I18N = {
     persistActive: 'Last checked: OK',
     persistUnknown: 'Not verified',
     toolsUnit: '{0} tools',
-    waitPolling: 'Command copied! Press Win+R → Ctrl+V → Enter. This step will complete automatically.',
+    waitPolling: 'Command copied. Enter the full path to an empty local folder when prompted, or leave it blank to cancel. Pairing is checked here.',
     permissionMissingHint: 'Detection needs browser access to the local connector (127.0.0.1:39140–39150). Permission alone does not pair this browser.',
     permissionDenied: 'Permission to access http://127.0.0.1:39140 is required. Click the button again and allow access.',
     enterKeyPrompt: 'Enter your OpenAI API Key first (sk-admin-... or sk-proj-...).',
     pairingSuccess: 'This browser is paired with the local connector.',
     repairing: 'Running one-click self-check and repair...',
-    configuring: 'Installing tunnel-client, configuring 26-tool MCP (with Computer Use), and running official doctor...',
+    configuring: 'Configuring the tunnel client and checking MCP permissions...',
     copiedTunnelId: 'Tunnel ID copied.',
     conflictingTunnelId: 'Tunnel IDs differ. Refresh status.',
-    copiedPrompt: 'Handoff prompt copied — paste into Dot or ChatGPT to verify Windows + Computer Use control.',
+    copiedPrompt: 'Handoff prompt copied. Client access is not yet verified.',
     statusPaused: 'Paused',
     scopeTitle: 'Authorized Scope & Local Safety Controls',
     scopeDesc: 'Runs strictly as the current logged-in Windows user (zero silent privilege elevation). Toggle Computer Use, engage Kill Switch pause, or revoke all access anytime.',
-    badgeScopeAuthorized: 'Authorized',
+    badgeScopeAuthorized: 'Full access',
+    badgeScopeWorkspace: 'Workspace mode',
+    badgeScopeReadOnly: 'Workspace · Read only',
+    badgeScopeReadWrite: 'Workspace · Read and write',
     badgeScopePaused: 'Kill Switch Active',
     badgeScopeShell: 'PowerShell & Files',
     badgeScopeSsh: 'SSH Jump Host',
-    badgeScopeCuOn: 'Desktop Computer Use (8 tools)',
+    badgeScopeCuOn: 'Desktop Computer Use (On)',
+    badgeScopeCuUnknown: 'Desktop Computer Use (Unverified)',
+    cuUnknown: 'Scope unverified',
     badgeScopeCuOff: 'Desktop Computer Use (Off)',
     badgeScopeHeal: 'Logon startup registered',
     disableCuBtn: 'Disable Computer Use',
@@ -700,7 +756,7 @@ const I18N = {
     resumeBtn: 'Resume Access',
     revokeBtn: 'Revoke All Access',
     cuDisabledMsg: 'Desktop Computer Use tools disabled (PowerShell, files & SSH stay active).',
-    cuEnabledMsg: 'Desktop Computer Use tools enabled (all 26 tools ready).',
+    cuEnabledMsg: 'Desktop Computer Use tools enabled.',
     pausedMsg: 'Kill Switch active: all remote MCP tool calls are blocked.',
     resumedMsg: 'Remote MCP tool access resumed.',
     revokedMsg: 'Revoked extension & OAuth tokens and engaged Kill Switch. Re-pair to reconnect.',
@@ -710,6 +766,7 @@ const I18N = {
     submitManualPairBtn: 'Verify & Pair',
     openLocalUiLink: 'Open Local Console for Pair Code ↗',
     statusRunningNeedPair: 'Running · Needs Pair',
+    pairingUnknown: 'Pairing status unknown',
     badgeRunningNeedPair: 'Running · Pair',
     detectOnlineToast: 'Connected to the running local connector.',
     detectNeedPairToast: 'Local connector is running; generate or paste a one-time pair code to link this browser.',
@@ -766,6 +823,187 @@ const DEFAULT_DOT_PROMPT = [
   '5. Before claiming success, report observed core + Computer Use tool health and channel receipts concisely.',
 ].join('\n');
 
+// A count is only a compatibility hint for older Bridges. A versioned grant and
+// the actual workspace tool names must agree, regardless of diagnostic tools.
+function workspaceToolMode(status) {
+  const sec = status?.security;
+  const roots = sec?.workspaceRoots;
+  const caps = status?.capabilities;
+  if (sec?.fullAccess !== false || !Array.isArray(roots) || !roots.length ||
+      roots.some(root => typeof root !== 'string' || !root.trim()) || isBridgePaused(status)) return null;
+  const count = currentToolCount(status);
+  const access = status.workspaceAccess;
+  if (access === undefined && sec.workspaceReadOnly === undefined && caps?.workspaceTools === undefined) {
+    return count === 2 ? 'legacy' : null;
+  }
+  if (access?.version !== 1 || access.rootCount !== roots.length || access.canRead !== true ||
+      caps?.shellAndFiles === true || caps?.sshJumpHost === true || caps?.computerUse === true ||
+      caps?.computerUseEnabled === true || status.layers?.L5_tools?.computerUseEnabled === true) return null;
+  const readOnly = access.mode === 'read-only';
+  if (readOnly ? (sec.workspaceReadOnly !== true || roots.length !== 1 ||
+      (sec.protectSensitivePaths !== undefined && sec.protectSensitivePaths !== true)) :
+      (access.mode !== 'read-write' || (sec.workspaceReadOnly !== undefined && sec.workspaceReadOnly !== false))) return null;
+  if (access.canCreate !== !readOnly || access.canOverwrite !== !readOnly) return null;
+  const tools = caps?.workspaceTools;
+  const expected = readOnly ? ['read_file'] : ['read_file','write_file'];
+  return Array.isArray(tools) && tools.length === expected.length && expected.every(name => tools.includes(name)) &&
+    count >= tools.length ? access.mode : null;
+}
+
+export function scopeBadges(status) {
+  const sec = status?.security;
+  const full = sec?.fullAccess === true && !sec.workspaceRoots?.length && status.workspaceAccess === undefined && !sec.workspaceReadOnly;
+  const mode = workspaceToolMode(status);
+  const scoped = sec?.fullAccess === false && Array.isArray(sec.workspaceRoots) && sec.workspaceRoots.length > 0 &&
+    status.workspaceAccess === undefined && sec.workspaceReadOnly === undefined;
+  const paused = isBridgePaused(status) || status?.paused === true;
+  return {
+    label: paused ? 'badgeScopePaused' : full ? 'badgeScopeAuthorized' :
+      mode === 'read-only' ? 'badgeScopeReadOnly' : mode === 'read-write' ? 'badgeScopeReadWrite' :
+      scoped ? 'badgeScopeWorkspace' : 'cuUnknown',
+    shell: !paused && full && status.capabilities?.shellAndFiles === true,
+    ssh: !paused && full && status.capabilities?.sshJumpHost === true,
+  };
+}
+
+export function currentToolCount(status) {
+  if (isBridgePaused(status) || status?.paused) return 0;
+  const counts = [status?.capabilities?.activeTools, status?.layers?.L5_tools?.activeToolCount]
+    .filter(value => value !== undefined);
+  const count = counts[0];
+  if (!Number.isSafeInteger(count) || count < 0 || counts.some(value => value !== count)) return undefined;
+  if (status?.security?.fullAccess === false || status?.security?.workspaceRoots?.length) {
+    if (status.workspaceAccess?.version !== 1) return count <= 2 ? count : undefined;
+    const {workspaceTools, httpDiagnosticTools = []} = status.capabilities || {};
+    if (!Array.isArray(workspaceTools) || !Array.isArray(httpDiagnosticTools) ||
+        httpDiagnosticTools.length > 1 || httpDiagnosticTools.some(name => name !== 'echo')) return undefined;
+    if (count !== workspaceTools.length && count !== workspaceTools.length + httpDiagnosticTools.length) return undefined;
+  }
+  return count;
+}
+
+const READ_COPY = {
+  'bridge-paused': {
+    zh_CN: ['这台电脑已暂停连接', '保留现有配置，等待你在本机恢复。'],
+    en: ['Connection paused', 'Your settings are unchanged. Resume from this computer when ready.'],
+  },
+  'check-pause': {
+    zh_CN: ['核对隧道暂停状态', '当前无法确认是否允许恢复连接。'],
+    en: ['Check the paused tunnel', 'The Bridge cannot confirm whether it should reconnect.'],
+  },
+  'review-profile': {
+    zh_CN: ['先核对账户与隧道', '当前连接与保存的配置不一致。核对前保留原连接。'],
+    en: ['Review the account and tunnel', 'The current connection does not match the saved profile. Your connection is unchanged.'],
+  },
+  'resolve-ambiguity': {
+    zh_CN: ['确认当前隧道的归属', '暂时无法确认哪条隧道属于此连接。'],
+    en: ['Confirm the active tunnel', 'The Bridge cannot identify which tunnel belongs to this connection.'],
+  },
+  'official-not-selected': {
+    zh_CN: ['本机已连接', '还没有选择用于 ChatGPT 的官方隧道。'],
+    en: ['This computer is connected', 'An official tunnel for ChatGPT has not been selected.'],
+  },
+  'refresh-observation': {
+    zh_CN: ['等待新的连接记录', '暂时没有有效的检查结果，当前是否在线尚未确认。'],
+    en: ['Refresh the connection status', 'No recent observation is available. The current connection is unknown.'],
+  },
+  'wait-for-poll': {
+    zh_CN: ['等待隧道回应', '上一次轮询尚未恢复。现有连接已保留。'],
+    en: ['Waiting for the tunnel', 'The latest poll is delayed. The existing connection is unchanged.'],
+  },
+  'check-tunnel': {
+    zh_CN: ['检查官方隧道', '本机连接正常，官方隧道还未就绪。'],
+    en: ['Check the official tunnel', 'The local Bridge is connected. The tunnel is not ready.'],
+  },
+  'review-upgrade': {
+    zh_CN: ['核对本机安装版本', '运行中的 Bridge 需要与选中的安装包一致，并支持工作区核验。'],
+    en: ['Check the installed version', 'The running and selected builds must match and support a workspace check.'],
+  },
+  'review-workspace': {
+    zh_CN: ['核对工作目录', '只选一个受限目录。当前路径和权限应与开机时使用的设置一致。'],
+    en: ['Review the workspace', 'Use one restricted folder with the same path and permissions at startup.'],
+  },
+  'context-changed': {
+    zh_CN: ['配置已经变化', '上次检查已失效，需要重新确认当前状态。'],
+    en: ['Settings changed', 'The previous check is no longer valid. Refresh the current status.'],
+  },
+  'not-ready': {
+    zh_CN: ['本机状态待核对', '没有取得有效的本机检查结果。'],
+    en: ['Local status unavailable', 'The Bridge did not return a valid check.'],
+  },
+  'verify-client-read': {
+    zh_CN: ['验证客户端能否读到文件', '工作目录已核对。下一步在本机生成测试文件，核对 ChatGPT 或 Dot 返回的标记。'],
+    en: ['Verify a client read', 'The workspace matches. Create a test file locally, then compare the marker returned by ChatGPT or Dot.'],
+  },
+};
+
+function matchesLocalBridge(status, origin) {
+  return status?.ok === true && Number.isInteger(status.port) &&
+    normalizeBridgePort(status.port) === status.port && origin === originForPort(status.port);
+}
+
+// Only a fresh decision from the paired Bridge can offer a read check.
+// Existing transport and scope evidence can veto it, never promote it.
+function freshReadObservation(at, now) {
+  return Number.isSafeInteger(at) && at > 0 && at <= now && now - at <= 35000;
+}
+
+export function clientReadDecision(status, origin, now = Date.now()) {
+  if (isBridgePaused(status)) return 'bridge-paused';
+  if (!matchesLocalBridge(status,origin)) return 'not-ready';
+  if (status.tunnelMode !== 'openai') return 'official-not-selected';
+  const sec = status?.security;
+  const health = status?.tunnelHealth;
+  const p = status.clientReadPreflight;
+  if ([health?.profileHold,status.profileHold].includes('profile_changed')) return 'review-profile';
+  if (health?.paused || health?.profileHold || status.profileHold) return 'check-pause';
+  if (p !== undefined) {
+    if (p?.v !== 1) return 'not-ready';
+    if (!freshReadObservation(p.observedAt,now)) return 'refresh-observation';
+    if (p.code !== 'verify-client-read') return typeof p.code === 'string' && Object.hasOwn(READ_COPY,p.code) ? p.code : 'not-ready';
+  }
+  if (health?.ambiguous) return 'resolve-ambiguity';
+  if (health?.pollOverdue || health?.pollRetrying) return 'wait-for-poll';
+  if (!status.officialProfile?.valid && !health?.profile) return 'check-tunnel';
+  if (!freshReadObservation(health?.checkedAt,now)) return 'refresh-observation';
+  if (readOpenAiTunnelReadiness(status) !== true || health.ready !== true ||
+      health.healthy !== true || health.reachable === false) return 'check-tunnel';
+  if (status.officialProfile?.valid !== true || !status.officialProfile.tunnelId ||
+      !health.profile || status.officialProfile.alias !== health.profile) return 'review-profile';
+  if (!p || status.clientReadCheckSupported !== true) return 'review-upgrade';
+  if (sec?.paused !== false || sec.fullAccess !== false || !Array.isArray(sec.workspaceRoots) ||
+      sec.workspaceRoots.length !== 1 || !workspaceToolMode(status)) return 'review-workspace';
+  return 'verify-client-read';
+}
+
+export function clientReadLink(status, origin) {
+  return clientReadDecision(status,origin) === 'verify-client-read' ? origin + '/ui#client-read' : '';
+}
+
+// Pauses, profile holds and a disconnected tunnel already have dedicated actions.
+export function clientReadNotice(status, origin, code = clientReadDecision(status,origin)) {
+  if (status?.ok !== true || readOpenAiTunnelReadiness(status) !== true) return '';
+  if (code === 'verify-client-read') return '';
+  if (code === 'review-upgrade') return 'clientReadVersion';
+  if (code === 'review-workspace') return 'clientReadWorkspace';
+  return 'clientReadPending';
+}
+
+export function clientHandoff(status, lang) {
+  const zh = lang === 'zh_CN';
+  if (isBridgePaused(status) || officialHold(status) || status?.tunnelHealth?.paused || status?.tunnelHealth?.profileHold || status?.profileHold) {
+    return zh ? '连接已暂停或配置待核对。不要调用工具或自动重连。' :
+      'Connection paused or awaiting review. Do not call tools or reconnect.';
+  }
+  if (status?.security?.fullAccess !== true || status?.security?.workspaceRoots?.length) {
+    return zh
+      ? '仅使用 read_file 读取我明确指定的工作区测试文件一次。未指定时先问我文件路径，不要猜测。只返回测试标记和调用结果，不修改文件。工具不可用时停止并说明原因。'
+      : 'Use read_file once on the workspace test file I explicitly name. Ask for its path if missing. Do not guess or modify files. Report only the test marker and call result. Stop if the tool is unavailable.';
+  }
+  return (zh ? status.dotPromptZh || status.dotPrompt : status.dotPrompt)
+    || (zh ? DEFAULT_DOT_PROMPT_ZH : DEFAULT_DOT_PROMPT);
+}
+
 function initConnectPage() {
   const $ = id => document.getElementById(id);
   let lang = resolveConnectLocale(undefined, typeof navigator !== 'undefined' ? navigator.language : 'en');
@@ -784,13 +1022,15 @@ function initConnectPage() {
   let statusRevision = 0;
   let pollingRefresh = false;
   let diagPollTimer = null;
+  let diagFlight = null;
   let pollTimer = null;
+  let pageSuspended = false;
+  let pollingRequested = false;
   let pairingInFlight = false;
   let busy = false;
   let activeAssistant = 'chatgpt';
   let activeStep2Channel = 'openai';
   let revealedSecrets = null;
-  let lastSelfTest = null;
   let recoveryLadder = { mode: null, port: null, origin: null };
   let lastPublicError = '';
   let publicDiscoveryEndpoint = null;
@@ -850,15 +1090,16 @@ function initConnectPage() {
 
   function applyStaticCopy() {
     document.documentElement.lang = lang === 'zh_CN' ? 'zh-CN' : 'en';
+    refreshVisibleExtensionLine();
     const textIds = [
       'connectEyebrow', 'layerMatrixTitle', 'layerCodeL1', 'layerCodeL2', 'layerCodeL3', 'layerCodeL4', 'layerCodeL5', 'layerCodeL6', 'runSelfTestBtn',
       'pageSubtitle', 'langToggle', 'lblConnector', 'lblTunnel', 'lblTools', 'lblPersist',
-      'repairBtn', 'ladderStep1', 'ladderStep2', 'ladderStep3',
+      'repairBtn', 'reviewProfileLink', 'clientReadLink', 'ladderStep1', 'ladderStep2', 'ladderStep3',
       'ladderRePairBtn', 'ladderHealTunnelBtn', 'ladderProbeBtn', 'ladderOpenLogsBtn', 'repairCopyCmdBtn',
-      'step1Title', 'step1Desc',
+      'step1Title', 'step1Desc', 'firstInstallTitle', 'firstInstallDesc',
       'copyInstallBtn', 'detectBridgeBtn', 'cmdFallbackLink', 'zipFallbackLink', 'kbd1Label', 'kbd2Label', 'kbd3Label',
       'existingBridgeDesc', 'submitManualPairBtn', 'openLocalUiLink',
-      'step2Title', 'step2Desc', 'chanOpenaiBtn', 'chanRelayBtn', 'chanCliBtn',
+      'step2Title', 'step2Desc', 'openaiSetupTitle', 'chanOpenaiBtn', 'chanRelayBtn', 'chanCliBtn',
       'step2RelayDesc', 'jumpToPublicRelayBtn', 'step2CliDesc', 'jumpToCustomMcpBtn',
       'lblApiKey', 'adminKeyLink', 'configureBtn', 'apiKeyHint',
       'lblTunnelId', 'tunnelsLink', 'tunnelIdHint', 'step3Title', 'step3Desc',
@@ -1152,8 +1393,118 @@ function initConnectPage() {
     }
   }
 
-  function renderState({ hello = null, unreachable = false, permissionMissing = false } = {}) {
-    if (unreachable) {
+  let hostPermissionMissing = false;
+  let detailsExpanded = false;
+  let readDeadline = null;
+  // The popup can still open a specific setup step via its existing URL.
+  const stepAnchor = () => /^#cardStep[123]$/.test(location.hash) ? $(location.hash.slice(1)) : null;
+  let pendingStep = stepAnchor();
+  window.addEventListener('hashchange', () => {
+    pendingStep = stepAnchor();
+    if (pendingStep && lastStatus?.ok) renderState();
+  });
+  function renderReadGuide(connected, code) {
+    clearTimeout(readDeadline);
+    readDeadline = null;
+    const panel = $('readGuide');
+    const details = $('connectionDetails');
+    const show = connected && activeStep2Channel === 'openai';
+    details.classList.toggle('needs-pair',!connected);
+    const matrix = $('layerMatrixSection');
+    if (!connected && matrix.parentElement === details) $('cardStep1').after(matrix);
+    if (connected && matrix.parentElement !== details) $('offlineNotice').before(matrix);
+    if (!connected) detailsExpanded = false;
+    const target = connected && pendingStep === stepAnchor() ? pendingStep : null;
+    if (target) {
+      pendingStep = null;
+      detailsExpanded = true;
+      requestAnimationFrame(() => {
+        if (!details.hidden && target === stepAnchor()) target.scrollIntoView({block:'start'});
+      });
+    }
+    panel.hidden = !show;
+    details.hidden = show && !detailsExpanded;
+    $('readMore').setAttribute('aria-expanded',String(!details.hidden));
+    if (details.hidden && $('diagDrawer').open) $('diagDrawer').open = false;
+    const review = $('readReview');
+    review.removeAttribute('href');
+    if (!show) return;
+    const status = lastStatus;
+    const zh = lang === 'zh_CN';
+    const [title,detail] = READ_COPY[code][zh ? 'zh_CN' : 'en'];
+    panel.dataset.reason = code;
+    $('readGuideTitle').textContent = title;
+    $('readGuideDetail').textContent = detail;
+    const label = (id, name, value, tone = '') => {
+      $(id+'Label').textContent = name;
+      $(id).textContent = value;
+      $(id).dataset.tone = tone;
+    };
+    const paused = code === 'bridge-paused';
+    const ready = code === 'verify-client-read';
+    const check = zh ? '待核对' : 'Needs review';
+    const pending = zh ? '待确认' : 'Unconfirmed';
+    const version = reportedBridgeVersion(status);
+    label('readDevice',zh ? '本机连接' : 'This computer',
+      paused ? t('statusPaused') : version || t('statusOnline'), paused || code === 'review-upgrade' ? 'warn' : 'ok');
+    const route = ['verify-client-read','review-upgrade','review-workspace'].includes(code) &&
+      freshReadObservation(status.tunnelHealth?.checkedAt, Date.now()) &&
+      readOpenAiTunnelReadiness(status) === true && status.tunnelHealth.healthy === true;
+    label('readRoute',zh ? '官方隧道' : 'Official tunnel',
+      paused ? t('statusPaused') : route ? (zh ? '已连接' : 'Connected') : pending, route ? 'ok' : 'warn');
+    label('readFolder',zh ? '工作目录' : 'Workspace',
+      ready ? (status.security.workspaceReadOnly ? (zh ? '只读' : 'Read only') : (zh ? '可读写' : 'Read and write')) :
+        code === 'review-workspace' ? check : pending, ready ? 'ok' : code === 'review-workspace' ? 'warn' : '');
+    label('readHost',zh ? '客户端读回' : 'Client read',zh ? '未核验' : 'Not verified',ready ? 'next' : '');
+    $('readMoreLabel').textContent = zh ? '连接设置、诊断与暂停' : 'Settings, diagnostics and pause';
+    $('readRegistration').textContent = hasVerifiedStartupRegistration(status)
+      ? (zh ? '自启已注册' : 'Startup registered') : (zh ? '自启未确认' : 'Startup unverified');
+    const setup = code === 'official-not-selected' || (code === 'check-tunnel' && !status.officialProfile?.valid);
+    const refresh = !matchesLocalBridge(status,activeBridgeOrigin) ||
+      ['refresh-observation','wait-for-poll','context-changed','not-ready'].includes(code);
+    const action = $('readAction');
+    action.hidden = !setup && !refresh;
+    action.disabled = busy;
+    action.dataset.action = setup ? 'setup' : 'refresh';
+    action.textContent = setup ? (zh ? '查看连接设置' : 'Connection settings') : (zh ? '刷新状态' : 'Refresh status');
+    review.hidden = ready || !action.hidden;
+    if (!review.hidden) {
+      review.href = activeBridgeOrigin + '/ui' + (status.clientReadPreflight?.v === 1 ? '#connection-review' : '');
+      review.textContent = zh ? '在本机核对' : 'Review locally';
+    }
+    // Expire the action without background polling. A later click must use a new observation.
+    if ((ready || route) && !pageSuspended) {
+      const at = Math.min(status.tunnelHealth.checkedAt,status.clientReadPreflight?.observedAt ?? Infinity);
+      readDeadline = setTimeout(() => renderState(),Math.max(1, at + 35001 - Date.now()));
+    }
+  }
+
+  $('readMore').addEventListener('click', () => {
+    detailsExpanded = !detailsExpanded;
+    if (!detailsExpanded) revealedSecrets = null;
+    renderState();
+  });
+  $('readAction').addEventListener('click', async () => {
+    if (busy) return;
+    if ($('readAction').dataset.action === 'setup') {
+      detailsExpanded = true;
+      renderState();
+      if (!$('openaiSetup').hidden) $('openaiSetup').open = true;
+      $('cardStep2').scrollIntoView({block:'start'});
+    } else {
+      $('readAction').disabled = true;
+      try { await refreshBridgeState(null, {allowPair:false}); } finally { $('readAction').disabled = busy; }
+    }
+  });
+  $('clientReadLink').addEventListener('click', event => {
+    if (!extToken || !clientReadLink(lastStatus,activeBridgeOrigin)) {
+      event.preventDefault();
+      renderState();
+    }
+  });
+
+  function renderState({ hello = null, unreachable = false, permissionMissing = hostPermissionMissing } = {}) {
+    if (unreachable || permissionMissing) {
       lastHello = null;
     } else if (hello !== null) {
       lastHello = hello;
@@ -1163,7 +1514,6 @@ function initConnectPage() {
     const connected = Boolean(extToken && lastStatus?.ok);
     const statusUnverified = !connected && !permissionMissing && effectiveHello?.bridge && recoveryLadder.mode === 'status-unverified';
     if (!connected || isBridgePaused(lastStatus)) {
-      lastSelfTest = null;
       revealedSecrets = null;
     }
     if (!connected && lastLogsData) {
@@ -1182,14 +1532,30 @@ function initConnectPage() {
     const l5 = layers?.L5_tools || null;
     const l6 = layers?.L6_revocation || null;
     const isPaused = isBridgePaused(lastStatus);
-    const cuEnabled = cap ? cap.computerUseEnabled !== false : (sec ? sec.computerUseEnabled !== false : (l5?.computerUseEnabled !== false));
+    const cuEnabled = reportedDesktopScope(lastStatus);
     const tunnelId = resolveTunnelId(lastStatus);
-    const toolsCount = isPaused ? 0 : [cap?.activeTools, l5?.activeToolCount, oc?.mcpTools]
-      .find(count => Number.isInteger(count) && count >= 0);
+    const toolsCount = currentToolCount(lastStatus);
+    const workspaceTools = connected && Boolean(workspaceToolMode(lastStatus));
+    const checkCode = connected ? clientReadDecision(lastStatus,activeBridgeOrigin) : null;
+    const checkLink = $('clientReadLink');
+    const notice = $('clientReadNotice');
+    if (notice) {
+      const reason = connected && activeStep2Channel === 'openai' && clientReadNotice(lastStatus, activeBridgeOrigin, checkCode);
+      notice.textContent = reason ? t(reason) : '';
+      notice.hidden = !reason;
+    }
+    if (checkLink) {
+      const href = activeStep2Channel === 'openai' && checkCode === 'verify-client-read' && activeBridgeOrigin + '/ui#client-read';
+      checkLink.hidden = !href;
+      if (href) checkLink.href = href;
+      else checkLink.removeAttribute('href');
+    }
     const pe = lastStatus?.publicEndpoint || {};
     const publicEndpointUrl = publicDiscoveryIdentity(pe);
     const peRunning = Boolean(pe.enabled && String(pe.state || '') === 'running' && pe.mcpUrl) || isPublicEndpointActive(pe);
-    const openaiReadiness = readOpenAiTunnelReadiness(lastStatus);
+    const openaiReadiness = lastStatus?.clientReadPreflight &&
+      ['wait-for-poll','refresh-observation','not-ready','context-changed'].includes(checkCode)
+      ? null : readOpenAiTunnelReadiness(lastStatus);
     const openaiChannelReady = connected && !isPaused && openaiReadiness === true;
     const openaiConfigured = Boolean(l3?.openaiTunnel?.configured || prof?.valid || prof?.tunnelId);
     const relayChannelReady = Boolean(connected && !isPaused && (peRunning || l3?.publicEndpoint?.active));
@@ -1248,8 +1614,9 @@ function initConnectPage() {
       $('valTunnel').textContent = t('statusNeedKey');
     }
 
-    setDot('dotTools', toolsCount >= 26 ? 'green' : (toolsCount >= 18 ? 'amber' : 'muted'));
-    $('valTools').textContent = connected && toolsCount !== undefined ? t('toolsUnit', toolsCount) : '--';
+    setDot('dotTools', workspaceTools || toolsCount >= 26 ? 'green' : (toolsCount >= 18 ? 'amber' : 'muted'));
+    $('valTools').textContent = connected && toolsCount !== undefined
+      ? (toolsCount === 1 && lang === 'en' ? '1 tool' : t('toolsUnit', toolsCount)) : '--';
 
     const persistActive = connected && hasVerifiedStartupRegistration(lastStatus);
     if ($('badgeScopeHeal')) $('badgeScopeHeal').hidden = !persistActive;
@@ -1263,12 +1630,16 @@ function initConnectPage() {
       if ($(`layerValL${num}`)) $(`layerValL${num}`).textContent = val;
       if ($(`layerSubL${num}`)) $(`layerSubL${num}`).textContent = sub;
     };
+    const identityHint = permissionMissing ? 'statusNeedPerm'
+      : statusUnverified ? 'offlineStatusUnverifiedTitle'
+      : effectiveHello?.bridge ? 'statusRunningNeedPair' : 'pairingUnknown';
     if (permissionMissing) {
       setLayerCell(1, 'warn', t('statusNeedPerm'), lang === 'zh_CN' ? '需授予本机回环权限' : 'Allow localhost host permission');
     } else if (statusUnverified) {
       setLayerCell(1, 'warn', t('offlineStatusUnverifiedTitle'), t('offlineStatusUnverifiedDesc'));
     } else if (!connected) {
-      setLayerCell(1, 'warn', effectiveHello?.bridge ? t('statusRunningNeedPair') : t('badgePending'), lang === 'zh_CN' ? '尚未配对本机连接器' : 'Pair browser extension');
+      setLayerCell(1, 'warn', $('valConnector').textContent, effectiveHello?.bridge
+        ? (lang === 'zh_CN' ? '尚未配对本机连接器' : 'Pair browser extension') : t(identityHint));
     } else {
       setLayerCell(1, 'ok', t('statusOnline'), `Gemini:${optionalSitePerms.gemini ? '✓' : 'off'} · Claude:${optionalSitePerms.claude ? '✓' : 'off'}`);
     }
@@ -1299,21 +1670,22 @@ function initConnectPage() {
       !connected ? (effectiveHello?.bridge ? 'warn' : 'muted') : (l4?.pinLockedUntil ? 'warn' : (l4?.state || 'ok')),
       !connected ? t('badgePending') : `${lang === 'zh_CN' ? '配对' : 'Paired'} ${l4?.pairedExtensionCount ?? 1} · OAuth ${oauthCnt}`,
       !connected
-        ? t(statusUnverified ? 'offlineStatusUnverifiedTitle' : 'statusRunningNeedPair')
+        ? t(identityHint)
         : (l4?.pinLockedUntil
             ? (lang === 'zh_CN' ? 'PIN 冷却锁定中' : 'PIN locked temporarily')
             : (oauthCnt > 0 ? `${oauthNames || 'OAuth'} (${activeTokCnt})` : (l4?.openaiKeyStored || prof?.hasApiKeyRef ? 'OpenAI Key · PIN ready' : 'Bearer / PIN ready')))
     );
-    const activeSelfTest = connected && !isPaused && (lastSelfTest || l5?.lastSelfTest);
+    const activeSelfTest = connected && !isPaused && l5?.lastSelfTest;
     setLayerCell(
       5,
-      !connected ? 'muted' : (isPaused ? 'paused' : (activeSelfTest ? (activeSelfTest.ok ? 'ok' : 'error') : (toolsCount >= 18 ? 'ok' : 'warn'))),
+      !connected ? 'muted' : (isPaused ? 'paused' : (activeSelfTest ? (activeSelfTest.ok ? 'ok' : 'error') : (workspaceTools || toolsCount >= 18 ? 'ok' : 'warn'))),
       $('valTools').textContent,
       activeSelfTest
         ? (activeSelfTest.ok
             ? `Self-Test ✓ ${activeSelfTest.checks?.loopbackToolRoundTrip?.latencyMs ?? activeSelfTest.totalLatencyMs ?? '--'}ms`
             : `Self-Test FAIL (${activeSelfTest.failingLayer || 'L5'})`)
-        : (Number.isInteger(l5?.coreTools) && Number.isInteger(l5?.computerUseTools) && !isPaused
+        : workspaceTools ? t(scopeBadges(lastStatus).label)
+        : (toolsCount >= 18 && cuEnabled !== null && Number.isInteger(l5?.coreTools) && Number.isInteger(l5?.computerUseTools) && !isPaused
             ? `${l5.coreTools} Core + ${cuEnabled ? l5.computerUseTools : 0} Computer Use` : '--')
     );
     const revCheck = activeSelfTest || l6?.lastRevocationCheck || null;
@@ -1321,14 +1693,16 @@ function initConnectPage() {
       6,
       !connected ? 'muted' : (isPaused ? 'paused' : 'ok'),
       !connected ? '--' : (isPaused ? t('statusPaused') : (lang === 'zh_CN' ? '守卫就绪' : 'Active Guard')),
-      connected ? (revCheck?.checks?.pauseGateVerified?.ok ? '401/423 Gate ✓' : 'Kill Switch · Revoke') : (lang === 'zh_CN' ? '急停与吊销门控' : 'Kill Switch & Revoke')
+      connected ? (revCheck?.checks?.pauseGateVerified?.ok && !revCheck.checks.pauseGateVerified.skipped &&
+        revCheck.checks.pauseGateVerified.pauseActiveBlocked === 423 && revCheck.checks.revokedTokenRejected?.httpStatus === 401
+        ? '401/423 Gate ✓' : 'Kill Switch · Revoke') : (lang === 'zh_CN' ? '急停与吊销门控' : 'Kill Switch & Revoke')
     );
     if ($('runSelfTestBtn')) $('runSelfTestBtn').disabled = !connected || busy;
     if ($('selfTestResult')) {
       if (connected && activeSelfTest && activeSelfTest.checks) {
         $('selfTestResult').hidden = false;
         const latencyLabel = Number.isFinite(activeSelfTest.totalLatencyMs) ? `${activeSelfTest.totalLatencyMs} ms` : '-- ms';
-        $('selfTestSummaryText').textContent = `${activeSelfTest.testedAt ? new Date(activeSelfTest.testedAt).toLocaleTimeString([], { hour12: false }) : 'Now'} · ${latencyLabel}${activeSelfTest.failingLayer ? ` · ${activeSelfTest.failingLayer}` : ''}`;
+        $('selfTestSummaryText').textContent = `${t('selfTestScope')} · ${activeSelfTest.testedAt ? new Date(activeSelfTest.testedAt).toLocaleTimeString([], { hour12: false }) : 'Now'} · ${latencyLabel}${activeSelfTest.failingLayer ? ` · ${activeSelfTest.failingLayer}` : ''}`;
         $('selfTestStatusPill').textContent = activeSelfTest.ok ? 'PASS' : 'FAIL';
         $('selfTestStatusPill').className = `scope-pill ${activeSelfTest.ok ? 'active' : 'paused'}`;
         const checksWrap = $('selfTestChecks');
@@ -1356,16 +1730,22 @@ function initConnectPage() {
     }
 
     // Targeted Post-Reboot Recovery Ladder banner
+    const reviewProfile = connected && !isPaused && activeStep2Channel === 'openai'
+      && lastStatus?.tunnelMode === 'openai' && (lastStatus.tunnelHealth?.profileHold || lastStatus.profileHold) === 'profile_changed';
     const showOpenAiRecovery = connected && !isPaused && activeStep2Channel === 'openai'
       && openaiReadiness === false && (openaiConfigured || recoveryLadder.mode === 'l3-tunnel-down');
-    const ladderMode = showOpenAiRecovery ? 'l3-tunnel-down'
+    const ladderMode = reviewProfile ? 'profile-review' : showOpenAiRecovery ? 'l3-tunnel-down'
       : (recoveryLadder.mode === 'l3-tunnel-down' && !connected ? 'status-unverified' : recoveryLadder.mode);
     const showOfflineBanner = Boolean(
       (unreachable && Boolean(extToken))
       || (ladderMode && ladderMode !== 'healthy' && !connected)
-      || showOpenAiRecovery
+      || showOpenAiRecovery || reviewProfile
     );
     $('offlineNotice').hidden = !showOfflineBanner;
+    const reviewLink = $('reviewProfileLink');
+    reviewLink.hidden = !reviewProfile;
+    if (reviewProfile) reviewLink.href = `${activeBridgeOrigin}/ui`;
+    else reviewLink.removeAttribute('href');
     $('repairCopyCmdBtn').hidden = ladderMode !== 'offline';
     if (showOfflineBanner) {
       const ladderPort = recoveryLadder.port || activeBridgePort || 39140;
@@ -1384,9 +1764,9 @@ function initConnectPage() {
           $('ladderHealTunnelBtn').hidden = !showOpenAiRecovery;
           $('ladderHealTunnelBtn').disabled = !showOpenAiRecovery || busy;
         }
-      } else if (ladderMode === 'status-unverified') {
-        $('offlineTitle').textContent = t('offlineStatusUnverifiedTitle');
-        $('offlineDesc').textContent = t('offlineStatusUnverifiedDesc');
+      } else if (ladderMode === 'status-unverified' || reviewProfile) {
+        $('offlineTitle').textContent = t(reviewProfile ? 'profileReviewTitle' : 'offlineStatusUnverifiedTitle');
+        $('offlineDesc').textContent = t(reviewProfile ? 'profileReviewDesc' : 'offlineStatusUnverifiedDesc');
         if ($('offlineLadderSteps')) $('offlineLadderSteps').hidden = true;
         if ($('ladderRePairBtn')) $('ladderRePairBtn').hidden = true;
         if ($('ladderHealTunnelBtn')) $('ladderHealTunnelBtn').hidden = true;
@@ -1402,6 +1782,12 @@ function initConnectPage() {
     // Step 1
     const showRepairBox = Boolean((!unreachable && !connected && effectiveHello?.bridge && !extToken) || (!connected && ladderMode === 'l4-re-pair'));
     if ($('existingBridgeRepairBox')) $('existingBridgeRepairBox').hidden = !showRepairBox;
+    const offerInstall = !connected && !effectiveHello?.bridge && !extToken && !showRepairBox && !statusUnverified;
+    $('firstInstall').hidden = !offerInstall;
+    if (!offerInstall) $('firstInstall').open = false;
+    $('step1Desc').hidden = !offerInstall;
+    $('detectBridgeBtn').classList.toggle('primary-btn', !connected);
+    $('detectBridgeBtn').classList.toggle('secondary-btn', connected);
     if ($('step1WaitHint') && $('cmdPreviewWrap')?.hidden !== false) {
       if (permissionMissing && !connected) {
         $('step1WaitHint').textContent = t('permissionMissingHint');
@@ -1445,8 +1831,21 @@ function initConnectPage() {
     $('badgeStep2').textContent = tunnelOk
       ? (activeStep2Channel === 'openai' ? t('badgeDone') : t('badgeChannelReady'))
       : t(statusUnverified ? 'channelUnknown' : (isPaused ? 'statusPaused' : 'badgeNeedConfig'));
-    $('configureBtn').disabled = !connected || isPaused || busy;
-    $('repairBtn').disabled = !connected || isPaused || busy;
+    const setup = $('openaiSetup');
+    const setupBlocked = !connected || isPaused || officialHold(lastStatus);
+    const setupState = setupBlocked ? 'blocked' : openaiChannelReady ? 'configured' : 'setup';
+    if (setup.dataset.state !== setupState) {
+      setup.dataset.state = setupState;
+      setup.hidden = setupBlocked;
+      setup.open = setupState === 'setup';
+      if (setupBlocked) {
+        $('apiKeyInput').value = '';
+        $('tunnelIdInput').value = '';
+        $('tunnelIdRow').hidden = true;
+      }
+    }
+    $('configureBtn').disabled = setupBlocked || busy;
+    $('repairBtn').disabled = !connected || isPaused || busy || officialHold(lastStatus);
 
     // Step 3 Tabs & Multi-Assistant Hub
     const tabMap = {
@@ -1600,24 +1999,26 @@ function initConnectPage() {
     const scopePanel = $('scopePanel');
     if (scopePanel) {
       scopePanel.hidden = !connected;
-      $('badgeScopeStatus').className = `step-badge ${isPaused ? 'warn' : 'done'}`;
-      $('badgeScopeStatus').textContent = isPaused ? t('badgeScopePaused') : t('badgeScopeAuthorized');
-      $('badgeScopeShell').className = `scope-pill ${isPaused ? 'paused' : 'active'}`;
-      $('badgeScopeSsh').className = `scope-pill ${isPaused ? 'paused' : 'active'}`;
+      const badges = scopeBadges(lastStatus);
+      $('badgeScopeStatus').className = `step-badge ${['badgeScopePaused','cuUnknown'].includes(badges.label) ? 'warn' : 'done'}`;
+      $('badgeScopeStatus').textContent = t(badges.label);
+      $('badgeScopeShell').className = `scope-pill ${isPaused ? 'paused' : badges.shell ? 'active' : 'off'}`;
+      $('badgeScopeSsh').className = `scope-pill ${isPaused ? 'paused' : badges.ssh ? 'active' : 'off'}`;
       $('badgeScopeCu').className = `scope-pill ${isPaused ? 'paused' : (cuEnabled ? 'active' : 'off')}`;
-      $('badgeScopeCu').textContent = cuEnabled ? t('badgeScopeCuOn') : t('badgeScopeCuOff');
+      $('badgeScopeCu').textContent = cuEnabled === null ? t('badgeScopeCuUnknown') : cuEnabled ? t('badgeScopeCuOn') : t('badgeScopeCuOff');
       if ($('badgeScopePublic')) {
         $('badgeScopePublic').className = `scope-pill ${isPaused ? 'paused' : (peRunning ? 'active' : 'off')}`;
         $('badgeScopePublic').textContent = peRunning ? t('badgeScopePublicOn') : t('badgeScopePublicOff');
       }
-      $('toggleComputerUseBtn').textContent = cuEnabled ? t('disableCuBtn') : t('enableCuBtn');
-      $('toggleComputerUseBtn').disabled = !connected || busy;
+      $('toggleComputerUseBtn').textContent = cuEnabled === null ? t('cuUnknown') : cuEnabled ? t('disableCuBtn') : t('enableCuBtn');
+      $('toggleComputerUseBtn').disabled = !connected || busy || cuEnabled === null;
       $('togglePauseBtn').textContent = isPaused ? t('resumeBtn') : t('pauseBtn');
       $('togglePauseBtn').disabled = !connected || busy;
       $('revokeBtn').disabled = !connected || busy;
     }
 
     renderOneClick(connected && !isPaused ? oc : null);
+    renderReadGuide(connected, checkCode);
   }
 
   async function persistBridgeHealthFromStatus(statusData) {
@@ -1702,7 +2103,7 @@ function initConnectPage() {
       right: p.paused ? 'PAUSED' : (p.healthy ? 'READY' : 'UNHEALTHY'),
       body: [
         p.tunnelId ? `tunnel: ${p.tunnelId}` : 'tunnel: none',
-        p.hasFullMcp ? 'MCP: 26-tool' : 'MCP: missing',
+        p.hasFullMcp ? 'MCP: configured' : 'MCP: missing',
         p.managed ? 'managed' : (p.externalPid ? `external PID ${p.externalPid}` : 'standby'),
       ].join(' · '),
     }));
@@ -1767,31 +2168,46 @@ function initConnectPage() {
     }));
   }
 
-  async function fetchDiagLogs() {
-    if (!extToken || !lastStatus?.ok || !(await hasHostPermission())) {
-      renderDiagLogs(null);
-      return null;
-    }
-    try {
-      const res = await fetchBridge('/ext/logs?limit=150', { token: extToken });
-      if (!lastStatus?.ok) return null;
-      if (res.ok && res.data?.ok) {
-        renderDiagLogs(res.data);
-        return res.data;
-      }
-      renderDiagLogs(null);
-    } catch {
-      renderDiagLogs(null);
-    }
-    return null;
+  function selectBridgeOrigin(origin) {
+    if (activeBridgeOrigin === origin) return;
+    activeBridgeOrigin = origin;
+    diagFlight = null;
+    lastLogsData = null;
+    renderDiagLogs(null);
   }
 
-  function buildDiagSummaryMarkdown() {
+  function fetchDiagLogs() {
+    if (!extToken || !lastStatus?.ok) {
+      diagFlight = null;
+      renderDiagLogs(null);
+      return Promise.resolve(null);
+    }
+    if (diagFlight?.origin === activeBridgeOrigin && diagFlight.token === extToken) return diagFlight.promise;
+    const flight = { origin: activeBridgeOrigin, token: extToken };
+    diagFlight = flight;
+    const current = () => diagFlight === flight && flight.origin === activeBridgeOrigin &&
+      flight.token === extToken && lastStatus?.ok;
+    flight.promise = Promise.resolve().then(async () => {
+      if (!current() || !(await hasHostPermission()) || !current()) return null;
+      const res = await fetchBridge('/ext/logs?limit=150', { token: flight.token });
+      return res.ok && res.data?.ok ? res.data : null;
+    }).catch(() => null).then(data => {
+      if (!current()) return null;
+      renderDiagLogs(data);
+      return data;
+    }).finally(() => {
+      if (diagFlight === flight) diagFlight = null;
+    });
+    return flight.promise;
+  }
+
+  function buildDiagSummaryMarkdown(extension) {
     const d = lastLogsData;
     const version = reportedBridgeVersion(d ?? lastStatus);
     const lines = [
       `## Agent Continue Bridge Diagnostics (${version ? 'v' + version : 'version unknown'})`,
       `- Generated: ${new Date().toISOString()}`,
+      `- Extension: ${extension.version ?? 'unknown'} | Native permission: ${extension.nativePermission}`,
       `- Mode: ${d?.tunnelMode || lastStatus?.tunnelMode || 'offline'} | Ready: ${Boolean(d?.tunnelHealth?.ready ?? lastStatus?.tunnelHealth?.ready)}`,
       d?.runtime ? `- Runtime: Node ${d.runtime.nodeVersion} · PID ${d.runtime.pid} · Uptime ${d.runtime.uptimeSec}s` : '- Runtime: Daemon unreachable from browser',
       d?.summary ? `- Alerts: errors=${d.summary.errorCount || 0}, warns=${d.summary.warnCount || 0}, events=${d.summary.eventTotal || 0}, audit=${d.summary.auditTotal || 0}` : `- Browser probes recorded: ${probeLog.length}`,
@@ -1834,6 +2250,46 @@ function initConnectPage() {
           }
         : null,
     };
+  }
+
+  async function extensionDiagnostics() {
+    const manifest = chrome.runtime?.getManifest?.();
+    const version = typeof manifest?.version === 'string' && /^\d+(?:\.\d+){0,3}$/.test(manifest.version)
+      ? manifest.version : null;
+    const info = { version, nativePermission: manifest ? 'not-declared' : 'unknown' };
+    /* @cws-device-start */
+    const permission = 'nativeMessaging';
+    if ([manifest?.permissions, manifest?.optional_permissions].some(list =>
+      Array.isArray(list) && list.includes(permission))) {
+      info.nativePermission = 'unknown';
+      try {
+        const granted = await chrome.permissions.contains({ permissions: [permission] });
+        if (typeof granted === 'boolean') info.nativePermission = granted ? 'granted' : 'not-granted';
+      } catch { /* Permission readback unavailable; do not prompt. */ }
+    }
+    /* @cws-device-end */
+    return info;
+  }
+
+  let extensionRevision = 0;
+  function refreshVisibleExtensionLine() {
+    if (!pageSuspended && !document.hidden && $('diagDrawer')?.open) void refreshExtensionLine();
+  }
+  async function refreshExtensionLine() {
+    const line = $('diagExtension');
+    if (!line) return;
+    const revision = ++extensionRevision;
+    line.textContent = '';
+    const info = await extensionDiagnostics().catch(() => ({}));
+    if (revision !== extensionRevision) return;
+    const zh = lang === 'zh_CN';
+    const labels = zh
+      ? { 'not-declared': '此版本未声明', 'not-granted': '未授权', granted: '已授权', unknown: '未知' }
+      : { 'not-declared': 'Not declared in this build', 'not-granted': 'Not granted', granted: 'Granted', unknown: 'Unknown' };
+    const version = info.version ?? labels.unknown;
+    const permission = labels[info.nativePermission] ?? labels.unknown;
+    line.textContent = zh ? `扩展 ${version} · 原生消息权限：${permission}`
+      : `Extension ${version} · Native messaging permission: ${permission}`;
   }
 
   async function exportDiagLogs() {
@@ -1880,6 +2336,7 @@ function initConnectPage() {
             '%TEMP%\\agent-continue-install.log',
           ],
         };
+    payload.extension = await extensionDiagnostics();
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1953,7 +2410,7 @@ function initConnectPage() {
       }
       return recoveryLadder;
     }
-    activeBridgeOrigin = readyOrigin;
+    selectBridgeOrigin(readyOrigin);
     activeBridgePort = readyPort;
     let statusHttp = 0;
     let statusData = null;
@@ -1984,11 +2441,12 @@ function initConnectPage() {
     return recoveryLadder;
   }
 
-  async function refreshBridgeState(manualPairToken = null) {
+  async function refreshBridgeState(manualPairToken = null, {allowPair = true} = {}) {
     // A delayed response must not undo a newer refresh, pause, or revocation.
     const revision = ++statusRevision;
     const permitted = await hasHostPermission();
     if (revision !== statusRevision) return;
+    hostPermissionMissing = !permitted;
     if (!permitted) {
       renderState({ unreachable: false, permissionMissing: true });
       return;
@@ -1998,7 +2456,7 @@ function initConnectPage() {
       const discovery = await discoverBridgeOrigin(activeBridgePort ? { cachedPort: activeBridgePort } : {});
       if (revision !== statusRevision) return;
       if (discovery.ok && discovery.origin) {
-        activeBridgeOrigin = discovery.origin;
+        selectBridgeOrigin(discovery.origin);
         activeBridgePort = discovery.port;
       }
       const helloRes = discovery.ok && discovery.data
@@ -2029,7 +2487,7 @@ function initConnectPage() {
         void recordProbeEvent('info', 'bridge.reachable', `Bridge v${helloRes.data.version || '?'} reachable (paired=${Boolean(helloRes.data.paired)}, pairingOpen=${Boolean(helloRes.data.pairingOpen)}).`);
       }
       lastHello = confirmedHello = helloRes.data;
-      const pairedNow = helloRes.data.pairingOpen && await tryAutoPair();
+      const pairedNow = allowPair && helloRes.data.pairingOpen && await tryAutoPair();
       if (revision !== statusRevision) return;
       if (pairedNow) stopPolling();
       if (extToken) {
@@ -2157,7 +2615,8 @@ function initConnectPage() {
   }
 
   function startPolling() {
-    if (pollTimer) return;
+    pollingRequested = true;
+    if (pageSuspended || pollTimer !== null) return;
     pollTimer = setInterval(async () => {
       if (pollingRefresh || busy || pairingInFlight) return;
       pollingRefresh = true;
@@ -2165,7 +2624,11 @@ function initConnectPage() {
     }, 2000);
   }
   function stopPolling() {
-    if (!pollTimer) return;
+    pollingRequested = false;
+    clearPollingTimer();
+  }
+  function clearPollingTimer() {
+    if (pollTimer === null) return;
     clearInterval(pollTimer);
     pollTimer = null;
   }
@@ -2194,6 +2657,7 @@ function initConnectPage() {
 
   async function runConfigure(useEmptyRepair = false, requireTunnelDown = false) {
     const canConfigure = () => Boolean(extToken && lastStatus?.ok === true
+      && !officialHold(lastStatus)
       && activeStep2Channel === 'openai' && !isBridgePaused(lastStatus));
     if (busy || !canConfigure()) return;
     const apiKey = useEmptyRepair ? '' : $('apiKeyInput').value.trim();
@@ -2467,6 +2931,9 @@ function initConnectPage() {
     busy = true;
     renderState();
     showToast(t('runningSelfTestToast'));
+    const requestedStatus = lastStatus;
+    const requestedOrigin = activeBridgeOrigin;
+    const requestedToken = extToken;
     try {
       const res = await fetchBridge('/ext/self-test', {
         method: 'POST',
@@ -2476,14 +2943,21 @@ function initConnectPage() {
           verifyPauseGate: true,
         },
       });
-      if (!res.data || typeof res.data !== 'object') {
-        showToast(`HTTP ${res.status}`, true);
+      if (!requestedStatus || requestedStatus !== lastStatus ||
+          requestedOrigin !== activeBridgeOrigin || requestedToken !== extToken) return;
+      if (res.status === 409 && res.data?.error === 'self_test_already_running') {
+        showToast(t('selfTestBusyToast'));
         return;
       }
-      lastSelfTest = res.data;
-      if (res.data.layers && lastStatus) {
-        lastStatus = { ...lastStatus, layers: res.data.layers };
+      if (!res.ok || typeof res.data?.ok !== 'boolean' || !res.data.checks?.loopbackToolRoundTrip) {
+        showToast(res.ok ? t('selfTestInvalidToast') : `HTTP ${res.status}`, true);
+        return;
       }
+      // Keep the receipt on this snapshot only. The next status poll owns its replacement.
+      const { layers = lastStatus.layers, ...receipt } = res.data;
+      lastStatus = { ...lastStatus, layers: {
+        ...layers, L5_tools: { ...layers?.L5_tools, lastSelfTest: receipt },
+      } };
       void recordProbeEvent(res.data.ok ? 'info' : 'warn', 'self_test', `Self-test ${res.data.ok ? 'passed' : 'failed'} (${res.data.totalLatencyMs ?? '--'}ms).`);
       showToast(res.data.ok ? t('selfTestPassedToast') : t('selfTestFailedToast'), !res.data.ok);
     } catch (err) {
@@ -2550,8 +3024,7 @@ function initConnectPage() {
   }
 
   async function copyDotHandoffPrompt() {
-    const prompt = (lang === 'zh_CN' ? (lastStatus?.dotPromptZh || lastStatus?.dotPrompt) : lastStatus?.dotPrompt)
-      || (lang === 'zh_CN' ? DEFAULT_DOT_PROMPT_ZH : DEFAULT_DOT_PROMPT);
+    const prompt = clientHandoff(lastStatus, lang);
     await copyWithFeedback(prompt, 'copiedPrompt');
   }
 
@@ -2679,7 +3152,8 @@ function initConnectPage() {
   });
 
   $('toggleComputerUseBtn')?.addEventListener('click', () => {
-    const cur = (lastStatus?.capabilities?.computerUseEnabled ?? lastStatus?.security?.computerUseEnabled) !== false;
+    const cur = reportedDesktopScope(lastStatus);
+    if (cur === null || busy) return;
     const next = !cur;
     void runControlAction('/ext/scope', { computerUseEnabled: next }, next ? t('cuEnabledMsg') : t('cuDisabledMsg'));
   });
@@ -2773,21 +3247,23 @@ function initConnectPage() {
   });
   $('configureBtn').addEventListener('click', () => { void runConfigure(false); });
   $('repairBtn').addEventListener('click', () => { void runConfigure(true); });
-  $('diagDrawer')?.addEventListener('toggle', () => {
-    const isOpen = Boolean($('diagDrawer')?.open);
+  function syncDiagnosticPolling() {
+    const isOpen = !pageSuspended && !document.hidden && $('diagDrawer')?.open;
     if (isOpen) {
+      if (diagPollTimer !== null) return;
+      void refreshExtensionLine();
       renderDiagLogs(lastLogsData);
       void fetchDiagLogs();
-      if (!diagPollTimer) {
-        diagPollTimer = setInterval(() => {
-          if ($('diagDrawer')?.open) void fetchDiagLogs();
-        }, 5000);
-      }
-    } else if (diagPollTimer) {
+      diagPollTimer = setInterval(() => {
+        if (!pageSuspended && !document.hidden && $('diagDrawer')?.open) void fetchDiagLogs();
+      }, 5000);
+    } else if (diagPollTimer !== null) {
       clearInterval(diagPollTimer);
       diagPollTimer = null;
     }
-  });
+  }
+  $('diagDrawer')?.addEventListener('toggle', syncDiagnosticPolling);
+  document.addEventListener('visibilitychange', syncDiagnosticPolling);
   for (const [btnId, mode] of [['diagFilterAll', 'all'], ['diagFilterWarn', 'warn'], ['diagFilterSystem', 'system']]) {
     $(btnId)?.addEventListener('click', () => {
       diagFilterMode = mode;
@@ -2799,19 +3275,29 @@ function initConnectPage() {
     renderDiagLogs(lastLogsData);
   });
   $('copyDiagSummaryBtn')?.addEventListener('click', async () => {
-    await copyWithFeedback(buildDiagSummaryMarkdown(), 'diagCopiedSummaryToast');
+    await copyWithFeedback(buildDiagSummaryMarkdown(await extensionDiagnostics()), 'diagCopiedSummaryToast');
   });
   $('refreshDiagLogsBtn')?.addEventListener('click', async () => {
+    void refreshExtensionLine();
     const loadedLogs = await fetchDiagLogs();
     showToast(loadedLogs ? t('diagRefreshedToast') : t('diagExportUnavailable'), !loadedLogs);
   });
   $('exportDiagLogsBtn')?.addEventListener('click', () => { void exportDiagLogs(); });
   window.addEventListener('pagehide', () => {
-    stopPolling();
-    if (diagPollTimer) {
-      clearInterval(diagPollTimer);
-      diagPollTimer = null;
-    }
+    pageSuspended = true;
+    clearTimeout(readDeadline);
+    readDeadline = null;
+    ++statusRevision;
+    diagFlight = null;
+    clearPollingTimer();
+    syncDiagnosticPolling();
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted || !pageSuspended) return;
+    pageSuspended = false;
+    if (lastStatus) renderState();
+    if (pollingRequested) startPolling();
+    syncDiagnosticPolling();
   });
   $('copyTunnelIdBtn').addEventListener('click', async () => {
     const tid = $('step3TunnelId').textContent.trim();
@@ -2821,9 +3307,33 @@ function initConnectPage() {
   $('openChatGptBtn').href = CHATGPT_CONNECTORS_URL;
   $('copyDotPromptBtn').addEventListener('click', () => { void copyDotHandoffPrompt(); });
 
+  let permissionRevision = 0;
+  async function syncHostPermission(change, removed) {
+    if (!change?.origins?.some(origin => typeof origin === 'string' &&
+      /^(?:http|\*):\/\/127\.0\.0\.1(?::[0-9]+)?\/|^<all_urls>$/.test(origin))) return;
+    const permissionRead = ++permissionRevision;
+    // Invalidate in-flight reads before waiting for the browser's permission snapshot.
+    if (removed) {
+      ++statusRevision;
+      diagFlight = null;
+      hostPermissionMissing = true;
+      renderState();
+    }
+    const revision = statusRevision;
+    const permitted = await hasHostPermission();
+    if (permissionRead !== permissionRevision || revision !== statusRevision || hostPermissionMissing === !permitted) return;
+    hostPermissionMissing = !permitted;
+    renderState();
+  }
+
   if (typeof chrome !== 'undefined') {
-    chrome.permissions?.onAdded?.addListener?.(() => { void refreshOptionalSitePermissions(); });
-    chrome.permissions?.onRemoved?.addListener?.(() => { void refreshOptionalSitePermissions(); });
+    const refreshPermissions = (change, removed) => {
+      void syncHostPermission(change, removed);
+      refreshVisibleExtensionLine();
+      void refreshOptionalSitePermissions();
+    };
+    chrome.permissions?.onAdded?.addListener?.(change => refreshPermissions(change, false));
+    chrome.permissions?.onRemoved?.addListener?.(change => refreshPermissions(change, true));
     chrome.storage?.onChanged?.addListener?.((changes, area) => {
       if (area !== 'local') return;
       if (Object.hasOwn(changes, 'uiTheme')) {

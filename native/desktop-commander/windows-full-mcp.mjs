@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -13,7 +14,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.9.1';
+export const SERVER_VERSION = '5.9.2';
 export const COMPUTER_USE_TOOL_NAMES = Object.freeze([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -90,6 +91,7 @@ export const TOOLS = Object.freeze([
       additionalProperties: false,
       properties: {
         includeSshHosts: { type: 'boolean' },
+        includeVpnAdapters: { type: 'boolean', default: true },
       },
     },
   },
@@ -854,6 +856,82 @@ function resolveStdioSecurityPaths(options = {}, baseEnv = process.env) {
   return { policyFilePath, auditLogPath };
 }
 
+// Managed stdio runs in a separate process. Recheck the Bridge scope on each request.
+function managedScope(file) {
+  if (!file) return null;
+  try {
+    const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return resolveWorkspaceScope(config, path.dirname(file));
+  } catch { return resolveWorkspaceScope(null); }
+}
+
+function containsPath(parent, child) {
+  const rel = path.relative(parent, child);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+export function resolveWorkspaceRoots(roots, dataDir, readOnly = false) {
+  try {
+    const controlDir = fs.realpathSync.native(dataDir);
+    return roots.map(root => {
+      if (!path.isAbsolute(root) || !fs.statSync(root).isDirectory()) throw new Error();
+      const canonical = fs.realpathSync.native(root);
+      if (containsPath(canonical, controlDir)) throw new Error();
+      // A first-run directory must be separate from Bridge data and must not redirect.
+      if (readOnly && (containsPath(controlDir, canonical) || path.relative(root, canonical) !== '' ||
+          path.parse(canonical).root === canonical || (process.platform === 'win32' && !/^[a-z]:/i.test(root)))) {
+        throw new Error();
+      }
+      return canonical;
+    });
+  } catch { return []; }
+}
+
+export const WORKSPACE_READ_ONLY_V1 = true;
+export const WORKSPACE_TOOL_NAMES = Object.freeze(['read_file', 'write_file']);
+const READ_ONLY_TOOLS = Object.freeze(['read_file']);
+
+// Only a verified full-access configuration returns null. Unknown scopes have no tools.
+export function resolveWorkspaceScope(config, dataDir) {
+  const flag = config?.workspaceReadOnly;
+  const readOnly = flag === true;
+  const valid = flag === undefined || typeof flag === 'boolean';
+  if (valid && !readOnly && config?.fullAccess === true) return null;
+  const dirs = config?.workspaceRoots;
+  const roots = valid && config?.fullAccess === false && Array.isArray(dirs) &&
+    (!readOnly || (dirs.length === 1 &&
+      (config.protectSensitivePaths === undefined || config.protectSensitivePaths === true)))
+    ? resolveWorkspaceRoots(dirs, dataDir, readOnly) : [];
+  const tools = !roots.length ? [] : readOnly ? READ_ONLY_TOOLS : WORKSPACE_TOOL_NAMES;
+  const active = config?.paused ? [] : tools;
+  const writable = active.includes('write_file');
+  return {roots, tools, active, access:{
+    version:1, mode:!roots.length ? 'unavailable' : readOnly ? 'read-only' : 'read-write',
+    rootCount:roots.length, canRead:active.includes('read_file'), canCreate:writable, canOverwrite:writable,
+  }};
+}
+
+export function workspaceCallAllowed(scope, name, target) {
+  return scope === null || (scope.active.includes(name) && managedTargetAllowed(scope.roots, name, target));
+}
+
+export function managedTargetAllowed(roots, name, target) {
+  if (!WORKSPACE_TOOL_NAMES.includes(name) || typeof target !== 'string' || !path.isAbsolute(target)) return false;
+  try {
+    if (path.basename(target).includes(':')) return false;
+    const parent = fs.realpathSync.native(path.dirname(target));
+    const file = path.join(parent, path.basename(target));
+    if (path.resolve(target) !== file) return false;
+    if (!roots.some(root => {
+      const rel = path.relative(root, file);
+      return rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+    })) return false;
+    const stat = fs.lstatSync(file, { throwIfNoEntry:false });
+    return stat ? stat.isFile() && stat.nlink === 1 && fs.realpathSync.native(file) === file :
+      name === 'write_file';
+  } catch { return false; }
+}
+
 export function createWindowsFullMcpRuntime(options = {}) {
   const platform = options.platform ?? process.platform;
   const baseEnv = options.env ?? process.env;
@@ -862,7 +940,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
   const activeEphemeralPids = new Set();
   const sessions = new Map();
 
-  const enforceSecurity = options.enforceSecurity === true;
+  const enforceSecurity = options.enforceSecurity === true || Boolean(options.managedConfig);
   const { policyFilePath: resolvedPolicyFilePath, auditLogPath: resolvedAuditLogPath } = resolveStdioSecurityPaths(options, baseEnv);
   const stdioPrincipal = options.principal ?? { type: 'openai-tunnel-stdio', clientId: 'openai-official-tunnel' };
   const security = options.securityGuard || (enforceSecurity
@@ -902,9 +980,11 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   function getActiveTools() {
     if (enforceSecurity && security) {
-      const cuEnabled = security.getState().computerUseEnabled;
+      const {computerUseEnabled:cuEnabled, paused} = security.getState();
       const filtered = cuEnabled ? TOOLS : TOOLS.filter(tool => !COMPUTER_USE_TOOLS.has(tool.name));
-      return filtered.map(annotateToolDefinition);
+      const scope = managedScope(options.managedConfig);
+      return filtered.filter(tool => scope === null || (!paused && scope.active.includes(tool.name)))
+        .map(annotateToolDefinition);
     }
     const policy = readRuntimePolicy();
     if (policy.computerUseEnabled) return TOOLS;
@@ -1604,7 +1684,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       if (cfg) sshHosts = parseSshConfigHostAliases(cfg);
     }
     let vpnAdapters = [];
-    if (platform === 'win32') {
+    if (platform === 'win32' && args.includeVpnAdapters !== false) {
       const probe = await execPowerShell({
         script: `@(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match '${VPN_ADAPTER_PATTERN}' } | Select-Object Name, InterfaceDescription, Status) | ConvertTo-Json -Compress`,
         timeoutSeconds: 10,
@@ -2295,6 +2375,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
       }
       if (enforceSecurity && security) {
         const decision = security.evaluateToolCall({ toolName, args: rawArgs, principal: stdioPrincipal });
+        if (decision.allowed && !workspaceCallAllowed(managedScope(options.managedConfig), toolName, rawArgs.path)) {
+          Object.assign(decision, {allowed:false, code:'outside_workspace', message:'Managed workspace scope does not permit this request.'});
+        }
         if (!decision.allowed) {
           security.recordAudit({
             principal: stdioPrincipal,
@@ -2412,7 +2495,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return handleJsonRpcMessage(parsed);
   }
 
-  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren };
+  function hasRunningChildren() {
+    if (activeEphemeralPids.size) return true;
+    for (const session of sessions.values()) {
+      if (session.running !== false) return true;
+    }
+    return false;
+  }
+
+  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren, hasRunningChildren };
 }
 
 export function encodeStdioFrame(responseObj, framing = 'ndjson') {
@@ -2510,7 +2601,7 @@ export function createStdioFrameParser({ onFrame, onProtocolError }) {
     }
   }
 
-  return { push };
+  return { push, hasPartialFrame: () => buffer.length > 0 };
 }
 
 export function startStdioServer({ input = process.stdin, output = process.stdout, runtimeOptions = {}, exitOnClose = true } = {}) {
@@ -2518,37 +2609,58 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
   const resolvedPaths = resolveStdioSecurityPaths(runtimeOptions, effectiveEnv);
   const runtime = createWindowsFullMcpRuntime({
     ...runtimeOptions,
+    ...(resolvedPaths.policyFilePath && path.basename(resolvedPaths.policyFilePath) === 'bridge-policy.json' ? {
+      managedConfig:path.join(path.dirname(resolvedPaths.policyFilePath), 'bridge-config.json'),
+    } : {}),
     enforceSecurity: runtimeOptions.enforceSecurity !== false,
     ...(resolvedPaths.policyFilePath && !runtimeOptions.policyFilePath ? { policyFilePath: resolvedPaths.policyFilePath } : {}),
     ...(resolvedPaths.auditLogPath && !runtimeOptions.auditLogPath ? { auditLogPath: resolvedPaths.auditLogPath } : {}),
   });
   let closed = false;
   const pendingDispatches = new Set();
+  let activityServer;
+  let writes = 0;
+  let drainTimer;
+  let draining = false;
+  let hold = null;
+
+  function finishDrain() {
+    if (draining && !pendingDispatches.size && !writes) shutdown(0);
+  }
 
   const writeReply = (reply, framing) => {
     if (!reply || closed) return;
-    output.write(encodeStdioFrame(reply, framing));
+    const frame = encodeStdioFrame(reply, framing);
+    writes++;
+    try {
+      output.write(frame, err => {
+        writes--;
+        if (err) shutdown(1);
+        else finishDrain();
+      });
+    } catch {
+      writes--;
+      shutdown(1);
+    }
   };
 
   const shutdown = (code = 0) => {
     if (closed) return;
     closed = true;
+    clearTimeout(drainTimer);
+    clearTimeout(hold?.timer);
+    hold = null;
+    activityServer?.close();
     runtime.cleanupAllChildren();
     if (exitOnClose) process.exit(code);
   };
 
-  let draining = false;
   const drainAndShutdown = () => {
     if (closed || draining) return;
-    if (pendingDispatches.size === 0) {
-      shutdown(0);
-      return;
-    }
     draining = true;
-    void Promise.race([
-      Promise.allSettled([...pendingDispatches]),
-      new Promise(resolve => setTimeout(resolve, 2000)),
-    ]).then(() => shutdown(0));
+    hold?.release();
+    drainTimer = setTimeout(() => shutdown(1), 2000);
+    finishDrain();
   };
 
   const parser = createStdioFrameParser({
@@ -2563,7 +2675,7 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
       const p = runtime.handleParsedPayload(parsed)
         .then(reply => writeReply(reply, framing))
         .catch(() => writeReply({ jsonrpc: '2.0', id: null, error: { code: -32603, message: 'Internal error' } }, framing))
-        .finally(() => { pendingDispatches.delete(p); });
+        .finally(() => { pendingDispatches.delete(p); finishDrain(); });
       pendingDispatches.add(p);
     },
     onProtocolError() {
@@ -2572,7 +2684,14 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
     },
   });
 
-  input.on('data', chunk => parser.push(chunk));
+  output.once('error', () => shutdown(1));
+  input.on('data', chunk => {
+    if (closed || draining) return;
+    if (!hold) return parser.push(chunk);
+    // Keep Windows stdin reading until the first chunk invalidates the hold.
+    hold.chunk = chunk;
+    input.pause();
+  });
   input.once('end', drainAndShutdown);
   input.once('close', drainAndShutdown);
   if (exitOnClose) {
@@ -2580,7 +2699,62 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
     process.once('SIGTERM', () => shutdown(0));
   }
   input.resume?.();
-  return { runtime, shutdown };
+  function getActivity() {
+    const partial = parser.hasPartialFrame();
+    const children = runtime.hasRunningChildren();
+    const dispatches = pendingDispatches.size;
+    const buffered = !!hold?.chunk || input.readableLength !== 0;
+    return { closed, draining, partial, dispatches, writes, children, buffered, held: !!hold,
+      idle: !closed && !draining && !hold && !partial && !dispatches && !writes &&
+        !buffered && input.readable === true && children === false };
+  }
+
+  // Only freezes local dispatch. The upstream must separately stop accepting work.
+  function tryHoldIdle() {
+    if (input.readableFlowing !== true || !getActivity().idle) return null;
+    const expires = performance.now() + 2000;
+    const lease = {};
+    hold = lease;
+    function release() {
+      if (hold !== lease) return false;
+      clearTimeout(lease.timer);
+      hold = null;
+      if (lease.chunk) {
+        const chunk = lease.chunk;
+        delete lease.chunk;
+        parser.push(chunk);
+        if (!closed && !draining) input.resume();
+      }
+      return true;
+    }
+    function valid() {
+      return hold === lease && !lease.chunk && performance.now() < expires && !closed && !draining && input.readableFlowing === true &&
+        input.readable && input.readableLength === 0 && !parser.hasPartialFrame() &&
+        !pendingDispatches.size && !writes && runtime.hasRunningChildren() === false;
+    }
+    lease.release = release;
+    lease.timer = setTimeout(release, 2000);
+    if (!valid()) {
+      release();
+      return null;
+    }
+    return { valid, release };
+  }
+  const activityId = effectiveEnv.AC_STDIO_OBSERVATION_ID;
+  if (effectiveEnv === process.env) delete process.env.AC_STDIO_OBSERVATION_ID;
+  if (process.platform === 'win32' && /^[a-f0-9]{32}$/.test(activityId ?? '')) {
+    // One-way diagnostic snapshot, never a stop or restart authorization.
+    activityServer = net.createServer(socket => {
+      socket.on('error', () => socket.destroy());
+      socket.setTimeout(500, () => socket.destroy());
+      socket.end(JSON.stringify({ parent:process.ppid, idle:getActivity().idle }));
+    });
+    activityServer.maxConnections = 2;
+    activityServer.on('error', () => activityServer.close());
+    activityServer.listen('\\\\.\\pipe\\ac-stdio-' + activityId);
+    activityServer.unref();
+  }
+  return { runtime, shutdown, getActivity, tryHoldIdle };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

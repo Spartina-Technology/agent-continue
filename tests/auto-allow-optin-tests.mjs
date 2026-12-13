@@ -620,8 +620,13 @@ test('background handles ROUTINE_APPROVAL_OBSERVED and TAKEOVER_PROMPT_OBSERVED 
   assert.ok(state.session.job.nextAt >= Date.now() + 19 * 60_000, 'takeover-replied must honor configured interval cooldown instead of colliding after 60s');
 
   // 2nd and 3rd distinct tokens succeed; 4th is capped and pauses task
+  assert.equal(state.local.logs.at(-1).diagnostic.manualReply, false);
+  const automaticReply = sendHandler;
+  sendHandler = async args => ({ ...await automaticReply(args), status: 'manual-sent', assistantToken: 'acct~dot~Msg~tk2' });
   probeHandler = async () => ({ status: 'busy', diagnosticCode: 'takeover-needed', takeoverAssistantToken: 'acct~dot~Msg~tk2', assistantCount: 3 });
   await msg({ type: 'TAKEOVER_PROMPT_OBSERVED' }, pageSender);
+  assert.equal(state.local.logs.at(-1).diagnostic.manualReply, true);
+  sendHandler = automaticReply;
   probeHandler = async () => ({ status: 'busy', diagnosticCode: 'takeover-needed', takeoverAssistantToken: 'acct~dot~Msg~tk3', assistantCount: 4 });
   await msg({ type: 'TAKEOVER_PROMPT_OBSERVED' }, pageSender);
   assert.equal(state.session.job.consecutiveTakeoverReplies, 3);

@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { legacyStartArgs, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
+import { assertMcpScopeCompatibility } from '../bridge/mcp-stdio-launcher.mjs';
+
+test('stdio refuses incompatible rollback before loading the old server', () => {
+  const old = 'e6bc9a359f2ce6bfd93f212003904f6b287080df170f6d26db7834f6082bd60d';
+  for (const [id, digest] of [['5.6.0-aaaaaaaaaaaa', 'b'.repeat(64)], ['', old], ['5.9.2-aaaaaaaaaaaa', old]]) {
+    assert.throws(() => assertMcpScopeCompatibility(id, digest), /workspace_upgrade_required/);
+  }
+  assert.doesNotThrow(() => assertMcpScopeCompatibility('5.9.2-aaaaaaaaaaaa', 'b'.repeat(64)));
+});
+
+test('legacy rollback keeps explicit and persisted workspace restrictions', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-legacy-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const args = (...flags) => legacyStartArgs(['start', ...flags], '5.6.0-aaaaaaaaaaaa', root);
+  assert.deepEqual(args('--workspace', root), ['start', '--workspace', root, '--workspace-only']);
+  const file = path.join(root, 'bridge-config.json');
+  fs.writeFileSync(file, JSON.stringify({fullAccess:false, workspaceRoots:[root]}));
+  assert.deepEqual(args(), ['start', '--workspace-only']);
+  assert.deepEqual(args('--workspace-only'), ['start', '--workspace-only']);
+  assert.throws(() => args('--full-access'), /scope_conflict/);
+  fs.writeFileSync(file, '{');
+  assert.throws(() => args(), /scope_unreadable/);
+  assert.deepEqual(legacyStartArgs(['start'], '5.9.2-aaaaaaaaaaaa', root), ['start']);
+});
+
+const hash = text => createHash('sha256').update(text).digest('hex');
+
+test('handoff requires two intact releases and the actual running fallback', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-pair-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const check = id => verifyUpgradePair(root, id);
+  const cli = 'bridge/windows-bridge-cli.mjs';
+  function stage(slot, releaseId) {
+    const relativeRoot = 'releases/' + releaseId;
+    const dir = path.join(root, relativeRoot);
+    fs.mkdirSync(path.join(dir, 'bridge'), { recursive: true });
+    fs.writeFileSync(path.join(dir, cli), releaseId);
+    const manifest = JSON.stringify({ schemaVersion: 1, releaseId, files: { [cli]: hash(releaseId) } });
+    fs.writeFileSync(path.join(dir, 'release-manifest.json'), manifest);
+    fs.writeFileSync(path.join(root, slot + '-release.json'), JSON.stringify({
+      schemaVersion: 1, releaseId, relativeRoot, manifestSha256: hash(manifest),
+    }));
+    return path.join(dir, cli);
+  }
+  const next = stage('current', 'next');
+  assert.throws(() => check(null), /running_release_unknown/);
+  assert.throws(() => check('next'), /no_staged_upgrade/);
+  assert.throws(() => check('old'), /rollback_missing/);
+  const old = stage('previous', 'old');
+  assert.throws(() => check('other'), /rollback_identity_mismatch/);
+  const pair = check('old');
+  assert.equal(pair.target.releaseId, 'next');
+  assert.equal(pair.rollback.releaseId, 'old');
+  const launcher = fileURLToPath(new URL('../bridge/bridge-launcher.mjs', import.meta.url));
+  const output = execFileSync(process.execPath, [launcher, 'verify-upgrade-pair', 'old', '--data-dir', root],
+    { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+  assert.deepEqual(JSON.parse(output), { integrityVerified: true, targetId: 'next', rollbackId: 'old' });
+  fs.writeFileSync(old, 'modified');
+  assert.throws(() => check('old'), /file_tampered/);
+  fs.writeFileSync(old, 'old');
+  fs.writeFileSync(next, 'modified');
+  assert.throws(() => check('old'), /file_tampered/);
+});

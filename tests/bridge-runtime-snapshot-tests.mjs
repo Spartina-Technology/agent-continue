@@ -1,0 +1,1006 @@
+import { defaultStartupWorkspace, persistStartupConfig } from '../bridge/windows-bridge-cli.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import { createClientReadCheck } from '../bridge/bridge-events.mjs';
+import { clientReadContext, clientReadNextStep, clientReadPreflightCode } from '../bridge/windows-bridge-cli.mjs';
+import { createStreamableHttpBridge } from '../bridge/streamable-http-server.mjs';
+import { createWindowsFullMcpRuntime } from '../native/desktop-commander/windows-full-mcp.mjs';
+
+test('managed config alone keeps workspace visibility consistent between both discovery methods', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-visibility-')));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const work = fs.mkdtempSync(path.join(dir,'work-'));
+  const managedConfig = path.join(dir,'bridge-config.json');
+  const runtime = createWindowsFullMcpRuntime({managedConfig,env:{},homedir:dir,
+    policyFilePath:path.join(dir,'bridge-policy.json')});
+  const query = async method => (await runtime.handleParsedPayload({jsonrpc:'2.0',id:1,method})).result.tools
+    .map(tool => tool.name).sort();
+  for (const method of ['tools/list','server/discover']) {
+    persistStartupConfig(managedConfig,{workspaceRoots:[work]});
+    assert.deepEqual(await query(method),[]);
+    persistStartupConfig(managedConfig,{fullAccess:false,workspaceRoots:[work]});
+    assert.deepEqual(await query(method),['read_file','write_file']);
+  }
+});
+
+test('scoped HTTP advertises only workspace files plus legacy echo and never grants desktop access', async t => {
+  const dataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-scoped-http-')));
+  const root = fs.mkdtempSync(path.join(dataDir,'work-'));
+  const bridge = createStreamableHttpBridge({dataDir, port:0, profileDir:dataDir,
+    fullAccess:false, workspaceRoots:[root], computerUseEnabled:true});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dataDir,{recursive:true,force:true}); });
+  const {port, localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const headers = {'X-Bridge-Local-Token':localControlToken};
+  const rpc = async (method, params) => (await (await fetch(url+'/mcp', {method:'POST',
+    headers:{Authorization:'Bearer '+bridge.oauth.getStaticBearerToken(),'Content-Type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})})).json()).result;
+  const status = await (await fetch(url+'/api/status',{headers})).json();
+  assert.equal(status.clientReadCheckSupported,false);
+  assert.equal(status.layers.L5_tools.activeToolCount,2);
+  assert.equal(status.capabilities.activeTools,2);
+  assert.equal(status.capabilities.computerUse,false);
+  assert.equal(status.capabilities.sshJumpHost,false);
+  assert.equal(status.capabilities.shellAndFiles,false);
+  assert.doesNotMatch(status.dotPrompt,/powershell|26 tools/i);
+  for (const method of ['tools/list','server/discover']) {
+    const {tools} = await rpc(method,{});
+    assert.deepEqual(tools.map(x=>x.name).sort(),['echo','read_file','write_file']);
+  }
+  const denied = await rpc('tools/call',{name:'windows_status',arguments:{}});
+  assert.equal(denied.isError,true);
+  assert.equal((await rpc('tools/call',{name:'echo',arguments:{message:'ok'}})).isError,false);
+  const scope = await fetch(url+'/api/scope',{method:'POST',headers,body:JSON.stringify({computerUseEnabled:true})});
+  assert.equal(scope.status,409);
+  assert.deepEqual(fs.readdirSync(root),[]);
+});
+
+test('read-only scope enforces the same discovery and calls over HTTP and managed stdio', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-read-only-')));
+  const dataDir = fs.mkdtempSync(path.join(dir,'control-'));
+  const root = fs.mkdtempSync(path.join(dir,'work-'));
+  const managedConfig = path.join(dataDir,'bridge-config.json');
+  const scope = {fullAccess:false, workspaceRoots:[root], workspaceReadOnly:true};
+  persistStartupConfig(managedConfig,scope);
+  const file = path.join(root,'example.txt');
+  fs.writeFileSync(file, 'test content');
+  const runtime = createWindowsFullMcpRuntime({managedConfig,env:{},homedir:dir,
+    policyFilePath:path.join(dataDir,'bridge-policy.json')});
+  const bridge = createStreamableHttpBridge({dataDir,port:0,profileDir:dataDir,...scope});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const {port,localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const status = async () => (await fetch(url+'/api/status',{headers:{'X-Bridge-Local-Token':localControlToken}})).json();
+  const http = async msg => (await fetch(url+'/mcp',{method:'POST',body:JSON.stringify(msg),
+    headers:{Authorization:'Bearer '+bridge.oauth.getStaticBearerToken(),'Content-Type':'application/json'}})).json();
+  const stdio = msg => runtime.handleParsedPayload(msg);
+  const msg = (method,params={}) => ({jsonrpc:'2.0',id:1,method,params});
+  const call = (name,target) => msg('tools/call',{name,arguments:{path:target,content:'must not write'}});
+  const current = await status();
+  assert.deepEqual(current.workspaceAccess,{version:1,mode:'read-only',rootCount:1,
+    canRead:true,canCreate:false,canOverwrite:false});
+  assert.equal(current.capabilities.activeTools,1);
+  assert.equal(current.security.workspaceReadOnly,true);
+  for (const rpc of [http,stdio]) {
+    for (const method of ['server/discover','tools/list']) {
+      const {tools} = (await rpc(msg(method))).result;
+      assert.deepEqual(tools.map(x=>x.name).sort(), rpc === http ? ['echo','read_file'] : ['read_file']);
+    }
+    assert.match((await rpc(call('read_file',file))).result.content[0].text,/test content/);
+    for (const [name,target] of [['write_file',file],['write_file',path.join(root,'new.txt')],
+      ['read_file',managedConfig],['windows_status',file]]) {
+      assert.equal((await rpc(call(name,target))).result.isError,true);
+    }
+    assert.equal(fs.readFileSync(file,'utf8'),'test content');
+    assert.deepEqual(fs.readdirSync(root),['example.txt']);
+  }
+  for (const invalid of [{fullAccess:true},{workspaceReadOnly:'false'},{workspaceRoots:[root,root]},
+    {workspaceRoots:[dir]}, {workspaceRoots:[fs.mkdtempSync(path.join(dataDir,'internal-'))]}]) {
+    persistStartupConfig(managedConfig,{...scope,...invalid});
+    assert.deepEqual((await stdio(msg('tools/list'))).result.tools,[]);
+    assert.equal((await stdio(call('read_file',file))).result.isError,true);
+  }
+  persistStartupConfig(managedConfig,scope);
+  bridge.security.setPaused(true);
+  assert.equal((await status()).workspaceAccess.canRead,false);
+  for (const rpc of [http,stdio]) {
+    assert.equal((await rpc(call('read_file',file))).result.isError,true);
+  }
+});
+
+test('operator controls the one local check; a pause discards it', async t => {
+  const dataDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-local-op-')));
+  const root = fs.mkdtempSync(path.join(dataDir,'work-'));
+  const bridge = createStreamableHttpBridge({dataDir, port:0, profileDir:dataDir,
+    fullAccess:false, workspaceRoots:[root], getClientReadContext:()=>({root,binding:'local-test'})});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dataDir,{recursive:true,force:true}); });
+  const {port, localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const send = (body, headers={'X-Bridge-Local-Token':localControlToken}, api='/api/client-read') =>
+    fetch(url + api,{method:'POST',headers,body:JSON.stringify(body)});
+  const start = {action:'start',surface:'chatgpt'};
+  assert.equal((await send(start,{})).status,403);
+  assert.equal((await send(start,{'X-Bridge-Local-Token':localControlToken,Origin:'https://example.invalid'})).status,403);
+  assert.equal((await send({...start,root:dataDir})).status,400);
+  assert.deepEqual(fs.readdirSync(root),[]);
+  const run = await (await send(start)).json();
+  assert.equal(run.ok,true);
+  assert.equal(path.dirname(path.dirname(run.file)),root);
+  const peek = await (await send({action:'current'})).json();
+  assert.deepEqual(peek,run);
+  assert.equal((await send({action:'cancel'})).status,400);
+  assert.equal((await (await send({action:'cancel',id:'stale'})).json()).code,'no-active-check');
+  assert.equal((await send({},undefined,'/api/self-test')).status,409);
+  assert.equal(fs.existsSync(run.file),true);
+  assert.equal((await send({},undefined,'/api/pause')).status,200);
+  assert.deepEqual(fs.readdirSync(root),[]);
+  assert.equal((await (await send({action:'finish',id:run.id,answer:'ignored'})).json()).code,'no-active-check');
+  assert.equal((await (await send(start)).json()).code,'bridge-paused');
+});
+
+test('read preflight on a live loopback Bridge is advisory and never creates or resumes work', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-live-preflight-')));
+  const dataDir = fs.mkdtempSync(path.join(dir,'control-'));
+  const workspace = fs.mkdtempSync(path.join(dir,'test-'));
+  const changed = fs.mkdtempSync(path.join(dir,'other-'));
+  const settings = {fullAccess:false, workspaceRoots:[workspace], workspaceReadOnly:true};
+  const config = path.join(dataDir,'bridge-config.json');
+  persistStartupConfig(config,settings);
+  const releaseId = '5.9.2-0123456789ab';
+  fs.writeFileSync(path.join(dataDir,'current-release.json'),JSON.stringify({schemaVersion:1,releaseId,
+    relativeRoot:'releases/'+releaseId,version:'5.9.2',manifestSha256:'0'.repeat(64)}));
+  fs.writeFileSync(path.join(dataDir,'test.yaml'),JSON.stringify({config_version:1,
+    control_plane:{tunnel_id:'test-tunnel',api_key:'env:LOCAL_TEST_ONLY'}}));
+  let hold = null, managedChecks = 0;
+  const bridge = createStreamableHttpBridge({...settings, dataDir, port:0, profileDir:dataDir, openaiProfile:'test',
+    tunnelMode:'openai',version:'5.9.2',releaseId,
+    getTunnelHealth:()=>({profile:'test',ready:true,healthy:true,reachable:true,checkedAt:Date.now()}),
+    getStartupRegistrationVerified:()=>false,
+    getClientReadPreflight:status=>clientReadPreflightCode(status,dataDir,hold),
+    getClientReadContext:status=>clientReadContext(status,dataDir,hold,()=>{managedChecks++;return true;})});
+  t.after(async () => { await bridge.stop(); fs.rmSync(dir,{recursive:true,force:true}); });
+  const {port,localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const headers = {'X-Bridge-Local-Token':localControlToken};
+  const get = async () => (await fetch(url+'/api/status',{headers})).json();
+  const post = async body => (await fetch(url+'/api/client-read',{headers,method:'POST',body:JSON.stringify(body)})).json();
+  const view = await (await fetch(url+'/ui')).text();
+  const {runInNewContext} = await import('node:vm');
+  const block = runInNewContext(view.slice(view.indexOf('function readBlocker('),
+    view.indexOf('function renderClientRead('))+'readBlocker');
+  const ready = await get();
+  assert.equal(ready.clientReadPreflight.code,'verify-client-read');
+  assert.equal(ready.startupRegistrationVerified,false);
+  assert.equal(block(ready),'');
+  assert.equal(block({...ready,clientReadPreflight:undefined}),'review-upgrade');
+  assert.equal(block({...ready,clientReadPreflight:{...ready.clientReadPreflight,observedAt:Date.now()-36000}}),'refresh-observation');
+  assert.equal(clientReadNextStep(ready,null,'request-required',releaseId).code,'review-workspace');
+  assert.equal(clientReadNextStep(ready,null,'matched',releaseId).code,'verify-client-read');
+  assert.equal(managedChecks,0);
+  assert.deepEqual(fs.readdirSync(workspace),[]);
+  const request = {action:'start',surface:'chatgpt'};
+  persistStartupConfig(config,{...settings,workspaceRoots:[changed]});
+  assert.equal((await post(request)).code,'review-workspace');
+  assert.equal(block(await get()),'review-workspace');
+  hold = 'profile_changed';
+  assert.equal(block(await get()),'review-profile');
+  assert.equal((await post(request)).code,'review-profile');
+  assert.equal(managedChecks,0);
+  for (const root of [workspace,changed]) assert.deepEqual(fs.readdirSync(root),[]);
+  hold = null;
+  persistStartupConfig(config,settings);
+  const active = await post(request);
+  assert.equal(active.ok,true);
+  assert.ok(managedChecks>0);
+  const before = managedChecks;
+  assert.equal(block(await get()),'');
+  assert.equal(managedChecks,before);
+  assert.equal(fs.existsSync(active.file),true);
+  assert.equal((await post({action:'cancel',id:active.id})).cleaned,true);
+  assert.deepEqual(fs.readdirSync(workspace),[]);
+  bridge.security.setPaused(true);
+  assert.equal(block(await get()),'bridge-paused');
+});
+
+test('a single matching workspace and current managed release are required for a client read', t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-context-')));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const root = fs.mkdtempSync(path.join(dir,'work-'));
+  const scope = {fullAccess:false,workspaceRoots:[root]};
+  const cfg = path.join(dir,'bridge-config.json');
+  const releaseId = '5.9.2-0123456789ab';
+  const status = {tunnelMode:'openai', runningReleaseId:releaseId,security:{...scope,paused:false},
+    officialProfile:{valid:true,alias:'test',tunnelId:'fixture'},
+    tunnelHealth:{profile:'test',checkedAt:Date.now(),ready:true,healthy:true,reachable:true}};
+  const check = (changes={})=>clientReadContext({...status,...changes},dir,null,()=>true);
+  const preflight = {v:1,observedAt:Date.now(),code:'verify-client-read'};
+  const current = {...status, clientReadCheckSupported:true, clientReadPreflight:preflight};
+  assert.equal(clientReadNextStep(status,null,'matched',releaseId).code,'review-upgrade');
+  assert.equal(clientReadNextStep({...current,clientReadPreflight:undefined},null,'matched',releaseId).code,'review-upgrade');
+  for (const [p,code] of [
+    [{v:2},'not-ready'], [{code:'__proto__'},'not-ready'], [{code:'review-workspace'},'review-workspace'],
+    [{observedAt:Date.now()-36000},'refresh-observation'], [{observedAt:Date.now()+60000},'refresh-observation'],
+    [{code:'bridge-paused'},'bridge-paused']
+  ]) {
+    assert.equal(clientReadNextStep({...current,clientReadPreflight:{...preflight,...p}},null,'matched',releaseId).code,code);
+  }
+  assert.equal(clientReadNextStep(current,'profile_changed','matched',null).code,'review-profile');
+  assert.equal(clientReadNextStep(current,null,'matched','5.9.2-ffffffffffff').code,'review-upgrade');
+  assert.equal(clientReadNextStep(current,null,'mismatch',releaseId).code,'review-workspace');
+  assert.equal(clientReadNextStep(current,null,'matched',releaseId).code,'verify-client-read');
+  assert.equal(check().code,'review-workspace');
+  persistStartupConfig(cfg, {workspaceRoots:[root]});
+  assert.equal(check().code,'review-workspace');
+  persistStartupConfig(cfg, scope);
+  assert.equal(check().code,'review-upgrade');
+  fs.writeFileSync(path.join(dir,'current-release.json'), JSON.stringify({schemaVersion:1,releaseId,
+    relativeRoot:'releases/'+releaseId, version:'5.9.2', manifestSha256:'0'.repeat(64)}));
+  assert.equal(check().root,root);
+  const otherBuild = {runningReleaseId:'5.9.2-ffffffffffff'};
+  const compare = (diff,code) => {
+    assert.equal(clientReadPreflightCode({...status,...diff},dir,null),code);
+    assert.equal(check(diff).code ?? 'verify-client-read',code);
+  };
+  compare({},'verify-client-read');
+  compare(otherBuild,'review-upgrade');
+  assert.equal(clientReadContext(status,dir,null,()=>{
+    persistStartupConfig(cfg, {...scope,workspaceRoots:[dir]});
+    return true;
+  }).code,'review-workspace');
+  compare(otherBuild,'review-workspace');
+  persistStartupConfig(cfg, scope);
+  assert.equal(clientReadContext(status,dir,null,()=>{
+    persistStartupConfig(cfg, scope);
+    return true;
+  }).code,'context-changed');
+  persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:true});
+  compare(otherBuild,'bridge-paused');
+  persistStartupConfig(path.join(dir,'bridge-policy.json'),{paused:false});
+  compare({},'verify-client-read');
+  persistStartupConfig(cfg, {...scope,workspaceReadOnly:true});
+  assert.equal(check().code,'review-workspace');
+  persistStartupConfig(cfg, scope);
+  assert.equal(check({security:{...scope,paused:false,workspaceReadOnly:true}}).code,'review-workspace');
+  assert.equal(check({security:{...scope,paused:false,fullAccess:true}}).code,'review-workspace');
+  assert.equal(check({security:{...scope,paused:true}}).code,'bridge-paused');
+  assert.equal(check({runningReleaseId:'old'}).code,'review-upgrade');
+  assert.equal(clientReadContext(status,dir,'profile_changed',assert.fail).code,'review-profile');
+  assert.equal(clientReadContext(status,dir,null,()=>false).code,'review-profile');
+  // Replacing one file, even with the same final contents, invalidates the previous run.
+  const run = createClientReadCheck({dataDir:dir,context:check});
+  t.after(() => run.cancel());
+  for (const input of [cfg,path.join(dir,'current-release.json'),path.join(dir,'bridge-policy.json')]) {
+    if (!fs.existsSync(input)) persistStartupConfig(input,{paused:false});
+    const original = JSON.parse(fs.readFileSync(input,'utf8'));
+    const active = run.start('chatgpt');
+    assert.equal(active.ok,true);
+    persistStartupConfig(input,original);
+    assert.deepEqual(run.current(),{ok:false,code:'context-changed',cleaned:true});
+    const replacement = run.start('dot');
+    assert.equal(replacement.ok,true);
+    assert.equal(run.finish(active.id,'old').code,'no-active-check');
+    assert.deepEqual(run.current(),replacement);
+    assert.equal(run.cancelById(replacement.id).cleaned,true);
+  }
+  persistStartupConfig(cfg, {...scope,workspaceRoots:[dir]});
+  assert.equal(check().code,'review-workspace');
+});
+
+test('a saved read-only directory cannot silently become writable on restart', t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'ac-scope-mode-')));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const dataDir = fs.mkdtempSync(path.join(dir,'control-'));
+  const root = fs.mkdtempSync(path.join(dir,'work-'));
+  const scope = {fullAccess:false,workspaceRoots:[root],workspaceReadOnly:true};
+  const resolve = (saved,...args) => resolveStartupScope(parseBridgeCliArgs(['start','--data-dir',dataDir,...args]),saved);
+  assert.deepEqual(resolve({},'--workspace',root,'--workspace-read-only'),scope);
+  assert.deepEqual(resolve(scope),scope);
+  assert.deepEqual(resolve(scope,'--workspace-only'),scope);
+  for (const args of [['--full-access'], ['--disable-sensitive-guard'],['--workspace',dir]]) {
+    assert.throws(() => resolve(scope,...args),/workspace/);
+  }
+  for (const diff of [{workspaceReadOnly:'true'},{workspaceRoots:[]},{workspaceRoots:[root,root]},
+    {fullAccess:true},{workspaceRoots:[dataDir]},{workspaceRoots:[dir]},
+    {protectSensitivePaths:null},{protectSensitivePaths:'false'}]) {
+    assert.throws(() => resolve({...scope,...diff}),/workspace/);
+  }
+  const file = path.join(dataDir,'bridge-config.json');
+  persistStartupConfig(file,scope);
+  assert.equal(defaultStartupWorkspace(file,[root]).matchesRequested,true);
+  persistStartupConfig(file,{...scope,workspaceRoots:[dataDir]});
+  assert.equal(defaultStartupWorkspace(file,[dataDir]).mode,'unconfirmed');
+  assert.throws(()=>resolve({},'--workspace-read-only'),/workspace/);
+  assert.throws(()=>resolve({},'--full-access','--workspace',root,'--workspace-read-only'),/workspace/);
+  assert.equal(workspaceCheck(workspaceSnapshot(scope,[root]),
+    workspaceSnapshot({...scope,workspaceReadOnly:false},[root])),'mismatch');
+});
+
+test('operator API correlates a separate stdio process without counting it as HTTP or asserting hosted identity', async t => {
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-receipt-')));
+  const dir = fs.mkdtempSync(path.join(temp,'control-'));
+  const root = fs.mkdtempSync(path.join(temp, 'work-' + 'x'.repeat(64)));
+  const audit = path.join(dir, 'audit.jsonl');
+  const context = {root, binding:'first'};
+  const scope = {fullAccess:false,workspaceRoots:[root],workspaceReadOnly:true};
+  persistStartupConfig(path.join(dir, 'bridge-config.json'), scope);
+  const bridge = createStreamableHttpBridge({dataDir:dir, port:0, profileDir:dir,
+    ...scope, getClientReadContext:()=>context});
+  t.after(async () => { await bridge.stop(); fs.rmSync(temp,{recursive:true,force:true}); });
+  const {port, localControlToken} = await bridge.start();
+  const url = 'http://127.0.0.1:' + port;
+  const headers = {'X-Bridge-Local-Token':localControlToken};
+  const check = async body => (await fetch(url+'/api/client-read',{method:'POST',headers,body:JSON.stringify(body)})).json();
+  const status = async () => (await fetch(url+'/api/status',{headers})).json();
+  fs.writeFileSync(audit, 'ignore prior invalid history'.repeat(3000)+'\n');
+  const entry = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  for (const surface of ['chatgpt','dot']) {
+    const probe = await check({action:'start',surface});
+    assert.equal(probe.ok,true);
+    assert.equal((await check({action:'start',surface})).code,'check-in-progress');
+    assert.equal((await check({action:'finish',id:'wrong',answer:''})).code,'no-active-check');
+    assert.ok((await status()).upgradeBlockers.includes('client-read'));
+    const command = {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'read_file',arguments:{path:probe.file}}};
+    const res = spawnSync(process.execPath,[entry],{windowsHide:true, encoding:'utf8',timeout:10000,
+      cwd:dir, input:JSON.stringify(command)+'\n',
+      env:{SystemRoot:process.env.SystemRoot, HOME:dir, USERPROFILE:dir, LOCALAPPDATA:dir,
+        AC_BRIDGE_POLICY_FILE:path.join(dir,'bridge-policy.json'), AC_BRIDGE_AUDIT_LOG:audit}});
+    assert.equal(res.status,0);
+    const answer = JSON.parse(res.stdout).result.content[0].text.match(/AC_HOSTED_READ_\w+/)?.[0];
+    assert.ok(answer && !JSON.stringify(probe).includes(answer));
+    const observed = await status();
+    assert.equal(observed.security.totalCalls,0);
+    assert.equal(JSON.stringify(observed).includes(answer),false);
+    assert.equal(fs.readFileSync(audit,'utf8').includes(answer),false);
+    assert.deepEqual(await check({action:'current'}),probe);
+    const finish = {action:'finish',id:probe.id,answer};
+    assert.deepEqual(await check(finish),{ok:true,code:'read-correlated',cleaned:true,clientIdentityVerified:false});
+    assert.deepEqual(fs.readdirSync(root),[]);
+    assert.equal((await check(finish)).ok,false);
+    assert.equal((await status()).upgradeBlockers.includes('client-read'),false);
+  }
+});
+
+test('read check rejects replay, bad audits, changed scope and edited files', t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-correlation-')));
+  const root = fs.mkdtempSync(path.join(dir, 'work-'));
+  let now = Date.now();
+  let state = {root,binding:'first'};
+  const check = createClientReadCheck({dataDir:dir,context:()=>{
+    if (!state) throw Error('unavailable');
+    return state;
+  },now:()=>now});
+  t.after(() => { check.cancel(); fs.rmSync(dir,{recursive:true,force:true}); });
+  state = {root:dir,binding:'first'};
+  assert.equal(check.start('dot').code,'review-workspace');
+  state = {root,binding:'first'};
+  assert.equal(check.start('dot').ok,true);
+  state = null;
+  assert.deepEqual(check.current(),{ok:false,code:'context-changed',cleaned:true});
+  assert.equal(check.pending(),false);
+  state = {root,binding:'first'};
+  for (const kind of ['wrong-answer','absent','duplicate','truncated','foreign','blocked','stale','changed','expired','edited','rotated','overflow','clock-back','binding']) {
+    const {id,file} = check.start('dot');
+    const answer = fs.readFileSync(file,'utf8');
+    const row = JSON.stringify({at:new Date(now - (kind === 'stale' ? 1 : 0)).toISOString(),tool:'read_file',
+      outcome:kind === 'blocked'?'blocked':'ok',summary:file,durationMs:1,
+      principal:kind === 'foreign'?'self-test':'openai-tunnel-stdio:openai-official-tunnel'});
+    if (kind !== 'absent') fs.appendFileSync(path.join(dir,'audit.jsonl'),
+      kind === 'truncated' ? row : (row+'\n').repeat(kind === 'duplicate'?2:1));
+    if (kind === 'expired') now += 300000;
+    if (kind === 'clock-back') now -= 1;
+    if (kind === 'rotated') {
+      fs.renameSync(path.join(dir,'audit.jsonl'),path.join(dir,'old-audit.jsonl'));
+      fs.writeFileSync(path.join(dir,'audit.jsonl'),row+'\n');
+    }
+    if (kind === 'overflow') fs.appendFileSync(path.join(dir,'audit.jsonl'),' '.repeat(65536)+'\n');
+    if (kind === 'binding') state = {root,binding:'second'};
+    if (kind === 'changed') state = {code:'bridge-paused'};
+    if (kind === 'edited') fs.writeFileSync(file,'user-owned');
+    const result = check.finish(id,kind === 'wrong-answer' ? 'wrong' : answer);
+    assert.equal(result.ok,false,kind);
+    if (kind === 'edited') {
+      assert.equal(result.cleaned,false);
+      assert.equal(fs.readFileSync(file,'utf8'),'user-owned');
+    } else assert.equal(fs.existsSync(path.dirname(file)),false,kind);
+    if (kind === 'changed') assert.equal(check.start('dot').code,'bridge-paused');
+    state = {root,binding:'first'};
+  }
+  assert.equal(fs.readdirSync(root).length,1);
+});
+
+test('managed stdio reads saved scope and delivers a reversible local file', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(dir, 'work-')));
+  const cfg = path.join(dir, 'bridge-config.json');
+  const task = randomUUID();
+  const file = path.join(root, task + '.txt');
+  const audit = path.join(dir, 'audit.jsonl');
+  persistStartupConfig(cfg, {fullAccess:false, workspaceRoots:[root]});
+  const entry = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const options = {windowsHide:true, cwd:dir, timeout:10000,
+    env:{SystemRoot:process.env.SystemRoot, HOME:dir, USERPROFILE:dir, LOCALAPPDATA:dir,
+      AC_BRIDGE_POLICY_FILE:path.join(dir,'bridge-policy.json'), AC_BRIDGE_AUDIT_LOG:audit}};
+  const proc = spawn(process.execPath, [entry], options);
+  const done = once(proc,'exit');
+  t.after(async () => {
+    proc.kill('SIGKILL');
+    await done;
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const lines = createInterface({input:proc.stdout})[Symbol.asyncIterator]();
+  let id = 0;
+  async function rpc(method, params = {}) {
+    proc.stdin.write(JSON.stringify({jsonrpc:'2.0', id:++id, method, params})+'\n');
+    const reply = JSON.parse((await lines.next()).value);
+    assert.equal(reply.id,id);
+    return reply.result;
+  }
+  const call = (name, target) => rpc('tools/call',{name,arguments:name === 'read_file'
+    ? {path:target} : {path:target,content:'local delivery ' + task}});
+  assert.deepEqual((await rpc('tools/list')).tools.map(x=>x.name).sort(), ['read_file','write_file']);
+  assert.deepEqual((await rpc('server/discover')).tools.map(x=>x.name).sort(), ['read_file','write_file']);
+  assert.equal((await call('write_file',file)).isError,false);
+  assert.equal(fs.readFileSync(file,'utf8'),'local delivery ' + task);
+  assert.equal((await call('write_file',path.join(dir,'outside.txt'))).isError,true);
+  assert.equal(fs.existsSync(path.join(dir,'outside.txt')),false);
+  fs.writeFileSync(cfg,'{');
+  assert.equal((await call('read_file',file)).isError,true);
+  persistStartupConfig(cfg, {fullAccess:false, workspaceRoots:[dir]});
+  assert.deepEqual((await rpc('tools/list')).tools, []);
+  assert.deepEqual((await rpc('server/discover')).tools, []);
+  persistStartupConfig(cfg, {fullAccess:false, workspaceRoots:[root]});
+  const read = await call('read_file',file);
+  assert.equal(read.isError,false);
+  assert.match(read.content[0].text,/local delivery/);
+  proc.stdin.end();
+  assert.equal((await done)[0], 0);
+  const request = {jsonrpc:'2.0',id:task,method:'tools/call',params:{name:'read_file',arguments:{path:file}}};
+  const restarted = spawnSync(process.execPath, [entry], {
+    ...options, encoding:'utf8', input:JSON.stringify(request)+'\n',
+  });
+  assert.equal(restarted.status, 0);
+  const reply = JSON.parse(restarted.stdout);
+  assert.equal(reply.id, task);
+  assert.equal(reply.result.isError, false);
+  assert.ok(reply.result.content[0].text.includes(task));
+  assert.equal(fs.readFileSync(file,'utf8'), 'local delivery ' + task);
+  assert.deepEqual(fs.readdirSync(root), [task + '.txt']);
+  const events = fs.readFileSync(audit,'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(events.map(e => e.outcome), ['ok','blocked','blocked','ok','ok']);
+  assert.deepEqual(events.filter(e => e.outcome === 'ok').map(e => e.tool),
+    ['write_file', 'read_file', 'read_file']);
+  fs.unlinkSync(file);
+  assert.equal(fs.existsSync(file),false);
+});
+
+test('review-install with no daemon or release does not create a configuration or infer a failure', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'ac-unobserved-'));
+  t.after(() => fs.rmSync(dir,{recursive:true,force:true}));
+  const cli = fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs',import.meta.url));
+  const result = spawnSync(process.execPath,[cli,'review-install','--data-dir',dir],
+    {windowsHide:true,timeout:8000,encoding:'utf8'});
+  assert.equal(result.status,0);
+  const review = JSON.parse(result.stdout);
+  assert.equal(review.bridge,'unobserved');
+  assert.equal(review.nextStep,'check-local-bridge');
+  assert.equal(review.releases.running,'unobserved');
+  assert.equal(review.releases.selected.state,'absent');
+  assert.equal(result.stdout.includes('ac-unobserved-'),false);
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});
+test('manual pause and exact workspace survive a fresh local Bridge process without flags', t => restartWithScope(t,false));
+test('read-only and pause survive a new Bridge process without flags', t => restartWithScope(t,true));
+async function restartWithScope(t,readOnly) {
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ac-restart-')));
+  t.after(() => fs.rmSync(temp, { recursive:true, force:true }));
+  const dir = fs.mkdtempSync(path.join(temp,'control-'));
+  const root = fs.mkdtempSync(path.join(temp,'work-'));
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = String(server.address().port);
+  await new Promise(resolve => server.close(resolve));
+  const cli = fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url));
+  const args = ['--data-dir', dir, '--port', port];
+  const options = { windowsHide:true, env: { ...process.env, HOME:dir, USERPROFILE:dir,
+    LOCALAPPDATA:dir, APPDATA:dir, AC_DISABLE_BOOT_HEAL:'1' } };
+  function command(name, ...flags) {
+    const result = spawnSync(process.execPath, [cli, name, ...args, ...flags],
+      { ...options, encoding:'utf8', timeout:8000 });
+    assert.equal(result.status, 0, name);
+    return JSON.parse(result.stdout);
+  }
+  for (const phase of readOnly ? ['initial', 'restart'] : ['initial', 'restart', 'legacy']) {
+    const fresh = phase === 'initial';
+    if (phase === 'legacy') {
+      const file = path.join(dir, 'bridge-config.json');
+      const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.deepEqual(config.workspaceRoots, [root]);
+      delete config.fullAccess;
+      persistStartupConfig(file, config);
+    }
+    const child = spawn(process.execPath, [cli, 'start', ...args, '--mode', 'local',
+      '--no-download', ...(fresh ? ['--workspace', root] : []),
+      ...(fresh && readOnly ? ['--workspace-read-only'] : [])], options);
+    const done = once(child, 'exit');
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Bridge startup timeout')), 12000);
+        let output = '';
+        child.stdout.on('data', chunk => {
+          output += chunk;
+          if (output.includes('"uiUrl"')) resolve();
+        });
+        done.then(() => reject(new Error('Bridge exited before ready')), reject);
+      });
+      const status = command('status', '--workspace', root);
+      assert.equal(status.scopeCheck, 'matched');
+      assert.equal(command('status').scopeCheck, 'request-required');
+      assert.equal(status.paused, !fresh);
+      assert.equal(status.workspace.matchesRequested, true);
+      assert.equal(status.startupWorkspace.matchesRequested, true);
+      assert.equal(status.workspaceAccess.mode,readOnly ? 'read-only' : 'read-write');
+      assert.equal(status.workspaceAccess.canRead,fresh);
+      assert.equal(status.workspaceAccess.canCreate,fresh && !readOnly);
+      assert.equal(status.workspaceAccess.canOverwrite,fresh && !readOnly);
+      if (readOnly) {
+        assert.equal(status.workspace.workspaceReadOnly,true);
+        assert.equal(status.startupWorkspace.workspaceReadOnly,true);
+        const review = command('review-install','--workspace',root);
+        assert.equal(review.nextStep,fresh ? 'official-not-selected':'bridge-paused');
+        assert.deepEqual(review.workspace,{current:'read-only',startup:'read-only',requested:'matched'});
+        assert.equal(review.paused,!fresh);
+        assert.doesNotMatch(JSON.stringify(review),/ac-restart-|127\.0\.0\.1|oneClick|mcpUrl|tunnelDetail/);
+      }
+      if (fresh) {
+        command('pause');
+        assert.equal(command('status').paused, true);
+      }
+    } finally {
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      await done;
+    }
+  }
+}
+test('failed startup saves preserve the previous scope and clean partial files', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-save-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir, 'bridge-config.json');
+  persistStartupConfig(file, {fullAccess:false, workspaceRoots:[dir]});
+  const before = fs.readFileSync(file);
+  const next = {fullAccess:false, workspaceRoots:[os.tmpdir()]};
+  for (const op of ['writeFileSync','fsyncSync','renameSync']) {
+    const io = Object.create(fs);
+    io[op] = fd => {
+      if (op === 'writeFileSync') fs.writeSync(fd, '{');
+      throw new Error('private fixture');
+    };
+    assert.throws(() => persistStartupConfig(file, next, io), /^Error: bridge_config_save_failed$/);
+    assert.deepEqual(fs.readFileSync(file), before);
+    assert.deepEqual(fs.readdirSync(dir), ['bridge-config.json']);
+  }
+  persistStartupConfig(file, next);
+  assert.equal(defaultStartupWorkspace(file, next.workspaceRoots).matchesRequested, true);
+});
+test('status checks default login separately without applying requested roots', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-login-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir, 'bridge-config.json');
+  const inspect = () => defaultStartupWorkspace(file, [dir]);
+  assert.deepEqual(inspect(), {mode:'full-access', rootCount:0, matchesRequested:false});
+  fs.writeFileSync(file, '{');
+  assert.deepEqual(inspect(), {mode:'unconfirmed', rootCount:null, matchesRequested:false});
+  for (const [fullAccess, roots, match] of [[true,[dir],false],[false,[dir,os.tmpdir()],false],[false,[dir],true]]) {
+    fs.writeFileSync(file, JSON.stringify({fullAccess,workspaceRoots:roots}));
+    assert.equal(inspect().matchesRequested, match);
+    assert.equal(JSON.stringify(inspect()).includes('ac-login-'), false);
+  }
+});
+import { withLegacyRelease, parseBridgeCliArgs, resolveStartupScope, workspaceSnapshot } from '../bridge/windows-bridge-cli.mjs';
+test('status requires exact restricted workspace sets and never prints their names', () => {
+  const root = process.cwd();
+  const scoped = { fullAccess:false, workspaceRoots:[root] };
+  assert.deepEqual(workspaceSnapshot(scoped, [root]), {mode:'restricted', rootCount:1, matchesRequested:true});
+  assert.equal(workspaceSnapshot(scoped).matchesRequested, null);
+  for (const state of [null, {...scoped,fullAccess:true}, {...scoped,workspaceRoots:[]},
+    {...scoped,workspaceRoots:[root, root + '/private-fixture']}, {...scoped,workspaceRoots:['relative']}]) {
+    const result = workspaceSnapshot(state, [root]);
+    assert.equal(result.matchesRequested, false);
+    assert.equal(JSON.stringify(result).includes('private-fixture'), false);
+  }
+});
+test('restart retains restricted roots unless access mode is explicitly changed', () => {
+  const saved = { fullAccess:false, workspaceRoots:[process.cwd()] };
+  const scope = (...args) => resolveStartupScope(parseBridgeCliArgs(args), saved);
+  assert.deepEqual(scope(), saved);
+  const legacy = {workspaceRoots:saved.workspaceRoots};
+  assert.deepEqual(resolveStartupScope(parseBridgeCliArgs([]), legacy), saved);
+  assert.equal(resolveStartupScope(parseBridgeCliArgs([]), {...legacy,fullAccess:true}).fullAccess, true);
+  assert.throws(() => resolveStartupScope(parseBridgeCliArgs([]), {workspaceRoots:null}), /invalid_workspace_scope/);
+  assert.equal(scope('--full-access').fullAccess, true);
+  assert.equal(scope('--workspace', 'other').fullAccess, false);
+  const scoped = parseBridgeCliArgs(['--workspace', 'other']);
+  assert.equal(resolveStartupScope(scoped, {}).fullAccess, false);
+  assert.equal(resolveStartupScope(scoped, {fullAccess:true}).fullAccess, false);
+  assert.equal(resolveStartupScope(parseBridgeCliArgs(['--workspace','other','--full-access']), {}).fullAccess, true);
+  assert.notDeepEqual(scope('--workspace', 'other').workspaceRoots, saved.workspaceRoots);
+  assert.throws(() => scope('--workspace', '--full-access'), /workspace_path_required/);
+  assert.throws(() => scope('--workspace'), /workspace_path_required/);
+  for (const bad of [null, [], {fullAccess:'false'}, {fullAccess:false},
+    {fullAccess:false, workspaceRoots:['relative']}]) {
+    assert.throws(() => resolveStartupScope(parseBridgeCliArgs([]), bad), /invalid_/);
+  }
+  assert.throws(() => resolveStartupScope(parseBridgeCliArgs(['--workspace-only']), {}), /invalid_workspace_scope/);
+});
+import { configureOrUpgradeOfficialProfile } from '../bridge/one-click-engine.mjs';
+test('watchdog respects disabled and starting endpoints and drops stale restore results', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const src = fs.readFileSync(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('const runBootSelfCheckAndHeal ='), src.indexOf('bootHealTimer = setTimeout'));
+  for (const state of ['disabled', 'starting', 'paused', 'changed', 'held']) {
+    let attempts = 0, writes = 0, paused = false;
+    const manager = {
+      getState: () => ({enabled: state !== 'disabled', state: state === 'starting' ? state : 'stopped'}),
+      async enable() {
+        attempts++;
+        if (state === 'paused') paused = true;
+        if (state === 'changed') ctx.bootRestoreToken++;
+        return {state:'running'};
+      }
+    };
+    const ctx = { process:{env:{}}, publicEndpointManager:manager, publicEndpointInitialized:true,
+      savedConfig:{publicEndpoint:{enabled:true}}, bootRestoreToken:0, bootHealInFlight:false,
+      bridge:{security:{isPaused:()=>paused}, setPublicEndpoint(){ writes++; }},
+      ensurePublicEndpointManager:()=>manager, boundPort:1, writeNonSecretConfig(){ writes++; },
+      eventLog:{record(e){ assert.notEqual(e.level, 'warn'); }}, effectiveMode:'openai',
+      effectiveProfile:'fixture', observeProfileHold:()=> 'profile_changed', sanitizeAuditString:String };
+    const run = runInNewContext(body.slice(0, body.lastIndexOf('};') + 2) + 'runBootSelfCheckAndHeal', ctx);
+    await run('watchdog');
+    assert.equal(attempts, ['disabled','starting'].includes(state) ? 0 : 1);
+    assert.equal(writes, state === 'held' ? 2 : 0);
+    assert.equal(ctx.bootHealInFlight, false);
+  }
+});
+
+test('console labels historical setup and prefers current holds without erasing action feedback', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const src = fs.readFileSync(new URL('../bridge/streamable-http-server.mjs', import.meta.url), 'utf8');
+  const render = runInNewContext(src.slice(src.indexOf('function profileHoldLabel('),
+    src.indexOf('function renderStatus(')) + 'renderSetupNotice');
+  const el = { textContent: '', dataset: {} };
+  const status = { tunnelMode: 'openai', oneClick: {summary:'Passed', summaryZh:'通过'} };
+  render(status, true, el);
+  assert.equal(el.textContent, '上次自检：通过');
+  status.tunnelHealth = {paused:true, profileHold:'profile_changed'};
+  render(status, true, el);
+  assert.match(el.textContent, /配置已变化/);
+  status.security = {paused:true};
+  render(status, false, el);
+  assert.equal(el.textContent, 'Bridge paused');
+  render({oneClick:status.oneClick}, false, el);
+  assert.equal(el.textContent, 'Last check: Passed');
+  el.textContent = 'Action failed';
+  render(status, true, el);
+  assert.equal(el.textContent, 'Action failed');
+});
+
+test('legacy status distinguishes selected and observed releases without changing readiness', async () => {
+  const status = { tunnelMode: 'openai', security: { paused: false }, pid: 42 };
+  const identity = { state: 'ReleaseObserved', pid: 42, port: 39140, releaseId: '5.6.0-abcdef123456' };
+  const read = changes => withLegacyRelease(status, '.', 39140, async () => ({ ...identity, ...changes }));
+  const observed = await read({});
+  assert.deepEqual(observed, { ...status, runningReleaseId: identity.releaseId });
+  assert.equal(bridgeRuntimeSnapshot(observed, 100, '5.9.2-abcdef123456').releaseMatches, false);
+  for (const changes of [{ state: 'Unknown' }, { pid: 43 }, { port: 39141 }]) assert.equal(await read(changes), status);
+  for (const item of [observed, { ...status, security: { paused: true } }, { ...status, tunnelMode: 'local' }]) {
+    assert.equal(await withLegacyRelease(item, '.', 39140, assert.fail), item);
+  }
+});
+
+import { observeProfileAgreement } from '../bridge/one-click-engine.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { observeProfileHold, discoverOfficialProfiles } from '../bridge/one-click-engine.mjs';
+import { workspaceCheck } from '../bridge/windows-bridge-cli.mjs';
+test('workspace check requires explicit agreement on both sides regardless of legacy ok', () => {
+  const match = { mode: 'restricted', matchesRequested: true };
+  for (const [scope, expected] of [
+    [{ mode: 'full-access', matchesRequested: null }, 'unrestricted'],
+    [null, 'unconfirmed'],
+    [{ ...match, matchesRequested: false }, 'mismatch'],
+    [{ ...match, matchesRequested: null }, 'request-required'],
+    [match, 'matched'],
+  ]) {
+    assert.equal(workspaceCheck(match, scope), expected);
+    assert.equal(workspaceCheck(scope, match), expected);
+  }
+});
+
+import { bridgeRuntimeSnapshot, withLegacyPollCheck, observeOfficialHold, setupDecision, setupGuidance, inspectSetupStatus } from '../bridge/windows-bridge-cli.mjs';
+
+test('machine-readable setup decision does not equate reachability with client acceptance', () => {
+  const status = { tunnelMode: 'openai', tunnelHealth: { checkedAt: 100, ready: true, healthy: true, reachable: true } };
+  const code = (fields, hold) => setupDecision({ ...status, tunnelHealth: { ...status.tunnelHealth, ...fields } }, hold, 101).code;
+  assert.equal(code({ paused:true, ambiguous:true }, 'profile_changed'), 'review-profile');
+  assert.equal(setupDecision({ ...status, security:{paused:true} }, 'profile_changed', 101).code, 'bridge-paused');
+  assert.equal(code({ checkedAt:0 }), 'refresh-observation');
+  assert.equal(code({ ambiguous:true }), 'resolve-ambiguity');
+  assert.equal(code({ pollRetrying:true }), 'wait-for-poll');
+  for (const bad of [{ healthy:false }, { reachable:false }, { ready:'false' }]) assert.equal(code(bad), 'check-tunnel');
+  assert.equal(code({}), 'verify-client-read');
+});
+
+test('held profiles skip supplemental poll checks for setup and status', async () => {
+  const raw = { tunnelMode: 'openai', tunnelHealth: { profile: 'demo', ready: true } };
+  assert.equal((await inspectSetupStatus(raw, () => 'profile_changed', assert.fail)).profileHold, 'profile_changed');
+  assert.equal((await inspectSetupStatus(raw, () => null, () => 'checked')).status, 'checked');
+  raw.tunnelHealth.profileHold = 'profile_changed';
+  raw.tunnelHealth.checkedAt = 100;
+  assert.equal(bridgeRuntimeSnapshot(raw, 101).tunnelObservation.ready, false);
+  assert.equal((await inspectSetupStatus(raw, () => null, assert.fail)).status, raw);
+});
+
+test('setup guidance prioritizes user pause and trust before freshness or client checks', () => {
+  const status = { tunnelMode: 'openai', tunnelHealth: { checkedAt: 100, ready: true, healthy: true } };
+  const hint = (fields, hold = null) => setupGuidance({ ...status, tunnelHealth: { ...status.tunnelHealth, ...fields } }, hold, 101);
+  assert.match(setupGuidance({ ...status, security: { paused: true } }, 'profile_changed'), /Bridge paused/);
+  assert.match(hint({ ambiguous: true }, 'profile_changed'), /Configuration changed/);
+  assert.match(hint({ profileHold: 'profile_changed' }), /Configuration changed/);
+  assert.match(hint({ paused: true }), /pause state/);
+  assert.match(hint({ checkedAt: 102 }), /No recent/);
+  assert.match(hint({ ambiguous: true }), /duplicate/);
+  assert.match(hint({ pollOverdue: true }), /poll delayed/);
+  assert.match(hint({ healthy: false }), /not ready/);
+  assert.match(hint({}), /read-only call/);
+  assert.match(setupGuidance({ tunnelMode: 'local' }), /not selected/);
+});
+
+test('profile change overrides the last good poll before the supervisor pauses', () => {
+  const health = {profile:'test', checkedAt:90, paused:false, ready:true, healthy:true, mcpState:'ready'};
+  const status = {tunnelMode:'openai', tunnelHealth:health};
+  const hold = observeOfficialHold(status, alias => alias === 'test' ? 'profile_changed' : null);
+  assert.equal(hold, 'profile_changed');
+  const current = bridgeRuntimeSnapshot(status, 100, null, hold).tunnelObservation;
+  assert.equal(current.ready, false);
+  assert.equal(current.healthy, false);
+  assert.equal(current.mcpState, 'not_observed');
+  assert.equal(current.paused, false);
+  assert.equal(health.ready, true);
+  assert.equal(observeOfficialHold({tunnelMode:'openai'}), 'unknown');
+  assert.equal(observeOfficialHold({tunnelMode:'local'}, () => assert.fail()), null);
+  assert.equal(observeOfficialHold(status, () => null), null);
+});
+
+test('secondary bridge cannot stage files or rewrite the desktop profile', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-secondary-'));
+  const saved = process.env.APPDATA;
+  t.after(() => {
+    if (saved === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = saved;
+    fs.rmSync(root, {recursive:true, force:true});
+  });
+  process.env.APPDATA = root;
+  const options = {platform:'win32', dataDir:path.join(root,'secondary'), profile:'test',
+    tunnelId:'tunnel_synthetic', apiKey:'env:SYNTHETIC'};
+  assert.throws(() => configureOrUpgradeOfficialProfile(options), /isolated_bridge_requires_separate_profile_dir/);
+  assert.deepEqual(fs.readdirSync(root), []);
+  const isolated = configureOrUpgradeOfficialProfile({...options, profileDir:path.join(root,'profiles'),
+    stateDir:path.join(root,'state'), spawnSync:() => ({status:1})});
+  assert.equal(isolated.ok, true);
+  assert.equal(fs.existsSync(path.join(root,'tunnel-client')), false);
+});
+
+test('startup staging collision preserves all native snapshots and the foreign temp file', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-staging-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const dir = path.join(root, 'AgentContinue');
+  fs.mkdirSync(dir);
+  const profilePath = path.join(root, 'test.yaml');
+  fs.writeFileSync(profilePath, 'fixture');
+  const entry = {alias:'test', paused:false, profileSha256:'0'.repeat(64)};
+  const files = ['runtime', 'tunnels', 'runtime-startup'].map(name => path.join(dir, 'official-' + name + '.json'));
+  const initial = [entry, {entries:{test:entry}}, {format:'agent-continue-official-startup',
+    version:1, enabled:true, profileSha256:entry.profileSha256}];
+  files.forEach((file,i) => fs.writeFileSync(file, JSON.stringify(initial[i])));
+  const read = () => files.map(file => JSON.parse(fs.readFileSync(file, 'utf8')));
+  // Isolate native disk writes from Windows command validation on non-Windows CI.
+  const source = fs.readFileSync(new URL('../bridge/one-click-engine.mjs', import.meta.url), 'utf8');
+  const {runInNewContext} = await import('node:vm');
+  let afterStage;
+  const disk = {...fs, closeSync(fd) {
+    fs.closeSync(fd);
+    if (afterStage && fs.existsSync(collision)) afterStage();
+  }};
+  const sync = runInNewContext('(' + source.slice(source.indexOf('function syncNativeProfileShaIfUnpaused'),
+    source.indexOf('function changesTunnelBinding')) + ')', {
+    fs:disk, path, crypto:{createHash}, process:{pid:process.pid}, spawnSync:assert.fail,
+    resolveProfileDir:()=>root, isRegularNonSymlinkFile:()=>true, isSafeRegularFile:()=>true,
+    inspectOfficialProfile:()=>({}), isStrictBridgeManagedProfile:()=>true
+  });
+  const run = () => sync({alias:'test', profilePath, platform:'win32', mcpScript:'fixture',
+    env:{APPDATA:root, LOCALAPPDATA:root}});
+  const collision = files[2] + '.tmp.' + process.pid;
+  fs.writeFileSync(collision, 'occupied');
+  assert.equal(run(), false);
+  assert.deepEqual(read(), initial);
+  assert.equal(fs.readFileSync(collision, 'utf8'), 'occupied');
+  fs.unlinkSync(collision);
+  const paused = {entries:{test:{...entry, paused:true}}};
+  afterStage = () => fs.writeFileSync(files[1], JSON.stringify(paused));
+  assert.equal(run(), false);
+  assert.deepEqual(read(), [entry, paused, initial[2]]);
+  assert.equal(fs.readdirSync(dir).length, 3);
+  afterStage = null;
+  fs.writeFileSync(files[1], JSON.stringify(initial[1]));
+  disk.renameSync = (from, to) => {
+    fs.renameSync(from, to);
+    if (to === files[0]) fs.writeFileSync(files[1], JSON.stringify(paused));
+  };
+  assert.equal(run(), false);
+  const partial = read();
+  assert.notEqual(partial[0].profileSha256, entry.profileSha256);
+  assert.deepEqual(partial.slice(1), [paused, initial[2]]);
+  assert.equal(fs.readdirSync(dir).length, 3);
+  disk.renameSync = fs.renameSync;
+  files.forEach((file,i) => fs.writeFileSync(file, JSON.stringify(initial[i])));
+  assert.equal(run(), true);
+  const [runtime, registry, startup] = read();
+  for (const record of [runtime, registry.entries.test, startup])
+    assert.equal(record.profileSha256, createHash('sha256').update('fixture').digest('hex'));
+});
+
+test('profile diagnostics agree with discovery without updating trust', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-hold-'));
+  t.after(() => fs.rmSync(root, { recursive:true, force:true }));
+  const env = { LOCALAPPDATA:root, APPDATA:root };
+  const dir = path.join(root, 'tunnel-client');
+  fs.mkdirSync(dir);
+  fs.mkdirSync(path.join(root, 'AgentContinue'));
+  const file = path.join(dir, 'test.yaml');
+  const runtime = path.join(root, 'AgentContinue', 'official-runtime.json');
+  const original = 'tunnel_id: synthetic\n';
+  const entry = { alias:'test', paused:false, profileSha256:createHash('sha256').update(original).digest('hex') };
+  const check = expected => {
+    assert.equal(observeProfileHold('test', env, 'win32'), expected);
+    assert.equal(discoverOfficialProfiles({env, platform:'win32'})[0].paused, Boolean(expected));
+    assert.equal(discoverOfficialProfiles({env, platform:'win32'})[0].profileHold, expected);
+  };
+  fs.writeFileSync(file, original);
+  fs.writeFileSync(runtime, JSON.stringify(entry));
+  check(null);
+  fs.appendFileSync(file, '# changed\n');
+  check('profile_changed');
+  const compare = () => observeProfileAgreement('test', env, 'win32');
+  assert.equal(compare(), null);
+  const registry = path.join(root, 'AgentContinue', 'official-tunnels.json');
+  fs.writeFileSync(registry, JSON.stringify({entries:{test:entry}}));
+  assert.deepEqual(compare(), {recordsAgree:true, matchesRegistry:false, matchesRuntime:false});
+  const startupFile = path.join(root, 'AgentContinue', 'official-runtime-startup.json');
+  const snapshot = { format:'agent-continue-official-startup', version:1, enabled:true,
+    profileSha256:entry.profileSha256.toUpperCase(), userSid:'not-for-output' };
+  fs.writeFileSync(startupFile, JSON.stringify(snapshot));
+  assert.deepEqual(compare().startup, {enabled:true, matchesRuntime:true, matchesFile:false});
+  fs.writeFileSync(startupFile, JSON.stringify({...snapshot, profileSha256:'0'.repeat(64)}));
+  assert.deepEqual(compare().startup, {enabled:true, matchesRuntime:false, matchesFile:false});
+  fs.writeFileSync(startupFile, '{');
+  assert.equal(compare().startup, null);
+  check('profile_changed');
+  fs.unlinkSync(startupFile);
+  fs.writeFileSync(runtime, JSON.stringify({...entry, profileSha256:createHash('sha256').update(fs.readFileSync(file)).digest('hex')}));
+  assert.deepEqual(compare(), {recordsAgree:false, matchesRegistry:false, matchesRuntime:true});
+  fs.writeFileSync(runtime, JSON.stringify(entry));
+  assert.deepEqual(JSON.parse(fs.readFileSync(runtime)), entry);
+  fs.writeFileSync(runtime, JSON.stringify({...entry, paused:true}));
+  check('pause_recorded');
+  assert.equal(compare(), null);
+  fs.writeFileSync(runtime, '{');
+  check('registry_invalid');
+  assert.equal(compare(), null);
+  assert.equal(observeProfileHold('../other', env, 'win32'), 'unknown');
+});
+
+test('multiple processes are not necessarily duplicates of this profile', () => {
+  const tunnelHealth = {checkedAt:1, ambiguous:true, ready:true, processScope:'distinct_from_target'};
+  const current = bridgeRuntimeSnapshot({tunnelHealth}, 2).tunnelObservation;
+  assert.equal(current.processScope, 'distinct_from_target');
+  assert.equal(current.ready, false);
+  assert.equal(bridgeRuntimeSnapshot({tunnelHealth}, 40000).tunnelObservation.processScope, undefined);
+  tunnelHealth.processScope = 'private-alias';
+  assert.equal(bridgeRuntimeSnapshot({tunnelHealth}, 2).tunnelObservation.processScope, undefined);
+  for (const count of [undefined, 1, 2]) {
+    const snapshot = bridgeRuntimeSnapshot({tunnelHealth:{checkedAt:1, ambiguous:true, sameAliasProcessCount:count}});
+    assert.equal(snapshot.tunnelObservation.sameProfileMultiple, count === undefined ? null : count > 1);
+  }
+});
+
+test('pause or ambiguous ownership overrides green flags without probing', async () => {
+  let probes = 0;
+  for (const flag of ['paused', 'ambiguous', 'global']) {
+    const status = { tunnelMode:'openai', security:{paused:flag === 'global'}, tunnelHealth:{
+      profile:'test', checkedAt:25, paused:flag === 'paused', ambiguous:flag === 'ambiguous',
+      ready:true, reachable:true, healthy:true, mcpState:'ready' } };
+    const checked = await withLegacyPollCheck(status, () => { probes++; });
+    const t = bridgeRuntimeSnapshot(checked, 100).tunnelObservation;
+    assert.equal(t.ready, false);
+    assert.equal(t.healthy, false);
+    assert.equal(t.reachable, true);
+    assert.equal(t.mcpState, 'not_observed');
+    assert.equal(t.paused, flag !== 'ambiguous');
+    assert.equal(t.ambiguous, flag === 'ambiguous');
+  }
+  assert.equal(probes, 0);
+});
+
+test('legacy poll evidence can downgrade HTTP readiness without changing source', async () => {
+  const status = { tunnelMode:'openai', security:{paused:false}, tunnelHealth:{
+    profile:'synthetic-test', checkedAt:25, ready:true, healthy:true } };
+  const checked = await withLegacyPollCheck(status, async () => ({ready:true}), async () => ({pollOverdue:true}));
+  assert.equal(checked.tunnelHealth.ready, false);
+  assert.equal(status.tunnelHealth.ready, true);
+});
+
+test('setup receipts and undated health do not establish a live observation', () => {
+  for (const checkedAt of [undefined, null, 0, -1, 101, '90']) {
+    const result = bridgeRuntimeSnapshot({
+      oneClick: { tunnelReady: true }, tunnelHealth: { checkedAt, ready: true },
+    }, 100);
+    assert.equal(result.tunnelObservation, null);
+    assert.equal(result.runningVersion, null);
+  }
+});
+
+test('report server version, elapsed time and negative health without copying profile data', () => {
+  assert.deepEqual(bridgeRuntimeSnapshot({
+    version: '5.7.0', startupRegistrationVerified: false,
+    tunnelHealth: { checkedAt: 25, ready: false, healthy: false, profile: 'private' },
+  }, 100), {
+    runningVersion: '5.7.0', startupRegistrationVerified: false,
+    runningReleaseId: null, selectedReleaseId: null, releaseMatches: null,
+    upgradeBlockers: null,
+    tunnelObservation: { checkedAt: 25, ageMs: 75, paused:false, ambiguous:false,
+      pollRetrying:null, stdioActivity:null, stdioObservedAt:null, pollOverdue: null, ready: false, healthy: false,
+      reachable: null, mcpState: 'not_observed' },
+  });
+});
+
+test('wake does not reuse expired health before a fresh observation', () => {
+  const snapshot = (checkedAt, paused = false) => bridgeRuntimeSnapshot({
+    tunnelHealth: {checkedAt, paused, ready:true, healthy:true, reachable:true, mcpState:'ready'},
+  }, 40000).tunnelObservation;
+  assert.equal(snapshot(5000).ready, true);
+  const old = snapshot(4999);
+  assert.equal(old.stale, true);
+  assert.equal(old.ready, null);
+  assert.equal(old.healthy, null);
+  assert.equal(old.reachable, null);
+  assert.equal(old.mcpState, 'not_observed');
+  assert.equal(snapshot(4999, true).ready, false);
+  assert.equal(snapshot(40000).mcpState, 'ready');
+});
+
+test('an overdue poll overrides stale healthy flags without denying HTTP reachability', () => {
+  const {tunnelObservation: t} = bridgeRuntimeSnapshot({tunnelHealth:{
+    checkedAt:40, pollOverdue:true, ready:true, healthy:true, reachable:true,
+  }}, 50);
+  assert.equal(t.ready, false);
+  assert.equal(t.healthy, false);
+  assert.equal(t.reachable, true);
+});
+
+test('same-version rebuilds compare by release identity, not version or missing data', () => {
+  const id = '5.9.2-aaaaaaaaaaaa';
+  const snapshot = other => bridgeRuntimeSnapshot({ runningReleaseId: id }, 100, other);
+  assert.equal(snapshot(id).releaseMatches, true);
+  assert.equal(snapshot('5.9.2-bbbbbbbbbbbb').releaseMatches, false);
+  assert.equal(snapshot('private/path').selectedReleaseId, null);
+  assert.equal(snapshot(null).releaseMatches, null);
+  assert.equal(bridgeRuntimeSnapshot({}, 100, id).releaseMatches, null);
+});

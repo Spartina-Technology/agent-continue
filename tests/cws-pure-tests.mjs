@@ -122,6 +122,10 @@ test('Chrome Web Store Pure build (--cws-pure) passes compliance invariants and 
     // Verify connect.html in CWS Pure build (default English mode, zero overflow at 1280 & 380, zero console errors)
     await page.setViewportSize({ width: 1280, height: 820 });
     await page.goto(`chrome-extension://${extId}/connect.html`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#firstInstallTitle', { timeout: 10000 });
+    assert.ok(await page.locator('#copyInstallBtn').isHidden());
+    assert.ok(await page.locator('#apiKeyInput').isHidden());
+    await page.click('#firstInstallTitle');
     await page.waitForSelector('#copyInstallBtn', { timeout: 10000 });
     const connectDesktopAudit = await page.evaluate(() => {
       const cleaned = (document.body.innerText || '').replace(/简体中文/g, '');
@@ -145,6 +149,7 @@ test('Chrome Web Store Pure build (--cws-pure) passes compliance invariants and 
     assert.equal(connectDesktopAudit.overflowX, 0, `Horizontal overflow in connect.html 1280px: ${connectDesktopAudit.overflowX}px`);
 
     await page.setViewportSize({ width: 380, height: 700 });
+    await page.click('#layerMatrixTitle');
     await page.waitForTimeout(150);
     const connectNarrowOverflow = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth));
     assert.equal(connectNarrowOverflow, 0, `Horizontal overflow in connect.html 380px: ${connectNarrowOverflow}px`);

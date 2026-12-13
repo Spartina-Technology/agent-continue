@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import { EventEmitter, once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -14,6 +15,8 @@ import {
   REQUIRED_BRIDGE_FILES,
   acquireSingleInstanceFence,
   activateImmutableRelease,
+  activateSupervisedLocalRelease,
+  inspectInstalledReleases,
   installLauncherShims,
   pruneInactiveReleases,
   readReleasePointer,
@@ -21,7 +24,7 @@ import {
   stageImmutableRelease,
   verifyImmutableReleaseDir,
 } from './release-manager.mjs';
-import { resolveLauncherTarget } from './bridge-launcher.mjs';
+import { resolveLauncherTarget, requestIdleHandoff } from './bridge-launcher.mjs';
 import { resolveMcpLauncherTarget } from './mcp-stdio-launcher.mjs';
 import { ensureWindowsPersistenceTask } from './one-click-engine.mjs';
 
@@ -40,7 +43,7 @@ function makeTempDir(prefix = 'ac-immutable-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function makeBridgeSourceCopy(baseDir, tagComment = '') {
+function makeBridgeSourceCopy(baseDir, tagComment = '', version = '') {
   const srcBridge = path.join(baseDir, 'bridge');
   const srcMcpDir = path.join(baseDir, 'native', 'desktop-commander');
   fs.mkdirSync(srcBridge, { recursive: true });
@@ -54,8 +57,71 @@ function makeBridgeSourceCopy(baseDir, tagComment = '') {
   }
   const mcpPath = path.join(srcMcpDir, 'windows-full-mcp.mjs');
   fs.copyFileSync(SOURCE_MCP_PATH, mcpPath);
+  if (version) {
+    for (const [file, label] of [[path.join(srcBridge, 'streamable-http-server.mjs'), 'BRIDGE_VERSION'], [mcpPath, 'SERVER_VERSION']]) {
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace(new RegExp(label + " = '[^']+'"), label + " = '" + version + "'"));
+    }
+  }
   return { srcBridge, mcpPath };
 }
+
+test('read-only installs refuse incompatible release switches, rollback and standalone launchers', async t => {
+  const temp = fs.realpathSync.native(makeTempDir('ac-readonly-release-'));
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}));
+  const installDir = path.join(temp,'control');
+  const work = fs.mkdtempSync(path.join(temp,'work-'));
+  const old = makeBridgeSourceCopy(path.join(temp,'old'),'old');
+  const current = makeBridgeSourceCopy(path.join(temp,'new'),'new');
+  fs.writeFileSync(old.mcpPath,fs.readFileSync(old.mcpPath,'utf8')
+    .replace('export const WORKSPACE_READ_ONLY_V1 = true;', ''));
+  const stage = src => stageImmutableRelease({installDir,sourceBridgeDir:src.srcBridge,sourceMcpPath:src.mcpPath,
+    version:'5.9.2'});
+  const previous = stage(old);
+  const target = stage(current);
+  assert.equal(previous.manifest.workspacePolicyVersion,undefined);
+  assert.equal(target.manifest.workspacePolicyVersion,1);
+  installLauncherShims({installDir,sourceBridgeDir:current.srcBridge});
+  const run = (file,args) => spawnSync(process.execPath,[path.join(installDir,'launcher',file),...args], {
+    windowsHide:true,timeout:7000,encoding:'utf8',input:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n',
+    env:{HOME:temp,LOCALAPPDATA:temp,USERPROFILE:temp,SystemRoot:process.env.SystemRoot,AC_DISABLE_BOOT_HEAL:'1'},
+  });
+  const activate = releaseId => activateImmutableRelease({installDir,releaseId});
+  await activate(previous.releaseId);
+  const config = path.join(installDir,'bridge-config.json');
+  const saved = JSON.stringify({fullAccess:false,workspaceRoots:[work],workspaceReadOnly:true});
+  fs.writeFileSync(config,saved);
+  for (const res of [run('bridge-launcher.mjs',['start','--mode','local','--no-download','--data-dir',installDir]),
+    run('windows-full-mcp.mjs',[])]) {
+    assert.equal(res.status,1);
+    assert.match(res.stderr,/launcher_workspace_upgrade_required/);
+  }
+  // Simulate a read-only grant saved after an earlier compatible upgrade.
+  fs.unlinkSync(config);
+  await activate(target.releaseId);
+  fs.writeFileSync(config,saved);
+  const review = inspectInstalledReleases(installDir,previous.releaseId);
+  assert.equal(review.running,'previous');
+  assert.equal(review.selected.version,review.previous.version);
+  assert.equal(review.selected.state,'files-verified');
+  assert.equal(review.selected.declaresReadOnly,true);
+  assert.equal(review.previous.declaresReadOnly,false);
+  assert.equal(inspectInstalledReleases(installDir,target.releaseId).running,'selected');
+  assert.equal(inspectInstalledReleases(installDir,null).running,'unobserved');
+  assert.ok(!JSON.stringify(review).includes(previous.releaseId));
+  const actual = run('windows-full-mcp.mjs',[]);
+  assert.equal(actual.status,0,actual.stderr);
+  assert.deepEqual(JSON.parse(actual.stdout).result.tools.map(t=>t.name),['read_file']);
+  const handoff = run('bridge-launcher.mjs',['verify-upgrade-pair',previous.releaseId,'--data-dir',installDir]);
+  assert.equal(handoff.status,1);
+  assert.match(handoff.stderr,/workspace_upgrade_required/);
+  await assert.rejects(activate(previous.releaseId),/BRIDGE_WORKSPACE_UPGRADE_REQUIRED/);
+  assert.equal((await rollbackImmutableRelease({installDir})).error,'previous_release_workspace_incompatible');
+  assert.equal(readReleasePointer(installDir).pointer.releaseId,target.releaseId);
+  assert.equal(fs.readFileSync(config,'utf8'),saved);
+  fs.appendFileSync(path.join(installDir,'releases',target.releaseId,'bridge','bridge-events.mjs'),'\n');
+  assert.deepEqual(inspectInstalledReleases(installDir,target.releaseId).selected,{state:'unverified'});
+});
 
 async function isPortFree(port) {
   return await new Promise(resolve => {
@@ -215,6 +281,267 @@ test('immutable releases stage versioned directories, switch atomically, preserv
   }
 });
 
+test('unrelated clean exit or stale acceptance never authorizes replacement', async () => {
+  for (const stale of [false, true]) {
+    const child = Object.assign(new EventEmitter(), {connected:true, exitCode:null});
+    child.send = request => {
+      if (stale) child.emit('message', {...request, type:'bridge-upgrade-accepted', requestId:'old'});
+      child.emit('exit', 0, null);
+    };
+    assert.equal(await requestIdleHandoff(child, 'a', 'b'), 'unknown');
+    assert.equal(child.listenerCount('message'), 0);
+    assert.equal(child.listenerCount('exit'), 0);
+  }
+});
+
+test('pinned handoff refuses an occupied port without disturbing ordinary startup fallback', async t => {
+  const root = makeTempDir('ac-pin-port-');
+  const installDir = path.join(root, 'install');
+  const children = [];
+  const blocker = net.createServer(socket => socket.destroy());
+  t.after(async () => {
+    for (const child of children) await stopChild(child);
+    blocker.close();
+    fs.rmSync(root, {recursive:true, force:true});
+  });
+  const port = await findAdjacentFreePorts(2);
+  blocker.listen(port, '127.0.0.1');
+  await once(blocker, 'listening');
+  const src = makeBridgeSourceCopy(path.join(root, 'src'));
+  const {installed} = installLauncherShims({installDir, sourceBridgeDir:src.srcBridge});
+  const {releaseId} = stageImmutableRelease({installDir, version:'5.7.0',
+    sourceBridgeDir:src.srcBridge, sourceMcpPath:src.mcpPath});
+  await activateImmutableRelease({installDir, releaseId});
+  const launch = expected => {
+    const child = spawn(process.execPath, [installed['bridge-launcher.mjs'], 'start',
+      '--mode','local','--port',String(port),'--data-dir',installDir], {
+      env:{...process.env, AC_DISABLE_BOOT_HEAL:'1', AC_BRIDGE_INSTALL_DIR:installDir,
+        AC_BRIDGE_EXPECTED_RELEASE:expected},
+      windowsHide:true, stdio:'ignore', timeout:12000,
+    });
+    children.push(child);
+    return child;
+  };
+  assert.deepEqual(await once(launch(releaseId), 'exit'), [75, null]);
+  assert.equal(fs.existsSync(path.join(installDir, 'bridge-port.json')), false);
+  const ordinary = launch('');
+  const {identity} = await waitForDaemonReady(installDir, port + 1);
+  assert.equal(identity.pid, ordinary.pid);
+  assert.equal(identity.port, port + 1);
+});
+
+for (const fail of [false, true]) test('local supervised upgrade preserves port: ' + (fail ? 'rollback' : 'handoff'), async t => {
+  const root = makeTempDir('ac-idle-');
+  const installDir = path.join(root, 'install');
+  const workspace = path.join(root, 'Scoped work');
+  fs.mkdirSync(workspace);
+  async function verifyScope() {
+    const saved = JSON.parse(fs.readFileSync(path.join(installDir, 'bridge-config.json'), 'utf8'));
+    const {token} = await waitForDaemonReady(installDir, port);
+    const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
+      headers: {'X-Bridge-Local-Token':token, Connection:'close'},
+      signal: AbortSignal.timeout(3000),
+    });
+    assert.equal(response.status, 200);
+    const {security} = await response.json();
+    for (const scope of [saved, security]) {
+      assert.equal(scope.fullAccess, false);
+      assert.deepEqual(scope.workspaceRoots, [workspace]);
+    }
+  }
+  const children = [];
+  t.after(async () => {
+    for (const child of children) await stopChild(child);
+    fs.rmSync(root, {recursive:true, force:true});
+  });
+  const port = await findAdjacentFreePorts(2);
+  const src = makeBridgeSourceCopy(path.join(root, 'src'));
+  const {installed} = installLauncherShims({installDir, sourceBridgeDir:src.srcBridge});
+  const stage = version => stageImmutableRelease({installDir, version,
+    sourceBridgeDir:src.srcBridge, sourceMcpPath:src.mcpPath}).releaseId;
+  const from = stage('5.6.0');
+  if (fail) fs.writeFileSync(path.join(src.srcBridge, 'windows-bridge-cli.mjs'),
+    'export async function runBridgeCli() { process.exitCode = 42; }');
+  const to = stage('5.7.0');
+  const wait = (emitter, event) => once(emitter, event, {signal: AbortSignal.timeout(8000)});
+  async function launch(id, scopeArgs) {
+    const child = spawn(process.execPath, [installed['bridge-launcher.mjs'], 'start',
+      ...scopeArgs,
+      '--mode', 'local', '--port', String(port), '--data-dir', installDir], {
+      env:{...process.env, AC_DISABLE_BOOT_HEAL:'1', AC_BRIDGE_INSTALL_DIR:installDir},
+      windowsHide:true, stdio:['ignore','ignore','ignore','ipc'], timeout:25000,
+    });
+    children.push(child);
+    assert.deepEqual((await wait(child, 'message'))[0], {type:'bridge-upgrade-capable',releaseId:id,port});
+    const {identity} = await waitForDaemonReady(installDir, port);
+    assert.equal(identity.pid, child.pid);
+    assert.equal(identity.port, port);
+    assert.equal(identity.releaseId, id);
+    return child;
+  }
+  await activateImmutableRelease({installDir,releaseId:from});
+  const old = await launch(from, ['--workspace', workspace]);
+  await verifyScope();
+  const observeDaemon = async () => {
+    const {identity} = await waitForDaemonReady(installDir, port);
+    return {state:'Authenticated', pid:identity.pid, port:identity.port, releaseId:identity.releaseId};
+  };
+  const publish = extra => activateSupervisedLocalRelease({installDir,releaseId:to,
+    child:old,observeDaemon,...extra});
+  const denied = await publish({preflightCheck:() => false});
+  assert.equal(denied.state, 'publication-failed');
+  let observations = 0;
+  await assert.rejects(publish({observeDaemon:async () => {
+    const info = await observeDaemon();
+    return ++observations === 1 ? info : {...info, pid:info.pid + 1};
+  }}), /BRIDGE_HANDOFF_DAEMON_CHANGED/);
+  assert.equal(resolveLauncherTarget(installDir).releaseId, from);
+  assert.equal(old.exitCode, null);
+  const request = {type:'bridge-upgrade-if-idle',from,to,requestId:crypto.randomUUID()};
+  const blocked = await rollbackImmutableRelease({installDir,failedRelease:{current:to,previous:from}});
+  assert.equal(blocked.error, 'daemon_already_running');
+  const socket = net.connect(port, '127.0.0.1');
+  t.after(() => socket.destroy());
+  await wait(socket,'connect');
+  socket.write('GET / HTTP/1.1\r\n');
+  const result = await publish({preflightCheck:async () => {
+    for (const [message, reason] of [[{...request,to:'wrong'},'identity'],[request,'busy']]) {
+      const reply = wait(old,'message');
+      old.send(message);
+      assert.deepEqual((await reply)[0], {type:'bridge-upgrade-deferred',reason,requestId:request.requestId});
+    }
+    const closed = wait(socket,'close');
+    socket.destroy();
+    await closed;
+    return true;
+  }});
+  if (result.child) children.push(result.child);
+  assert.equal(result.state, fail ? 'recovered' : 'started');
+  assert.equal(result.ok, !fail);
+  assert.equal(result.servingReleaseId, fail ? from : to);
+  assert.equal(old.exitCode, 0);
+  const {identity} = await waitForDaemonReady(installDir, port);
+  assert.equal(identity.pid, result.child.pid);
+  assert.equal(identity.port, port);
+  assert.equal(identity.releaseId, fail ? from : to);
+  await verifyScope();
+  assert.equal(resolveLauncherTarget(installDir).releaseId, identity.releaseId);
+  assert.equal(readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME).pointer.releaseId, from);
+  // Handoff preserves argv. A separate launch must restore scope from disk alone.
+  if (!fail) {
+    await stopChild(result.child);
+    await launch(to, []);
+    await verifyScope();
+  }
+});
+
+test('failed cold launch rolls back to a serving Bridge on the original port', async () => {
+  const root = makeTempDir('ac-cold-fallback-');
+  const installDir = path.join(root, 'install');
+  const children = [];
+  try {
+    const port = await findAdjacentFreePorts(2);
+    const good = makeBridgeSourceCopy(path.join(root, 'good'));
+    const bad = makeBridgeSourceCopy(path.join(root, 'bad'));
+    fs.writeFileSync(path.join(bad.srcBridge, 'windows-bridge-cli.mjs'),
+      'export async function runBridgeCli() { process.exitCode = 42; }');
+    const {installed} = installLauncherShims({installDir, sourceBridgeDir:good.srcBridge});
+    const stage = (src, version) => stageImmutableRelease({
+      installDir, version, sourceBridgeDir:src.srcBridge, sourceMcpPath:src.mcpPath,
+    }).releaseId;
+    const stable = stage(good, '5.6.0');
+    const candidate = stage(bad, '5.7.0');
+    const launch = () => {
+      const child = spawn(process.execPath, [installed['bridge-launcher.mjs'], 'start',
+        '--mode', 'local', '--port', String(port), '--data-dir', installDir], {
+        env:{...process.env, AC_DISABLE_BOOT_HEAL:'1', AC_BRIDGE_INSTALL_DIR:installDir},
+        windowsHide:true, stdio:'ignore', timeout:20000,
+      });
+      children.push(child);
+      return child;
+    };
+    const verifyStable = async () => {
+      const child = launch();
+      const {identity} = await waitForDaemonReady(installDir, port);
+      assert.equal(identity.pid, child.pid);
+      assert.equal(identity.port, port);
+      assert.equal(identity.releaseId, stable);
+      return child;
+    };
+    await activateImmutableRelease({installDir, releaseId:stable, preflightCheck:() => ({ok:true})});
+    await stopChild(await verifyStable());
+    let exitCode;
+    const result = await activateImmutableRelease({installDir, releaseId:candidate, preflightCheck:async () => {
+      const child = launch();
+      exitCode = await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('exit', resolve);
+      });
+      // No readiness receipt: even a missing return must not approve the candidate.
+    }});
+    assert.equal(exitCode, 42);
+    assert.equal(result.rolledBack, true);
+    assert.equal(result.activeReleaseId, stable);
+    await verifyStable();
+  } finally {
+    for (const child of children) await stopChild(child);
+    fs.rmSync(root, {recursive:true, force:true});
+  }
+});
+
+test('Windows installer recovers a failed cold launch with real processes', {skip:process.platform !== 'win32'}, async t => {
+  const root = makeTempDir('ac-real-rollback-');
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const installDir = path.join(root, 'install');
+  const port = await findAdjacentFreePorts(11);
+  const good = makeBridgeSourceCopy(path.join(root, 'good'));
+  const bad = makeBridgeSourceCopy(path.join(root, 'bad'));
+  fs.writeFileSync(path.join(bad.srcBridge, 'windows-bridge-cli.mjs'),
+    'export async function runBridgeCli() { process.exitCode = 42; }');
+  const {installed} = installLauncherShims({installDir, sourceBridgeDir:good.srcBridge});
+  const activate = async (src, version) => {
+    const {releaseId} = stageImmutableRelease({
+      installDir, version, sourceBridgeDir:src.srcBridge, sourceMcpPath:src.mcpPath,
+    });
+    await activateImmutableRelease({installDir, releaseId});
+    return releaseId;
+  };
+  const stable = await activate(good, '5.6.0');
+  const candidate = await activate(bad, '5.7.0');
+  const {psExe, psLoader, q} = powerShellReleaseFixture();
+  const script = [
+    psLoader,
+    "foreach ($name in 'Read-BridgeRuntimeFile','Get-BridgeDaemonObservation','Test-BridgeSameDaemonObservation','Start-BridgeDaemonWithVerifiedIdentity') {",
+    "  $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)",
+    "  . ([scriptblock]::Create($fn.Extent.Text))",
+    "}",
+    "function Assert-BridgeStartupPreflight { @{Task=$null; Shortcut=$null} }",
+    "$script:children = [Collections.ArrayList]::new()",
+    "function Start-Process {",
+    "  $p = Microsoft.PowerShell.Management\\Start-Process @args",
+    "  [void]$script:children.Add($p); return $p",
+    "}",
+    "$env:AC_DISABLE_BOOT_HEAL='1'; $effectiveMode='local'; $OpenAIProfile='fixture'",
+    "$InstallDir=$env:AC_BRIDGE_INSTALL_DIR=" + q(installDir),
+    "$Port=" + port + "; $nodeExe=" + q(process.execPath),
+    "$launcherCliEntry=" + q(installed['bridge-launcher.mjs']),
+    "$launcherArgLine=" + q(`"${installed['bridge-launcher.mjs']}" start --mode local --profile fixture --port ${port} --data-dir "${installDir}"`),
+    'try {',
+    '  $result = Start-BridgeDaemonWithVerifiedIdentity ' + q(candidate) + ' ' + q(stable),
+    '  if ($children.Count -ne 2 -or $children[0].ExitCode -ne 42 -or $children[1].HasExited) { throw "wrong launch sequence" }',
+    '  if ($result.Origin -ne "recovered" -or $result.Port -ne $Port -or $result.ReleaseId -cne ' + q(stable) + ') { throw "wrong recovery" }',
+    '  "RecoveredVerified"',
+    '} finally { foreach ($p in $children) { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() } } }',
+  ].join('\n');
+  const output = execFileSync(psExe, ['-NoProfile','-NonInteractive','-EncodedCommand',
+    Buffer.from(script, 'utf16le').toString('base64')], {encoding:'utf8', windowsHide:true});
+  assert.match(output, /RecoveredVerified/);
+  assert.equal(resolveLauncherTarget(installDir).releaseId, stable);
+  assert.equal(readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME).pointer.releaseId, stable,
+    'automatic recovery must not promote the failed build to fallback');
+  assert.equal(await isPortFree(port), true);
+});
+
 test('atomic pointer swap rolls back cleanly when new release fails preflight and supports explicit rollback', async () => {
   const tmpRoot = makeTempDir('ac-imm-rollback-');
   const installDir = path.join(tmpRoot, 'install');
@@ -313,6 +640,20 @@ test('atomic pointer swap rolls back cleanly when new release fails preflight an
     // 6. GC preserves current, previous, and keepReleaseIds, pruning only stale unpinned releases
     const oldMtime = new Date(Date.now() - 48 * 60 * 60 * 1000);
     fs.utimesSync(stagedV2.releaseDir, oldMtime, oldMtime);
+    const live = await acquireSingleInstanceFence({dataDir:installDir, scope:'daemon'});
+    assert.equal(live.acquired, true);
+    try {
+      assert.equal((await pruneInactiveReleases({installDir})).reason, 'daemon_in_use');
+      assert.ok(fs.existsSync(stagedV2.releaseDir));
+    } finally {
+      await live.release();
+    }
+    const fallbackFile = path.join(installDir, PREVIOUS_RELEASE_FILENAME);
+    const saved = fs.readFileSync(fallbackFile);
+    fs.writeFileSync(fallbackFile, '{');
+    assert.equal((await pruneInactiveReleases({installDir})).reason, 'invalid_pointer');
+    assert.ok(fs.existsSync(stagedV2.releaseDir));
+    fs.writeFileSync(fallbackFile, saved);
     const pruned = await pruneInactiveReleases({ installDir, keepReleaseIds: [] });
     assert.equal(pruned.ok, true);
     assert.deepEqual(pruned.removed, [stagedV2.releaseId]);
@@ -354,6 +695,33 @@ for (const fault of ['EPERM', 'no-op']) {
   });
 }
 
+test('repeated staging keeps the running fallback and reports the actual pointer', async t => {
+  const root = makeTempDir('ac-repeated-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const installDir = path.join(root, 'install');
+  const { srcBridge, mcpPath } = makeBridgeSourceCopy(path.join(root, 'src'));
+  const stage = releaseId => stageImmutableRelease({ installDir, releaseId,
+    sourceBridgeDir: srcBridge, sourceMcpPath: mcpPath });
+  const pointer = name => JSON.parse(fs.readFileSync(path.join(installDir, name))).releaseId;
+  for (const releaseId of ['first', 'second']) {
+    stage(releaseId);
+    await activateImmutableRelease({ installDir, releaseId });
+  }
+  stage('third');
+  const activate = live => activateImmutableRelease({ installDir, releaseId: 'third', observeDaemon: async () => live });
+  for (const live of [null, { state: 'Authenticated', releaseId: 'unrelated' }]) {
+    await assert.rejects(activate(live), /ROLLBACK_IDENTITY_UNVERIFIED/);
+    assert.equal(pointer(CURRENT_RELEASE_FILENAME), 'second');
+    assert.equal(pointer(PREVIOUS_RELEASE_FILENAME), 'first');
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await activate({ state: 'Authenticated', releaseId: 'first' });
+    assert.equal(result.previousReleaseId, 'first');
+    assert.equal(pointer(CURRENT_RELEASE_FILENAME), 'third');
+    assert.equal(pointer(PREVIOUS_RELEASE_FILENAME), 'first');
+  }
+});
+
 test('failed activation preserves both pointers and refuses to overwrite a corrupt fallback', async t => {
   const tmpRoot = makeTempDir('ac-imm-switch-');
   t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
@@ -368,6 +736,14 @@ test('failed activation preserves both pointers and refuses to overwrite a corru
   const current = path.join(installDir, CURRENT_RELEASE_FILENAME);
   const previous = path.join(installDir, PREVIOUS_RELEASE_FILENAME);
   const before = [current, previous].map(file => fs.readFileSync(file));
+  for (const failedRelease of [
+    {current:'stale', previous:'first'},
+    {current:'second', previous:'stale'},
+  ]) {
+    const result = await rollbackImmutableRelease({installDir, failedRelease});
+    assert.equal(result.error, 'stale_upgrade_pair');
+    assert.deepEqual([current, previous].map(file => fs.readFileSync(file)), before);
+  }
   const rename = fs.renameSync;
   const fault = t.mock.method(fs, 'renameSync', (src, dst) => {
     if (dst === current) throw new Error('blocked_current_switch');
@@ -375,6 +751,11 @@ test('failed activation preserves both pointers and refuses to overwrite a corru
   });
   await assert.rejects(activate('third'), /blocked_current_switch/);
   fault.mock.restore();
+  const fallbackFile = path.join(installDir, 'releases', 'second', 'bridge', 'bridge-events.mjs');
+  const original = fs.readFileSync(fallbackFile);
+  fs.appendFileSync(fallbackFile, 'modified');
+  await assert.rejects(activate('third'), /BRIDGE_ROLLBACK_UNVERIFIED/);
+  fs.writeFileSync(fallbackFile, original);
   assert.deepEqual([current, previous].map(file => fs.readFileSync(file)), before);
   fs.writeFileSync(previous, '{invalid');
   await assert.rejects(activate('third'), /BRIDGE_POINTER_CORRUPT/);
@@ -458,6 +839,7 @@ test('concurrent second daemon startup fails closed without clobbering local-con
     assert.equal(ready1.identity.pid, daemon1.pid);
     assert.equal(ready1.identity.port, basePort);
     assert.equal(ready1.identity.releaseId, stagedV1.releaseId);
+    assert.equal((await pruneInactiveReleases({installDir})).reason, 'daemon_in_use');
     const tokenBefore = fs.readFileSync(path.join(installDir, 'local-control-token.txt'), 'utf8');
     const portJsonBefore = fs.readFileSync(path.join(installDir, 'bridge-port.json'), 'utf8');
 
@@ -580,6 +962,7 @@ test('frozen launcher\\windows-full-mcp.mjs executes real stdio MCP handshake an
 
   try {
     const { installed } = installLauncherShims({ installDir, sourceBridgeDir: srcV1.srcBridge });
+    fs.writeFileSync(path.join(installDir, 'bridge-config.json'), JSON.stringify({fullAccess:true}));
     const staged = stageImmutableRelease({
       installDir,
       sourceBridgeDir: srcV1.srcBridge,
@@ -653,9 +1036,9 @@ test('frozen launcher\\windows-full-mcp.mjs executes real stdio MCP handshake an
 test('Windows PowerShell 5.1 Publish-BridgeImmutableRelease performs atomic switch, preflight rollback, explicit restore, and install.lock fencing', { skip: process.platform !== 'win32' }, () => {
   const tmpRoot = makeTempDir('ac-imm-ps51-');
   const installDir = path.join(tmpRoot, 'install');
-  const srcV1 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v1'), 'ps-v1');
-  const srcV2 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v2'), 'ps-v2');
-  const srcV3 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v3'), 'ps-v3');
+  const srcV1 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v1'), 'ps-v1', '5.6.0');
+  const srcV2 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v2'), 'ps-v2', '5.7.0');
+  const srcV3 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v3'), 'ps-v3', '5.8.0');
   const { psExe, q, psLoader } = powerShellReleaseFixture();
 
   try {
@@ -663,8 +1046,13 @@ test('Windows PowerShell 5.1 Publish-BridgeImmutableRelease performs atomic swit
       psLoader,
       '$installDir=' + q(installDir) + ';',
       '$files=@(' + REQUIRED_BRIDGE_FILES.map(q).join(',') + ');',
-      '$r1 = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV1.srcBridge) + ' -SourceMcpPath ' + q(srcV1.mcpPath) + ' -BridgeFiles $files -Version "5.6.0";',
-      '$r2 = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV2.srcBridge) + ' -SourceMcpPath ' + q(srcV2.mcpPath) + ' -BridgeFiles $files -Version "5.7.0";',
+      '$r1 = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV1.srcBridge) + ' -SourceMcpPath ' + q(srcV1.mcpPath) + ' -BridgeFiles $files -Version "5.6.0" -PreflightCheck { $true };',
+      '$r2 = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV2.srcBridge) + ' -SourceMcpPath ' + q(srcV2.mcpPath) + ' -BridgeFiles $files -Version "5.7.0" -PreflightCheck { [pscustomobject]@{ok=$true} };',
+      'foreach ($pair in @(@{dir=' + q(srcV1.srcBridge) + ';mcp=' + q(srcV3.mcpPath) + '},@{dir=' + q(srcV3.srcBridge) + ';mcp=' + q(srcV1.mcpPath) + '})) {',
+      '  try { $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir $pair.dir -SourceMcpPath $pair.mcp -BridgeFiles $files -Version "5.8.0"; throw "Mixed release accepted" }',
+      '  catch { if ($_.Exception.Message -notlike "BRIDGE_VERSION_MISMATCH:*") { throw } }',
+      '  if ((Read-BridgeReleasePointer $installDir).Pointer.releaseId -cne $r2.ReleaseId -or (Read-BridgeReleasePointer $installDir "previous-release.json").Pointer.releaseId -cne $r1.ReleaseId) { throw "Mixed release moved a pointer" }',
+      '}',
       '$lock = [IO.File]::Open((Join-Path $installDir "current-release.json"), "Open", "Read", "ReadWrite");',
       'try {',
       '  $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV3.srcBridge) + ' -SourceMcpPath ' + q(srcV3.mcpPath) + ' -BridgeFiles $files -Version "5.8.0"',
@@ -676,9 +1064,33 @@ test('Windows PowerShell 5.1 Publish-BridgeImmutableRelease performs atomic swit
       '  $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV3.srcBridge) + ' -SourceMcpPath ' + q(srcV3.mcpPath) + ' -BridgeFiles $files -Version "5.8.0" -PreflightCheck { param($ctx) throw "simulated_ps_preflight_error" }',
       '} catch { $failMsg = $_.Exception.Message };',
       '$afterFailPtr = (Read-BridgeReleasePointer -TargetInstallDir $installDir).Pointer.releaseId;',
+      'foreach ($probe in @({ @{ok=$false} }, { [pscustomobject]@{ok=$false} }, { $true; $false }, { $null }, { @{ok="true"} })) {',
+      '  $rejected = $false',
+      '  try { $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV3.srcBridge) + ' -SourceMcpPath ' + q(srcV3.mcpPath) + ' -BridgeFiles $files -Version "5.8.0" -PreflightCheck $probe }',
+      '  catch { if ($_.Exception.Message -notmatch "BRIDGE_RELEASE_PREFLIGHT_FAILED") { throw }; $rejected = $true }',
+      '  if (!$rejected -or (Read-BridgeReleasePointer -TargetInstallDir $installDir).Pointer.releaseId -ne $r2.ReleaseId) { throw "failed preflight was not rolled back" }',
+      '}',
       '$v1StillValid = (Test-BridgeImmutableRelease -TargetInstallDir $installDir -ReleaseId $r1.ReleaseId).Ok;',
       '$v2StillValid = (Test-BridgeImmutableRelease -TargetInstallDir $installDir -ReleaseId $r2.ReleaseId).Ok;',
-      '$restored = Restore-BridgePreviousRelease -TargetInstallDir $installDir;',
+      '$live = { @{State="Authenticated"; ReleaseId=$r1.ReleaseId} };',
+      'try { $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV3.srcBridge) + ' -SourceMcpPath ' + q(srcV3.mcpPath) + ' -BridgeFiles $files -Version "5.8.0" -ObserveDaemon { @{State="Authenticated"; ReleaseId="unrelated"} }; throw "accepted unrelated daemon" }',
+      'catch { if ($_.Exception.Message -notlike "BRIDGE_ROLLBACK_IDENTITY_UNVERIFIED*") { throw } }',
+      '$oldFile = Join-Path $installDir ("releases/" + $r1.ReleaseId + "/bridge/windows-bridge-cli.mjs");',
+      '$saved = [IO.File]::ReadAllBytes($oldFile); [IO.File]::AppendAllText($oldFile, "modified");',
+      'try { $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV3.srcBridge) + ' -SourceMcpPath ' + q(srcV3.mcpPath) + ' -BridgeFiles $files -Version "5.8.0" -ObserveDaemon $live; throw "accepted corrupted fallback" }',
+      'catch { if ($_.Exception.Message -notlike "BRIDGE_ROLLBACK_UNVERIFIED:*") { throw } }',
+      'finally { [IO.File]::WriteAllBytes($oldFile, $saved) }',
+      'if ((Read-BridgeReleasePointer $installDir).Pointer.releaseId -cne $r2.ReleaseId -or (Read-BridgeReleasePointer $installDir "previous-release.json").Pointer.releaseId -cne $r1.ReleaseId) { throw "fallback failure changed pointers" }',
+      '$r3 = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV3.srcBridge) + ' -SourceMcpPath ' + q(srcV3.mcpPath) + ' -BridgeFiles $files -Version "5.8.0" -ObserveDaemon $live -PreflightCheck { $true };',
+      'if ($r3.PreviousReleaseId -cne $r1.ReleaseId -or (Read-BridgeReleasePointer $installDir "previous-release.json").Pointer.releaseId -cne $r1.ReleaseId) { throw "staged release displaced live fallback" };',
+      'try { $null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV2.srcBridge) + ' -SourceMcpPath ' + q(srcV2.mcpPath) + ' -BridgeFiles $files -Version "5.7.0" -ObserveDaemon { @{State="Unknown"} }; throw "accepted unknown state" }',
+      'catch { if ($_.Exception.Message -notlike "BRIDGE_ROLLBACK_IDENTITY_UNVERIFIED*") { throw } }',
+      'if ((Read-BridgeReleasePointer $installDir).Pointer.releaseId -cne $r3.ReleaseId -or (Read-BridgeReleasePointer $installDir "previous-release.json").Pointer.releaseId -cne $r1.ReleaseId) { throw "unknown observation changed pointers" }',
+      '$null = Publish-BridgeImmutableRelease -TargetInstallDir $installDir -SourceBridgeDir ' + q(srcV2.srcBridge) + ' -SourceMcpPath ' + q(srcV2.mcpPath) + ' -BridgeFiles $files -Version "5.7.0" -ObserveDaemon $live -PreflightCheck { $true };',
+      'try { $null = Restore-BridgePreviousRelease -TargetInstallDir $installDir -ExpectedCurrent "stale" -ExpectedPrevious $r1.ReleaseId; throw "unexpected stale restore" }',
+      'catch { if ($_.Exception.Message -notlike "BRIDGE_ROLLBACK_STALE:*") { throw } }',
+      '$restored = Restore-BridgePreviousRelease -TargetInstallDir $installDir -ExpectedCurrent $r2.ReleaseId -ExpectedPrevious $r1.ReleaseId;',
+      'if ((Read-BridgeReleasePointer -TargetInstallDir $installDir -Filename "previous-release.json").Pointer.releaseId -cne $r2.ReleaseId) { throw "manual switch lost displaced version" }',
       '$afterRestorePtr = (Read-BridgeReleasePointer -TargetInstallDir $installDir).Pointer.releaseId;',
       '$lockMsg = "";',
       '$held = [IO.File]::Open((Join-Path $installDir "install.lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None);',
@@ -745,6 +1157,7 @@ test('launcher\\windows-full-mcp.mjs enforces Kill Switch without env overrides 
 
   try {
     const { installed } = installLauncherShims({ installDir, sourceBridgeDir: srcV1.srcBridge });
+    fs.writeFileSync(path.join(installDir, 'bridge-config.json'), JSON.stringify({fullAccess:true}));
     const staged = stageImmutableRelease({
       installDir,
       sourceBridgeDir: srcV1.srcBridge,
@@ -868,8 +1281,8 @@ test('fresh-install rollback deletion failure: PowerShell throws on a locked poi
 test('Windows JS and PS 5.1 share identical releaseId, bidirectional install pipe fence, and reject pre-planted junctions', { skip: process.platform !== 'win32' }, async () => {
   const tmpRoot = makeTempDir('ac-imm-interop-');
   const installDir = path.join(tmpRoot, 'install');
-  const srcV1 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v1'), 'parity-v1');
-  const srcV2 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v2'), 'parity-v2');
+  const srcV1 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v1'), 'parity-v1', '5.6.0');
+  const srcV2 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-v2'), 'parity-v2', '5.7.0');
   const { psExe, q, psLoader } = powerShellReleaseFixture();
 
   let psHolder = null;

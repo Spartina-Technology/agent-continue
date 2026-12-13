@@ -381,7 +381,13 @@ def verify_guided_browser(config, root, ticket, origin, deadline):
         raise FixtureError("guided_browser_failed")
 
 
-def require_listener_stopped(port, deadline):
+def require_listener_stopped(port, drive_deadline):
+    # The installer must already have exited on time. Give Windows a separate
+    # refusal window; 255 + 10 seconds stays inside the parent's 270s watchdog.
+    started = time.monotonic()
+    if started >= drive_deadline:
+        raise FixtureError("browser_listener_stop_unconfirmed")
+    deadline = started + CLOSE_SECONDS
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             # Windows can take about two seconds to report a loopback refusal.
@@ -391,7 +397,8 @@ def require_listener_stopped(port, deadline):
             return
         except TimeoutError:
             pass  # Only a refusal proves the loopback listener stopped.
-        time.sleep(0.05)
+        if (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(remaining, 0.05))
     raise FixtureError("browser_listener_stop_unconfirmed")
 
 
@@ -472,7 +479,7 @@ def drive(config):
         if tail is None or output_lines(tail):
             raise FixtureError("unexpected_post_pair_output")
         if port is not None:
-            require_listener_stopped(port, min(deadline, time.monotonic() + CLOSE_SECONDS))
+            require_listener_stopped(port, deadline)
         return result
     except FixtureError:
         observation = (getattr(terminal, "pair_protocol_observation", None)

@@ -104,7 +104,7 @@ const bootReadiness = () => ({
     { TaskName: 'Private Research MCP Login Resume', State: 'Ready' },
   ],
   NetworkProfileEvents: [],
-  LatestReconcileReceipt: { State: 'VerifiedSplit', RolledBack: false, At: '2026-11-29T00:59:15.0000000-06:00' },
+  LatestReconcileReceipt: { State: 'VerifiedSplit', RolledBack: false, CampusDnsVerified: true, At: '2026-11-29T00:59:15.0000000-06:00' },
   ActionsTaken: [],
 });
 const requirements = [
@@ -318,6 +318,8 @@ test('boot readiness requires a post-boot tunnel, enabled MCP tasks and verified
 for (const [name, processes] of [
   ['two clients', [{ CreationDate: '2026-11-29T06:56:00Z' }, { CreationDate: '2026-11-29T06:57:00Z' }]],
   ['missing start time', [{}]],
+  ['inaccessible path', [{ CreationDate: '2026-11-29T06:57:00Z', ExecutablePath: null }]],
+  ['unrelated executable', [{ CreationDate: '2026-11-29T06:57:00Z', ExecutablePath: 'C:\\tunnel-client\\other.exe' }]],
   ['start time without an offset', [{ CreationDate: '2026-11-29T06:57:00' }]],
   ['start time before this boot', [{ CreationDate: '2026-11-29T04:05:02.499Z' }]],
   ['start time after observation', [{ CreationDate: '2026-11-29T07:00:00.001Z' }]],
@@ -343,6 +345,9 @@ test('boot readiness rejects disabled autostart, missing tunnel, stale evidence 
     ['future auto login marker', value => { value.EasyConnectAutoLoginObservedAt = '2026-11-29T07:00:01.000Z'; }, 'acceptance_boot_auto_login'],
     ['auto login after online', value => { value.EasyConnectAutoLoginObservedAt = '2026-11-29T06:59:01.000Z'; }, 'acceptance_boot_auto_login'],
     ['split drift', value => { value.LatestReconcileReceipt.State = 'AwaitingApprovedNetwork'; }, 'acceptance_boot_split'],
+    ['campus DNS failed', value => { value.LatestReconcileReceipt.CampusDnsVerified = false; }, 'acceptance_boot_split'],
+    ['campus DNS missing', value => { delete value.LatestReconcileReceipt.CampusDnsVerified; }, 'acceptance_boot_split'],
+    ['campus DNS string', value => { value.LatestReconcileReceipt.CampusDnsVerified = 'false'; }, 'acceptance_boot_split'],
     ['stale audit', value => { value.McpAuditFile.LastWriteTime = '2026-11-28T22:00:00.000Z'; }, 'acceptance_boot_audit'],
     ['actions taken', value => { value.ActionsTaken = ['reconnect']; }, 'acceptance_boot_actions'],
   ]) {
@@ -365,6 +370,18 @@ for (const [field, name, reason] of [
   assert.deepEqual(result.checks.find(check => check.name === 'tunnel-process'), { name: 'tunnel-process', ok: true });
 });
 
+test('current health files require a live matching listener from before the file write', () => {
+  const snapshot = bootReadiness();
+  snapshot.TunnelClientProcesses[0].ProcessId = 42;
+  const check = () => verifyBootReadiness(snapshot).checks.find(c => c.name === 'health-fresh').ok;
+  for (const id of [null, 0, 43, '42', 42]) {
+    snapshot.TunnelHealthFile.ListenerProcessId = id;
+    assert.equal(check(), id === 42);
+  }
+  snapshot.TunnelHealthFile.LastWriteTime = '2026-11-29T06:56:59.000Z';
+  assert.equal(check(), false);
+});
+
 test('boot readiness distinguishes absent observations from malformed snapshot fields', () => {
   const omitted = bootReadiness();
   delete omitted.McpAuditFile;
@@ -379,6 +396,7 @@ test('boot readiness distinguishes absent observations from malformed snapshot f
 
 for (const [label, at] of [
   ['previous boot', '2026-11-28T22:05:02.4990000-06:00'],
+  ['receipt before automatic login', '2026-11-29T06:57:59.999Z'],
   ['after observation', '2026-11-29T07:00:00.001Z'],
   ['missing clock offset', '2026-11-29T06:59:15.000'],
   ['missing timestamp', undefined],
@@ -926,6 +944,8 @@ test('boot readiness observer reads run information separately from task registr
       [pscustomobject]@{ TaskName = 'Private Research MCP Admin'; State = 'Ready' }
       [pscustomobject]@{ TaskName = 'Private Research MCP Login Resume'; State = 'Ready' }
       [pscustomobject]@{ TaskName = 'AgentContinue Official Runtime'; State = 'Running' }
+      [pscustomobject]@{ TaskName = 'AgentContinue Bridge Daemon'; State = 'Running' }
+      [pscustomobject]@{ TaskName = 'WKU-EasyConnect-Private-LLM-Relay'; State = 'Disabled' }
       [pscustomobject]@{ TaskName = 'Unrelated Startup Task'; State = 'Ready' }
     }
     function Get-ScheduledTaskInfo {
@@ -935,6 +955,10 @@ test('boot readiness observer reads run information separately from task registr
           [pscustomobject]@{ LastRunTime = [datetime]::new(2026, 11, 29, 8, 16, 6, [DateTimeKind]::Utc); LastTaskResult = 0 }
         }
         'Private Research MCP Login Resume' { throw 'runtime information unavailable' }
+        'AgentContinue Bridge Daemon' {
+          [pscustomobject]@{ LastRunTime = [datetime]::new(2026, 11, 29, 8, 16, 8, [DateTimeKind]::Utc); LastTaskResult = 267009 }
+        }
+        'WKU-EasyConnect-Private-LLM-Relay' { throw 'no run information' }
         'AgentContinue Official Runtime' {
           [pscustomobject]@{ LastRunTime = [datetime]::new(2026, 11, 29, 8, 16, 7, [DateTimeKind]::Utc); LastTaskResult = 1 }
         }
@@ -950,6 +974,8 @@ test('boot readiness observer reads run information separately from task registr
     { TaskName: 'Private Research MCP Admin', State: 'Ready', LastRunTime: '2026-11-29T08:16:06.0000000Z', LastTaskResult: 0 },
     { TaskName: 'Private Research MCP Login Resume', State: 'Ready', LastRunTime: null, LastTaskResult: null },
     { TaskName: 'AgentContinue Official Runtime', State: 'Running', LastRunTime: '2026-11-29T08:16:07.0000000Z', LastTaskResult: 1 },
+    { TaskName: 'AgentContinue Bridge Daemon', State: 'Running', LastRunTime: '2026-11-29T08:16:08.0000000Z', LastTaskResult: 267009 },
+    { TaskName: 'WKU-EasyConnect-Private-LLM-Relay', State: 'Disabled', LastRunTime: null, LastTaskResult: null },
   ]);
   assert.deepEqual(value.ActionsTaken, []);
 });
@@ -963,7 +989,10 @@ test('boot readiness observer projects a parseable UTC tunnel process creation t
       [CmdletBinding()] param([string]$ClassName, [string[]]$Property, [string]$Filter)
       if ($ClassName -eq 'Win32_OperatingSystem') {
         [pscustomobject]@{ LastBootUpTime = [datetime]::new(2026, 11, 29, 4, 5, 0, [DateTimeKind]::Utc) }
-      } elseif ($ClassName -eq 'Win32_Process' -and -not $Filter) {
+      } elseif ($ClassName -eq 'Win32_Process' -and $Filter -eq "Name='tunnel-client.exe'") {
+        if ($Property -contains 'CommandLine') { throw 'unnecessary process data' }
+        [pscustomobject]@{ Name = 'tunnel-client.exe'; ProcessId = 1233; ParentProcessId = 41;
+          ExecutablePath = $null; CreationDate = [datetime]::new(2026, 11, 29, 4, 5, 30, [DateTimeKind]::Utc) }
         [pscustomobject]@{ Name = 'tunnel-client.exe'; ProcessId = 1234; ParentProcessId = 42;
           ExecutablePath = 'C:\\fixture\\tunnel-client.exe'; CreationDate = [datetime]::new(2026, 11, 29, 4, 6, 0, [DateTimeKind]::Utc) }
       }
@@ -973,7 +1002,9 @@ test('boot readiness observer projects a parseable UTC tunnel process creation t
     { env, encoding: 'utf8', timeout: 20000, windowsHide: true, shell: false });
   assert.equal(result.status, 0, result.stderr);
   const value = JSON.parse(result.stdout);
-  assert.deepEqual(value.TunnelClientProcesses.map(process => process.CreationDate), ['2026-11-29T04:06:00.0000000Z']);
+  assert.equal(value.TunnelClientProcesses[0].ExecutablePath, null);
+  assert.deepEqual(value.TunnelClientProcesses.map(process => process.CreationDate),
+    ['2026-11-29T04:05:30.0000000Z', '2026-11-29T04:06:00.0000000Z']);
 });
 
 test('boot readiness observer allows an omitted MCP audit path', { skip: process.platform !== 'win32' }, t => {

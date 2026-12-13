@@ -13,9 +13,10 @@ function t(key, ...values) {
 await initializeLanguage();
 
 import { DEFAULT_CONFIG, normalizeUrl, readConfig, validateTarget } from './config.js';
+import { reportedBridgeVersion } from './bridge-origin.mjs';
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { importPromptFile, SUPPORTED_ACCEPT } from './file-import.js';
-import { buildActivityExport } from './activity-export.js';
+import { buildActivityExport, readExportHealth } from './activity-export.js';
 import { sanitizeDeliveryDiagnostics } from './delivery-diagnostics.js';
 
 const $ = id => document.getElementById(id);
@@ -588,11 +589,12 @@ function bridgeChannelState(data) {
   const profileId = data.officialProfile?.tunnelId;
   const runtimeId = data.oneClick?.tunnelId;
   const conflictingIds = profileId && runtimeId && profileId !== runtimeId;
-  const official = !conflictingIds && data.tunnelMode === 'openai' && (transport?.openaiTunnel?.ready ??
+  const held = data.tunnelHealth?.paused === true || data.tunnelHealth?.ambiguous === true || Boolean(data.tunnelHealth?.profileHold || data.profileHold);
+  const official = !held && !conflictingIds && data.tunnelMode === 'openai' && (transport?.openaiTunnel?.ready ??
     (data.officialProfile?.valid === true && legacyReady)) === true;
   const tunnelOk = official || publicOk || (data.tunnelMode !== 'openai' &&
     (transport?.anyChannelReady ?? legacyReady) === true);
-  const paused = data.security?.paused === true || data.capabilities?.paused === true ||
+  const paused = data.paused === true || data.security?.paused === true || data.capabilities?.paused === true ||
     data.layers?.L6_revocation?.paused === true;
   const liveState = paused ? 'paused' : (tunnelOk ? 'ok' : 'degraded');
   return { liveState, official, paused };
@@ -600,8 +602,9 @@ function bridgeChannelState(data) {
 
 function buildBridgeSummaryMarkdown(data) {
   const d = data || {};
+  const version = reportedBridgeVersion(d);
   const lines = [
-    `Agent Continue Bridge${d.version ? ' v' + String(d.version) : ''} (${String(d.tunnelMode || '--')})`,
+    `Agent Continue Bridge${version ? ' v' + version : ''} (${String(d.tunnelMode || '--')})`,
     `Ready: ${bridgeChannelState(d).liveState === 'ok'} | Doctor: ${d.doctor ? (d.doctor.ok ? 'PASS' : 'FAIL') : '--'}`,
   ];
   if (d.summary) {
@@ -708,6 +711,7 @@ async function refreshBridgeSummaryAndLogs() {
 
     if (refreshId !== bridgeRefreshId) return;
     if (!res) {
+      if ($('bridgeLogsEmptyText')) $('bridgeLogsEmptyText').textContent = t('本机连接器暂未启动或未响应');
       setConnectStatusDot('unreachable');
       if ($('bridgeSummaryState')) $('bridgeSummaryState').textContent = t('本机连接器暂未启动或未响应');
       if ($('bridgeLogBadge')) $('bridgeLogBadge').textContent = t('离线');
@@ -718,6 +722,7 @@ async function refreshBridgeSummaryAndLogs() {
     }
 
     if (res.status === 401 || res.status === 403) {
+      if ($('bridgeLogsEmptyText')) $('bridgeLogsEmptyText').textContent = t('连接器需要重新配对');
       setConnectStatusDot('needs-pair');
       if ($('bridgeSummaryState')) $('bridgeSummaryState').textContent = t('连接器需要重新配对');
       if ($('bridgeLogBadge')) $('bridgeLogBadge').textContent = t('需配对');
@@ -727,9 +732,14 @@ async function refreshBridgeSummaryAndLogs() {
       return;
     }
 
-    if (!res.ok) return;
-    const data = await res.json().catch(() => null);
-    if (refreshId !== bridgeRefreshId || !data || data.ok !== true) return;
+    const data = res.ok ? await res.json().catch(() => null) : null;
+    if (refreshId !== bridgeRefreshId) return;
+    if (data?.ok !== true) {
+      if ($('bridgeLogMeta')) $('bridgeLogMeta').textContent = t('日志暂不可用，请稍后刷新。');
+      if ($('bridgeLogsEmptyText')) $('bridgeLogsEmptyText').textContent = t('日志暂不可用，请稍后刷新。');
+      if ($('bridgeLogsUnpaired')) $('bridgeLogsUnpaired').hidden = false;
+      return;
+    }
 
     const { liveState, official, paused } = bridgeChannelState(data);
     const tunnelId = data.oneClick?.tunnelId || data.officialProfile?.tunnelId;
@@ -741,7 +751,8 @@ async function refreshBridgeSummaryAndLogs() {
     const fleetTotal = Number(data.fleet?.totalProfiles || 0);
     const fleetHealthy = Number(data.fleet?.healthyProfiles || 0);
     const docSummary = data.doctor ? `Doctor: ${data.doctor.ok ? 'PASS' : 'FAIL'}` : 'Doctor: --';
-    const metaParts = [data.version ? `Bridge v${String(data.version)}` : 'Bridge', docSummary];
+    const version = reportedBridgeVersion(data);
+    const metaParts = [version ? `Bridge v${version}` : 'Bridge', docSummary];
     if (fleetTotal > 0) metaParts.push(`Profiles: ${fleetHealthy}/${fleetTotal}`);
     const warnCnt = Number(data.summary?.warnCount || 0);
     const errCnt = Number(data.summary?.errorCount || 0);
@@ -1605,7 +1616,8 @@ $('exportBridgeDiagBtn')?.addEventListener('click', () => {
     format: 'agent-continue-bridge-diagnostics',
     exportedAt: new Date().toISOString(),
     online: true,
-    version: d.version || '5.9.1',
+    version: reportedBridgeVersion(d),
+    extensionVersion: chrome.runtime.getManifest?.()?.version ?? null,
     generatedAt: d.generatedAt || new Date().toISOString(),
     tunnelMode: d.tunnelMode || null,
     tunnelDetail: d.tunnelDetail || null,
@@ -1629,12 +1641,17 @@ $('clearLogs').addEventListener('click', () => act('CLEAR_LOGS'));
 $('exportLogs').addEventListener('click', async () => {
   try {
     const extensionVersion = chrome.runtime.getManifest?.()?.version;
-    const stored = await chrome.storage.local.get(['logs', 'deliveryDiagnostics', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth']);
-    const health = (await chrome.storage.session.get('diagnosticsHealth')).diagnosticsHealth || stored.diagnosticsHealth;
-    downloadJson('agent-continue-activity.json', buildActivityExport({ logs: stored.logs, deliveries: stored.deliveryDiagnostics,
+    const stored = await chrome.storage.local.get(['logs', 'deliveryDiagnostics', 'deliveryEvictions', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth']);
+    const health = await readExportHealth(chrome.storage.session, stored.diagnosticsHealth);
+    const report = buildActivityExport({ logs: stored.logs, deliveries: stored.deliveryDiagnostics,
+      deliveryEvictions: stored.deliveryEvictions,
       incidentLogs: stored.incidentLogs, incidentDeliveries: stored.incidentDeliveries, activityStats: stored.activityStats,
-      diagnosticsHealth: health, extensionVersion }));
-    tell(t('已请求下载诊断日志。分享前请检查文件。'));
+      diagnosticsHealth: health, extensionVersion });
+    downloadJson('agent-continue-activity.json', report);
+    const windowStats = report.coverage.deliveryWindow;
+    tell(windowStats.historyCoverage === 'insufficient-snapshots'
+      ? t`已请求下载。累计发送 ${windowStats.summarySentEvents} 次，仅保留 ${windowStats.retainedSentSnapshots} 条发送明细。分享前请检查文件。`
+      : t('已请求下载诊断日志。分享前请检查文件。'));
   } catch { tell(t('未能导出诊断日志。没有上传文件。'), true); }
 });
 $('diagnoseTiming')?.addEventListener('click', async () => {

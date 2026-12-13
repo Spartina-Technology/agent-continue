@@ -58,7 +58,7 @@ CWS_PURE_RUNTIME_FILES = (
     "LICENSE", "CHANGELOG.md", "PRIVACY.md", "VALIDATION.md", "ALTERNATIVES.md", "CONTRIBUTING.md",
     "icons/icon-16.png", "icons/icon-32.png", "icons/icon-48.png", "icons/icon-128.png",
 )
-CWS_PURE_STRIP_FILES = ("background.js", "activity-export.js")
+CWS_PURE_STRIP_FILES = ("background.js", "activity-export.js", "connect.js")
 CWS_PURE_BANNED_CODE_TOKENS = (
     b"nativeMessaging",
     b"connectNative",
@@ -831,6 +831,23 @@ def package_private_chatgpt(app_id, output_directory):
     return output
 
 
+def validate_bridge_labels(payload):
+    """Compare embedded runtime labels with both immutable-release defaults."""
+    versions = set()
+    for filename, declaration, count in (
+        ("bridge/streamable-http-server.mjs", b"const BRIDGE_VERSION", 1),
+        ("native/desktop-commander/windows-full-mcp.mjs", b"export const SERVER_VERSION", 1),
+        ("bridge/release-manager.mjs", b"version", 2),
+    ):
+        matches = re.findall(rb"\b" + declaration + rb"""\s*=\s*['"](\d+\.\d+\.\d+)['"]""", payload[filename])
+        if len(matches) != count:
+            raise PackageError(f"Cannot verify Windows Bridge version in {filename}")
+        versions.update(matches)
+    if len(versions) != 1:
+        raise PackageError("Windows Bridge runtime and release versions disagree")
+    return versions.pop()
+
+
 def package_windows_bridge(root, output_directory=None):
     """Build the canonical standalone Windows Bridge archive with exact bridge/ layout."""
     root = Path(root)
@@ -855,6 +872,7 @@ def package_windows_bridge(root, output_directory=None):
             if not stat.S_ISREG(info.st_mode):
                 raise PackageError(f"Windows Bridge entry is not a regular file: {rel_src}")
             staged_bytes[arcname] = stream.read()
+    validate_bridge_labels(staged_bytes)
 
     temporary = None
     try:

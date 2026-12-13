@@ -4,13 +4,54 @@ import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
+import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { REQUIRED_RELEASE_FILES } from './release-manager.mjs';
 
 const execFileAsync = promisify(execFile);
+
+test('loopback readiness does not imply observed MCP activity', async t => {
+  const { probeTunnelLoopbackHealth } = await import('./one-click-engine.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-health-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'health.url');
+  fs.writeFileSync(file, 'http://127.0.0.1:12345');
+  for (const [body, code, expected] of [
+    [{ component: 'mcp', status: 'unknown', state: 'not_observed' }, 200, 'not_observed'],
+    [{}, 200, 'not_observed'], [null, 200, 'not_observed'],
+    [{ state: 'ready' }, 503, 'not_observed'],
+    [{ component: 'other', state: 'ready' }, 200, 'not_observed'],
+    [{ status: 'unknown', state: 'ready' }, 200, 'unknown'],
+    [{ state: 'ready', limited: true }, 200, 'limited'],
+    [{ status: 'ready' }, 200, 'ready'],
+  ]) {
+    const result = await probeTunnelLoopbackHealth(file, async (url, options) => {
+      assert.equal(options.redirect, 'error');
+      return url.endsWith('/readyz') ? new Response('ready') :
+        new Response(body ? JSON.stringify(body) : 'invalid', { status: code });
+    });
+    assert.equal(result.ready, true);
+    assert.equal(result.mcpState, expected);
+    assert.equal(result.mcpObservation, null);
+  }
+  for (const partial of [true, false]) {
+    const result = await probeTunnelLoopbackHealth(file, async url =>
+      url.endsWith('/readyz') ? new Response('ready') : Response.json({
+        component: 'mcp', state: 'discovered', details: {
+          initialize: {ok: false}, server_discover: {ok: true},
+          tools_list: {ok: true, complete: true, partial, retained_count: 1, tool_names: ['private']},
+        },
+      }));
+    assert.deepEqual(result.mcpObservation, {
+      initializeOk: false, serverDiscoverOk: true, toolsListComplete: !partial, retainedToolCount: 1,
+    });
+  }
+});
 import { createStreamableHttpBridge } from './streamable-http-server.mjs';
 import { createSecurityGuard } from './mcp-security.mjs';
 import { parseQuickTunnelUrl, parseTailscaleDnsName, startTunnelSupervisor } from './tunnel-supervisor.mjs';
@@ -31,6 +72,7 @@ import {
   resolveHealthUrlCandidates,
   runOneClickSetupAndHeal,
   syncNativeProfileShaIfUnpaused,
+  observeManagedCommand,
   unprotectAdminKeyAtRest,
 } from './one-click-engine.mjs';
 
@@ -246,6 +288,7 @@ test('Windows startup registration requires exact readback after installer succe
     [[task, shortcut], 'unverified'],
     [[{...task, state:'Disabled'}, shortcut], 'verified'],
     [[{...task, args:vbs + ' --workspace-only --workspace "C:\\Scope"'}], 'verified'],
+    [[{...task, args:vbs + ' --workspace-only --workspace-read-only --workspace "C:\\Scope"'}], 'verified'],
   ]) {
     const result = ensureWindowsPersistenceTask({
       platform:'win32', dataDir:dir, env:{SystemRoot:'C:\\Windows'}, profile:'test-profile', verifyOnly:true,
@@ -306,10 +349,232 @@ test('Windows installer daemon reuse never attributes pre-existing readiness to 
   ]);
 });
 
+test('pinned handoff recovers on the original port after a transient bind conflict', async t => {
+  const dir = makeTempDir();
+  const blocker = net.createServer();
+  blocker.listen(0, '127.0.0.1');
+  await once(blocker, 'listening');
+  const port = blocker.address().port;
+  const bridge = createStreamableHttpBridge({dataDir:dir, port, requireExactPort:true, deferLocalTokenWrite:true});
+  t.after(async () => {
+    if (blocker.listening) blocker.close();
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, {recursive:true, force:true});
+  });
+  const failures = [];
+  bridge.server.on('error', err => {
+    failures.push(err.code);
+    if (failures.length === 2) blocker.close();
+  });
+  const initial = ['listening', 'error'].map(event => bridge.server.listeners(event));
+  const started = await bridge.start();
+  assert.deepEqual(failures, ['EADDRINUSE', 'EADDRINUSE']);
+  assert.equal(started.port, port);
+  assert.equal(bridge.server.address().port, port);
+  assert.deepEqual(['listening', 'error'].map(event => bridge.server.listeners(event)), initial);
+});
+
+test('upgrade stop preserves full MCP capacity and expires only idle sessions without another request', async () => {
+  const dir = makeTempDir();
+  let clock = Date.now();
+  const bridge = createStreamableHttpBridge({dataDir:dir, port:0, now:() => clock});
+  try {
+    const {port} = await bridge.start();
+    const peers = [];
+    bridge.server.on('connection', socket => peers.push(once(socket, 'close')));
+    const headers = { 'Content-Type':'application/json', Authorization:'Bearer ' + bridge.oauth.getStaticBearerToken() };
+    async function request(method, session) {
+      const response = await fetch('http://127.0.0.1:' + port + '/mcp', {
+        method:'POST',
+        headers:session ? {...headers, 'mcp-session-id':session} : headers,
+        body:JSON.stringify({jsonrpc:'2.0', id:1, method, params:{}}),
+      });
+      await response.text();
+      assert.equal(response.status, 200);
+      return response.headers.get('mcp-session-id');
+    }
+    const first = await request('initialize');
+    assert.ok(first);
+    for (let i = 1; i < 256; i++) {
+      clock += 10000;
+      await request('initialize');
+    }
+    clock += 10000;
+    await request('ping', first);
+    bridge.server.closeIdleConnections();
+    await Promise.all(peers);
+    clock += 2 * 60 * 60 * 1000;
+    assert.equal(await bridge.stopForUpgradeIfIdle(), false);
+    clock++;
+    assert.equal(await bridge.stopForUpgradeIfIdle(), true);
+  } finally {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+test('upgrade stop preserves a real waiting child until its original session delivers and exits', async () => {
+  const dir = makeTempDir();
+  const bridge = createStreamableHttpBridge({dataDir:dir, port:0, workspaceRoots:[dir]});
+  const {callTool} = bridge.mcpRuntime;
+  try {
+    await bridge.start();
+    const task = await callTool('start_process', {
+      command:process.execPath, cwd:dir, initialWaitMs:5000,
+      args:['-e', `
+        const watchdog = setTimeout(() => process.exit(2), 15000);
+        process.stdin.once('data', () => {
+          require('node:fs').writeFileSync('delivery.txt', String(process.pid));
+          clearTimeout(watchdog);
+          process.exit(0);
+        });
+        console.log('waiting');
+      `],
+    });
+    assert.equal(task.running, true);
+    assert.match(task.stdout, /waiting/);
+    const base = 'http://127.0.0.1:' + bridge.getPort();
+    const readBlockers = async () => {
+      const closed = once(bridge.server, 'connection').then(([peer]) => once(peer, 'close'));
+      const response = await fetch(base + '/api/status', {
+        headers: { Origin: base, 'X-Bridge-Local-Token': bridge.localControlToken, Connection: 'close' },
+      });
+      const status = await response.json();
+      await closed;
+      return status.upgradeBlockers;
+    };
+    assert.deepEqual(await readBlockers(), ['children-or-unknown']);
+    assert.equal(await bridge.stopForUpgradeIfIdle(), false);
+    assert.equal(bridge.server.listening, true);
+    const result = await callTool('interact_with_process', {
+      sessionId:task.sessionId, input:'finish', waitMs:5000,
+    });
+    assert.equal(result.pid, task.pid);
+    assert.equal(result.running, false);
+    assert.equal(result.exitCode, 0);
+    assert.equal(fs.readFileSync(path.join(dir, 'delivery.txt'), 'utf8'), String(task.pid));
+    assert.deepEqual(await readBlockers(), []);
+    assert.equal(await bridge.stopForUpgradeIfIdle(), true);
+  } finally {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+test('Windows loopback self-test skips inventory while explicit status still collects it', async () => {
+  const dataDir = makeTempDir();
+  let probes = 0;
+  const bridge = createStreamableHttpBridge({
+    dataDir, port:0, mcpRuntimeOptions:{
+      platform:'win32', homedir:dataDir,
+      spawn() { probes++; throw new Error('inventory unavailable'); },
+    },
+  });
+  try {
+    fs.mkdirSync(path.join(dataDir, '.ssh'));
+    fs.writeFileSync(path.join(dataDir, '.ssh', 'config'), 'Host fixture-only\n');
+    const handle = bridge.mcpRuntime.handleParsedPayload;
+    const statusArgs = [];
+    bridge.mcpRuntime.handleParsedPayload = msg => {
+      if (msg.params?.name === 'windows_status') statusArgs.push(msg.params.arguments);
+      return handle(msg);
+    };
+    const {port, localControlToken} = await bridge.start();
+    const base = `http://127.0.0.1:${port}`;
+    const response = await fetch(base + '/api/self-test', {
+      method:'POST', body:'{}',
+      headers:{Origin:base, 'X-Bridge-Local-Token':localControlToken, 'Content-Type':'application/json'},
+    });
+    assert.equal((await response.json()).checks.loopbackToolRoundTrip.windowsStatusOk, true);
+    assert.deepEqual(statusArgs, [{includeSshHosts:false, includeVpnAdapters:false}]);
+    assert.equal(probes, 0);
+    const full = await bridge.mcpRuntime.callTool('windows_status');
+    assert.deepEqual(full.sshHostAliases, ['fixture-only']);
+    assert.equal(probes, 1);
+  } finally {
+    await bridge.stop();
+    fs.rmSync(dataDir, {recursive:true, force:true});
+  }
+});
+
+test('operator pause during self-test survives probe cleanup', async () => {
+  const dataDir = makeTempDir();
+  const bridge = createStreamableHttpBridge({dataDir, port:0});
+  try {
+    const {port, localControlToken} = await bridge.start();
+    const base = `http://127.0.0.1:${port}`;
+    const localHeaders = {Origin:base, 'X-Bridge-Local-Token':localControlToken, 'Content-Type':'application/json'};
+    // Inject an operator pause precisely during the asynchronous pause probe.
+    let interrupted = false;
+    const interrupt = req => {
+      if (req.url !== '/api/runtime-identity') return;
+      interrupted = true;
+      bridge.security.setPaused(true);
+      bridge.server.off('request', interrupt);
+    };
+    bridge.server.prependListener('request', interrupt);
+    await (await fetch(`${base}/api/self-test`, {
+      method:'POST', headers:localHeaders, body:'{}',
+    })).json();
+    assert.equal(interrupted, true);
+    assert.equal(bridge.security.isPaused(), true, 'self-test must not undo operator pause');
+  } finally {
+    await bridge.stop();
+    fs.rmSync(dataDir, {recursive:true, force:true});
+  }
+});
+
+test('upgrade stop refuses partial sockets, unknown and busy runtimes without cleanup', async () => {
+  const dir = makeTempDir();
+  const bridge = createStreamableHttpBridge({dataDir:dir, port:0});
+  let socket;
+  try {
+    const {port} = await bridge.start();
+    const idle = bridge.mcpRuntime.hasRunningChildren;
+    bridge.mcpRuntime.cleanupAllChildren = () => assert.fail('destructive cleanup');
+    for (const probe of [undefined, () => undefined, () => true]) {
+      bridge.mcpRuntime.hasRunningChildren = probe;
+      assert.equal(await bridge.stopForUpgradeIfIdle(), false);
+      assert.equal(bridge.server.listening, true);
+    }
+    bridge.mcpRuntime.hasRunningChildren = idle;
+    const connected = once(bridge.server, 'connection');
+    socket = net.connect(port, '127.0.0.1');
+    const [peer] = await connected;
+    socket.write('GET / HTTP/1.1\r\n');
+    assert.equal(await bridge.stopForUpgradeIfIdle(), false);
+    const closed = once(peer, 'close');
+    socket.destroy();
+    peer.destroy();
+    await closed;
+    bridge.security.setPaused(true);
+    assert.equal(await bridge.stopForUpgradeIfIdle(), false);
+    assert.equal(bridge.server.listening, true);
+    bridge.security.setPaused(false);
+    // Simulate a handler outliving its socket, then failing while reading the body.
+    const req = Object.assign(new EventEmitter(), {
+      method:'POST', url:'/api/one-click', socket:{ remoteAddress:'127.0.0.1' },
+      headers:{ host:'127.0.0.1:' + port, 'x-bridge-local-token':bridge.localControlToken },
+    });
+    const pending = bridge.server.listeners('request')[0](req, {writeHead() {}, end() {}});
+    assert.equal(await bridge.stopForUpgradeIfIdle(), false);
+    req.emit('error', new Error('disconnected'));
+    await pending;
+    assert.equal(await bridge.stopForUpgradeIfIdle(), true);
+    assert.equal(bridge.server.listening, false);
+  } finally {
+    socket?.destroy();
+    bridge.server.close();
+    fs.rmSync(dir, {recursive:true, force:true});
+  }
+});
+
 test('Bridge runtime identity is secret-free and uses the existing local authentication gate without a listener', async () => {
   const dir = makeTempDir();
   try {
-    const bridge = createStreamableHttpBridge({dataDir:dir, port:39140, tunnelMode:'openai', openaiProfile:'fixture-profile'});
+    const receipt = {profile:'fixture-profile', tunnelReady:true, mcpHealth:'discovered', summary:'previous'};
+    const bridge = createStreamableHttpBridge({dataDir:dir, profileDir:dir, port:39140, tunnelMode:'openai',
+      openaiProfile:'fixture-profile', getLastOneClick:() => receipt});
     const handler = bridge.server.listeners('request')[0];
     async function request({address = '127.0.0.1', headers = {}, url = '/api/runtime-identity', method = 'GET'} = {}) {
       const out = {};
@@ -320,6 +585,16 @@ test('Bridge runtime identity is secret-free and uses the existing local authent
       return out;
     }
     const local = {'x-bridge-local-token':bridge.localControlToken};
+    const readStatus = async () => (await request({url:'/api/status', headers:local})).body;
+    const historical = await readStatus();
+    assert.equal(historical.oneClick.summary, 'previous');
+    assert.equal(historical.tunnelHealth.ready, false);
+    assert.equal(historical.tunnelHealth.mcpState, 'not_observed');
+    receipt.profile = 'other-profile';
+    assert.equal((await readStatus()).oneClick, null);
+    receipt.profile = 'fixture-profile';
+    receipt.tunnelId = 'tunnel_other_123456';
+    assert.equal((await readStatus()).oneClick, null);
     assert.equal((await request()).status, 403);
     assert.equal((await request({headers:{'x-bridge-local-token':'9'.repeat(48)}})).status, 403);
     assert.equal((await request({headers:{'x-bridge-local-token':'\u00e9'.repeat(48)}})).status, 403);
@@ -433,6 +708,11 @@ test('Windows Bridge upgrade defers legacy 404 before replacing the installed pa
       "$unpack=$ast.Find({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Expand-Archive'},$true);",
       "$copy=$ast.Find({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Copy-Item'},$true);",
       "$log=$ast.Find({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-BridgeInstallLog'},$true);",
+      "$dry=@($ast.EndBlock.Statements | Where-Object {$_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$PreflightOnly'});",
+      "if ($dry.Count -ne 1 -or $dry[0].Extent.StartOffset -le $calls[0].Extent.EndOffset -or $dry[0].Extent.EndOffset -ge $log.Extent.StartOffset) { throw 'preflight boundary moved' };",
+      "$check=[scriptblock]::Create($dry[0].Extent.Text + [Environment]::NewLine + 'throw ''preflight fell through''');",
+      "$probe=& { $PreflightOnly=$true; $NoPersist=$false; $nodeExe=$null; & $check } | ConvertFrom-Json;",
+      "if ($probe.State -ne 'UpgradeGuardsPassed' -or $probe.LocalNodeAvailable -ne $false -or $probe.ActivationTested -ne $false -or !$probe.StartupTargetChecked) { throw 'unexpected preflight verdict' };",
       "$plan=$ast.Find({param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-BridgeStartupActionArguments'},$true);",
       "if ($calls.Count -ne 4 -or -not $plan -or $plan.Extent.StartOffset -ge $calls[0].Extent.StartOffset -or $calls[0].Extent.StartOffset -ge $log.Extent.StartOffset -or $calls[1].Extent.StartOffset -ge $unpack.Extent.StartOffset -or $calls[-1].Extent.StartOffset -ge $copy.Extent.StartOffset) { throw 'Pre-copy ownership plan or gates are missing or out of order' };",
       "foreach($name in 'Assert-BridgePayloadUpdateAllowed','Test-BridgeSameDaemonObservation','Assert-BridgeStartupPreflight','Assert-BridgeOwnedTask','Get-BridgeOwnedStartupShortcut','Resolve-BridgeStartupSid') {",
@@ -1183,6 +1463,50 @@ test('Tunnel supervisor parses Tailscale DNSName and Cloudflare Quick Tunnel URL
   await cfSup.stop();
 });
 
+test('workspace doctor checks the exact managed tools without expecting desktop access', async t => {
+  const {verifyMcpToolsHandshake} = await import('./one-click-engine.mjs');
+  const {fileURLToPath} = await import('node:url');
+  const dataDir = makeTempDir('ac-scoped-doctor-');
+  t.after(() => fs.rmSync(dataDir, { recursive:true, force:true }));
+  const cfg = path.join(dataDir, 'bridge-config.json');
+  const mcpScriptPath = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const check = spawnSync => verifyMcpToolsHandshake({dataDir, mcpScriptPath, spawnSync});
+  const list = (...names) => JSON.stringify({id:2,result:{tools:names.map(name => ({name}))}});
+  const pair = list('read_file','write_file');
+  assert.equal(check(() => ({status:0, stdout:pair})).ok, false);
+  fs.writeFileSync(cfg, JSON.stringify({fullAccess:false, workspaceRoots:[fs.mkdtempSync(path.join(dataDir,'work-'))]}));
+  const real = check();
+  assert.equal(real.ok, true, real.detail);
+  assert.equal(real.tools, 2);
+  for (const stdout of [list('read_file'), list('read_file','read_file'), list('read_file','write_file','echo'),
+    list(...Array(26).fill('echo')), pair + '\n' + pair]) {
+    assert.equal(check(() => ({status:0,stdout})).ok, false);
+  }
+  assert.equal(check(() => ({status:1,stdout:pair})).ok, false);
+  const policy = path.join(dataDir, 'bridge-policy.json');
+  const interrupted = check(() => {
+    fs.writeFileSync(policy, JSON.stringify({paused:true}));
+    return {status:0, stdout:pair};
+  });
+  assert.equal(interrupted.ok, false);
+  assert.match(interrupted.detail, /paused/);
+  const unexpected = () => assert.fail('must not spawn while held');
+  assert.equal(check(unexpected).ok, false);
+  fs.writeFileSync(policy, '{');
+  assert.equal(check(unexpected).ok, false);
+  fs.writeFileSync(policy, JSON.stringify({paused:false}));
+  assert.equal(check().ok, true);
+  const readRoot = fs.realpathSync.native(makeTempDir('ac-scoped-doctor-read-'));
+  t.after(() => fs.rmSync(readRoot,{recursive:true,force:true}));
+  fs.writeFileSync(cfg, JSON.stringify({fullAccess:false,workspaceReadOnly:true,workspaceRoots:[readRoot]}));
+  const readOnly = check();
+  assert.equal(readOnly.ok,true,readOnly.detail);
+  assert.equal(readOnly.tools,1);
+  for (const stdout of [list('write_file'), list('echo'), pair]) {
+    assert.equal(check(() => ({status:0,stdout})).ok,false);
+  }
+});
+
 test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integrated doctor, and exposes /api/one-click safely', async () => {
   assert.equal(compareSemver('0.0.22', '0.0.19'), 1);
   assert.equal(compareSemver('0.0.22', '0.0.22'), 0);
@@ -1190,6 +1514,7 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
   assert.equal(sums.get('tunnel-client-v0.0.22-windows-amd64.zip'), 'a'.repeat(64));
 
   const dataDir = makeTempDir('ac-oneclick-data-');
+  fs.writeFileSync(path.join(dataDir, 'bridge-config.json'), JSON.stringify({fullAccess:true}));
   const profileDir = makeTempDir('ac-oneclick-prof-');
   const fakeBin = path.join(dataDir, 'bin', process.platform === 'win32' ? 'tunnel-client.exe' : 'tunnel-client');
   fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
@@ -1236,11 +1561,16 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
       profile: 'demo-workstation',
       tunnelId: 'tunnel_demo_12345678',
       apiKey: 'sk-synthetic-demo-key-value',
+      onHealTunnel: async () => ({ healthy: false }),
+      fetch: async () => ({ok:false,status:503}),
       allowDownload: false,
       skipPersistence: true,
       spawnSync: mockSpawnSync,
     });
-    assert.equal(full.ok, true, JSON.stringify(full));
+    assert.equal(full.ok, false, 'doctor alone cannot confirm runtime readiness');
+    assert.equal(full.healAttempted, true);
+    assert.equal(full.healed, false);
+    assert.equal(full.steps.find(step => step.id === 'doctor').status, 'fail');
     assert.equal(full.needsInput, false);
     assert.equal(full.mcpTools, 26);
     assert.equal(full.doctor.passed, 3);
@@ -1253,6 +1583,20 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
     assert.ok(savedEnvBody.includes('AC_BRIDGE_AUDIT_LOG='));
     assert.ok(savedProfile.control_plane.api_key.startsWith('file:'));
     assert.ok(!JSON.stringify(full).includes('sk-synthetic-demo-key-value'));
+    const switchOptions = {
+      dataDir, profileDir, profile: 'demo-workstation', tunnelId: 'tunnel_other_12345678',
+      allowDownload: false, skipPersistence: true, spawnSync: mockSpawnSync,
+    };
+    const originalFile = path.join(profileDir, 'demo-workstation.yaml');
+    const originalProfile = fs.readFileSync(originalFile);
+    for (const apiKey of ['', 'sk-synthetic-replacement']) {
+      const opts = {...switchOptions, apiKey};
+      const refused = await runOneClickSetupAndHeal(opts);
+      assert.equal(refused.code, 'tunnel_binding_requires_separate_profile');
+      assert.throws(() => configureOrUpgradeOfficialProfile(opts), /tunnel_binding_requires_separate_profile/);
+      assert.deepEqual(fs.readFileSync(originalFile), originalProfile);
+      assert.equal(fs.existsSync(originalFile + '.bak'), false);
+    }
 
     // 3. OpenAI watchdog automatically respawns tunnel-client on unexpected crash exit and passes AC_BRIDGE_POLICY_FILE & AC_BRIDGE_AUDIT_LOG
     let spawns = 0;
@@ -1269,6 +1613,8 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
       healthIntervalMs: 0,
       spawn(_exe, _args, opts) {
         spawns += 1;
+        assert.equal(opts.stdio, 'ignore', 'never leave tunnel log pipes unread');
+        assert.equal(opts.windowsHide, true);
         spawnEnvs.push(opts?.env || {});
         const c = new EventEmitter();
         c.stdout = new EventEmitter();
@@ -1279,6 +1625,8 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
       },
     });
     assert.equal(spawns, 1);
+    assert.equal(oaSup.getHealth().ready, false, 'spawn is not readiness');
+    assert.equal(oaSup.getHealth().managed, true);
     assert.equal(spawnEnvs[0].AC_BRIDGE_POLICY_FILE, path.join(dataDir, 'bridge-policy.json'));
     assert.equal(spawnEnvs[0].AC_BRIDGE_AUDIT_LOG, path.join(dataDir, 'audit.jsonl'));
 
@@ -1296,8 +1644,11 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
       assert.equal(unprotectAdminKeyAtRest({ dataDir }), 'sk-admin-dpapi-roundtrip-test');
     }
     spawned[0].emit('exit', 1);
+    assert.equal(oaSup.getHealth().managed, false);
+    assert.equal(oaSup.getHealth().healthy, false);
     await new Promise(r => setTimeout(r, 80));
     assert.equal(spawns, 2, 'Watchdog must automatically respawn OpenAI tunnel-client after crash');
+    assert.equal(oaSup.getHealth().ready, false, 'replacement must pass its own probe');
     await oaSup.stop();
 
     // 4. POST /api/one-click enforces localhost + local CSRF token
@@ -1324,7 +1675,9 @@ test('One-Click Engine configures profile, upgrades 409/18-tool MCP, runs integr
       });
       assert.equal(okRes.status, 200);
       const payload = await okRes.json();
-      assert.equal(payload.ok, true);
+      assert.equal(payload.ok, false, 'HTTP 200 is not proof of tunnel readiness');
+      assert.equal(payload.tunnelReady, false);
+      assert.equal(payload.doctor.ok, true);
       assert.equal(payload.mcpTools, 26);
     } finally {
       await bridge.stop();
@@ -1653,6 +2006,7 @@ test('YAML 1.2 profile parsing, dual health paths, OS process fence, fail-closed
       profileDir,
       profile: 'private-research',
       mcpCommand: `node "${fakeMcp}"`,
+      env: { LOCALAPPDATA: localAppData, APPDATA: fakeHome, USERPROFILE: fakeHome },
     });
     const upgraded = inspectOfficialProfile({
       profile: 'private-research',
@@ -1758,10 +2112,10 @@ test('YAML 1.2 profile parsing, dual health paths, OS process fence, fail-closed
     // 6. v5.0.1 fail-closed syncNativeProfileShaIfUnpaused on upgrade/verify & tamper/pause safety
     const syncRoot = makeTempDir('ac-v501-sha-sync-');
     try {
-      const syncEnv = { LOCALAPPDATA: syncRoot, USERPROFILE: syncRoot };
+      const syncEnv = { LOCALAPPDATA: syncRoot, USERPROFILE: syncRoot, APPDATA: syncRoot };
       const syncDataDir = path.join(syncRoot, 'AgentContinueBridge');
       const syncAcDir = path.join(syncRoot, 'AgentContinue');
-      const syncProfiles = path.join(syncRoot, 'tunnel-profiles');
+      const syncProfiles = path.join(syncRoot, 'tunnel-client');
       const syncMcpScript = path.join(syncDataDir, 'app', 'native', 'desktop-commander', 'windows-full-mcp.mjs');
       fs.mkdirSync(path.dirname(syncMcpScript), { recursive: true });
       fs.mkdirSync(syncAcDir, { recursive: true });
@@ -1788,7 +2142,7 @@ test('YAML 1.2 profile parsing, dual health paths, OS process fence, fail-closed
       fs.writeFileSync(ftPath, JSON.stringify({ format: 'agent-continue-official-fleet', version: 1, entries: { 'sync-main': { alias: 'sync-main', paused: false, profileSha256: staleSha } } }), 'utf8');
 
       // (a) Upgrade path (needsWrite === true) updates SHA in both unpaused files
-      const upgRes = configureOrUpgradeOfficialProfile({
+      const upgradeOptions = {
         dataDir: syncDataDir,
         profileDir: syncProfiles,
         profile: 'sync-main',
@@ -1796,7 +2150,17 @@ test('YAML 1.2 profile parsing, dual health paths, OS process fence, fail-closed
         env: syncEnv,
         platform: 'win32',
         spawnSync: () => ({ status: 1, stdout: '' }),
-      });
+      };
+      const originalBytes = fs.readFileSync(staleYamlPath);
+      const backupPath = staleYamlPath + '.bak';
+      fs.mkdirSync(backupPath);
+      assert.throws(() => configureOrUpgradeOfficialProfile(upgradeOptions), /official_profile_backup_failed/);
+      assert.deepEqual(fs.readFileSync(staleYamlPath), originalBytes);
+      assert.equal(fs.readdirSync(syncProfiles).some(name => name.includes('.bak.tmp.')), false);
+      for (const file of [rtPath, ftPath]) assert.ok(fs.readFileSync(file, 'utf8').includes(staleSha));
+      fs.rmdirSync(backupPath);
+      const upgRes = configureOrUpgradeOfficialProfile(upgradeOptions);
+      assert.deepEqual(fs.readFileSync(backupPath), originalBytes);
       assert.equal(upgRes.action, 'upgraded');
       let discSync = discoverOfficialProfiles({ profileDir: syncProfiles, env: syncEnv, platform: 'win32' });
       assert.equal(discSync[0].paused, false, 'upgraded profile must sync unpaused SHA and clear shaDrift');
@@ -1804,6 +2168,16 @@ test('YAML 1.2 profile parsing, dual health paths, OS process fence, fail-closed
       // (b) Re-verify path (needsWrite === false) also refreshes stale SHA
       fs.writeFileSync(rtPath, JSON.stringify({ format: 'agent-continue-official-runtime', version: 1, alias: 'sync-main', paused: false, profileSha256: staleSha }), 'utf8');
       fs.writeFileSync(ftPath, JSON.stringify({ format: 'agent-continue-official-fleet', version: 1, entries: { 'sync-main': { alias: 'sync-main', paused: false, profileSha256: staleSha } } }), 'utf8');
+      const blockedStage = ftPath + '.tmp.' + process.pid;
+      fs.mkdirSync(blockedStage);
+      try {
+        const before = [rtPath, ftPath].map(file => fs.readFileSync(file));
+        assert.equal(syncNativeProfileShaIfUnpaused({
+          ...upgradeOptions, alias: 'sync-main', profilePath: staleYamlPath, mcpScript: syncMcpScript,
+        }), false);
+        assert.deepEqual([rtPath, ftPath].map(file => fs.readFileSync(file)), before);
+        assert.equal(fs.existsSync(rtPath + '.tmp.' + process.pid), false);
+      } finally { fs.rmdirSync(blockedStage); }
       const verRes = configureOrUpgradeOfficialProfile({
         dataDir: syncDataDir,
         profileDir: syncProfiles,
@@ -1910,6 +2284,7 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
     const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const pairSecret = 'TestPairSecret_AbCdEfGh0123456789';
     const psCmd = [String.raw`
+      function Read-Host { return $env:AC_FIXTURE_EMPTY_DIR }
       function Get-NetTCPConnection { [CmdletBinding()] param() }
       function Microsoft.PowerShell.Commands.GetItemCommand {
         [CmdletBinding()] param([string]$LiteralPath, [switch]$Force)
@@ -1937,11 +2312,12 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
       [Net.ServicePointManager]::SecurityProtocol=3072;
     `, `try { irm http://127.0.0.1:${port}/install-bridge.ps1 | iex } catch { $_.Exception.Message; exit 1 }`].join('\n');
     const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
-    async function runBootstrap(appData, taskState = 'Absent') {
+    async function runBootstrap(appData, taskState = 'Absent', guide = {}) {
       try {
         await execFileAsync(psExe, ['-NoP', '-EP', 'Bypass', '-EncodedCommand', Buffer.from(psCmd, 'utf16le').toString('base64')], {
           env: {
             ...process.env, LOCALAPPDATA: appData, TEMP: tmpEnvDir, TMP: tmpEnvDir, AC_PAIR: pairSecret,
+            AC_GUIDE: guide.version, AC_FIXTURE_EMPTY_DIR: guide.root, AC_INSTALL_WORKSPACE: undefined,
             AC_TEST_BASE_URL: `http://127.0.0.1:${port}`, AC_FIXTURE_BRIDGE_TASK_STATE: taskState,
             [pathKey]: path.dirname(process.execPath) + path.delimiter + (process.env[pathKey] || ''),
           },
@@ -1957,6 +2333,8 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
           ['task-active', /BRIDGE_UPGRADE_TASK_ACTIVE/],
           ['identity-unverified', /BRIDGE_UPGRADE_IDENTITY_UNVERIFIED/],
           ['bundle-capability', /BRIDGE_BUNDLE_PRECOPY_GUARD_REQUIRED/],
+          ['wrong-version', /BRIDGE_GUIDED_VERSION_MISMATCH/],
+          ['not-empty', /BRIDGE_EMPTY_WORKSPACE_REQUIRED/],
           ['checksum', /SHA-256 verification failed/],
         ].find(([, pattern]) => pattern.test(output))?.[0] || 'unexpected-bootstrap-failure';
         return { exitCode: Number.isInteger(error.code) ? error.code : null, result };
@@ -1982,7 +2360,29 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
     assert.ok(logText.includes('Bootstrap completed successfully.'), 'install.log missing completion line');
     assert.ok(!logText.includes(pairSecret), 'install.log must NEVER expose raw AC_PAIR secret');
 
+    const version = JSON.parse(fs.readFileSync(path.join(repoRoot, 'manifest.json'), 'utf8')).version;
+    const root = fs.mkdtempSync(path.join(tmpRoot, '[client] test '));
+    const guidedHome = fs.mkdtempSync(path.join(tmpRoot, 'guided-'));
+    const guided = { version, root };
+    assert.deepEqual(await runBootstrap(guidedHome, 'Absent', guided), { exitCode: 0, result: 'completed' });
+    const control = path.join(guidedHome, 'AgentContinueBridge');
+    const pointer = JSON.parse(fs.readFileSync(path.join(control, 'current-release.json'), 'utf8'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(control, 'releases', pointer.releaseId, 'release-manifest.json'), 'utf8'));
+    assert.equal(manifest.workspacePolicyVersion, 1);
+    assert.deepEqual(fs.readdirSync(root), []);
+    const rejectHome = fs.mkdtempSync(path.join(tmpRoot, 'reject-'));
+    const reject = async (opts, result) => {
+      assert.deepEqual(await runBootstrap(rejectHome, 'Absent', opts), { exitCode: 1, result });
+      assert.equal(fs.existsSync(path.join(rejectHome, 'AgentContinueBridge', 'current-release.json')), false);
+    };
+    await reject({ root, version: '0.0.0' }, 'wrong-version');
+    await reject({ root: serveDir, version }, 'not-empty');
+    const sums = path.join(serveDir, 'SHA256SUMS');
+    fs.appendFileSync(sums, fs.readFileSync(sums));
+    await reject(guided, 'checksum');
+
     const activeInstallRoot = path.join(tmpRoot, 'active-task-appdata');
+    fs.writeFileSync(sums, zipHash + '  agent-continue-windows-bridge.zip\n');
     fs.mkdirSync(activeInstallRoot);
     assert.deepEqual(await runBootstrap(activeInstallRoot, 'Running'), { exitCode: 1, result: 'task-active' });
     assert.equal(fs.existsSync(path.join(activeInstallRoot, 'AgentContinueBridge')), false);
@@ -2036,6 +2436,17 @@ test('reconcileTunnelProcesses resolves duplicate and hung same-profile PIDs wit
   const analysis = analyzeTunnelProcessEntries({ ok: true, entries }, 'work-box');
   assert.equal(analysis.totalCount, 3);
   assert.equal(analysis.sameAliasCount, 2);
+  assert.equal(analysis.processScope, 'same_profile_multiple');
+  for (const [aliases, expected] of [
+    [['work-box', null], 'unidentified'],
+    [['work-box', 'other'], 'distinct_from_target'],
+    [['other', 'third'], 'target_not_seen'],
+  ]) {
+    const sample = aliases.map((alias, i) => ({ pid: i + 1, alias }));
+    const result = analyzeTunnelProcessEntries({ ok: true, entries: sample }, 'work-box');
+    assert.equal(result.processScope, expected);
+    assert.equal(result.ambiguous, true);
+  }
   assert.equal(analysis.otherCount, 1);
   assert.equal(analysis.ambiguous, true);
 
@@ -2077,6 +2488,90 @@ test('reconcileTunnelProcesses resolves duplicate and hung same-profile PIDs wit
   assert.ok(hungEvents.some(e => e.code === 'tunnel_stale_terminated'));
 });
 
+test('overdue control poll invalidates readiness without killing a reachable tunnel', async t => {
+  const dir = makeTempDir('ac-poll-');
+  const env = { LOCALAPPDATA: dir, USERPROFILE: dir };
+  const file = resolveHealthUrlCandidates('work-box', null, { env })[0];
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'http://127.0.0.1:41999\n');
+  fs.writeFileSync(path.join(dir, 'work-box.yaml'), 'config_version: 1\ncontrol_plane:\n  tunnel_id: tun_sup_test\n');
+  const exe = path.join(dir, 'tunnel-client.exe');
+  fs.writeFileSync(exe, 'stub');
+  let tick, age = 94207, paused = false, holdPoll;
+  let success = '2026-01-01T00:00:00.504496Z', failures = 0;
+  const changes = [], events = [];
+  t.mock.method(globalThis, 'setInterval', fn => { tick = fn; return { unref() {} }; });
+  const sup = await startTunnelSupervisor({
+    mode: 'openai', port: 39199, dataDir: dir, profileDir: dir, env,
+    openaiProfile: 'work-box', tunnelClientPath: exe, healthIntervalMs: 30000,
+    isPaused: () => paused,
+    inspectProcesses: () => ({ ok: true, entries: [{ pid: 4101, alias: 'work-box' }] }),
+    killProcess: () => changes.push('kill'), spawn: () => changes.push('spawn'),
+    onEvent: ev => events.push(ev.code), onUpdate: () => {},
+    fetch: async url => ({ ok: true, status: 200, json: async () =>
+      url.endsWith('/control-plane') ? { schema_version: 1, component: 'control-plane',
+        status: 'ok', state: 'polling', snapshot_at: new Date().toISOString(),
+        details: { current_poll_age_seconds: holdPoll ? await holdPoll : age, deadline_seconds: 35,
+          last_success: success, consecutive_failures: failures } }
+        : { status: 'ok' } }),
+  });
+  try {
+    assert.equal(sup.getHealth().pollOverdue, true);
+    assert.equal(sup.getHealth().ready, false);
+    assert.equal(sup.getHealth().reachable, true);
+    age = '1';
+    await tick();
+    assert.equal(sup.getHealth().healthy, false);
+    assert.equal(events.filter(x => x === 'tunnel_poll_overdue').length, 1);
+    age = 2;
+    await tick();
+    assert.equal(sup.getHealth().ready, false, 'retry alone is not a successful poll');
+    success = null;
+    await tick();
+    assert.equal(sup.getHealth().ready, false);
+    success = '2099-01-01T00:00:00Z';
+    await tick();
+    assert.equal(sup.getHealth().ready, false);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    success = new Date().toISOString();
+    failures = 1;
+    await tick();
+    assert.equal(sup.getHealth().ready, false);
+    failures = 0;
+    await tick();
+    assert.equal(sup.getHealth().ready, true);
+    assert.equal(sup.getHealth().pollOverdue, false);
+    failures = 2;
+    await tick();
+    assert.equal(sup.getHealth().pollRetrying, true);
+    assert.equal(sup.getHealth().ready, false);
+    failures = 0;
+    await tick();
+    assert.equal(sup.getHealth().ready, false, 'old success cannot clear a retry');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    success = new Date().toISOString();
+    await tick();
+    assert.equal(sup.getHealth().pollRetrying, false);
+    assert.equal(sup.getHealth().ready, true);
+    let release;
+    holdPoll = new Promise(resolve => { release = resolve; });
+    const pending = tick();
+    await new Promise(resolve => setImmediate(resolve));
+    const restart = sup.restart();
+    paused = true;
+    release(3);
+    await pending;
+    assert.deepEqual(await restart, { healthy: false, paused: true });
+    assert.equal(sup.getHealth().healthy, false);
+    assert.equal(sup.getHealth().mcpState, 'not_observed');
+    assert.equal(sup.getFleetStatus().profiles.find(p => p.isPrimary).mcpState, 'not_observed');
+    assert.deepEqual(changes, []);
+  } finally {
+    await sup.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('startTunnelSupervisor reconciles hung/duplicate same-profile processes on startup and restart without touching other profiles', async () => {
   const tmpDir = makeTempDir('ac-sup-reconcile-');
   const dataDir = path.join(tmpDir, 'data');
@@ -2112,7 +2607,9 @@ test('startTunnelSupervisor reconciles hung/duplicate same-profile processes on 
   const events = [];
   let ready = false;
 
+  let observationPaused = false;
   const sup = await startTunnelSupervisor({
+    isPaused: () => observationPaused,
     mode: 'openai',
     port: 39199,
     dataDir,
@@ -2128,7 +2625,7 @@ test('startTunnelSupervisor reconciles hung/duplicate same-profile processes on 
       return true;
     },
     fetch: async () => (ready
-      ? { ok: true, status: 200, json: async () => ({ status: 'ok', mcp: 'connected' }), text: async () => 'ok' }
+      ? { ok: true, status: 200, json: async () => ({ status: 'ok', details: { initialize: { ok: true } } }), text: async () => 'ok' }
       : { ok: false, status: 503, text: async () => 'down' }),
     spawn: (cmd, args) => {
       const child = new EventEmitter();
@@ -2155,6 +2652,9 @@ test('startTunnelSupervisor reconciles hung/duplicate same-profile processes on 
     activeProcs = [{ pid: 4201, alias: 'work-box' }, { pid: 22740, alias: 'private-research' }];
     const r = await sup.restart();
     assert.equal(r.healthy, true, 'restart() clears hung PID 4201 and brings tunnel back healthy');
+    assert.equal(sup.getHealth().mcpObservation.initializeOk, true);
+    observationPaused = true;
+    assert.equal(sup.getHealth().mcpObservation, null);
     assert.ok(killed.includes(4201), 'restart() terminates stale hung PID');
     assert.ok(activeProcs.some(e => e.pid === 22740 && e.alias === 'private-research'), 'unrelated profile PID still untouched');
   } finally {
@@ -2163,13 +2663,13 @@ test('startTunnelSupervisor reconciles hung/duplicate same-profile processes on 
   }
 });
 
-test('Phase 6 D1: syncNativeProfileShaIfUnpaused accepts launcher/app/active release, syncs matching startup JSON, and heals during bootVerifyOnly unless paused', async () => {
+test('Phase 6 D1: managed upgrades sync matching records but boot and watchdog preserve unknown drift', async () => {
   const tmpRoot = makeTempDir('ac-d1-sha-sync-');
   try {
     const env = { LOCALAPPDATA: tmpRoot, USERPROFILE: tmpRoot, APPDATA: tmpRoot };
     const dataDir = path.join(tmpRoot, 'AgentContinueBridge');
     const acDir = path.join(tmpRoot, 'AgentContinue');
-    const profileDir = path.join(tmpRoot, 'tunnel-profiles');
+    const profileDir = path.join(tmpRoot, 'tunnel-client');
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(acDir, { recursive: true });
     fs.mkdirSync(profileDir, { recursive: true });
@@ -2195,6 +2695,11 @@ test('Phase 6 D1: syncNativeProfileShaIfUnpaused accepts launcher/app/active rel
         'bridge/mcp-security.mjs': shaFile(activeRelSec),
       },
     };
+    for (const relative of REQUIRED_RELEASE_FILES) {
+      const file = path.join(activeRelDir, relative);
+      if (!fs.existsSync(file)) fs.writeFileSync(file, '// stub\n');
+      manifestObj.files[relative] = shaFile(file);
+    }
     const manifestPath = path.join(activeRelDir, 'release-manifest.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifestObj, null, 2) + '\n', 'utf8');
     fs.writeFileSync(path.join(dataDir, 'current-release.json'), JSON.stringify({
@@ -2222,8 +2727,39 @@ test('Phase 6 D1: syncNativeProfileShaIfUnpaused accepts launcher/app/active rel
     const zeroSha = '0'.repeat(64);
     const otherSha = 'd'.repeat(64);
 
+    // A scratch installation must never update the registered alias, even with a valid command.
+    const scratch = path.join(tmpRoot, 'scratch');
+    fs.mkdirSync(scratch);
+    const scratchPath = path.join(scratch, 'active-rel.yaml');
+    fs.copyFileSync(makeProfile('active-rel', activeRelMcp), scratchPath);
+    const record = { alias:'active-rel', paused:false, profileSha256:zeroSha };
+    fs.writeFileSync(rtPath, JSON.stringify(record));
+    fs.writeFileSync(ftPath, JSON.stringify({ entries:{ 'active-rel':record } }));
+    syncNativeProfileShaIfUnpaused({
+      alias:'active-rel', profilePath:scratchPath, mcpScript:launcherMcp, dataDir, env,
+      platform:'win32', runSpawnSync: () => ({ status:1, stdout:'' }),
+    });
+    assert.equal(JSON.parse(fs.readFileSync(rtPath)).profileSha256, zeroSha);
+    assert.equal(JSON.parse(fs.readFileSync(ftPath)).entries['active-rel'].profileSha256, zeroSha);
+
     // 1. Active immutable release command is accepted even when mcpScript arg points to launcher\windows-full-mcp.mjs
     const activeProfilePath = makeProfile('active-rel', activeRelMcp);
+    for (const changed of [activeRelSec, launcherMcp]) {
+      const saved = fs.readFileSync(changed);
+      fs.appendFileSync(changed, '// changed\n');
+      makeProfile('active-rel', launcherMcp);
+      assert.equal(observeManagedCommand('active-rel', dataDir, env, 'win32'), false);
+      assert.equal(syncNativeProfileShaIfUnpaused({
+        alias:'active-rel', profilePath:activeProfilePath, mcpScript:launcherMcp, dataDir, env,
+        platform:'win32', runSpawnSync: () => ({ status:1, stdout:'' }),
+      }), false, 'changed release or launcher must not refresh registration');
+      assert.equal(JSON.parse(fs.readFileSync(rtPath)).profileSha256, zeroSha);
+      assert.equal(JSON.parse(fs.readFileSync(ftPath)).entries['active-rel'].profileSha256, zeroSha);
+      fs.writeFileSync(changed, saved);
+    }
+    makeProfile('active-rel', activeRelMcp);
+    assert.equal(observeManagedCommand('active-rel', dataDir, env, 'win32'), true);
+    assert.equal(JSON.parse(fs.readFileSync(rtPath)).profileSha256, zeroSha);
     fs.writeFileSync(rtPath, JSON.stringify({ alias: 'active-rel', paused: false, profileSha256: zeroSha }), 'utf8');
     fs.writeFileSync(ftPath, JSON.stringify({ entries: { 'active-rel': { alias: 'active-rel', paused: false, profileSha256: zeroSha } } }), 'utf8');
     assert.equal(syncNativeProfileShaIfUnpaused({
@@ -2296,20 +2832,22 @@ test('Phase 6 D1: syncNativeProfileShaIfUnpaused accepts launcher/app/active rel
 
     // Now test mismatch guard: if startup JSON had an unrelated SHA, profile rewrite leaves startup JSON untouched
     fs.writeFileSync(startupPath, JSON.stringify({ ...startupBase, profileSha256: otherSha }), 'utf8');
+    fs.appendFileSync(upgradeProfilePath, '\n');
+    const beforeRewrite = shaFile(upgradeProfilePath);
     configureOrUpgradeOfficialProfile({
       dataDir,
       profileDir,
       profile: 'startup-sync',
       apiKey: 'sk-proj-synthetic-d1-boot-verify',
-      tunnelId: 'tunnel_d1startup2',
       mcpScriptPath: launcherMcp,
       env,
       platform: 'win32',
       spawnSync: () => ({ status: 1, stdout: '' }),
     });
+    assert.notEqual(shaFile(upgradeProfilePath), beforeRewrite);
     assert.equal(JSON.parse(fs.readFileSync(startupPath, 'utf8')).profileSha256, otherSha, 'mismatched startup SHA must not be overwritten');
 
-    // 4. bootVerifyOnly path in runOneClickSetupAndHeal syncs stale SHA when unpaused, skips when paused
+    // 4. A recognized command does not authorize accepting an unrelated profile fingerprint.
     const fakeBin = path.join(dataDir, 'bin', process.platform === 'win32' ? 'tunnel-client.exe' : 'tunnel-client');
     fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
     fs.writeFileSync(fakeBin, 'stub', 'utf8');
@@ -2349,7 +2887,7 @@ test('Phase 6 D1: syncNativeProfileShaIfUnpaused accepts launcher/app/active rel
       fs.writeFileSync(ftPath, JSON.stringify({ entries: { 'startup-sync': { alias: 'startup-sync', paused: false, profileSha256: zeroSha } } }), 'utf8');
       fs.writeFileSync(startupPath, JSON.stringify({ ...startupBase, profileSha256: zeroSha }), 'utf8');
 
-      const verifyRes = await runOneClickSetupAndHeal({
+      const bootOptions = {
         bootVerifyOnly: true,
         dataDir,
         profileDir,
@@ -2363,12 +2901,58 @@ test('Phase 6 D1: syncNativeProfileShaIfUnpaused accepts launcher/app/active rel
         allowProcessTerminate: false,
         inspectProcesses: () => ({ ok: true, entries: [{ pid: 99999, alias: 'startup-sync' }] }),
         spawnSync: mockBootSpawn,
+      };
+      for (const opts of [bootOptions, {...bootOptions, bootVerifyOnly:false, backgroundRepair:true}]) {
+        const blocked = await runOneClickSetupAndHeal(opts);
+        assert.equal(blocked.profileHold, 'profile_changed');
+        assert.equal(blocked.tunnelReady, false);
+        assert.equal(blocked.doctor, null);
+        assert.equal(JSON.parse(fs.readFileSync(rtPath)).profileSha256, zeroSha);
+        assert.equal(JSON.parse(fs.readFileSync(ftPath)).entries['startup-sync'].profileSha256, zeroSha);
+        assert.equal(JSON.parse(fs.readFileSync(startupPath)).profileSha256, zeroSha);
+      }
+      assert.equal(syncNativeProfileShaIfUnpaused({alias:'startup-sync', profilePath:upgradeProfilePath,
+        mcpScript:launcherMcp, dataDir, env:bootEnv, platform:'win32', runSpawnSync:mockBootSpawn}), true);
+      const missingScope = await runOneClickSetupAndHeal(bootOptions);
+      assert.equal(missingScope.tunnelReady, true);
+      assert.equal(missingScope.ok, false, 'profile sync alone does not establish readiness');
+      assert.equal(missingScope.steps.find(step => step.id === 'mcp').status, 'fail');
+      const workspace = fs.mkdtempSync(path.join(dataDir, 'scoped-'));
+      fs.writeFileSync(path.join(dataDir, 'bridge-config.json'),
+        JSON.stringify({fullAccess:false, workspaceRoots:[workspace]}));
+      const excess = await runOneClickSetupAndHeal(bootOptions);
+      assert.equal(excess.mcpTools, 26);
+      assert.equal(excess.ok, false, 'desktop tools must not pass a restricted boot check');
+      const verifyRes = await runOneClickSetupAndHeal({
+        ...bootOptions,
+        spawnSync: (exe, args, options) => exe === process.execPath
+          ? {status:0, stdout:JSON.stringify({jsonrpc:'2.0', id:2,
+              result:{tools:[{name:'read_file'}, {name:'write_file'}]}}), stderr:''}
+          : mockBootSpawn(exe, args, options),
       });
-      assert.equal(verifyRes.ok, true, JSON.stringify(verifyRes));
+      assert.equal(verifyRes.mcpTools, 2);
+      assert.equal(verifyRes.tunnelReady, true);
+      assert.equal(verifyRes.ok, true);
+      assert.equal(verifyRes.doctor.ok, true);
       const verifiedProfileSha = shaFile(upgradeProfilePath);
-      assert.equal(JSON.parse(fs.readFileSync(rtPath, 'utf8')).profileSha256, verifiedProfileSha, 'bootVerifyOnly syncs official-runtime.json when unpaused');
-      assert.equal(JSON.parse(fs.readFileSync(ftPath, 'utf8')).entries['startup-sync'].profileSha256, verifiedProfileSha, 'bootVerifyOnly syncs official-tunnels.json when unpaused');
-      assert.equal(JSON.parse(fs.readFileSync(startupPath, 'utf8')).profileSha256, verifiedProfileSha, 'bootVerifyOnly syncs matching official-runtime-startup.json when unpaused');
+      assert.equal(JSON.parse(fs.readFileSync(rtPath, 'utf8')).profileSha256, verifiedProfileSha);
+      assert.equal(JSON.parse(fs.readFileSync(ftPath, 'utf8')).entries['startup-sync'].profileSha256, verifiedProfileSha);
+      assert.equal(JSON.parse(fs.readFileSync(startupPath, 'utf8')).profileSha256, verifiedProfileSha);
+
+      // A well-formed but unselected release must not get a green boot receipt.
+      fs.writeFileSync(rtPath, JSON.stringify({ alias: 'rogue-rel', paused: false, profileSha256: zeroSha }));
+      fs.writeFileSync(ftPath, JSON.stringify({ entries: { 'rogue-rel': {
+        alias: 'rogue-rel', paused: false, profileSha256: zeroSha } } }));
+      const held = await runOneClickSetupAndHeal({
+        bootVerifyOnly:true, dataDir, profileDir, profile:'rogue-rel', mcpScriptPath:launcherMcp,
+        tunnelClientPath:fakeBin, env:bootEnv, platform:'win32', skipPersistence:true,
+        allowDownload:false, allowProcessTerminate:false, spawnSync:mockBootSpawn,
+      });
+      assert.equal(held.profileHold, 'profile_changed');
+      assert.equal(held.tunnelReady, false);
+      assert.equal(held.doctor, null);
+      assert.equal(held.steps.at(-1).id, 'profile');
+      assert.equal(JSON.parse(fs.readFileSync(rtPath)).profileSha256, zeroSha);
 
       // When bridge-policy.json is paused, bootVerifyOnly must fail closed and NEVER sync SHAs
       fs.writeFileSync(path.join(dataDir, 'bridge-policy.json'), JSON.stringify({ paused: true }), 'utf8');
@@ -2406,6 +2990,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
+    releaseId: '5.9.2-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -2434,16 +3019,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
+    assert.equal(apiStatus.runningReleaseId, '5.9.2-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.9.1');
-    assert.equal(extStatus.version, '5.9.1');
+    assert.equal(apiStatus.version, '5.9.2');
+    assert.equal(extStatus.version, '5.9.2');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.9.1');
+    assert.equal(extStatus.layers.L2_device.version, '5.9.2');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -2491,13 +3077,98 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.9.1 markup
+    // /ui non-false-green guard and V5.9.2 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.9.1'));
+    assert.ok(uiHtml.includes('V5.9.2'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
     assert.ok(uiHtml.includes('degradedPill'));
+    assert.ok(!uiHtml.includes('Online · 26 Tools'));
+    const {runInNewContext} = await import('node:vm');
+    const controls = {};
+    const posted = [];
+    const document = {getElementById(id) {
+      return controls[id] ??= {value: '', addEventListener(_, fn) { this.click = fn; }};
+    }};
+    const checkMessages = [];
+    let response = {ok: true};
+    runInNewContext(uiHtml.slice(uiHtml.indexOf('async function runBridgeCheck('),
+      uiHtml.indexOf("document.getElementById('toggleCredBtn').addEventListener")), {
+      document, lang: 'en', t: x => x, renderOneClick() {}, setFeedback(msg) { checkMessages.push(msg); }, refresh() {},
+      api: async (_, url, data) => { posted.push([url, {...data}]); return response; },
+    });
+    document.getElementById('apiKeyInput').value = 'fixture';
+    document.getElementById('tunnelIdInput').value = 'tunnel_fixture';
+    document.getElementById('credBox').hidden = true;
+    const checking = controls.oneClickBtn.click();
+    await controls.saveCredBtn.click();
+    await checking;
+    assert.match(checkMessages.at(-1), /Verify a real call in the target client/);
+    response = {ok: true, summary: 'Waiting for client discovery'};
+    assert.deepEqual(posted, [['/api/one-click', {}]]);
+    assert.equal(controls.apiKeyInput.value, 'fixture');
+    controls.credBox.hidden = false;
+    await controls.saveCredBtn.click();
+    assert.deepEqual(posted[1], ['/api/one-click', {apiKey: 'fixture', tunnelId: 'tunnel_fixture'}]);
+    assert.equal(checkMessages.at(-1), response.summary);
+    assert.equal(controls.apiKeyInput.value, '');
+    assert.equal(controls.tunnelIdInput.value, '');
+    const pill = runInNewContext('(' + uiHtml.slice(uiHtml.indexOf('function discoveryPill('),
+      uiHtml.indexOf('function tunnelConflict(')) + ')');
+    const holdLabel = runInNewContext(uiHtml.slice(uiHtml.indexOf('function profileHoldLabel('),
+      uiHtml.indexOf('function renderStatus(')) + 'profileHoldLabel');
+    const heldStatus = {tunnelMode:'openai', security:{paused:false}, tunnelHealth:{paused:true, profileHold:'profile_changed'}};
+    assert.match(holdLabel(heldStatus, true), /配置已变化/);
+    assert.match(holdLabel(heldStatus, false), /configuration changed/);
+    heldStatus.tunnelHealth.profileHold = 'pause_recorded';
+    assert.match(holdLabel(heldStatus, true), /手动暂停/);
+    heldStatus.security.paused = true;
+    assert.equal(holdLabel(heldStatus, true), '');
+    const uiApi = uiHtml.slice(uiHtml.indexOf('async function api(method, path, payload)'),
+      uiHtml.indexOf('function setFeedback('));
+    for (const [lang, error, profileHold, message] of [
+      ['zh', 'profile_held', 'profile_changed', /核对目标账户/],
+      ['en', 'profile_held', 'profile_changed', /target account/],
+      ['zh', 'profile_held', 'pause_recorded', /手动暂停/],
+      ['en', 'profile_held', 'registry_invalid', /registration/],
+      ['zh', 'bridge_paused', null, /先恢复访问/],
+      ['en', 'unexpected-private-value', null, /^Error: Connection held\. Check current status\.$/],
+    ]) {
+      const request = runInNewContext(uiApi + 'api', { lang, LOCAL_TOKEN: 'fixture', profileHoldLabel: holdLabel,
+        fetch: async () => ({ ok: false, status: 423, json: async () => ({ error, profileHold }) }) });
+      await assert.rejects(request('POST', '/api/one-click', {}), err => {
+        assert.equal(err.held, true);
+        assert.match(String(err), message);
+        return true;
+      });
+    }
+    const pluginLabel = runInNewContext(uiHtml.slice(uiHtml.indexOf('function tunnelConflict('),
+      uiHtml.indexOf('function renderStatus(')) + 'pluginCheckLabel');
+    const waiting = {tunnelMode: 'openai', security: {paused: false},
+      officialProfile: {valid: true, alias: 'one', tunnelId: 'tunnel_' + 'a'.repeat(24) + 'abcd1234'},
+      tunnelHealth: {ready: true, profile: 'one', mcpState: 'not_observed'}};
+    assert.equal(pluginLabel(waiting, true), '核对 ChatGPT 插件 · 隧道尾号 abcd1234');
+    const primary = {...waiting.officialProfile, isPrimary: true};
+    const other = {...primary, tunnelId: 'tunnel_' + 'b'.repeat(24) + 'abcd1234'};
+    assert.ok(pluginLabel({...waiting, fleet: {profiles: [primary]}}, false));
+    for (const profiles of [[], [other], [primary, other], [{...primary, alias: 'two'}]]) {
+      assert.equal(pluginLabel({...waiting, fleet: {profiles}}, false), '');
+    }
+    assert.equal(pluginLabel({...waiting, tunnelHealth: {...waiting.tunnelHealth, ambiguous: true}}, true), '');
+    assert.equal(pluginLabel({...waiting, security: {paused: true}}, false), '');
+    for (const change of [{profile: 'two'}, {ready: false}, {mcpState: 'discovered'}, {paused: true}]) {
+      assert.equal(pluginLabel({...waiting, tunnelHealth: {...waiting.tunnelHealth, ...change}}, false), '');
+    }
+    const health = {ready: true, mcpState: 'not_observed'};
+    assert.equal(pill(health, true)[1], '隧道就绪 · 等待客户端');
+    health.mcpState = 'initialized';
+    health.mcpObservation = {initializeOk: true};
+    assert.equal(pill(health, false)[1], 'Awaiting tool list');
+    Object.assign(health.mcpObservation, {toolsListComplete: true, retainedToolCount: 4});
+    assert.equal(pill(health, true)[1], '已发现 4 个工具');
+    assert.equal(pill({...health, paused: true}, false)[0], false);
+    assert.equal(pill({...health, mcpState: 'limited'}, false)[0], false);
     assert.ok(!uiHtml.includes('.innerHTML'));
 
     // Public endpoint running flips L3_transport.anyChannelReady -> true

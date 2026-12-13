@@ -14,7 +14,7 @@ function Get-LatestReconcileReceipt {
                 if (-not $lines[$i]) { continue }
                 try {
                     $row = $lines[$i] | ConvertFrom-Json -ErrorAction Stop
-                    if ($row.Apply -eq $true -and $row.Result.State) {
+                    if ($row.Apply -is [bool] -and $row.Apply -and $row.Result.State) {
                         return [pscustomobject]@{
                             Source = $name
                             StartedAt = $row.StartedAt
@@ -23,8 +23,8 @@ function Get-LatestReconcileReceipt {
                             InitialPlan = $row.Result.InitialPlan
                             Added = @($row.Result.Added).Count
                             Removed = @($row.Result.Removed).Count
-                            CampusDnsVerified = [bool]$row.Result.CampusDnsVerified
-                            RolledBack = [bool]$row.Result.RolledBack
+                            CampusDnsVerified = ($row.Result.CampusDnsVerified -is [bool] -and $row.Result.CampusDnsVerified)
+                            RolledBack = if ($row.Result.RolledBack -is [bool]) { $row.Result.RolledBack } else { $null }
                         }
                     }
                 } catch { }
@@ -139,15 +139,37 @@ $client = @(Get-CimInstance Win32_Process -Filter "Name='EasyConnect.exe'" -Erro
         ExecutablePath = $_.ExecutablePath
     }
 })
-$tunnelClients = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-    $_.ExecutablePath -match 'tunnel-client'
-} | Select-Object Name, ProcessId, ParentProcessId, ExecutablePath, @{Name='CreationDate';Expression={
+$tunnelClients = @(Get-CimInstance Win32_Process -Filter "Name='tunnel-client.exe'" -ErrorAction SilentlyContinue -Property Name,ProcessId,ParentProcessId,ExecutablePath,CreationDate |
+    Select-Object Name, ProcessId, ParentProcessId, ExecutablePath, @{Name='CreationDate';Expression={
     if ($_.CreationDate -is [datetime]) { $_.CreationDate.ToUniversalTime().ToString('o') }
 }})
 $healthFile = Join-Path $env:USERPROFILE '.local\state\tunnel-client\health\private-research.url'
 $auditFile = if ($McpAuditPath) { $McpAuditPath } else { $env:AGENT_CONTINUE_MCP_AUDIT_PATH }
+function Get-HealthOwner($file, $clients) {
+    try {
+        if ($file.Length -gt 128 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        $url = (Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop).Trim()
+        if ($url -cnotmatch '^http://127\.0\.0\.1:([1-9][0-9]{0,4})(?:/healthz?|/)?$') { return }
+        $port = [int]$Matches[1]
+        if ($port -gt 65535) { return }
+        $listeners = @(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort $port -State Listen -ErrorAction Stop)
+        if ($listeners.Count -ne 1) { return }
+        $owner = $listeners[0].OwningProcess
+        $matchesById = @($clients | Where-Object { $_.ProcessId -eq $owner })
+        if ($matchesById.Count -ne 1) { return }
+        $live = Get-CimInstance Win32_Process -Filter "ProcessId=$owner" -Property Name,CreationDate -ErrorAction Stop
+        if ($live.Name -ne 'tunnel-client.exe' -or
+            $live.CreationDate.ToUniversalTime().ToString('o') -ne $matchesById[0].CreationDate -or
+            $live.CreationDate.ToUniversalTime() -gt $file.LastWriteTimeUtc) { return }
+        $current = Get-Item -LiteralPath $file.FullName -ErrorAction Stop
+        if ($current.LastWriteTimeUtc -eq $file.LastWriteTimeUtc -and $current.Length -eq $file.Length) { return $owner }
+    } catch { return }
+}
 $healthInfo = if (Test-Path -LiteralPath $healthFile -PathType Leaf) {
-    Get-Item -LiteralPath $healthFile | Select-Object FullName, Length, @{Name='LastWriteTime';Expression={$_.LastWriteTime.ToString('o')}}
+    $file = Get-Item -LiteralPath $healthFile
+    $ownerId = Get-HealthOwner $file $tunnelClients
+    $file | Select-Object FullName, Length, @{Name='LastWriteTime';Expression={$_.LastWriteTime.ToString('o')}},
+        @{Name='ListenerProcessId';Expression={$ownerId}}
 } else { $null }
 $auditInfo = if ($auditFile -and (Test-Path -LiteralPath $auditFile -PathType Leaf)) {
     Get-Item -LiteralPath $auditFile | Select-Object FullName, Length, @{Name='LastWriteTime';Expression={$_.LastWriteTime.ToString('o')}}
@@ -155,7 +177,8 @@ $auditInfo = if ($auditFile -and (Test-Path -LiteralPath $auditFile -PathType Le
 $tasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
     $_.TaskName -in @('WKU-EasyConnect-Route-Reconcile', 'WKU-EasyConnect-Transport-Observation',
         'WKU-EasyConnect-User-Tray', 'WKU-Kean-VPN-Tray', 'Private Research MCP Admin',
-        'Private Research MCP Login Resume', 'AgentContinue Official Runtime')
+        'Private Research MCP Login Resume', 'AgentContinue Official Runtime',
+        'AgentContinue Bridge Daemon', 'WKU-EasyConnect-Private-LLM-Relay')
 } | ForEach-Object {
     $task = $_
     $runInfo = $null

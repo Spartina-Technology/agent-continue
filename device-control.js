@@ -578,19 +578,48 @@ export async function observeOfficialStartupBridge(runtime, { allowWake = () => 
 export const hasOwnedStartupDuplicate = state => Boolean(state && state.mechanism === 'conflict' &&
   state.task === 'ready' && state.entry === 'ready');
 
+function hasReadyStartupEntry(state) {
+  return state.mechanism === 'task-scheduler' && state.task === 'ready' && state.entry === 'not-observed' ||
+    state.mechanism === 'startup-folder' && ['disabled', 'not-observed'].includes(state.task) && state.entry === 'ready';
+}
+
+export function hasOrphanedStartupRegistration(state) {
+  return validOfficialStartupState(state) && state.enabled === 'enabled' && state.user === 'current' &&
+    state.mechanism === 'none' && state.task === 'not-observed' && state.entry === 'not-observed';
+}
+
+export async function confirmOrphanedStartup(runtime, host, original) {
+  if (!hasOrphanedStartupRegistration(original) || ![HOST, 'com.agentcontinue.device_wake'].includes(host)) return false;
+  try {
+    const latest = await readOfficialStartupStatus(runtime, undefined, 5000, host);
+    return latest.kind === 'observed' && hasOrphanedStartupRegistration(latest.state) &&
+      latest.state.profile === original.profile && latest.state.helper === original.helper;
+  } catch { return false; }
+}
+
+export function startupChangeConfirmed(action, state) {
+  if (action === 'enable') return officialStartupReady(state);
+  return action === 'disable' && validOfficialStartupState(state) && state.user === 'current' &&
+    state.enabled === 'disabled' && state.mechanism === 'none' &&
+    ['disabled', 'not-observed'].includes(state.task) && state.entry === 'not-observed';
+}
+
+export function officialStartupReady(state) {
+  return Boolean(state && state.enabled === 'enabled' && state.user === 'current' &&
+    state.helper === 'valid' && state.profile === 'bound' && hasReadyStartupEntry(state));
+}
+
 export function canResolveOfficialStartupUnknown(operation, state) {
   if (operation?.status !== 'unknown' || operation.replyObserved !== true ||
       !validOfficialStartupState(state) || state.user !== 'current') return false;
   const taskInactive = ['disabled', 'not-observed'].includes(state.task);
-  const ownedMechanism = state.mechanism === 'task-scheduler' && state.task === 'ready' && state.entry === 'not-observed' ||
-    state.mechanism === 'startup-folder' && taskInactive && state.entry === 'ready';
+  const ownedMechanism = hasReadyStartupEntry(state);
   if (!['enable', 'disable'].includes(operation.action)) return false;
   if (state.enabled === 'disabled') {
     return ownedMechanism || hasOwnedStartupDuplicate(state) ||
       state.mechanism === 'none' && taskInactive && state.entry === 'not-observed';
   }
-  return operation.action === 'enable' && state.enabled === 'enabled' &&
-    state.helper === 'valid' && state.profile === 'bound' && ownedMechanism;
+  return operation.action === 'enable' && officialStartupReady(state);
 }
 
 const startupReceiptKeys = ['id', 'action', 'host', 'status', 'replyObserved', 'readbackConfirmed'];

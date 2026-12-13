@@ -349,6 +349,21 @@ test('enable is unknown when neither task nor fallback shortcut is observed', as
   assert.equal(result.operation.status, 'unknown');
 });
 
+test('disable orphaned registration with profile drift only changes the enabled flag', async t => {
+  const f = fixture(t);
+  writeOfficialStartupRecord(f.startupFile, f.record);
+  const actions = [];
+  const result = await controlOfficialStartup('disable', options(f, {
+    id:'disable-orphan', readTask:async () => null,
+    readBinding:() => ({paused:false, profileSha256:'f'.repeat(64)}),
+    executeTask:async action => actions.push(action), executeEntry:async action => actions.push(action)
+  }));
+  assert.equal(result.operation.status, 'settled');
+  assert.equal(result.state.profile, 'drift');
+  assert.deepEqual(actions, []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.startupFile,'utf8')), {...f.record, enabled:false});
+});
+
 test('disable persists false before disabling the exact task even with invalid configuration', async t => {
   const f = fixture(t), calls = [];
   writeOfficialStartupRecord(f.startupFile, f.record);
