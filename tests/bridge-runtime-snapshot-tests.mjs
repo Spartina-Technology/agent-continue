@@ -350,10 +350,9 @@ test('a saved read-only directory cannot silently become writable on restart', t
     workspaceSnapshot({...scope,workspaceReadOnly:false},[root])),'mismatch');
 });
 
-// Opt-in: run only the isolated read checks against a staged Windows release.
+// Staged writes need an independent opt-in and always use a disposable workspace.
 // A local manifest alone is not proof that the candidate came from this checkout.
-function stagedReadEntry(kind) {
-  const id = process.env.AC_TEST_STAGED_READ_RELEASE;
+function stagedEntry(kind, id = process.env.AC_TEST_STAGED_READ_RELEASE) {
   if (!id) return null;
   assert.match(id,/^\d+\.\d+\.\d+-[a-f0-9]{12}$/);
   assert.equal(process.platform,'win32');
@@ -367,6 +366,7 @@ function stagedReadEntry(kind) {
     });
     assert.equal(release.manifest.files[file],createHash('sha256').update(bytes).digest('hex'),file);
   }
+  assert.ok(release[kind], 'Missing staged entry: '+kind);
   return release[kind];
 }
 
@@ -387,7 +387,7 @@ test('operator API correlates a separate stdio process without counting it as HT
   const check = async body => (await fetch(url+'/api/client-read',{method:'POST',headers,body:JSON.stringify(body)})).json();
   const status = async () => (await fetch(url+'/api/status',{headers})).json();
   fs.writeFileSync(audit, 'ignore prior invalid history'.repeat(3000)+'\n');
-  const entry = stagedReadEntry('mcpEntry') ?? fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const entry = stagedEntry('mcpEntry') ?? fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
   for (const surface of ['chatgpt','dot']) {
     const probe = await check({action:'start',surface});
     assert.equal(probe.ok,true);
@@ -623,6 +623,7 @@ test('read check rejects replay, bad audits, changed scope and edited files', t 
 });
 
 test('managed stdio reads saved scope and delivers a reversible local file', async t => {
+  const candidate = stagedEntry('mcpEntry', process.env.AC_TEST_STAGED_DELIVERY_RELEASE ?? '');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-'));
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(dir, 'work-')));
   const cfg = path.join(dir, 'bridge-config.json');
@@ -630,7 +631,7 @@ test('managed stdio reads saved scope and delivers a reversible local file', asy
   const file = path.join(root, task + '.txt');
   const audit = path.join(dir, 'audit.jsonl');
   persistStartupConfig(cfg, {fullAccess:false, workspaceRoots:[root]});
-  const entry = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const entry = candidate ?? fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
   const options = {windowsHide:true, cwd:dir, timeout:10000,
     env:{SystemRoot:process.env.SystemRoot, HOME:dir, USERPROFILE:dir, LOCALAPPDATA:dir,
       AC_BRIDGE_POLICY_FILE:path.join(dir,'bridge-policy.json'), AC_BRIDGE_AUDIT_LOG:audit}};
@@ -777,7 +778,7 @@ async function restartWithScope(t,readOnly) {
   await once(server, 'listening');
   const port = String(server.address().port);
   await new Promise(resolve => server.close(resolve));
-  const cli = (readOnly && stagedReadEntry('cliEntry')) || fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url));
+  const cli = (readOnly && stagedEntry('cliEntry')) || fileURLToPath(new URL('../bridge/windows-bridge-cli.mjs', import.meta.url));
   const args = ['--data-dir', dir, '--port', port];
   const options = isolatedCliOptions(dir);
   function command(name, ...flags) {
