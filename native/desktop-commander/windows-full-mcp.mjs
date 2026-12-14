@@ -8,8 +8,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   COMPUTER_USE_TOOLS,
+  TASK_ID_RE,
   annotateToolDefinition,
   createSecurityGuard,
+  readAuditReceipts,
   sanitizeAuditString,
 } from '../../bridge/mcp-security.mjs';
 
@@ -114,7 +116,7 @@ const MUTATION_ANNOTATIONS = Object.freeze({
   openWorldHint: true,
 });
 
-export const TOOLS = Object.freeze([
+const RAW_TOOLS = [
   {
     name: 'echo',
     description: 'Echo text back to verify local Windows MCP connectivity and round-trip latency.',
@@ -138,6 +140,8 @@ export const TOOLS = Object.freeze([
       properties: {
         includeSshHosts: { type: 'boolean' },
         includeVpnAdapters: { type: 'boolean', default: true },
+        includeTaskReceipts: { type: 'boolean' },
+        receiptLimit: { type: 'integer', minimum: 1, maximum: 50 },
       },
     },
   },
@@ -261,8 +265,9 @@ export const TOOLS = Object.freeze([
         path: { type: 'string', minLength: 1, maxLength: 4096 },
         content: { type: 'string' },
         encoding: { type: 'string', enum: ['utf8', 'base64'] },
-        mode: { type: 'string', enum: ['overwrite', 'append'] },
+        mode: { type: 'string', enum: ['overwrite', 'append', 'create_only'] },
         createDirs: { type: 'boolean' },
+        idempotencyKey: { type: 'string', minLength: 1, maxLength: 128 },
       },
     },
   },
@@ -542,7 +547,18 @@ export const TOOLS = Object.freeze([
       },
     },
   },
-]);
+];
+
+export const TOOLS = Object.freeze(RAW_TOOLS.map(tool => ({
+  ...tool,
+  inputSchema: {
+    ...tool.inputSchema,
+    properties: {
+      ...tool.inputSchema.properties,
+      taskId: { type: 'string', minLength: 1, maxLength: 128 },
+    },
+  },
+})));
 
 export function formatSshAuditArgs(toolName, rawArgs) {
   if ((toolName === 'ssh_exec' || toolName === 'research_ssh') && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
@@ -1015,6 +1031,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
         homedir,
         policyFilePath: resolvedPolicyFilePath,
         auditLogPath: resolvedAuditLogPath,
+        ...(Number.isFinite(options.maxAuditFileBytes) ? { maxAuditFileBytes: options.maxAuditFileBytes } : {}),
         ...(typeof options.fullAccess === 'boolean' ? { fullAccess: options.fullAccess } : {}),
         ...(typeof options.protectSensitivePaths === 'boolean' ? { protectSensitivePaths: options.protectSensitivePaths } : {}),
         ...(Array.isArray(options.workspaceRoots) ? { workspaceRoots: options.workspaceRoots } : {}),
@@ -1280,7 +1297,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
         fallbackJumpHosts.push(hop);
       }
     }
-    if (args.taskId !== undefined && (typeof args.taskId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(args.taskId))) {
+    if (args.taskId !== undefined && (typeof args.taskId !== 'string' || !TASK_ID_RE.test(args.taskId))) {
       throw new Error('Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).');
     }
     let verifiedIdentity = null;
@@ -1587,11 +1604,54 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const encoding = args?.encoding ?? 'utf8';
     if (!['utf8', 'base64'].includes(encoding)) throw new Error('encoding must be "utf8" or "base64".');
     const mode = args?.mode ?? 'overwrite';
-    if (!['overwrite', 'append'].includes(mode)) throw new Error('mode must be "overwrite" or "append".');
+    if (!['overwrite', 'append', 'create_only'].includes(mode)) {
+      throw new Error('mode must be "overwrite", "append", or "create_only".');
+    }
+    if (args?.idempotencyKey !== undefined &&
+        (typeof args.idempotencyKey !== 'string' || !TASK_ID_RE.test(args.idempotencyKey))) {
+      throw new Error('Invalid idempotencyKey (must match ^[A-Za-z0-9._:-]{1,128}$).');
+    }
+    if (mode === 'create_only' && args?.idempotencyKey && resolvedAuditLogPath) {
+      const existingReceipts = readAuditReceipts({
+        auditLogPath: resolvedAuditLogPath,
+        idempotencyKey: args.idempotencyKey,
+        limit: 200,
+      });
+      if (existingReceipts.some(row => row.outcome === 'ok')) {
+        throw new Error('EEXIST_IDEMPOTENT: create_only idempotencyKey already committed; inspect task receipts instead of rewriting.');
+      }
+    }
     if (args?.createDirs !== false) {
       await fsp.mkdir(path.dirname(file), { recursive: true });
     }
     const bytes = encoding === 'base64' ? Buffer.from(args.content, 'base64') : Buffer.from(args.content, 'utf8');
+    if (mode === 'create_only') {
+      const handle = await fsp.open(file, 'wx', 0o600);
+      try {
+        let written = 0;
+        while (written < bytes.length) {
+          const res = await handle.write(bytes, written, bytes.length - written, written);
+          if (res.bytesWritten === 0) throw new Error('Short write while creating file.');
+          written += res.bytesWritten;
+        }
+        await handle.sync();
+      } catch (err) {
+        await handle.close().catch(() => {});
+        await fsp.unlink(file).catch(() => {});
+        throw err;
+      }
+      await handle.close();
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+      return {
+        path: file,
+        bytesWritten: bytes.length,
+        mode: 'create_only',
+        created: true,
+        sha256,
+        ...(args?.taskId ? { taskId: args.taskId } : {}),
+        ...(args?.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
+      };
+    }
     if (mode === 'append') {
       await fsp.appendFile(file, bytes);
       return { path: file, bytesWritten: bytes.length, mode: 'append' };
@@ -1794,6 +1854,12 @@ export function createWindowsFullMcpRuntime(options = {}) {
   }
 
   async function windowsStatusTool(args = {}) {
+    if (args.includeTaskReceipts !== undefined && typeof args.includeTaskReceipts !== 'boolean') {
+      throw new Error('includeTaskReceipts must be a boolean.');
+    }
+    if (args.receiptLimit !== undefined && (!Number.isInteger(args.receiptLimit) || args.receiptLimit < 1 || args.receiptLimit > 50)) {
+      throw new Error('receiptLimit must be an integer between 1 and 50.');
+    }
     let username = null;
     try { username = os.userInfo().username; } catch { username = baseEnv?.USERNAME || baseEnv?.USER || null; }
     let sshHosts = [];
@@ -1815,6 +1881,25 @@ export function createWindowsFullMcpRuntime(options = {}) {
         } catch { }
       }
     }
+    let receiptPayload = null;
+    if (args.taskId || args.includeTaskReceipts === true) {
+      const limit = args.receiptLimit ?? 20;
+      const taskReceipts = resolvedAuditLogPath
+        ? readAuditReceipts({
+            auditLogPath: resolvedAuditLogPath,
+            taskId: args.taskId || '',
+            limit,
+          })
+        : [];
+      receiptPayload = {
+        taskReceipts,
+        taskReceiptCount: taskReceipts.length,
+        receiptQuery: {
+          taskId: args.taskId || null,
+          matched: taskReceipts.length > 0,
+        },
+      };
+    }
     return {
       server: SERVER_NAME,
       version: SERVER_VERSION,
@@ -1832,6 +1917,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       computerUseEnabled: readRuntimePolicy().computerUseEnabled,
       vpnAdapters,
       sshHostAliases: sshHosts,
+      ...(receiptPayload || {}),
     };
   }
 
@@ -2381,6 +2467,11 @@ export function createWindowsFullMcpRuntime(options = {}) {
   }
 
   async function callTool(name, args = {}) {
+    if (args && typeof args === 'object' && !Array.isArray(args) && args.taskId !== undefined) {
+      if (typeof args.taskId !== 'string' || !TASK_ID_RE.test(args.taskId)) {
+        throw new Error('Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).');
+      }
+    }
     switch (name) {
       case 'echo':
         if (!args || typeof args.message !== 'string' || !args.message.length || args.message.length > 4096) {
@@ -2519,6 +2610,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
             outcome: 'blocked',
             reason: decision.code,
             durationMs: 0,
+            taskId: rawArgs?.taskId,
+            idempotencyKey: rawArgs?.idempotencyKey,
           });
           const blockedPayload = { ok: false, error: sanitizeAuditString(decision.message, 320) || 'Tool call blocked by security policy.' };
           return {
@@ -2568,6 +2661,10 @@ export function createWindowsFullMcpRuntime(options = {}) {
             args: formatSshAuditArgs(toolName, rawArgs),
             outcome: 'ok',
             durationMs: Math.max(0, Date.now() - startedAt),
+            taskId: rawArgs?.taskId,
+            idempotencyKey: rawArgs?.idempotencyKey,
+            artifactSha256: payload?.sha256 ?? payload?.structuredContent?.sha256,
+            routeUsed: payload?.routeUsed ?? payload?.structuredContent?.routeUsed,
           });
         }
         if (payload && typeof payload === 'object' && Array.isArray(payload.__mcpContent)) {
@@ -2600,6 +2697,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
             outcome: 'error',
             reason: errorMessage,
             durationMs: Math.max(0, Date.now() - startedAt),
+            taskId: rawArgs?.taskId,
+            idempotencyKey: rawArgs?.idempotencyKey,
           });
         }
         const errorPayload = { ok: false, error: errorMessage };

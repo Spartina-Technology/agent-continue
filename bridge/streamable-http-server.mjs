@@ -6,7 +6,14 @@ import path from 'node:path';
 import {
   createWindowsFullMcpRuntime, resolveWorkspaceScope, workspaceCallAllowed, inspectMcpRequest, completeMcpResult, formatSshAuditArgs,
 } from '../native/desktop-commander/windows-full-mcp.mjs';
-import { COMPUTER_USE_TOOLS, annotateToolDefinition, createSecurityGuard, sanitizeAuditString } from './mcp-security.mjs';
+import {
+  COMPUTER_USE_TOOLS,
+  TASK_ID_RE,
+  annotateToolDefinition,
+  createSecurityGuard,
+  readAuditReceipts,
+  sanitizeAuditString,
+} from './mcp-security.mjs';
 import {
   DAEMON_LOG_FILENAME,
   INSTALL_LOG_FILENAME,
@@ -279,6 +286,7 @@ export function createStreamableHttpBridge(options = {}) {
     computerUseEnabled: typeof options.computerUseEnabled === 'boolean' ? options.computerUseEnabled : undefined,
     policyFilePath,
     auditLogPath: path.join(dataDir, 'audit.jsonl'),
+    ...(Number.isFinite(options.maxAuditFileBytes) ? { maxAuditFileBytes: options.maxAuditFileBytes } : {}),
     now,
   });
 
@@ -805,6 +813,10 @@ export function createStreamableHttpBridge(options = {}) {
     const limit = Math.max(1, Math.min(300, Number(rawLimit) || 50));
     const levelFilter = typeof filter?.level === 'string' ? filter.level.trim().toLowerCase() : '';
     const categoryFilter = typeof filter?.category === 'string' ? filter.category.trim().toLowerCase() : '';
+    const rawTaskId = typeof filter?.taskId === 'string' ? filter.taskId : '';
+    const hasTaskId = rawTaskId.length > 0;
+    const validTaskId = hasTaskId && TASK_ID_RE.test(rawTaskId) ? rawTaskId : '';
+    const taskIdFilter = validTaskId || null;
     const statusPayload = buildStatusPayload({ includeSecrets: false });
     const bootDoc = typeof options.getBootDoctor === 'function' ? options.getBootDoctor() : null;
     const rawDoc = statusPayload.oneClick?.doctor ?? bootDoc ?? null;
@@ -825,7 +837,18 @@ export function createStreamableHttpBridge(options = {}) {
     }
     const events = filteredEvents.slice(-limit);
 
-    const allAudit = security.getRecentAudit(300);
+    let allAudit;
+    if (hasTaskId) {
+      allAudit = validTaskId
+        ? readAuditReceipts({
+            auditLogPath: path.join(dataDir, 'audit.jsonl'),
+            taskId: validTaskId,
+            limit: levelFilter ? 200 : limit,
+          })
+        : [];
+    } else {
+      allAudit = security.getRecentAudit(300);
+    }
     const auditBlockedCount = allAudit.filter(a => a.outcome === 'blocked' || a.allowed === false).length;
     const auditErrorCount = allAudit.filter(a => a.outcome === 'error').length;
     const audit = (levelFilter === 'error'
@@ -894,6 +917,7 @@ export function createStreamableHttpBridge(options = {}) {
       daemonLog,
       events,
       audit,
+      taskIdFilter,
     };
   }
 
@@ -1479,6 +1503,10 @@ export function createStreamableHttpBridge(options = {}) {
     if (method === 'tools/call') {
       const toolName = msg.params?.name;
       const toolArgs = msg.params?.arguments ?? {};
+      const taskId = typeof toolArgs?.taskId === 'string' && TASK_ID_RE.test(toolArgs.taskId) ? toolArgs.taskId : undefined;
+      const idempotencyKey = typeof toolArgs?.idempotencyKey === 'string' && TASK_ID_RE.test(toolArgs.idempotencyKey)
+        ? toolArgs.idempotencyKey
+        : undefined;
       const decision = security.evaluateToolCall({ toolName, args: toolArgs, principal });
       const sec = security.getState();
       const diagnostic = toolName === 'echo' || (selfTest && toolName === 'windows_status');
@@ -1487,7 +1515,16 @@ export function createStreamableHttpBridge(options = {}) {
         Object.assign(decision, {allowed:false, code:'outside_workspace', message:'Workspace scope does not permit this request.'});
       }
       if (!decision.allowed) {
-        security.recordAudit({ principal, toolName, args: formatSshAuditArgs(toolName, toolArgs), outcome: 'blocked', reason: decision.code, durationMs: 0 });
+        security.recordAudit({
+          principal,
+          toolName,
+          args: formatSshAuditArgs(toolName, toolArgs),
+          outcome: 'blocked',
+          reason: decision.code,
+          durationMs: 0,
+          ...(taskId ? { taskId } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+        });
         return {
           jsonrpc: '2.0',
           id: msg.id ?? null,
@@ -1501,13 +1538,18 @@ export function createStreamableHttpBridge(options = {}) {
       const reply = await mcpRuntime.handleParsedPayload(msg);
       const durationMs = Math.max(0, now() - started);
       const failed = Boolean(reply?.error || reply?.result?.isError);
+      const structured = reply?.result?.structuredContent;
       security.recordAudit({
         principal,
         toolName,
         args: formatSshAuditArgs(toolName, toolArgs),
         outcome: failed ? 'error' : 'ok',
-        reason: reply?.error?.message || '',
+        reason: reply?.error?.message || (failed && typeof structured?.error === 'string' ? structured.error : '') || '',
         durationMs,
+        ...(taskId ? { taskId } : {}),
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(typeof structured?.sha256 === 'string' ? { artifactSha256: structured.sha256 } : {}),
+        ...(typeof structured?.routeUsed === 'string' ? { routeUsed: structured.routeUsed } : {}),
       });
       return reply;
     }
@@ -3922,6 +3964,7 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
             level: url.searchParams.get('level') || '',
             category: url.searchParams.get('category') || '',
+            taskId: url.searchParams.get('taskId') || '',
           }), extCors);
         }
         if (req.method === 'POST' && pathname === '/ext/one-click') {
@@ -4151,6 +4194,7 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
             level: url.searchParams.get('level') || '',
             category: url.searchParams.get('category') || '',
+            taskId: url.searchParams.get('taskId') || '',
           }));
         }
         if (req.method === 'POST' && pathname === '/api/open-pairing') {

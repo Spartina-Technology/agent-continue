@@ -3,6 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+export const TASK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const MAX_AUDIT_READ_FILE_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_AUDIT_FILE_BYTES = 4 * 1024 * 1024;
+const MIN_AUDIT_FILE_BYTES = 4096;
+
 export const COMPUTER_USE_TOOLS = new Set([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -65,11 +72,11 @@ const SENSITIVE_PATH_PATTERNS = [
   /(?:^|[\\/])\.git-credentials$/i,
   /(?:^|[\\/])google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
   /(?:^|[\\/])microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
-  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl|daemon\.log|tray\.log|secrets[\\/].+)$/i,
+  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets[\\/].+)$/i,
 ];
 
 const SENSITIVE_SHELL_PATTERNS = [
-  /agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl|daemon\.log|tray\.log|secrets[\\/])/i,
+  /agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets[\\/])/i,
   /google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
   /microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
 ];
@@ -153,10 +160,148 @@ export function annotateToolDefinition(tool) {
   };
 }
 
+function derivePreviousAuditLogPath(auditLogPath) {
+  if (typeof auditLogPath !== 'string' || !auditLogPath.trim()) return '';
+  const trimmed = auditLogPath.trim();
+  return `${trimmed.replace(/\.jsonl$/i, '')}.previous.jsonl`;
+}
+
+function rotateAuditLogIfNeeded(auditLogPath, maxAuditFileBytes) {
+  if (typeof auditLogPath !== 'string' || !auditLogPath.trim()) return true;
+  let st = null;
+  try {
+    st = fs.lstatSync(auditLogPath);
+  } catch {
+    return true;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return false;
+  }
+  if (st.size < maxAuditFileBytes) {
+    return true;
+  }
+  const prevPath = derivePreviousAuditLogPath(auditLogPath);
+  if (!prevPath || prevPath === auditLogPath) {
+    return true;
+  }
+  try {
+    let prevSt = null;
+    try {
+      prevSt = fs.lstatSync(prevPath);
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return true;
+    }
+    if (prevSt && (prevSt.isSymbolicLink() || prevSt.isDirectory())) {
+      return true;
+    }
+    try {
+      fs.renameSync(auditLogPath, prevPath);
+    } catch {
+      if (prevSt) {
+        fs.unlinkSync(prevPath);
+        fs.renameSync(auditLogPath, prevPath);
+      }
+    }
+  } catch { /* Never break tool execution on non-fatal audit log rotation error */ }
+  return true;
+}
+
+function readBoundedRegularJsonl(filePath, maxBytes = MAX_AUDIT_READ_FILE_BYTES) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return [];
+  let fd = null;
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st.isFile() || st.isSymbolicLink() || st.size <= 0) return [];
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+    fd = fs.openSync(filePath, flags);
+    const fstat = fs.fstatSync(fd);
+    if (!fstat.isFile()) return [];
+    const toRead = Math.min(fstat.size, maxBytes);
+    if (toRead <= 0) return [];
+    const offset = Math.max(0, fstat.size - toRead);
+    const buf = Buffer.alloc(toRead);
+    let totalRead = 0;
+    while (totalRead < toRead) {
+      const n = fs.readSync(fd, buf, totalRead, toRead - totalRead, offset + totalRead);
+      if (n <= 0) break;
+      totalRead += n;
+    }
+    let text = buf.subarray(0, totalRead).toString('utf8');
+    if (offset > 0) {
+      const firstNl = text.indexOf('\n');
+      if (firstNl < 0) return [];
+      text = text.slice(firstNl + 1);
+    }
+    const rows = [];
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          rows.push(parsed);
+        }
+      } catch { /* ignore malformed lines */ }
+    }
+    return rows;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+export function readAuditReceipts({
+  auditLogPath,
+  previousAuditLogPath,
+  taskId = '',
+  idempotencyKey = '',
+  toolName = '',
+  limit = 50,
+} = {}) {
+  const currentPath = typeof auditLogPath === 'string' && auditLogPath.trim() ? auditLogPath.trim() : '';
+  const prevPath = typeof previousAuditLogPath === 'string' && previousAuditLogPath.trim()
+    ? previousAuditLogPath.trim()
+    : (currentPath ? derivePreviousAuditLogPath(currentPath) : '');
+  if (!currentPath && !prevPath) return [];
+
+  const wantTaskId = typeof taskId === 'string' && taskId ? taskId : '';
+  const wantIdem = typeof idempotencyKey === 'string' && idempotencyKey ? idempotencyKey : '';
+  const wantTool = typeof toolName === 'string' && toolName ? toolName : '';
+  if (wantTaskId && !TASK_ID_RE.test(wantTaskId)) return [];
+  if (wantIdem && !TASK_ID_RE.test(wantIdem)) return [];
+
+  const parsedLimit = Number(limit);
+  const cappedLimit = Number.isFinite(parsedLimit) && limit !== '' && limit !== null
+    ? Math.max(1, Math.min(200, Math.floor(parsedLimit)))
+    : 50;
+
+  const files = [];
+  if (prevPath) files.push(prevPath);
+  if (currentPath && currentPath !== prevPath) files.push(currentPath);
+
+  const matched = [];
+  for (const file of files) {
+    for (const row of readBoundedRegularJsonl(file, MAX_AUDIT_READ_FILE_BYTES)) {
+      if (wantTaskId && row.taskId !== wantTaskId) continue;
+      if (wantIdem && row.idempotencyKey !== wantIdem) continue;
+      if (wantTool && row.tool !== wantTool) continue;
+      matched.push(row);
+    }
+  }
+  return matched.reverse().slice(0, cappedLimit);
+}
+
 export function createSecurityGuard(options = {}) {
   const platform = options.platform ?? process.platform;
   const homedir = options.homedir ?? os.homedir();
   const auditLogPath = options.auditLogPath ?? null;
+  const maxAuditFileBytes = typeof options.maxAuditFileBytes === 'number' &&
+    Number.isFinite(options.maxAuditFileBytes) && options.maxAuditFileBytes > 0
+    ? Math.max(MIN_AUDIT_FILE_BYTES, Math.floor(options.maxAuditFileBytes))
+    : DEFAULT_MAX_AUDIT_FILE_BYTES;
   const policyFilePath = typeof options.policyFilePath === 'string' && options.policyFilePath.trim()
     ? options.policyFilePath.trim()
     : null;
@@ -335,27 +480,52 @@ export function createSecurityGuard(options = {}) {
     return '';
   }
 
-  function recordAudit({ principal = 'unknown', toolName = 'unknown', args = null, outcome = 'ok', reason = '', durationMs = 0 } = {}) {
+  function recordAudit({
+    principal = 'unknown',
+    toolName = 'unknown',
+    args = null,
+    outcome = 'ok',
+    reason = '',
+    durationMs = 0,
+    taskId,
+    idempotencyKey,
+    artifactSha256,
+    routeUsed,
+  } = {}) {
     totalCalls += 1;
     if (outcome === 'blocked') blockedCalls += 1;
     const principalText = principal && typeof principal === 'object'
       ? [principal.type, principal.clientId].filter(Boolean).join(':') || 'unknown'
       : String(principal);
+    const cleanReason = reason ? sanitizeAuditString(String(reason), 80) : '';
+    const cleanTaskId = typeof taskId === 'string' && TASK_ID_RE.test(taskId) ? taskId : '';
+    const cleanIdempotencyKey = typeof idempotencyKey === 'string' && TASK_ID_RE.test(idempotencyKey) ? idempotencyKey : '';
+    const cleanArtifactSha256 = typeof artifactSha256 === 'string' && SHA256_HEX_RE.test(artifactSha256.trim())
+      ? artifactSha256.trim().toLowerCase()
+      : '';
+    const rawRouteUsed = typeof routeUsed === 'string' && routeUsed.trim() ? sanitizeAuditString(routeUsed, 64) : '';
+    const cleanRouteUsed = rawRouteUsed.length > 64 ? rawRouteUsed.slice(0, 61) + '...' : rawRouteUsed;
     const entry = {
       at: new Date(now()).toISOString(),
       principal: sanitizeAuditString(principalText, 64),
       tool: sanitizeAuditString(String(toolName), 64),
       outcome: sanitizeAuditString(String(outcome), 32),
-      ...(reason ? { reason: sanitizeAuditString(String(reason), 80) } : {}),
+      ...(cleanReason ? { reason: cleanReason } : {}),
       durationMs: Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs)) : 0,
       summary: summarizeArgs(toolName, args),
+      ...(cleanTaskId ? { taskId: cleanTaskId } : {}),
+      ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
+      ...(cleanArtifactSha256 ? { artifactSha256: cleanArtifactSha256 } : {}),
+      ...(cleanRouteUsed ? { routeUsed: cleanRouteUsed } : {}),
     };
     recentAudit.push(entry);
     while (recentAudit.length > maxAuditMemory) recentAudit.shift();
     if (auditLogPath) {
       try {
         fs.mkdirSync(path.dirname(auditLogPath), { recursive: true });
-        fs.appendFileSync(auditLogPath, JSON.stringify(entry) + '\n', 'utf8');
+        if (rotateAuditLogIfNeeded(auditLogPath, maxAuditFileBytes)) {
+          fs.appendFileSync(auditLogPath, JSON.stringify(entry) + '\n', { encoding: 'utf8', mode: 0o600 });
+        }
       } catch { /* Never break tool execution on non-fatal audit log write error */ }
     }
     return entry;
