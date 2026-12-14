@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(process.env.EXTENSION_ROOT || path.dirname(here));
-const { siteKindFromUrl, isSupportedSiteOrigin, validateTarget } = await import(pathToFileURL(path.join(root, 'config.js')).href);
+const { HOST_SUPPORT_MATRIX, getHostSupportScope, siteKindFromUrl, isSupportedSiteOrigin, validateTarget } = await import(pathToFileURL(path.join(root, 'config.js')).href);
 const { buildActivityExport } = await import(pathToFileURL(path.join(root, 'activity-export.js')).href);
 const { pageAction } = await import(pathToFileURL(path.join(root, 'adapter.js')).href);
 const { editorCommit } = await import(pathToFileURL(path.join(root, 'editor-commit.js')).href);
@@ -77,12 +77,13 @@ test('activity-export.js preserves dot/chatgpt/gemini/claude targetKind and stri
   assert.equal(exported.logs[2].diagnostic.targetKind, undefined);
 });
 
-async function createBackgroundHarness(initialGranted = {}) {
+async function createBackgroundHarness(initialGranted = {}, extraTabs = []) {
   const granted = { gemini: Boolean(initialGranted.gemini), claude: Boolean(initialGranted.claude) };
   const tabsList = [
     { id: 10, url: 'https://chatgpt.com/c/main-chat', title: 'ChatGPT Main', status: 'complete', active: true },
     { id: 20, url: 'https://gemini.google.com/u/1/app/7ea8e20710d2c0df', title: 'Gemini Ultra', status: 'complete', active: false },
     { id: 30, url: 'https://claude.ai/chat/claude-conv-1', title: 'Claude Session', status: 'complete', active: false },
+    ...extraTabs.map(t => copy(t)),
   ];
   const state = {
     session: {},
@@ -789,4 +790,173 @@ test('Playwright content.js observer: wakes on Gemini MDC card & mid-stream Clau
   } finally {
     await browser.close();
   }
+});
+
+test('config.js exports deep-frozen HOST_SUPPORT_MATRIX and getHostSupportScope with honest per-host scope', () => {
+  assert.equal(Object.isFrozen(HOST_SUPPORT_MATRIX), true);
+  assert.deepEqual(Object.keys(HOST_SUPPORT_MATRIX).sort(), ['chatgpt', 'claude', 'cli-mcp', 'dot', 'gemini']);
+
+  for (const kind of ['chatgpt', 'dot', 'gemini', 'claude', 'cli-mcp']) {
+    const scope = getHostSupportScope(kind);
+    assert.ok(scope, `expected host scope for ${kind}`);
+    assert.equal(Object.isFrozen(scope), true, `${kind} scope entry must be frozen`);
+    assert.strictEqual(scope, HOST_SUPPORT_MATRIX[kind]);
+    assert.equal(scope.kind, kind);
+    assert.equal(scope.taskIdCorrelation, true);
+    assert.equal(typeof scope.mcpTransport, 'string');
+    assert.ok(scope.mcpTransport.length > 0);
+  }
+
+  assert.throws(() => { HOST_SUPPORT_MATRIX.dot.takeoverDelegation = false; }, TypeError);
+  assert.throws(() => { HOST_SUPPORT_MATRIX.gemini.decisionPolicy = 'supported'; }, TypeError);
+
+  assert.equal(HOST_SUPPORT_MATRIX.dot.takeoverDelegation, true);
+  assert.equal(HOST_SUPPORT_MATRIX.chatgpt.takeoverDelegation, false);
+  assert.equal(HOST_SUPPORT_MATRIX.gemini.takeoverDelegation, false);
+  assert.equal(HOST_SUPPORT_MATRIX.claude.takeoverDelegation, false);
+  assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].takeoverDelegation, false);
+
+  assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicy, 'supported');
+  assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicy, 'supported');
+  assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicy, 'unverified-manual-only');
+  assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicy, 'unverified-manual-only');
+  assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].decisionPolicy, 'not-applicable');
+
+  assert.equal(HOST_SUPPORT_MATRIX.gemini.optionalHostPermission, true);
+  assert.equal(HOST_SUPPORT_MATRIX.claude.optionalHostPermission, true);
+  assert.equal(HOST_SUPPORT_MATRIX.chatgpt.optionalHostPermission, false);
+  assert.equal(HOST_SUPPORT_MATRIX.dot.optionalHostPermission, false);
+  assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].optionalHostPermission, false);
+
+  for (const browserHost of ['chatgpt', 'dot', 'gemini', 'claude']) {
+    assert.equal(HOST_SUPPORT_MATRIX[browserHost].scheduledSend, true);
+    assert.equal(HOST_SUPPORT_MATRIX[browserHost].autoAllow, true);
+  }
+  assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].scheduledSend, false);
+  assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].autoAllow, false);
+
+  for (const invalid of ['', 'unknown', 'Dot', '__proto__', 'constructor', null, undefined]) {
+    assert.equal(getHostSupportScope(invalid), null, `expected null scope for ${String(invalid)}`);
+  }
+});
+
+test('background.js enforces Claude optional permission, Dot-only takeover isolation vs ChatGPT/Claude, and taskId export propagation', async () => {
+  const h = await createBackgroundHarness(
+    { gemini: false, claude: false },
+    [{ id: 40, url: 'https://chatgpt.com/dots/home', title: 'Your dot', status: 'complete', active: false }]
+  );
+
+  // 1. Optional permission gate on Claude: hidden and fails closed before grant
+  let gs = await h.send({ type: 'GET_STATE' });
+  assert.deepEqual(gs.optionalSites, { gemini: false, claude: false });
+  assert.deepEqual(gs.availableTargets.map(t => t.id), [10, 40]);
+  const blockedClaudeStart = await h.send({
+    type: 'START',
+    tabId: 30,
+    targetUrl: h.tabsList[2].url,
+    config: { intervalMinutes: 20, prompt: 'SYNTHETIC CLAUDE SECRET PROMPT', taskId: 'forge.claude_1:job' },
+  });
+  assert.equal(blockedClaudeStart.ok, false);
+
+  // Grant Claude only -> registers only https://claude.ai/*
+  h.granted.claude = true;
+  const synced = await h.send({ type: 'SYNC_OPTIONAL_SITE_SCRIPTS' });
+  assert.equal(synced.ok, true);
+  assert.deepEqual(synced.optionalSites, { gemini: false, claude: true });
+  await new Promise(r => setTimeout(r, 30));
+  const reg = h.state.registeredScripts.find(s => s.id === 'ac-optional-sites');
+  assert.ok(reg);
+  assert.deepEqual(reg.matches, ['https://claude.ai/*']);
+
+  // 2. Claude takeover isolation + taskId correlation
+  const pageCalls = [];
+  h.setPageHandler(async args => {
+    pageCalls.push(copy(args));
+    if (args.isTakeoverReply) return { status: 'sent', message: 'takeover ok', identity: 'acct~dot' };
+    if (args.detectTakeover) {
+      return {
+        status: 'busy',
+        diagnosticCode: 'takeover-needed',
+        takeoverAssistantToken: 'dot-takeover-tok-1',
+        identity: 'acct~dot',
+      };
+    }
+    return { status: args.mode === 'check' ? 'ready' : 'sent', identity: 'acct~dot', message: 'ok' };
+  });
+
+  const startClaude = await h.send({
+    type: 'START',
+    tabId: 30,
+    targetUrl: h.tabsList[2].url,
+    config: { intervalMinutes: 20, prompt: 'SYNTHETIC CLAUDE SECRET PROMPT', autoAuthorizeTakeover: true, autoAllow: true, taskId: 'forge.claude_1:job' },
+  });
+  assert.equal(startClaude.ok, true, JSON.stringify(startClaude));
+  assert.equal(startClaude.job.taskId, 'forge.claude_1:job');
+
+  const claudeTakeoverObs = await h.send(
+    { type: 'TAKEOVER_PROMPT_OBSERVED' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[2]), frameId: 0, documentId: 'doc-30', url: h.tabsList[2].url }
+  );
+  assert.equal(claudeTakeoverObs.ok, false, 'non-Dot TAKEOVER_PROMPT_OBSERVED must be rejected');
+
+  await h.send(
+    { type: 'DIALOG_EXCEPTION', kind: 'oauth-popup' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[2]), frameId: 0, documentId: 'doc-30', url: h.tabsList[2].url }
+  );
+  assert.equal((await h.send({ type: 'GET_STATE' })).job.enabled, false, 'Claude oauth-popup must pause even when autoAuthorizeTakeover is true');
+  assert.equal(pageCalls.some(c => c.isTakeoverReply === true), false);
+
+  // 3. Ordinary ChatGPT (/c/...) takeover isolation + taskId correlation
+  const startChatgpt = await h.send({
+    type: 'START',
+    tabId: 10,
+    targetUrl: h.tabsList[0].url,
+    config: { intervalMinutes: 20, prompt: 'SYNTHETIC CHATGPT SECRET PROMPT', autoAuthorizeTakeover: true, taskId: 'forge.chatgpt_2:job' },
+  });
+  assert.equal(startChatgpt.ok, true, JSON.stringify(startChatgpt));
+  const chatgptTakeoverObs = await h.send(
+    { type: 'TAKEOVER_PROMPT_OBSERVED' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[0]), frameId: 0, documentId: 'doc-10', url: h.tabsList[0].url }
+  );
+  assert.equal(chatgptTakeoverObs.ok, false, 'ordinary ChatGPT TAKEOVER_PROMPT_OBSERVED must be rejected');
+  await h.send(
+    { type: 'DIALOG_EXCEPTION', kind: 'oauth-popup' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[0]), frameId: 0, documentId: 'doc-10', url: h.tabsList[0].url }
+  );
+  assert.equal((await h.send({ type: 'GET_STATE' })).job.enabled, false, 'ordinary ChatGPT oauth-popup must pause even when autoAuthorizeTakeover is true');
+  assert.equal(pageCalls.some(c => c.isTakeoverReply === true), false);
+
+  // 4. Dot (/dots/home) DOES delegate takeover and propagates taskId
+  const startDot = await h.send({
+    type: 'START',
+    tabId: 40,
+    targetUrl: h.tabsList[3].url,
+    config: { intervalMinutes: 20, prompt: 'SYNTHETIC DOT SECRET PROMPT', autoAuthorizeTakeover: true, taskId: 'forge.dot_3:job' },
+  });
+  assert.equal(startDot.ok, true, JSON.stringify(startDot));
+  await h.send(
+    { type: 'DIALOG_EXCEPTION', kind: 'oauth-popup' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[3]), frameId: 0, documentId: 'doc-40', url: h.tabsList[3].url }
+  );
+  assert.equal(pageCalls.some(c => c.isTakeoverReply === true), true, 'Dot oauth-popup must delegate takeover when autoAuthorizeTakeover is true');
+
+  // 5. Verify taskId propagation into buildActivityExport (and stripping of invalid taskIds & raw prompts)
+  const exported = buildActivityExport({
+    logs: [
+      ...(h.state.local.logs || []),
+      { at: Date.now(), event: 'sent', message: 'SYNTHETIC RAW PROMPT', diagnostic: { code: 'adapter-result', targetKind: 'dot', taskId: 'bad task id!' } },
+    ],
+    now: Date.now() + 1000,
+    includeTimestamps: true,
+  });
+  const exportedJson = JSON.stringify(exported);
+  assert.equal(exportedJson.includes('SYNTHETIC CLAUDE SECRET PROMPT'), false);
+  assert.equal(exportedJson.includes('SYNTHETIC CHATGPT SECRET PROMPT'), false);
+  assert.equal(exportedJson.includes('SYNTHETIC DOT SECRET PROMPT'), false);
+  assert.equal(exportedJson.includes('SYNTHETIC RAW PROMPT'), false);
+  assert.equal(exportedJson.includes('bad task id!'), false);
+
+  assert.ok(exported.logs.some(l => l.diagnostic?.targetKind === 'claude' && l.diagnostic?.taskId === 'forge.claude_1:job'));
+  assert.ok(exported.logs.some(l => l.diagnostic?.targetKind === 'chatgpt' && l.diagnostic?.taskId === 'forge.chatgpt_2:job'));
+  assert.ok(exported.logs.some(l => l.diagnostic?.targetKind === 'dot' && l.diagnostic?.taskId === 'forge.dot_3:job'));
 });

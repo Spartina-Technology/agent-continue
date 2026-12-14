@@ -95,6 +95,77 @@ export const OPTIONAL_SITE_ORIGIN_MAP = Object.freeze({
 });
 export const OPTIONAL_ASSISTANT_ORIGINS = Object.freeze(Object.values(OPTIONAL_SITE_ORIGIN_MAP));
 
+function deepFreeze(value) {
+  if (value && typeof value === 'object') {
+    Object.freeze(value);
+    for (const key of Object.keys(value)) deepFreeze(value[key]);
+  }
+  return value;
+}
+
+export const HOST_SUPPORT_MATRIX = deepFreeze({
+  chatgpt: {
+    kind: 'chatgpt',
+    scheduledSend: true,
+    autoAllow: true,
+    takeoverDelegation: false,
+    decisionPolicy: 'supported',
+    optionalHostPermission: false,
+    originPattern: 'https://chatgpt.com/*',
+    mcpTransport: 'openai-official-tunnel-or-public-https-oauth',
+    taskIdCorrelation: true,
+  },
+  dot: {
+    kind: 'dot',
+    scheduledSend: true,
+    autoAllow: true,
+    takeoverDelegation: true,
+    decisionPolicy: 'supported',
+    optionalHostPermission: false,
+    originPattern: 'https://chatgpt.com/*',
+    mcpTransport: 'openai-official-tunnel-or-public-https-oauth',
+    taskIdCorrelation: true,
+  },
+  gemini: {
+    kind: 'gemini',
+    scheduledSend: true,
+    autoAllow: true,
+    takeoverDelegation: false,
+    decisionPolicy: 'unverified-manual-only',
+    optionalHostPermission: true,
+    originPattern: OPTIONAL_SITE_ORIGIN_MAP.gemini,
+    mcpTransport: 'public-https-oauth21-pkce',
+    taskIdCorrelation: true,
+  },
+  claude: {
+    kind: 'claude',
+    scheduledSend: true,
+    autoAllow: true,
+    takeoverDelegation: false,
+    decisionPolicy: 'unverified-manual-only',
+    optionalHostPermission: true,
+    originPattern: OPTIONAL_SITE_ORIGIN_MAP.claude,
+    mcpTransport: 'public-https-oauth21-pkce',
+    taskIdCorrelation: true,
+  },
+  'cli-mcp': {
+    kind: 'cli-mcp',
+    scheduledSend: false,
+    autoAllow: false,
+    takeoverDelegation: false,
+    decisionPolicy: 'not-applicable',
+    optionalHostPermission: false,
+    originPattern: null,
+    mcpTransport: 'loopback-or-public-https-bearer',
+    taskIdCorrelation: true,
+  },
+});
+
+export function getHostSupportScope(kind) {
+  if (typeof kind !== 'string' || !Object.hasOwn(HOST_SUPPORT_MATRIX, kind)) return null;
+  return HOST_SUPPORT_MATRIX[kind];
+}
+
 export function siteKindFromUrl(value) {
   try {
     const url = new URL(value);
