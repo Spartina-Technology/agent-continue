@@ -336,6 +336,185 @@ export function inspectEasyConnectSplitRouting({
   };
 }
 
+function parseProxyJumpFirstHop(proxyJump) {
+  if (typeof proxyJump !== 'string' || !proxyJump.trim()) return null;
+  const firstHop = proxyJump.split(',')[0].trim();
+  if (!firstHop || firstHop.toLowerCase() === 'none' || /[\s\x00-\x1f]/.test(firstHop)) return null;
+  let hostPort = firstHop;
+  const atIndex = hostPort.lastIndexOf('@');
+  if (atIndex !== -1) {
+    const userPart = hostPort.slice(0, atIndex);
+    hostPort = hostPort.slice(atIndex + 1);
+    if (!userPart || !hostPort || userPart.startsWith('-')) return null;
+  }
+  let hopHost = '';
+  let hopPort = null;
+  if (hostPort.startsWith('[')) {
+    const bracketMatch = /^\[([^\]]+)\](?::(\d+))?$/.exec(hostPort);
+    if (!bracketMatch) return null;
+    hopHost = bracketMatch[1].trim();
+    if (bracketMatch[2] !== undefined) {
+      const parsedPort = Number(bracketMatch[2]);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null;
+      hopPort = parsedPort;
+    }
+  } else {
+    const colonCount = (hostPort.match(/:/g) || []).length;
+    if (colonCount === 1) {
+      const colonIdx = hostPort.indexOf(':');
+      hopHost = hostPort.slice(0, colonIdx).trim();
+      const portStr = hostPort.slice(colonIdx + 1).trim();
+      if (!/^\d+$/.test(portStr)) return null;
+      const parsedPort = Number(portStr);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) return null;
+      hopPort = parsedPort;
+    } else {
+      hopHost = hostPort.trim();
+    }
+  }
+  if (!hopHost || hopHost.startsWith('-') || /[\s\x00-\x1f]/.test(hopHost)) return null;
+  return { raw: firstHop, host: hopHost, port: hopPort };
+}
+
+export function resolveJumpRoutes(hosts, probes) {
+  const hostList = Array.isArray(hosts) ? hosts : [];
+  const probeList = Array.isArray(probes) ? probes : [];
+
+  const aliasMap = new Map();
+  for (const item of hostList) {
+    if (!item || typeof item.alias !== 'string') continue;
+    const key = item.alias.trim().toLowerCase();
+    if (key && !aliasMap.has(key)) aliasMap.set(key, item);
+  }
+
+  const probeMap = new Map();
+  for (const probe of probeList) {
+    if (!probe || typeof probe.host !== 'string' || !probe.host.trim() || !Number.isInteger(probe.port)) continue;
+    const key = `${probe.host.trim().toLowerCase()}:${probe.port}`;
+    const existing = probeMap.get(key);
+    if (!existing || (existing.reachable !== true && probe.reachable === true)) {
+      probeMap.set(key, probe);
+    }
+  }
+
+  const jumpRoutes = [];
+  for (const item of hostList) {
+    if (!item || !item.hasProxyJump || !item.proxyJump) continue;
+    const visited = new Set();
+    if (typeof item.alias === 'string' && item.alias.trim()) {
+      visited.add(item.alias.trim().toLowerCase());
+    }
+    const hops = [];
+    const initialHop = parseProxyJumpFirstHop(item.proxyJump);
+    let currentJump = item.proxyJump;
+    let resolved = null;
+    let failureReason = null;
+
+    for (let depth = 0; depth < 8; depth++) {
+      const parsed = parseProxyJumpFirstHop(currentJump);
+      if (!parsed) {
+        failureReason = 'invalid_proxy_jump';
+        break;
+      }
+      const hopKey = parsed.host.toLowerCase();
+      if (visited.has(hopKey)) {
+        failureReason = 'proxy_jump_cycle';
+        break;
+      }
+      visited.add(hopKey);
+      hops.push(parsed.host);
+
+      const hopEntry = aliasMap.get(hopKey);
+      if (!hopEntry) {
+        const candidatePort = parsed.port ?? 22;
+        const directProbe = probeMap.get(`${hopKey}:${candidatePort}`);
+        if (directProbe) {
+          resolved = {
+            bastionAlias: null,
+            bastionHost: parsed.host,
+            bastionPort: candidatePort,
+            probe: directProbe,
+          };
+        } else {
+          failureReason = 'unconfigured_jump_hop';
+        }
+        break;
+      }
+
+      if (hopEntry.hasProxyCommand && !hopEntry.hasProxyJump) {
+        const bastionHost = hopEntry.hostName || hopEntry.alias;
+        const bastionPort = parsed.port ?? hopEntry.port ?? 22;
+        const probe = probeMap.get(`${String(bastionHost).toLowerCase()}:${bastionPort}`);
+        if (probe) {
+          resolved = {
+            bastionAlias: hopEntry.alias,
+            bastionHost,
+            bastionPort,
+            probe,
+          };
+        } else {
+          failureReason = 'bastion_uses_proxy_command';
+        }
+        break;
+      }
+
+      if (hopEntry.hasProxyJump && hopEntry.proxyJump) {
+        currentJump = hopEntry.proxyJump;
+        continue;
+      }
+
+      const bastionHost = hopEntry.hostName || hopEntry.alias;
+      const bastionPort = parsed.port ?? hopEntry.port ?? 22;
+      const probe = probeMap.get(`${String(bastionHost).toLowerCase()}:${bastionPort}`);
+      resolved = {
+        bastionAlias: hopEntry.alias,
+        bastionHost,
+        bastionPort,
+        probe,
+      };
+      break;
+    }
+
+    if (!resolved && !failureReason) {
+      failureReason = 'proxy_jump_max_depth';
+    }
+
+    let status;
+    let reason;
+    if (resolved) {
+      if (resolved.probe?.reachable === true) {
+        status = 'jump-hop-reachable';
+        reason = 'bastion_reachable';
+      } else if (resolved.probe && resolved.probe.reachable === false) {
+        status = 'jump-hop-unreachable';
+        reason = resolved.probe.reason || 'bastion_unreachable';
+      } else {
+        status = 'jump-hop-unconfigured';
+        reason = 'bastion_not_probed';
+      }
+    } else {
+      status = 'jump-hop-unconfigured';
+      reason = failureReason;
+    }
+
+    jumpRoutes.push({
+      alias: item.alias,
+      host: item.hostName,
+      port: item.port,
+      proxyJump: item.proxyJump,
+      firstHop: initialHop?.raw ?? null,
+      bastionAlias: resolved?.bastionAlias ?? null,
+      bastionHost: resolved?.bastionHost ?? null,
+      bastionPort: resolved?.bastionPort ?? null,
+      hops,
+      status,
+      reason,
+    });
+  }
+
+  return jumpRoutes;
+}
+
 function lookupWindowsRouteAlias(ipv4, runSync = spawnSync) {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const powershell = path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -507,6 +686,28 @@ export async function runSshPreflight(options = {}) {
     blockers.push('target_tcp_unreachable');
     recommendations.push(`Check EasyConnect VPN or network route for unreachable target(s): ${unreachable.map(p => `${p.host}:${p.port}`).join(', ')}.`);
   }
+  const jumpRoutes = resolveJumpRoutes(hosts, probes);
+  const reachableDirectCount = probes.filter(probe => probe.reachable === true).length;
+  const reachableJumpRoutes = jumpRoutes.filter(route => route.status === 'jump-hop-reachable');
+  const reachableJumpCount = reachableJumpRoutes.length;
+  const unreachableTargets = new Set(
+    unreachable.map(probe => `${String(probe.host).toLowerCase()}:${probe.port}`),
+  );
+  const fallbackJumpRoutes = unreachableTargets.size > 0
+    ? reachableJumpRoutes.filter(route =>
+        typeof route.host === 'string' && unreachableTargets.has(`${route.host.toLowerCase()}:${route.port}`))
+    : [];
+  const jumpFallbackAvailable = fallbackJumpRoutes.length > 0;
+  if (jumpFallbackAvailable) {
+    for (const route of fallbackJumpRoutes) {
+      const bastionLabel = route.bastionAlias
+        ? `${route.bastionAlias} (${route.bastionHost}:${route.bastionPort})`
+        : `${route.bastionHost}:${route.bastionPort}`;
+      recommendations.push(
+        `Direct TCP to ${route.host}:${route.port} failed, but jump route '${route.alias}' via reachable bastion ${bastionLabel} is available; use jump alias '${route.alias}' or jumpHost '${route.bastionAlias || route.bastionHost}'.`,
+      );
+    }
+  }
   if (splitRouting?.defaultRouteUsesEasyConnect === true) {
     recommendations.push(`EasyConnect currently captures default route(s) (${splitRouting.matchingAliases.join(', ')}); verify split routing keeps api.openai.com and chatgpt.com direct.`);
   }
@@ -525,10 +726,14 @@ export async function runSshPreflight(options = {}) {
     ...(splitRouting ? { splitRouting } : {}),
     probes,
     skippedHosts,
+    jumpRoutes,
     summary: {
       readyForDirectSsh: blockers.length === 0 && probes.some(probe => probe.reachable === true),
       hostIdentityVerified: false,
       authenticationVerified: false,
+      reachableDirectCount,
+      reachableJumpCount,
+      jumpFallbackAvailable,
       blockers,
       ...(splitRouting ? { warnings: splitWarnings } : {}),
       recommendations,

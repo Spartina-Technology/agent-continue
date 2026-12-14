@@ -11,6 +11,7 @@ import {
   inspectEasyConnectVnic,
   inspectEasyConnectSplitRouting,
   probeTcpPort,
+  resolveJumpRoutes,
   runSshPreflight,
 } from './ssh-preflight.mjs';
 import { main } from './bin.mjs';
@@ -341,4 +342,203 @@ test('split-routing preflight uses combined Route+Interface metric and warns wit
 
 test('bin main parses --check-split-routing alongside existing flags', async () => {
   await assert.rejects(main(['ssh-preflight', '--check-split-routing', '--check-split-routing']), /invalid_arguments/);
+});
+
+test('resolveJumpRoutes handles multi-hop comma lists, user@hop:2222, case-insensitive aliases, cycles, and depth limits', () => {
+  const hosts = parseSshConfig(`
+Host Bastion-Node
+  HostName 192.0.2.10
+  Port 2222
+  User alice
+
+Host Hop1
+  HostName 192.0.2.11
+  Port 22
+
+Host Hop2
+  HostName 198.51.100.12
+  Port 22
+
+Host Mid-Relay
+  HostName 198.51.100.15
+  ProxyJump bastion-node
+
+Host gpu-worker-userport
+  HostName 198.51.100.20
+  ProxyJump bob@BASTION-NODE:2222
+
+Host gpu-worker-port-override
+  HostName 198.51.100.21
+  ProxyJump bob@hop1:2222
+
+Host gpu-worker-multihop
+  HostName 198.51.100.22
+  ProxyJump hop1,hop2
+
+Host gpu-worker-chained
+  HostName 198.51.100.23
+  ProxyJump mid-relay
+
+Host gpu-worker-missing
+  HostName 198.51.100.24
+  ProxyJump missing-bastion
+
+Host loop-a
+  HostName 198.51.100.25
+  ProxyJump loop-b
+
+Host loop-b
+  HostName 198.51.100.26
+  ProxyJump loop-a
+
+Host self-loop
+  HostName 198.51.100.27
+  ProxyJump self-loop
+`);
+  const probes = [
+    { host: '192.0.2.10', port: 2222, reachable: true, latencyMs: 12, reason: 'connected' },
+    { host: '192.0.2.11', port: 22, reachable: false, latencyMs: 800, reason: 'timeout' },
+    { host: '192.0.2.11', port: 2222, reachable: true, latencyMs: 15, reason: 'connected' },
+  ];
+  const routes = Object.fromEntries(resolveJumpRoutes(hosts, probes).map(route => [route.alias, route]));
+
+  assert.equal(routes['gpu-worker-userport'].status, 'jump-hop-reachable');
+  assert.equal(routes['gpu-worker-userport'].bastionAlias, 'Bastion-Node');
+  assert.equal(routes['gpu-worker-userport'].bastionHost, '192.0.2.10');
+  assert.equal(routes['gpu-worker-userport'].bastionPort, 2222);
+
+  assert.equal(routes['gpu-worker-port-override'].status, 'jump-hop-reachable');
+  assert.equal(routes['gpu-worker-port-override'].bastionAlias, 'Hop1');
+  assert.equal(routes['gpu-worker-port-override'].bastionPort, 2222);
+
+  assert.equal(routes['gpu-worker-multihop'].status, 'jump-hop-unreachable');
+  assert.equal(routes['gpu-worker-multihop'].bastionAlias, 'Hop1');
+  assert.equal(routes['gpu-worker-multihop'].bastionHost, '192.0.2.11');
+  assert.equal(routes['gpu-worker-multihop'].bastionPort, 22);
+
+  assert.equal(routes['gpu-worker-chained'].status, 'jump-hop-reachable');
+  assert.deepEqual(routes['gpu-worker-chained'].hops, ['mid-relay', 'bastion-node']);
+  assert.equal(routes['gpu-worker-chained'].bastionAlias, 'Bastion-Node');
+
+  assert.equal(routes['gpu-worker-missing'].status, 'jump-hop-unconfigured');
+  assert.equal(routes['gpu-worker-missing'].reason, 'unconfigured_jump_hop');
+
+  assert.equal(routes['loop-a'].status, 'jump-hop-unconfigured');
+  assert.equal(routes['loop-a'].reason, 'proxy_jump_cycle');
+  assert.equal(routes['self-loop'].status, 'jump-hop-unconfigured');
+  assert.equal(routes['self-loop'].reason, 'proxy_jump_cycle');
+
+  const depthHosts = [
+    { alias: 'entry', hostName: '192.0.2.50', port: 22, hasProxyJump: false, proxyJump: null, hasProxyCommand: false },
+    ...Array.from({ length: 9 }, (_, idx) => ({
+      alias: `h${idx + 1}`,
+      hostName: `198.51.100.${50 + idx}`,
+      port: 22,
+      hasProxyJump: true,
+      proxyJump: idx === 0 ? 'entry' : `h${idx}`,
+      hasProxyCommand: false,
+    })),
+  ];
+  const depthProbes = [{ host: '192.0.2.50', port: 22, reachable: true, reason: 'connected' }];
+  const depthRoutes = Object.fromEntries(resolveJumpRoutes(depthHosts, depthProbes).map(r => [r.alias, r]));
+  assert.equal(depthRoutes.h8.status, 'jump-hop-reachable');
+  assert.equal(depthRoutes.h9.status, 'jump-hop-unconfigured');
+  assert.equal(depthRoutes.h9.reason, 'proxy_jump_max_depth');
+
+  const ipv6AndProxyCmd = resolveJumpRoutes([
+    { alias: 'cmd-bastion', hostName: '192.0.2.60', port: 22, hasProxyJump: false, proxyJump: null, hasProxyCommand: true },
+    { alias: 'via-cmd-bastion', hostName: '198.51.100.61', port: 22, hasProxyJump: true, proxyJump: 'cmd-bastion', hasProxyCommand: false },
+    { alias: 'via-ipv6-hop', hostName: '198.51.100.62', port: 22, hasProxyJump: true, proxyJump: 'ops@[2001:db8::1]:2222', hasProxyCommand: false },
+  ], [
+    { host: '2001:db8::1', port: 2222, reachable: true, reason: 'connected' },
+  ]);
+  assert.equal(ipv6AndProxyCmd[0].status, 'jump-hop-unconfigured');
+  assert.equal(ipv6AndProxyCmd[0].reason, 'bastion_uses_proxy_command');
+  assert.equal(ipv6AndProxyCmd[1].status, 'jump-hop-reachable');
+  assert.equal(ipv6AndProxyCmd[1].bastionHost, '2001:db8::1');
+  assert.equal(ipv6AndProxyCmd[1].bastionPort, 2222);
+});
+
+test('runSshPreflight detects jump fallback when direct target times out and bastion jump alias is reachable', async () => {
+  const sshConfig = `
+Host bastion-node
+  HostName 192.0.2.10
+  Port 2222
+  User operator
+
+Host gpu-worker
+  HostName 198.51.100.20
+  Port 22
+
+Host gpu-worker-via-jump
+  HostName 198.51.100.20
+  Port 22
+  ProxyJump operator@bastion-node:2222,198.51.100.99
+`;
+  const report = await runSshPreflight({
+    platform: 'win32',
+    existsSync: () => true,
+    readFileSync: () => sshConfig,
+    checkSsh: () => ({ available: true, path: 'C:\\Windows\\System32\\OpenSSH\\ssh.exe' }),
+    checkVnic: () => ({
+      platform: 'win32',
+      inspectionAvailable: true,
+      anyConnected: true,
+      adapters: [{ name: 'Sangfor SSL VNIC', netConnectionId: 'Ethernet 6', netConnectionStatus: 2, connected: true }],
+    }),
+    probeTcp: async (host, port) => {
+      if (host === '192.0.2.10' && port === 2222) {
+        return { host, port, reachable: true, latencyMs: 14, reason: 'connected' };
+      }
+      return { host, port, reachable: false, latencyMs: 1500, reason: 'timeout' };
+    },
+  });
+
+  assert.equal(report.probes.length, 2);
+  assert.equal(report.skippedHosts.length, 1);
+  assert.equal(report.skippedHosts[0].alias, 'gpu-worker-via-jump');
+  assert.equal(report.summary.readyForDirectSsh, false);
+  assert.ok(report.summary.blockers.includes('target_tcp_unreachable'));
+  assert.equal(report.summary.reachableDirectCount, 1);
+  assert.equal(report.summary.reachableJumpCount, 1);
+  assert.equal(report.summary.jumpFallbackAvailable, true);
+  assert.equal(report.jumpRoutes.length, 1);
+  assert.equal(report.jumpRoutes[0].status, 'jump-hop-reachable');
+  assert.equal(report.jumpRoutes[0].bastionAlias, 'bastion-node');
+  assert.equal(report.jumpRoutes[0].bastionHost, '192.0.2.10');
+  assert.equal(report.jumpRoutes[0].bastionPort, 2222);
+  assert.ok(
+    report.summary.recommendations.some(msg => msg.includes('gpu-worker-via-jump') && msg.includes('bastion-node')),
+    'should include actionable jump fallback recommendation',
+  );
+});
+
+test('runSshPreflight sets jumpFallbackAvailable false when direct target fails and bastion is also unreachable', async () => {
+  const sshConfig = `
+Host bastion-node
+  HostName 192.0.2.10
+  Port 22
+
+Host gpu-worker
+  HostName 198.51.100.20
+  Port 22
+
+Host gpu-worker-via-jump
+  HostName 198.51.100.20
+  Port 22
+  ProxyJump bastion-node
+`;
+  const report = await runSshPreflight({
+    platform: 'win32',
+    existsSync: () => true,
+    readFileSync: () => sshConfig,
+    checkSsh: () => ({ available: true, path: 'ssh.exe' }),
+    checkVnic: () => ({ platform: 'win32', inspectionAvailable: true, anyConnected: true, adapters: [] }),
+    probeTcp: async (host, port) => ({ host, port, reachable: false, latencyMs: 1500, reason: 'timeout' }),
+  });
+
+  assert.equal(report.summary.reachableDirectCount, 0);
+  assert.equal(report.summary.reachableJumpCount, 0);
+  assert.equal(report.summary.jumpFallbackAvailable, false);
+  assert.equal(report.jumpRoutes[0].status, 'jump-hop-unreachable');
 });
