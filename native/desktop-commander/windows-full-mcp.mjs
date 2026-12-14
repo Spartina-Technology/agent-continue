@@ -14,7 +14,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.9.2';
+export const SERVER_VERSION = '5.10.0';
 export const COMPUTER_USE_TOOL_NAMES = Object.freeze([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -388,8 +388,10 @@ export const TOOLS = Object.freeze([
         user: { type: 'string', minLength: 1, maxLength: 64 },
         identityFile: { type: 'string', minLength: 1, maxLength: 4096 },
         jumpHost: { type: 'string', minLength: 1, maxLength: 253 },
+        fallbackJumpHosts: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 253 } },
         timeoutSeconds: { type: 'integer', minimum: 1, maximum: 3600 },
         requireVpn: { type: 'boolean' },
+        taskId: { type: 'string', minLength: 1, maxLength: 128 },
       },
     },
   },
@@ -408,8 +410,10 @@ export const TOOLS = Object.freeze([
         user: { type: 'string', minLength: 1, maxLength: 64 },
         identityFile: { type: 'string', minLength: 1, maxLength: 4096 },
         jumpHost: { type: 'string', minLength: 1, maxLength: 253 },
+        fallbackJumpHosts: { type: 'array', maxItems: 4, items: { type: 'string', minLength: 1, maxLength: 253 } },
         timeoutSeconds: { type: 'integer', minimum: 1, maximum: 3600 },
         requireVpn: { type: 'boolean' },
+        taskId: { type: 'string', minLength: 1, maxLength: 128 },
       },
     },
   },
@@ -539,6 +543,22 @@ export const TOOLS = Object.freeze([
     },
   },
 ]);
+
+export function formatSshAuditArgs(toolName, rawArgs) {
+  if ((toolName === 'ssh_exec' || toolName === 'research_ssh') && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    const cleanTaskId = typeof rawArgs.taskId === 'string' && rawArgs.taskId.trim()
+      ? sanitizeAuditString(rawArgs.taskId.trim(), 64)
+      : '';
+    if (cleanTaskId) {
+      const existingCmd = typeof rawArgs.command === 'string' ? rawArgs.command.trim() : '';
+      return {
+        ...rawArgs,
+        command: existingCmd ? `taskId=${cleanTaskId} ${existingCmd}` : `taskId=${cleanTaskId}`,
+      };
+    }
+  }
+  return rawArgs;
+}
 
 export function buildChildEnv(parentEnv = process.env) {
   const env = {};
@@ -1245,6 +1265,24 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (args.jumpHost !== undefined && (typeof args.jumpHost !== 'string' || !/^[A-Za-z0-9._@][A-Za-z0-9._@:-]{0,252}$/.test(args.jumpHost))) {
       throw new Error('Invalid SSH jumpHost.');
     }
+    const seenFallbackHops = new Set();
+    const fallbackJumpHosts = [];
+    if (args.fallbackJumpHosts !== undefined) {
+      if (!Array.isArray(args.fallbackJumpHosts) || args.fallbackJumpHosts.length > 4) {
+        throw new Error('fallbackJumpHosts must be an array of at most 4 jump hosts.');
+      }
+      for (const hop of args.fallbackJumpHosts) {
+        if (typeof hop !== 'string' || !/^[A-Za-z0-9._@][A-Za-z0-9._@:-]{0,252}$/.test(hop)) {
+          throw new Error('Invalid SSH fallbackJumpHost (must not start with "-" or contain spaces/control characters).');
+        }
+        if (hop === args.jumpHost || seenFallbackHops.has(hop)) continue;
+        seenFallbackHops.add(hop);
+        fallbackJumpHosts.push(hop);
+      }
+    }
+    if (args.taskId !== undefined && (typeof args.taskId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(args.taskId))) {
+      throw new Error('Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).');
+    }
     let verifiedIdentity = null;
     if (args.identityFile !== undefined) {
       verifiedIdentity = validateSshIdentityFile(args.identityFile, { platform, homedir });
@@ -1256,22 +1294,55 @@ export function createWindowsFullMcpRuntime(options = {}) {
         throw new Error('VPN adapter is not confirmed Up while requireVpn=true. Reconnect VPN or omit requireVpn for direct routes.');
       }
     }
-    const sshArgs = [
-      '-T',
-      '-o', 'BatchMode=yes',
-      '-o', 'ConnectTimeout=15',
+
+    const routes = [
+      { label: args.jumpHost !== undefined ? `jump:${args.jumpHost}` : 'direct', jumpHost: args.jumpHost ?? null },
+      ...fallbackJumpHosts.map(hop => ({ label: `jump:${hop}`, jumpHost: hop })),
     ];
-    if (args.port !== undefined) sshArgs.push('-p', String(args.port));
-    if (verifiedIdentity) sshArgs.push('-i', verifiedIdentity);
-    if (args.jumpHost !== undefined) sshArgs.push('-J', args.jumpHost);
-    const destination = args.user ? `${args.user}@${args.host}` : args.host;
-    sshArgs.push('--', destination, 'sh -s');
-    return runBoundedChild({
-      file: resolveSshBinary(),
-      args: sshArgs,
-      timeoutSeconds,
-      stdinBytes: Buffer.from(args.script.endsWith('\n') ? args.script : args.script + '\n', 'utf8'),
-    });
+    const deadlineMs = Date.now() + timeoutSeconds * 1000;
+    const attemptedRoutes = [];
+    let finalRes = null;
+    let routeUsed = routes[0].label;
+
+    for (let i = 0; i < routes.length; i++) {
+      const remainingMs = deadlineMs - Date.now();
+      if (i > 0 && remainingMs <= 0) break;
+      const remainingRoutes = routes.length - i;
+      const attemptTimeoutSeconds = remainingRoutes > 1
+        ? Math.max(1, Math.floor(remainingMs / (remainingRoutes * 1000)))
+        : Math.max(1, Math.ceil(remainingMs / 1000));
+      const hop = routes[i];
+      const sshArgs = [
+        '-T',
+        '-o', 'BatchMode=yes',
+        '-o', `ConnectTimeout=${Math.min(15, attemptTimeoutSeconds)}`,
+      ];
+      if (args.port !== undefined) sshArgs.push('-p', String(args.port));
+      if (verifiedIdentity) sshArgs.push('-i', verifiedIdentity);
+      if (hop.jumpHost !== null) sshArgs.push('-J', hop.jumpHost);
+      const destination = args.user ? `${args.user}@${args.host}` : args.host;
+      sshArgs.push('--', destination, 'sh -s');
+
+      attemptedRoutes.push(hop.label);
+      routeUsed = hop.label;
+      const res = await runBoundedChild({
+        file: resolveSshBinary(),
+        args: sshArgs,
+        timeoutSeconds: attemptTimeoutSeconds,
+        stdinBytes: Buffer.from(args.script.endsWith('\n') ? args.script : args.script + '\n', 'utf8'),
+      });
+      finalRes = res;
+      // Fail-safe: only retry on pure SSH transport/connect failure (255 or timeout); never replay non-255 remote exits.
+      if (!(res.exitCode === 255 || res.timedOut === true)) break;
+    }
+
+    return {
+      ...finalRes,
+      routeUsed,
+      attemptedRoutes,
+      fallbackUsed: attemptedRoutes.length > 1,
+      ...(args.taskId ? { taskId: args.taskId } : {}),
+    };
   }
 
   function evictExitedSessionsIfNeeded() {
@@ -2444,7 +2515,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
           security.recordAudit({
             principal: stdioPrincipal,
             toolName,
-            args: rawArgs,
+            args: formatSshAuditArgs(toolName, rawArgs),
             outcome: 'blocked',
             reason: decision.code,
             durationMs: 0,
@@ -2494,7 +2565,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
           security.recordAudit({
             principal: stdioPrincipal,
             toolName,
-            args: rawArgs,
+            args: formatSshAuditArgs(toolName, rawArgs),
             outcome: 'ok',
             durationMs: Math.max(0, Date.now() - startedAt),
           });
@@ -2525,7 +2596,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
           security.recordAudit({
             principal: stdioPrincipal,
             toolName,
-            args: rawArgs,
+            args: formatSshAuditArgs(toolName, rawArgs),
             outcome: 'error',
             reason: errorMessage,
             durationMs: Math.max(0, Date.now() - startedAt),

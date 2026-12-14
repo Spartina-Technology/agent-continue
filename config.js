@@ -9,11 +9,59 @@ export const DELIVERY_BEHAVIOR_VERSION = 1;
 export const DEFAULT_TAKEOVER_REPLY_ZH = '请继续当前任务，自主完成剩余的非高风险步骤并验证最终结果；如遇需要人工登录、双因素认证或高风险不可逆操作，请明确暂停并说明原因。';
 export const DEFAULT_TAKEOVER_REPLY_EN = 'Please continue the current task and complete the remaining safe workflow steps and end-to-end verification. Pause and summarize clearly only if manual sign-in, multi-factor authentication, or a high-risk irreversible action is required.';
 
+export const DEFAULT_DECISION_POLICY = Object.freeze({
+  enabled: false,
+  allowLocalFallback: false,
+  allowContinueInvestigation: false,
+  allowContinueDev: false,
+  releasePolicy: 'ask',
+  blockOtherAccountSubmit: true,
+});
+
+export const DECISION_REQUEST_TYPES = Object.freeze([
+  'none', 'tool-approval', 'takeover-handover', 'alternative-choice',
+  'fallback-tool', 'continue-investigation', 'continue-dev', 'test-fix-retry',
+  'release-decision', 'account-mismatch', 'ambiguous-decision', 'oauth-or-login', 'captcha-or-2fa',
+]);
+
+export const DECISION_POLICY_OUTCOMES = Object.freeze([
+  'none', 'matched-click', 'blocked-policy-disabled', 'blocked-release-bundled',
+  'blocked-other-account', 'blocked-safety-guard', 'blocked-ambiguous',
+  'blocked-no-rule-match', 'still-blocked',
+]);
+
+export const AGENT_RUNTIME_STATES = Object.freeze([
+  'idle', 'working', 'waiting-decision', 'waiting-approval', 'waiting-takeover',
+  'verifying-recovery', 'still-blocked', 'waiting-auth', 'completed', 'unknown',
+]);
+
+export function readDecisionPolicy(raw) {
+  if (raw === undefined || raw === null) return { ...DEFAULT_DECISION_POLICY };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error(t('决策策略设置无效。'));
+  const booleans = {};
+  for (const key of ['enabled', 'allowLocalFallback', 'allowContinueInvestigation', 'allowContinueDev', 'blockOtherAccountSubmit']) {
+    const item = raw[key] ?? DEFAULT_DECISION_POLICY[key];
+    if (typeof item !== 'boolean') throw new Error(t('开关设置必须为布尔值。'));
+    booleans[key] = item;
+  }
+  const releasePolicy = raw.releasePolicy ?? DEFAULT_DECISION_POLICY.releasePolicy;
+  if (!['ask', 'allow-after-verified'].includes(releasePolicy)) throw new Error(t('请选择有效的发布授权策略。'));
+  return {
+    enabled: booleans.enabled,
+    allowLocalFallback: booleans.allowLocalFallback,
+    allowContinueInvestigation: booleans.allowContinueInvestigation,
+    allowContinueDev: booleans.allowContinueDev,
+    releasePolicy,
+    blockOtherAccountSubmit: booleans.blockOtherAccountSubmit,
+  };
+}
+
 export const DEFAULT_CONFIG = Object.freeze({
   deliveryBehaviorVersion: DELIVERY_BEHAVIOR_VERSION,
   intervalMinutes: 20,
   prompt: '',
   promptSource: 'manual',
+  takeoverReply: '',
   maxSends: 0,
   stopMarkers: Object.freeze([]),
   preventDiscard: true,
@@ -23,14 +71,15 @@ export const DEFAULT_CONFIG = Object.freeze({
   autoAuthorizeTakeover: false,
   unlimitedTakeover: false,
   autoContinueGeneration: false,
-  takeoverReply: '',
+  startImmediately: false,
   extensionPriority: true,
   sendMethod: 'auto',
-  startImmediately: false,
   mode: 'repeat',
   scheduleMode: 'interval',
   queue: Object.freeze([]),
   quietHours: Object.freeze({ enabled: false, start: '23:00', end: '07:00' }),
+  decisionPolicy: DEFAULT_DECISION_POLICY,
+  taskId: '',
 });
 
 export function normalizeUrl(value) {
@@ -121,7 +170,13 @@ export function readConfig(value = {}, { allowEmpty = false } = {}) {
   if (!quiet || typeof quiet.enabled !== 'boolean' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(quiet.start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(quiet.end)) throw new Error(t('静默时段须为有效的本地时间。'));
   if (quiet.enabled && quiet.start === quiet.end) throw new Error(t('静默时段的开始与结束不能相同。'));
   const promptSource = ['manual', 'file', 'private-file', 'template'].includes(value.promptSource) ? value.promptSource : 'manual';
-  return { deliveryBehaviorVersion: DELIVERY_BEHAVIOR_VERSION, intervalMinutes, prompt, promptSource, takeoverReply, maxSends, stopMarkers, ...booleans, sendMethod, mode, scheduleMode, queue, quietHours: { enabled: quiet.enabled, start: quiet.start, end: quiet.end } };
+  const decisionPolicy = readDecisionPolicy(value.decisionPolicy);
+  const rawTaskId = value.taskId === undefined || value.taskId === null ? DEFAULT_CONFIG.taskId : value.taskId;
+  if (typeof rawTaskId !== 'string' || (rawTaskId !== '' && !/^[A-Za-z0-9._:-]{1,64}$/.test(rawTaskId))) {
+    throw new Error(t('任务关联 ID 仅支持 1 至 64 位字母、数字、点、下划线、冒号或连字符。'));
+  }
+  const taskId = rawTaskId;
+  return { deliveryBehaviorVersion: DELIVERY_BEHAVIOR_VERSION, intervalMinutes, prompt, promptSource, takeoverReply, maxSends, stopMarkers, ...booleans, sendMethod, mode, scheduleMode, queue, quietHours: { enabled: quiet.enabled, start: quiet.start, end: quiet.end }, decisionPolicy, taskId };
 }
 
 export function inferPromptLanguage(text, fallbackLang = 'zh_CN') {

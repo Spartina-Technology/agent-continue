@@ -1,7 +1,7 @@
 # Runtime Acceptance Pre-Check (read-only)
 
-For the 5.9.2 candidate, start with the [read-only installation review](../bridge/README.md),
-the [handoff checklist](handoffs/2026-12-12-v5.9.2-HANDOFF.zh-CN.md) and the [validation record](../VALIDATION.md).
+For the 5.10.0 candidate, start with the [read-only installation review](../bridge/README.md),
+the [handoff checklist](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md) and the [validation record](../VALIDATION.md).
 Verify the actual running build and the protected workspace before collecting a client receipt.
 Use `review-install --summary en` for the operator view or `review-install` for JSON.
 Record the time, scope comparison and next step, not the full configuration.

@@ -5,8 +5,8 @@
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
-        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v5.9.2 — L1–L6 Health, Dual Transport &amp; 120s Failover Recovery" vertex="1">
-          <mxGeometry x="28" y="10" width="1080" height="30" as="geometry" />
+        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v5.10.0 — Layer-3 Auto-Unblock, Multi-Hop SSH &amp; 120s Failover Recovery" vertex="1">
+          <mxGeometry x="28" y="10" width="1160" height="30" as="geometry" />
         </mxCell>
 
         <!-- LEFT PANEL -->
@@ -52,6 +52,9 @@
         <mxCell id="t_backup" parent="1" style="chunkStack=1;stackCount=2;backFill=#ffffff;frontCount=1;fillColor=#fad7ac;strokeColor=#d97706;strokeWidth=1.8;dashed=1;dashPattern=6 4;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Backup Quick Tunnel&lt;/b&gt;&lt;br&gt;&lt;i&gt;public-endpoint.mjs&lt;/i&gt;&lt;br&gt;120s stand-down cooldown" vertex="1">
           <mxGeometry x="580" y="346" width="292" height="94" as="geometry" />
         </mxCell>
+        <mxCell id="t_ssh_fb" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Multi-Hop SSH Fallback&lt;/b&gt;&lt;br&gt;&lt;i&gt;fallbackJumpHosts&lt;/i&gt; (≤4) · &lt;i&gt;taskId&lt;/i&gt;&lt;br&gt;Retry 255/timeout only (no 1..254)" vertex="1">
+          <mxGeometry x="296" y="346" width="262" height="94" as="geometry" />
+        </mxCell>
 
         <!-- Lane C Nodes -->
         <mxCell id="w_dpapi" parent="1" style="shape=cylinder3;size=14;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.8;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;DPAPI &amp;amp; Port Store&lt;/b&gt;&lt;br&gt;&lt;i&gt;openai-admin-key.dpapi&lt;/i&gt;&lt;br&gt;&lt;i&gt;bridge-port.json&lt;/i&gt;" vertex="1">
@@ -60,7 +63,7 @@
         <mxCell id="w_task" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn Watchdog&lt;/b&gt;&lt;br&gt;&lt;i&gt;RestartCount=999&lt;/i&gt; (1m)&lt;br&gt;Hidden &lt;i&gt;pwsh&lt;/i&gt; (no &lt;i&gt;.vbs&lt;/i&gt;)" vertex="1">
           <mxGeometry x="360" y="520" width="246" height="102" as="geometry" />
         </mxCell>
-        <mxCell id="w_update" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;OS Update Gate&lt;/b&gt;&lt;br&gt;&lt;i&gt;onInstalled(update)&lt;/i&gt;&lt;br&gt;Skips macOS / paused" vertex="1">
+        <mxCell id="w_update" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Dual Status &amp;amp; L3 Unblock&lt;/b&gt;&lt;br&gt;Scheduler ≠ Agent state&lt;br&gt;1-shot policy + verify loop" vertex="1">
           <mxGeometry x="648" y="520" width="234" height="102" as="geometry" />
         </mxCell>
 
@@ -114,6 +117,9 @@
         </mxCell>
         <mxCell id="rz_boot" parent="1" style="ellipse;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="Reboot / /ext/self-test (L1–L6)" vertex="1">
           <mxGeometry x="937" y="92" width="228" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_unblock" parent="1" style="shape=note;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.6;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Layer-3 Auto-Unblock Loop&lt;/b&gt;&lt;br&gt;&lt;i&gt;decision-detected → policy-matched&lt;/i&gt;&lt;br&gt;&lt;i&gt;action-executed → recovery-verified&lt;/i&gt;&lt;br&gt;or &lt;i&gt;still-blocked&lt;/i&gt; (zero double-click)" vertex="1">
+          <mxGeometry x="1178" y="80" width="222" height="72" as="geometry" />
         </mxCell>
         <mxCell id="rz_d1" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Port Live &amp;amp; Healthy?&lt;/b&gt;&lt;br&gt;&lt;i&gt;bridge-port.json&lt;/i&gt;" vertex="1">
           <mxGeometry x="942" y="156" width="218" height="90" as="geometry" />

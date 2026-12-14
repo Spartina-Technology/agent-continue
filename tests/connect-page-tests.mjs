@@ -49,10 +49,10 @@ test('installation review stays local, expires and never restores stale rows', a
       checks++;
       if (checks === 3) throw Error('synthetic failure must stay local');
       return {
-        observedAt, bridge: 'observed', paused: checks === 2, version: '5.9.2',
+        observedAt, bridge: 'observed', paused: checks === 2, version: '5.10.0',
         workspace: {current: 'full-access', startup: 'full-access', requested: 'unrestricted'},
         releases: {running: 'selected', selected: {
-          state: 'files-verified', labels: 'LabelsMatch', bridge: '5.9.2', declaresReadOnly: false,
+          state: 'files-verified', labels: 'LabelsMatch', bridge: '5.10.0', declaresReadOnly: false,
         }},
         nextStep: 'review-profile', profileComparison: {fileMatchesRuntime: false},
       };
@@ -204,7 +204,7 @@ test('the Bridge version is a runtime observation, never a bundled release fallb
   assert.equal(reportedBridgeVersion({ ok: true, runtime: { nodeVersion: '22.5.0' } }), null);
   assert.equal(reportedBridgeVersion({ version: 'not a version' }), null);
   assert.equal(reportedBridgeVersion({ version: '5.7.0' }), '5.7.0');
-  assert.equal(reportedBridgeVersion({ layers: { L2_device: { version: '5.9.2-beta.3' } } }), '5.9.2-beta.3');
+  assert.equal(reportedBridgeVersion({ layers: { L2_device: { version: '5.10.0-beta.3' } } }), '5.10.0-beta.3');
 });
 
 test('startup chip requires explicit readback, not valid profile or legacy setup result', () => {
@@ -380,10 +380,10 @@ test('extension diagnostics separate native permission from Bridge health withou
   for (const [declared, value, expected] of [[false, true, 'not-declared'], [true, true, 'granted'],
     [true, false, 'not-granted'], [true, null, 'unknown']]) {
     let reads = 0, prompts = 0;
-    const chrome = { runtime: { getManifest: () => ({version:'5.9.2', optional_permissions: declared ? ['nativeMessaging'] : []}) },
+    const chrome = { runtime: { getManifest: () => ({version:'5.10.0', optional_permissions: declared ? ['nativeMessaging'] : []}) },
       permissions: { request() { prompts++; }, async contains() { reads++; if (value === null) throw Error(); return value; } } };
     const info = await runInNewContext(code + ';extensionDiagnostics()', { chrome });
-    assert.equal(info.version, '5.9.2');
+    assert.equal(info.version, '5.10.0');
     assert.equal(info.nativePermission, expected);
     assert.equal(reads, Number(declared));
     assert.equal(prompts, 0);
@@ -455,11 +455,11 @@ test('offline extension line ignores stale permission reads and clears old grant
   const refresh = runInNewContext(source.slice(source.indexOf('let extensionRevision ='),
     source.indexOf('async function exportDiagLogs(')) + ';refreshExtensionLine', ctx);
   const first = refresh(), second = refresh();
-  reads[1]({ version: '5.9.2', nativePermission: 'granted' });
+  reads[1]({ version: '5.10.0', nativePermission: 'granted' });
   await second;
   reads[0]({ version: '5.9.1', nativePermission: 'not-granted' });
   await first;
-  assert.match(line.textContent, /5\.9\.2.*Granted/);
+  assert.match(line.textContent, /5\.10\.0.*Granted/);
   ctx.lang = 'zh_CN';
   ctx.extensionDiagnostics = async () => { throw Error('unavailable'); };
   await refresh();

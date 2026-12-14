@@ -3,7 +3,7 @@ import runtimeCatalog from './i18n-runtime.js';
 
 const t = createTranslator(runtimeCatalog);
 
-import { DEFAULT_CONFIG, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, normalizeUrl, validateTarget, siteKindFromUrl, isSupportedSiteOrigin, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, currentPrompt, inQuietHours } from './config.js';
+import { DEFAULT_CONFIG, DEFAULT_DECISION_POLICY, DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES, AGENT_RUNTIME_STATES, readDecisionPolicy, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, normalizeUrl, validateTarget, siteKindFromUrl, isSupportedSiteOrigin, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, currentPrompt, inQuietHours } from './config.js';
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { pageAction, pageInvocationState, translatePageResult } from './adapter.js';
 import { editorCommit } from './editor-commit.js';
@@ -52,6 +52,9 @@ setupInstallation = bindSetupInstallation(chrome, {
 /* @cws-device-end */
 
 const ALARM_NAME = 'agent-continue-heartbeat';
+const RECOVERY_VERIFY_ALARM = 'ac-decision-recovery-verify';
+const RECOVERY_VERIFY_STEP1_MS = 10_000;
+const RECOVERY_VERIFY_STEP2_MS = 25_000;
 const BRIDGE_HEAL_ALARM = 'ac-bridge-heal';
 const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 const BRIDGE_HOST_PATTERN = getDeclaredBridgeHostPattern();
@@ -337,6 +340,37 @@ function effectiveTakeoverLanguage(job) {
   if (job?.pendingTakeoverLanguage === 'zh_CN' || job?.pendingTakeoverLanguage === 'en') return job.pendingTakeoverLanguage;
   return uiLang;
 }
+function makeAgentStatus(overrides = {}, prev = null, now = Date.now()) {
+  const nextState = AGENT_RUNTIME_STATES.includes(overrides.state) ? overrides.state
+    : AGENT_RUNTIME_STATES.includes(prev?.state) ? prev.state : 'unknown';
+  const sameStateSince = prev?.state === nextState && Number.isFinite(prev?.sinceAt) ? prev.sinceAt : now;
+  const sinceAt = Number.isFinite(overrides.sinceAt) ? overrides.sinceAt : sameStateSince;
+  const clearedByActiveState = ['working', 'idle', 'completed'].includes(nextState);
+  const requestType = DECISION_REQUEST_TYPES.includes(overrides.requestType) ? overrides.requestType
+    : clearedByActiveState ? 'none'
+    : (DECISION_REQUEST_TYPES.includes(prev?.requestType) ? prev.requestType : 'none');
+  const policyOutcome = DECISION_POLICY_OUTCOMES.includes(overrides.policyOutcome) ? overrides.policyOutcome
+    : clearedByActiveState ? 'none'
+    : (DECISION_POLICY_OUTCOMES.includes(prev?.policyOutcome) ? prev.policyOutcome : 'none');
+  const fp = typeof overrides.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(overrides.decisionFingerprint)
+    ? overrides.decisionFingerprint
+    : overrides.decisionFingerprint === null || clearedByActiveState ? null
+    : (typeof prev?.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(prev.decisionFingerprint) ? prev.decisionFingerprint : null);
+  const recoveryStep = Number.isSafeInteger(overrides.recoveryStep) && overrides.recoveryStep >= 0
+    ? overrides.recoveryStep
+    : (nextState === 'verifying-recovery' && Number.isSafeInteger(prev?.recoveryStep) ? prev.recoveryStep : 0);
+  const lastVerifiedAt = Number.isFinite(overrides.lastVerifiedAt) ? overrides.lastVerifiedAt
+    : Number.isFinite(prev?.lastVerifiedAt) ? prev.lastVerifiedAt : null;
+  return {
+    state: nextState,
+    requestType,
+    policyOutcome,
+    sinceAt,
+    decisionFingerprint: fp,
+    recoveryStep,
+    lastVerifiedAt,
+  };
+}
 function jobLogContext(job, trace = null, extra = {}) {
   const ctx = {};
   const targetKind = targetKindFromUrl(job?.url);
@@ -345,6 +379,7 @@ function jobLogContext(job, trace = null, extra = {}) {
   if (typeof job?.autoAllow === 'boolean') ctx.autoAllow = job.autoAllow;
   if (typeof job?.autoAuthorizeTakeover === 'boolean') ctx.autoAuthorizeTakeover = job.autoAuthorizeTakeover;
   if (typeof job?.enabled === 'boolean') ctx.enabled = job.enabled;
+  if (typeof job?.taskId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(job.taskId)) ctx.taskId = job.taskId;
   ctx.tabBound = Number.isInteger(job?.tabId);
   if (Number.isSafeInteger(job?.sentCount) && job.sentCount >= 0) ctx.sentCount = job.sentCount;
   if (Number.isSafeInteger(job?.manualSentCount) && job.manualSentCount >= 0) ctx.manualSentCount = job.manualSentCount;
@@ -698,13 +733,15 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
   const stored = result.value.logs;
   const logs = !activityDiscardPrevious && Array.isArray(stored) ? stored.filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry)
     && Number.isFinite(entry.at) && typeof entry.event === 'string' && entry.event.length > 0 && typeof entry.message === 'string') : [];
-  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused'];
+  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked'];
   const targetKinds = ['dot', 'chatgpt', 'gemini', 'claude'];
   const runKinds = ['send', 'takeover-reply', 'reply-check', 'approval-check', 'check'];
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
   const surfaces = ['modal', 'inline-card', 'assistant-turn', 'page', 'composer'];
   const optionKinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other'];
-  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry'];
+  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress'];
+  const requestTypes = ['none', 'tool-approval', 'takeover-handover', 'alternative-choice', 'fallback-tool', 'continue-investigation', 'continue-dev', 'test-fix-retry', 'release-decision', 'account-mismatch', 'ambiguous-decision', 'oauth-or-login', 'captcha-or-2fa'];
+  const policyOutcomes = ['none', 'matched-click', 'blocked-policy-disabled', 'blocked-release-bundled', 'blocked-other-account', 'blocked-safety-guard', 'blocked-ambiguous', 'blocked-no-rule-match', 'still-blocked'];
   const detail = diagnostic && codes.includes(diagnostic.code)
     ? { diagnostic: { code: diagnostic.code, ...(Number.isFinite(diagnostic.durationMs)
       ? { durationMs: Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, diagnostic.durationMs)) } : {}) } } : {};
@@ -720,6 +757,11 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
     if (triggers.includes(diagnostic.trigger)) detail.diagnostic.trigger = diagnostic.trigger;
     if (surfaces.includes(diagnostic.surface)) detail.diagnostic.surface = diagnostic.surface;
     if (optionKinds.includes(diagnostic.optionKind)) detail.diagnostic.optionKind = diagnostic.optionKind;
+    if (requestTypes.includes(diagnostic.requestType)) detail.diagnostic.requestType = diagnostic.requestType;
+    if (policyOutcomes.includes(diagnostic.policyOutcome)) detail.diagnostic.policyOutcome = diagnostic.policyOutcome;
+    if (typeof diagnostic.taskId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(diagnostic.taskId)) detail.diagnostic.taskId = diagnostic.taskId;
+    if (typeof diagnostic.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(diagnostic.decisionFingerprint)) detail.diagnostic.decisionFingerprint = diagnostic.decisionFingerprint;
+    if (Number.isSafeInteger(diagnostic.optionCount) && diagnostic.optionCount >= 2 && diagnostic.optionCount <= 4) detail.diagnostic.optionCount = diagnostic.optionCount;
     if (Array.isArray(diagnostic.evidence)) {
       const cleanEvidence = [];
       for (const item of diagnostic.evidence) {
@@ -1148,6 +1190,7 @@ async function runBridgeSelfHealCheck() {
         await chrome.storage?.local?.set?.({ acBridgeHealth: { state: 'needs-pair', checkedAt: Date.now() } }).catch(() => undefined);
         await chrome.storage?.local?.remove?.('acExtToken').catch(() => undefined);
         await chrome.alarms?.clear?.(BRIDGE_HEAL_ALARM)?.catch?.(() => undefined);
+        await chrome.alarms?.clear?.(RECOVERY_VERIFY_ALARM)?.catch?.(() => undefined);
         if (epoch !== bridgeClearEpoch) return;
         await applyBridgeStatusBadge('needs-pair');
         return;
@@ -1189,7 +1232,11 @@ async function runBridgeSelfHealCheck() {
   }
 }
 async function syncAlarm(job) {
-  if (!job?.enabled) { await chrome.alarms.clear(ALARM_NAME); return; }
+  if (!job?.enabled) {
+    await chrome.alarms.clear(ALARM_NAME);
+    await chrome.alarms.clear(RECOVERY_VERIFY_ALARM);
+    return;
+  }
   const periodic = alarm => Number.isFinite(alarm?.periodInMinutes) && alarm.periodInMinutes > 0;
   const existing = await chrome.alarms.get(ALARM_NAME);
   const now = Date.now();
@@ -1285,7 +1332,27 @@ async function pauseLocked(job, message, event = 'paused', diagnostic = null, in
   const makePaused = () => {
     receipt = job.enabled && job.phase === 'sending' && !ambiguousRecovery()
       ? pendingForRun.find(pending => pending.confirmedReceipt && !pending.receiptAccounted) : null;
-    const paused = { ...job, enabled: false, runId: pausedRunId, runDeadline: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, phase: 'idle', nextAt: null, statusText: message, discardProtection: 'paused', systemAwake: false, needsAttention: event === 'unconfirmed' || diagnostic?.code === 'composer-slow-write' };
+    const pauseNow = Date.now();
+    const pausedAgentState = diagnostic?.code === 'oauth-required' || diagnostic?.code === 'captcha-required' ? 'waiting-auth'
+      : diagnostic?.code === 'decision-blocked-safety' ? 'waiting-decision'
+      : ['limit-reached', 'queue-complete', 'marker-reached'].includes(event) ? 'completed'
+      : event === 'unconfirmed' ? 'unknown'
+      : ['waiting-decision', 'waiting-approval', 'waiting-takeover', 'still-blocked', 'waiting-auth'].includes(job.agentStatus?.state) ? job.agentStatus.state
+      : 'idle';
+    const pausedAgentStatus = makeAgentStatus({
+      state: pausedAgentState,
+      ...(pausedAgentState === 'waiting-auth' ? {
+        requestType: diagnostic?.code === 'captcha-required' ? 'captcha-or-2fa' : 'oauth-or-login',
+        policyOutcome: diagnostic?.policyOutcome || 'blocked-safety-guard',
+      } : {}),
+      ...(pausedAgentState === 'waiting-decision' && diagnostic?.code === 'decision-blocked-safety' ? {
+        requestType: diagnostic?.requestType,
+        policyOutcome: 'blocked-safety-guard',
+        decisionFingerprint: diagnostic?.decisionFingerprint ?? job.agentStatus?.decisionFingerprint ?? null,
+      } : {}),
+      ...(pausedAgentState === 'idle' || pausedAgentState === 'completed' || pausedAgentState === 'unknown' ? { recoveryStep: 0 } : {}),
+    }, job.agentStatus, pauseNow);
+    const paused = { ...job, enabled: false, runId: pausedRunId, runDeadline: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingRecovery: undefined, agentStatus: pausedAgentStatus, phase: 'idle', nextAt: null, statusText: message, discardProtection: 'paused', systemAwake: false, needsAttention: event === 'unconfirmed' || diagnostic?.code === 'composer-slow-write' || diagnostic?.code === 'decision-blocked-safety' || ['still-blocked', 'waiting-auth'].includes(pausedAgentState) };
     manualUnconfirmed = job.enabled && job.phase === 'sending'
       && (job.manualSubmissionPending || pendingForRun.some(pending => pending.manualSubmission || pending.confirmedReceipt?.diagnosticProgress?.observations?.manualPending))
       && receipt?.confirmedReceipt?.status !== 'manual-sent';
@@ -1705,8 +1772,8 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       const counters = value.diagnosticProgress?.counters;
       const hasManualIntent = manualSubmission || counters?.manualIntents > 0;
       const knownPreSubmitStop = (value.retryable !== true && value.status === 'blocked'
-        && ['composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'oauth-required', 'captcha-required'].includes(value.diagnosticCode))
-        || (value.retryable !== true && value.status === 'busy' && ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed'].includes(value.diagnosticCode));
+        && ['composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'oauth-required', 'captcha-required', 'decision-blocked-safety', 'decision-still-blocked'].includes(value.diagnosticCode))
+        || (value.retryable !== true && value.status === 'busy' && ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted'].includes(value.diagnosticCode));
       if (hasManualIntent || pending?.confirmedReceipt || pending?.dispatched === true || pending?.commitUncertain === true || counters?.dispatchAttempts !== 0 || counters?.manualIntents !== 0
           || (value.retryable !== true && !knownPreSubmitStop)) {
         return { status: 'unknown', message: t('页面未返回可确认的结果。'), diagnosticCode: 'adapter-result', executionDiagnostic: executionDiagnostic(), manualSubmission: hasManualIntent,
@@ -1714,13 +1781,14 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       }
     }
     // Return only bounded adapter status fields.
-    const diagnosticCode = (value.status === 'draft' && value.diagnosticCode === 'existing-draft')
-      || (value.status === 'busy' && ['send-not-ready', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy'].includes(value.diagnosticCode))
-      || (value.status === 'blocked' && ['commit-not-dispatched', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'composer-unavailable', 'oauth-required', 'captcha-required', 'pre-dispatch-storage'].includes(value.diagnosticCode))
+    const diagnosticCode = (value.status === 'ready' && value.diagnosticCode === 'recovery-probe')
+      || (value.status === 'draft' && value.diagnosticCode === 'existing-draft')
+      || (value.status === 'busy' && ['send-not-ready', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted'].includes(value.diagnosticCode))
+      || (value.status === 'blocked' && ['commit-not-dispatched', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'composer-unavailable', 'oauth-required', 'captcha-required', 'pre-dispatch-storage', 'decision-blocked-safety', 'decision-still-blocked'].includes(value.diagnosticCode))
       || (value.status === 'unknown' && ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced'].includes(value.diagnosticCode)) ? value.diagnosticCode : null;
     const dispatchAttempts = value.diagnosticProgress?.counters?.dispatchAttempts;
     terminalRetryable = !manualSubmission && value.retryable === true && ['blocked', 'draft', 'busy', 'error'].includes(value.status);
-    return { status: value.status, message: String(value.message || '').slice(0, 300), identity: typeof value.identity === 'string' ? value.identity.slice(0, 500) : null, assistantToken: typeof value.assistantToken === 'string' ? value.assistantToken.slice(0, 500) : null, assistantCount: Number(value.assistantCount) || 0, ...(typeof value.takeoverAssistantToken === 'string' ? { takeoverAssistantToken: value.takeoverAssistantToken.slice(0, 500) } : {}), ...(value.takeoverLanguage === 'zh_CN' || value.takeoverLanguage === 'en' ? { takeoverLanguage: value.takeoverLanguage } : {}), ...(typeof value.surface === 'string' ? { surface: value.surface } : {}), ...(typeof value.optionKind === 'string' ? { optionKind: value.optionKind } : {}), ...(Array.isArray(value.evidenceFlags) ? { evidenceFlags: value.evidenceFlags } : {}), diagnosticCode, executionDiagnostic: executionDiagnostic(), manualSubmission,
+    return { status: value.status, message: String(value.message || '').slice(0, 300), identity: typeof value.identity === 'string' ? value.identity.slice(0, 500) : null, assistantToken: typeof value.assistantToken === 'string' ? value.assistantToken.slice(0, 500) : null, assistantCount: Number(value.assistantCount) || 0, ...(typeof value.takeoverAssistantToken === 'string' ? { takeoverAssistantToken: value.takeoverAssistantToken.slice(0, 500) } : {}), ...(value.takeoverLanguage === 'zh_CN' || value.takeoverLanguage === 'en' ? { takeoverLanguage: value.takeoverLanguage } : {}), ...(typeof value.surface === 'string' ? { surface: value.surface } : {}), ...(typeof value.optionKind === 'string' ? { optionKind: value.optionKind } : {}), ...(Array.isArray(value.evidenceFlags) ? { evidenceFlags: value.evidenceFlags } : {}), ...(DECISION_REQUEST_TYPES.includes(value.requestType) ? { requestType: value.requestType } : {}), ...(DECISION_POLICY_OUTCOMES.includes(value.policyOutcome) ? { policyOutcome: value.policyOutcome } : {}), ...(typeof value.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(value.decisionFingerprint) ? { decisionFingerprint: value.decisionFingerprint } : {}), ...(Number.isSafeInteger(value.optionCount) && value.optionCount >= 2 && value.optionCount <= 4 ? { optionCount: value.optionCount } : {}), ...(Number.isSafeInteger(value.assistantTextLen) && value.assistantTextLen >= 0 ? { assistantTextLen: value.assistantTextLen } : {}), ...(typeof value.cardDismissed === 'boolean' ? { cardDismissed: value.cardDismissed } : {}), ...(typeof value.agentResumed === 'boolean' ? { agentResumed: value.agentResumed } : {}), ...(typeof value.progressObserved === 'boolean' ? { progressObserved: value.progressObserved } : {}), diagnosticCode, executionDiagnostic: executionDiagnostic(), manualSubmission,
       dispatched: pending?.dispatched === true || pending?.commitUncertain === true || Number.isSafeInteger(dispatchAttempts) && dispatchAttempts > 0,
       retryable: terminalRetryable };
   } catch (error) {
@@ -1875,7 +1943,7 @@ async function receiveManualSubmission(message, sender) {
     return { ok: true };
   });
 }
-async function probe(tab, config, targetIdentity = null, autoAllow = false, autoAuthorizeTakeover = false, detectTakeover = false, approvalDocumentId = undefined) {
+async function probe(tab, config, targetIdentity = null, autoAllow = false, autoAuthorizeTakeover = false, detectTakeover = false, approvalDocumentId = undefined, allowDecisionPolicy = false) {
   assertSupportedTab(tab);
   if (!(await hasOptionalSitePermissionForUrl(tab.url))) {
     return { status: 'blocked', pauseJob: true, revokedPermission: true, message: t('该站点的可选页面权限已被撤销；任务已暂停，请重新授权后再继续。'), diagnosticCode: 'composer-unavailable' };
@@ -1884,7 +1952,10 @@ async function probe(tab, config, targetIdentity = null, autoAllow = false, auto
   const hasClaim = typeof config.runId === 'string' && Number.isFinite(config.runDeadline);
   const allow = hasClaim && autoAllow === true && config.autoAllow === true;
   const takeover = hasClaim && autoAuthorizeTakeover === true && config.autoAuthorizeTakeover === true;
-  return executePage({ mode: 'check', expectedUrl: normalizeUrl(tab.url), prompt: '', runId: hasClaim ? config.runId : null, runDeadline: config.runDeadline, requireApprovalRun: allow || takeover, approvalDocumentId, stopMarkers: config.stopMarkers ?? [], waitForIdle: config.waitForIdle ?? false, autoAllow: allow, autoAuthorizeTakeover: takeover, autoContinueGeneration: hasClaim && config.autoContinueGeneration === true, detectTakeover: hasClaim && detectTakeover === true, lastTakeoverToken: config.lastTakeoverToken ?? null, sendMethod: config.sendMethod ?? 'auto', targetIdentity }, tab.id);
+  const policy = readDecisionPolicy(config.decisionPolicy);
+  const decisionAllowed = hasClaim && allowDecisionPolicy === true && policy.enabled === true;
+  const effectivePolicy = decisionAllowed ? policy : { ...policy, enabled: false };
+  return executePage({ mode: 'check', expectedUrl: normalizeUrl(tab.url), prompt: '', runId: hasClaim ? config.runId : null, runDeadline: config.runDeadline, requireApprovalRun: allow || takeover || decisionAllowed, approvalDocumentId, stopMarkers: config.stopMarkers ?? [], waitForIdle: config.waitForIdle ?? false, autoAllow: allow, autoAuthorizeTakeover: takeover, autoContinueGeneration: hasClaim && config.autoContinueGeneration === true, detectTakeover: hasClaim && detectTakeover === true, lastTakeoverToken: config.lastTakeoverToken ?? null, decisionPolicy: effectivePolicy, sendMethod: config.sendMethod ?? 'auto', targetIdentity }, tab.id);
 }
 async function currentTab(tabId, expectedUrl) {
   const pinned = expectedUrl !== undefined;
@@ -2019,9 +2090,23 @@ async function start(configInput, version, tabId, expectedUrl) {
     const protection = await protectFromDiscard(latestTab, config.preventDiscard);
     const now = Date.now();
     const awaitingApproval = result.diagnosticCode === 'approval-required';
+    const awaitingDecision = result.diagnosticCode === 'decision-required'
+      && !(config.startImmediately && config.decisionPolicy?.enabled === true && result.policyOutcome === 'blocked-policy-disabled');
     const deferredHandback = awaitingApproval && ['give-control-back', 'return-control'].includes(result.optionKind) && !config.startImmediately;
-    const nextAt = now + (awaitingApproval && !deferredHandback ? RETRY_MS : config.startImmediately ? 0 : config.intervalMinutes * 60_000);
-    const job = { ...config, id: token(), runId: token(), enabled: true, tabId: latestTab.id, url: normalizeUrl(latestTab.url), title: latestTab.title || defaultTargetTitle(latestTab.url), targetIdentity: result.identity, sentCount: 0, unknownCount: 0, queueIndex: 0, unknownRecoveryVersion: UNKNOWN_RECOVERY_VERSION, nextAt, lastRunAt: null, runDeadline: null, phase: 'idle', awaitingReply: false, assistantToken: null, assistantCount: 0, needsAttention: awaitingApproval, statusText: awaitingApproval ? (deferredHandback ? t('目标页面请求权限确认；请在页面中决定。') : t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。')) : config.startImmediately ? t('已开始，即将进行首次后台检查。') : t`持续运行中；约 ${config.intervalMinutes} 分钟后首次检查。`, ...protection };
+    const nextAt = now + ((awaitingApproval || awaitingDecision) && !deferredHandback ? RETRY_MS : config.startImmediately ? 0 : config.intervalMinutes * 60_000);
+    const initialAgentStatus = awaitingApproval
+      ? makeAgentStatus({ state: 'waiting-approval', requestType: 'tool-approval', policyOutcome: 'none' }, null, now)
+      : awaitingDecision
+        ? makeAgentStatus({
+            state: 'waiting-decision',
+            requestType: result.requestType,
+            policyOutcome: result.policyOutcome,
+            decisionFingerprint: result.decisionFingerprint || null,
+          }, null, now)
+        : result.diagnosticCode === 'takeover-needed'
+          ? makeAgentStatus({ state: 'waiting-takeover', requestType: 'takeover-handover', policyOutcome: 'none' }, null, now)
+          : makeAgentStatus({ state: result.status === 'busy' ? 'working' : 'idle', requestType: 'none', policyOutcome: 'none' }, null, now);
+    const job = { ...config, id: token(), runId: token(), enabled: true, tabId: latestTab.id, url: normalizeUrl(latestTab.url), title: latestTab.title || defaultTargetTitle(latestTab.url), targetIdentity: result.identity, sentCount: 0, unknownCount: 0, queueIndex: 0, unknownRecoveryVersion: UNKNOWN_RECOVERY_VERSION, nextAt, lastRunAt: null, runDeadline: null, phase: 'idle', awaitingReply: false, assistantToken: null, assistantCount: 0, pendingRecovery: undefined, lastRecoveredDecision: undefined, agentStatus: initialAgentStatus, needsAttention: awaitingApproval || awaitingDecision, statusText: awaitingApproval ? (deferredHandback ? t('目标页面请求权限确认；请在页面中决定。') : t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。')) : awaitingDecision ? (result.message || t('目标页面等待人工决策；请在页面中选择后继续。')) : config.startImmediately ? t('已开始，即将进行首次后台检查。') : t`持续运行中；约 ${config.intervalMinutes} 分钟后首次检查。`, ...protection };
     try {
       assertIntent(version);
       job.systemAwake = await syncPower(job);
@@ -2070,11 +2155,21 @@ async function start(configInput, version, tabId, expectedUrl) {
         ...(typeof result.optionKind === 'string' ? { optionKind: result.optionKind } : {}),
         ...(Array.isArray(result.evidenceFlags) ? { evidence: result.evidenceFlags } : {}),
       }));
+    if (awaitingDecision) await recordActivityEvent('decision-detected', result.message || t('目标页面等待人工决策；请在页面中选择后继续。'),
+      jobLogContext(job, null, {
+        code: 'decision-required', trigger: 'user',
+        ...(typeof result.surface === 'string' ? { surface: result.surface } : {}),
+        ...(DECISION_REQUEST_TYPES.includes(result.requestType) ? { requestType: result.requestType } : {}),
+        ...(DECISION_POLICY_OUTCOMES.includes(result.policyOutcome) ? { policyOutcome: result.policyOutcome } : {}),
+        ...(typeof result.decisionFingerprint === 'string' ? { decisionFingerprint: result.decisionFingerprint } : {}),
+        ...(Number.isSafeInteger(result.optionCount) ? { optionCount: result.optionCount } : {}),
+        ...(Array.isArray(result.evidenceFlags) ? { evidence: result.evidenceFlags } : {}),
+      }));
     if (Number.isInteger(job.tabId)) pingDialogObserver(job.tabId, true, job.url);
     await updateBadge(job);
     return { ok: true, job };
   });
-  if (config.startImmediately && result.diagnosticCode !== 'approval-required') {
+  if (config.startImmediately && result.diagnosticCode !== 'approval-required' && !response.job.needsAttention) {
     return runRound(true, response.job.id, version);
   }
   return response;
@@ -2127,7 +2222,7 @@ async function resume(version) {
         }
       }
     } catch { /* Wait for original page. */ }
-    const job = { ...current, ...protection, enabled: true, runId: token(), runDeadline: null, phase: 'idle', pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, manualSubmissionPending: false, consecutiveTakeoverReplies: 0, nextAt: Date.now() + current.intervalMinutes * 60_000, needsAttention: false, statusText: t`已继续原任务；约 ${current.intervalMinutes} 分钟后检查。` };
+    const job = { ...current, ...protection, enabled: true, runId: token(), runDeadline: null, phase: 'idle', pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingRecovery: undefined, lastRecoveredDecision: undefined, agentStatus: makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, Date.now()), manualSubmissionPending: false, consecutiveTakeoverReplies: 0, nextAt: Date.now() + current.intervalMinutes * 60_000, needsAttention: false, statusText: t`已继续原任务；约 ${current.intervalMinutes} 分钟后检查。` };
     job.systemAwake = await syncPower(job);
     try { await persistActivation(job); await syncAlarm(job); }
     catch {
@@ -2495,11 +2590,56 @@ function maybePingObserverAfterSettlement(res) {
   if (res?.transitioned === true
       && job?.enabled === true
       && job.phase === 'idle'
-      && (job.autoAuthorizeTakeover === true || job.autoAllow === true)
+      && (job.autoAuthorizeTakeover === true || job.autoAllow === true || job.decisionPolicy?.enabled === true)
       && Number.isInteger(job.tabId)
-      && [job.lastDiagnosticCode, job.lastResult].some(v => ['sent', 'manual-sent', 'takeover-replied', 'reply-complete', 'auto-allowed-prompt'].includes(v))) {
+      && [job.lastDiagnosticCode, job.lastResult].some(v => ['sent', 'manual-sent', 'takeover-replied', 'reply-complete', 'auto-allowed-prompt', 'decision-policy-acted'].includes(v))) {
     pingDialogObserver(job.tabId, false, job.url);
   }
+}
+async function scheduleRecoveryVerifyAlarm(delayMs = RECOVERY_VERIFY_STEP1_MS) {
+  try {
+    await chrome.alarms?.create?.(RECOVERY_VERIFY_ALARM, { when: Date.now() + Math.max(100, delayMs) });
+  } catch { /* Recovery alarm unavailability falls back to periodic check. */ }
+}
+async function clearRecoveryVerifyAlarm() {
+  try {
+    await chrome.alarms?.clear?.(RECOVERY_VERIFY_ALARM);
+  } catch {}
+}
+async function applyDecisionActionExecuted(targetJob, result, buildDiagFn, now = Date.now()) {
+  const meta = {
+    ...(typeof result.surface === 'string' ? { surface: result.surface } : {}),
+    ...(DECISION_REQUEST_TYPES.includes(result.requestType) ? { requestType: result.requestType } : {}),
+    policyOutcome: 'matched-click',
+    ...(typeof result.decisionFingerprint === 'string' ? { decisionFingerprint: result.decisionFingerprint } : {}),
+    ...(Number.isSafeInteger(result.optionCount) ? { optionCount: result.optionCount } : {}),
+    ...(Array.isArray(result.evidenceFlags) && result.evidenceFlags.length ? { evidence: result.evidenceFlags } : { evidence: ['decision-card', 'policy-matched'] }),
+  };
+  await recordActivityEvent('decision-detected', t('检测到结构化决策请求，正在匹配安全策略。'), buildDiagFn('decision-detected', targetJob, meta));
+  await recordActivityEvent('policy-matched', t('已命中决策策略并准备执行低风险选项。'), buildDiagFn('policy-matched', targetJob, meta));
+  await recordActivityEvent('action-executed', t('已自动执行低风险决策选项，正在验证恢复推进。'), buildDiagFn('action-executed', targetJob, meta));
+  targetJob.nextAt = now + FAST_RETRY_MS;
+  targetJob.needsAttention = false;
+  targetJob.lastRecoveredDecision = undefined;
+  targetJob.pendingRecovery = {
+    decisionFingerprint: typeof result.decisionFingerprint === 'string' ? result.decisionFingerprint : null,
+    requestType: DECISION_REQUEST_TYPES.includes(result.requestType) ? result.requestType : 'alternative-choice',
+    actedAt: now,
+    verifyStep: 1,
+    prevAssistantToken: typeof result.assistantToken === 'string' ? result.assistantToken : (targetJob.assistantToken || null),
+    prevAssistantTextLen: Number.isSafeInteger(result.assistantTextLen) ? result.assistantTextLen : null,
+    dismissedLogged: false,
+    resumedLogged: false,
+    progressLogged: false,
+  };
+  targetJob.agentStatus = makeAgentStatus({
+    state: 'verifying-recovery',
+    requestType: targetJob.pendingRecovery.requestType,
+    policyOutcome: 'matched-click',
+    decisionFingerprint: targetJob.pendingRecovery.decisionFingerprint,
+    recoveryStep: 1,
+  }, targetJob.agentStatus, now);
+  targetJob.statusText = t('已执行低风险决策选项，正在验证 Agent 恢复推进…');
 }
 async function finishRound(snapshot, result, delivery = null) {
   const res = await transact(() => finishRoundLocked(snapshot, result, delivery));
@@ -2521,6 +2661,9 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
     const roundDurationMs = Number.isFinite(snapshot.lastRunAt) ? Math.max(0, now - snapshot.lastRunAt) : undefined;
     const manualUnconfirmed = (current.manualSubmissionPending || result.manualSubmission) && result.status !== 'manual-sent';
     const job = { ...current, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, runDeadline: null, needsAttention: false };
+    const clearRecoveryState = () => {
+      job.pendingRecovery = undefined;
+    };
     const traceInfo = delivery?.traceSummary ?? null;
     const buildRoundDiag = (code, targetJob = job, extra = {}) => ({
       ...jobLogContext({ ...targetJob, runKind: current.runKind ?? targetJob.runKind }, traceInfo, { trigger: takeoverTrigger, ...extra }),
@@ -2528,6 +2671,10 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       ...result.executionDiagnostic,
       ...(typeof result.surface === 'string' ? { surface: result.surface } : {}),
       ...(typeof result.optionKind === 'string' ? { optionKind: result.optionKind } : {}),
+      ...(DECISION_REQUEST_TYPES.includes(result.requestType) ? { requestType: result.requestType } : {}),
+      ...(DECISION_POLICY_OUTCOMES.includes(result.policyOutcome) ? { policyOutcome: result.policyOutcome } : {}),
+      ...(typeof result.decisionFingerprint === 'string' ? { decisionFingerprint: result.decisionFingerprint } : {}),
+      ...(Number.isSafeInteger(result.optionCount) ? { optionCount: result.optionCount } : {}),
       ...(Array.isArray(result.evidenceFlags) && result.evidenceFlags.length ? { evidence: result.evidenceFlags } : {}),
       ...(code ? { code } : {}),
     });
@@ -2563,6 +2710,9 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       return { ok: true, job: await pauseLocked(job, message, 'unconfirmed', buildRoundDiag(result.diagnosticCode, job)) };
     }
     if (['sent', 'manual-sent'].includes(result.status) && current.runKind === 'takeover-reply') {
+      clearRecoveryState();
+      job.lastRecoveredDecision = undefined;
+      job.agentStatus = makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       job.lastTakeoverToken = current.pendingTakeoverToken ?? result.assistantToken ?? job.lastTakeoverToken ?? null;
       job.consecutiveTakeoverReplies = (job.consecutiveTakeoverReplies || 0) + 1;
       job.awaitingReply = job.scheduleMode === 'after-reply';
@@ -2575,6 +2725,9 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       await recordActivityEvent('takeover-replied', job.statusText,
         { ...buildRoundDiag('takeover-replied', job), manualReply });
     } else if (['sent', 'manual-sent'].includes(result.status)) {
+      clearRecoveryState();
+      job.lastRecoveredDecision = undefined;
+      job.agentStatus = makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       if (result.status === 'sent') job.sentCount += 1;
       else job.manualSentCount = (job.manualSentCount || 0) + 1;
       job.promptDelivery = null;
@@ -2601,6 +2754,9 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       job.statusText = result.status === 'manual-sent' ? t('已确认手动提交本轮提示词；停止重复填写，按原间隔继续。')
         : job.awaitingReply ? t('已确认发送，等待 Agent 回复完成后开始下一间隔。') : t`已确认发送 ${job.sentCount} 次；约 ${job.intervalMinutes} 分钟后继续。`;
     } else if (result.status === 'reply-complete') {
+      clearRecoveryState();
+      job.lastRecoveredDecision = undefined;
+      job.agentStatus = makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       job.awaitingReply = false;
       job.nextAt = now + job.intervalMinutes * 60_000;
       job.statusText = t`检测到新的回复已结束；约 ${job.intervalMinutes} 分钟后发送下一条。`;
@@ -2616,17 +2772,61 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       job.lastDiagnosticCode = result.diagnosticCode;
       return { ok: true, job: await pauseLocked(job, t('检测到需要人工完成人机验证或密码/验证码；已暂停，请手动完成后再继续。'), 'paused',
         buildRoundDiag('captcha-required', job)) };
+    } else if (result.status === 'blocked' && result.diagnosticCode === 'decision-blocked-safety') {
+      job.lastResult = result.status;
+      job.lastDiagnosticCode = result.diagnosticCode;
+      return { ok: true, job: await pauseLocked(job, result.message || t('检测到需要签署协议或绑定条款确认，已拦截自动决策并等待人工处理。'), 'blocked',
+        buildRoundDiag('decision-blocked-safety', job)) };
+    } else if (result.status === 'blocked' && result.diagnosticCode === 'decision-still-blocked') {
+      clearRecoveryState();
+      job.nextAt = now + RETRY_MS;
+      job.needsAttention = true;
+      job.agentStatus = makeAgentStatus({
+        state: 'still-blocked',
+        requestType: result.requestType,
+        policyOutcome: 'still-blocked',
+        decisionFingerprint: result.decisionFingerprint || null,
+        recoveryStep: current.pendingRecovery?.verifyStep || current.agentStatus?.recoveryStep || 0,
+        lastVerifiedAt: now,
+      }, current.agentStatus, now);
+      job.statusText = result.message || t('已执行一次自动选择但仍被阻塞，请人工接管处理。');
+      if (current.agentStatus?.state !== 'still-blocked' || current.agentStatus?.decisionFingerprint !== result.decisionFingerprint) {
+        await recordActivityEvent('action-executed-but-still-blocked', job.statusText, buildRoundDiag('decision-still-blocked', job));
+      }
     } else if (result.status === 'blocked' && (result.pauseJob === true || result.revokedPermission === true)) {
       job.lastResult = result.status;
       job.lastDiagnosticCode = result.diagnosticCode || 'target-closed';
       return { ok: true, job: await pauseLocked(job, result.message || t('该站点的可选页面权限已被撤销；任务已暂停，请重新授权后再继续。'), 'paused',
         buildRoundDiag(result.diagnosticCode || 'target-closed', job)) };
+    } else if (result.status === 'busy' && result.diagnosticCode === 'decision-policy-acted') {
+      await applyDecisionActionExecuted(job, result, buildRoundDiag, now);
+    } else if (result.status === 'busy' && result.diagnosticCode === 'decision-required') {
+      clearRecoveryState();
+      job.nextAt = now + RETRY_MS;
+      job.needsAttention = true;
+      job.agentStatus = makeAgentStatus({
+        state: 'waiting-decision',
+        requestType: result.requestType,
+        policyOutcome: result.policyOutcome,
+        decisionFingerprint: result.decisionFingerprint || null,
+        recoveryStep: 0,
+      }, current.agentStatus, now);
+      job.statusText = result.message || t('目标页面等待人工决策；请在页面中选择后继续。');
+      if (current.lastDiagnosticCode !== 'decision-required'
+          || current.agentStatus?.decisionFingerprint !== result.decisionFingerprint
+          || current.agentStatus?.policyOutcome !== result.policyOutcome) {
+        await recordActivityEvent('decision-detected', job.statusText, buildRoundDiag('decision-required', job));
+      }
     } else if (result.status === 'busy' && result.diagnosticCode === 'auto-allowed-prompt') {
+      clearRecoveryState();
+      job.agentStatus = makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       job.nextAt = now + FAST_RETRY_MS;
       job.statusText = t('已自动确认常规工具权限，等待 Agent 继续执行。');
       await recordActivityEvent('auto-allowed', t('已自动确认常规工具权限，等待 Agent 继续执行。'),
         buildRoundDiag('auto-allowed-prompt', job));
     } else if (result.status === 'busy' && ['auto-continued-generation', 'auto-retried-error'].includes(result.diagnosticCode)) {
+      clearRecoveryState();
+      job.agentStatus = makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       job.nextAt = now + FAST_RETRY_MS;
       const diagCode = result.diagnosticCode;
       job.statusText = diagCode === 'auto-continued-generation'
@@ -2636,12 +2836,14 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
         await recordActivityEvent('busy', job.statusText, buildRoundDiag(diagCode, job));
       }
     } else if (result.status === 'busy' && result.diagnosticCode === 'takeover-needed') {
+      clearRecoveryState();
       if (takeoverCapReached(job)) {
         job.lastResult = 'blocked';
         job.lastDiagnosticCode = 'takeover-needed';
         return { ok: true, job: await pauseLocked(job, t('已连续自动发送 3 次接管授权回复，请手动检查页面后再继续。'), 'paused',
           buildRoundDiag('takeover-needed', job)) };
       }
+      job.agentStatus = makeAgentStatus({ state: 'waiting-takeover', requestType: 'takeover-handover', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       job.nextAt = now + RETRY_MS;
       job.statusText = t('检测到 Dot 请求接管或登录授权，准备自动发送授权回复。');
       if (current.lastDiagnosticCode !== 'takeover-needed') {
@@ -2655,6 +2857,8 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
         await recordActivityEvent('cancelled', job.statusText, buildRoundDiag('adapter-result', job));
       }
     } else if (result.status === 'busy' && result.diagnosticCode === 'approval-required') {
+      clearRecoveryState();
+      job.agentStatus = makeAgentStatus({ state: 'waiting-approval', requestType: 'tool-approval', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
       job.nextAt = now + RETRY_MS;
       job.needsAttention = true;
       job.statusText = t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。');
@@ -2663,6 +2867,11 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
           buildRoundDiag('approval-required', job));
       }
     } else if (['busy', 'draft', 'blocked', 'error'].includes(result.status)) {
+      if (result.status === 'busy' && ['agent-busy', 'send-not-ready'].includes(result.diagnosticCode)) {
+        job.agentStatus = makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
+      } else if (result.diagnosticCode === 'agent-paused') {
+        job.agentStatus = makeAgentStatus({ state: 'idle', recoveryStep: 0 }, current.agentStatus, now);
+      }
       job.nextAt = now + (result.diagnosticCode === 'composer-unstable' ? job.intervalMinutes * 60_000 : RETRY_MS);
       job.needsAttention = ['blocked', 'error'].includes(result.status);
       job.statusText = (result.message || t('页面暂不可用。')) + (result.diagnosticCode === 'composer-unstable'
@@ -2691,6 +2900,11 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
     if (ambiguous()) return pauseAmbiguous();
     await updateBadge(job);
     if (ambiguous()) return pauseAmbiguous();
+    if (result.status === 'busy' && result.diagnosticCode === 'decision-policy-acted' && job.pendingRecovery) {
+      await scheduleRecoveryVerifyAlarm(RECOVERY_VERIFY_STEP1_MS);
+    } else if (!job.pendingRecovery) {
+      await clearRecoveryVerifyAlarm();
+    }
     return { ok: true, job, transitioned: true };
 }
 const TRACE_BUSY_REASONS = ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy'];
@@ -2734,8 +2948,8 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
         : { status: 'unknown', message: t('后台页面操作未确认。'), diagnosticCode: 'execution-exception' };
     }
     if (!['send', 'takeover-reply'].includes(snapshot.runKind) || result?.retryable !== true || !await runStillCurrent(snapshot)) break;
-    if ((result.status === 'blocked' && ['composer-unavailable', 'oauth-required', 'captcha-required'].includes(result.diagnosticCode))
-        || (result.status === 'busy' && ['agent-paused', 'agent-busy', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed'].includes(result.diagnosticCode))) break;
+    if ((result.status === 'blocked' && ['composer-unavailable', 'oauth-required', 'captcha-required', 'decision-blocked-safety', 'decision-still-blocked'].includes(result.diagnosticCode))
+        || (result.status === 'busy' && ['agent-paused', 'agent-busy', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted'].includes(result.diagnosticCode))) break;
     sendAttemptCount++;
     if (sendAttemptCount >= MAX_PRE_SUBMISSION_RETRIES) break;
     // Explicit no-dispatch may recover a same-document attachment. Authority
@@ -2874,6 +3088,7 @@ async function runTakeoverReplyRound(assistantToken, expectedJobId = null, expec
       autoAuthorizeTakeover: true,
       autoContinueGeneration: activeSnapshot.autoContinueGeneration === true,
       lastTakeoverToken: activeSnapshot.lastTakeoverToken ?? null,
+      decisionPolicy: readDecisionPolicy(activeSnapshot.decisionPolicy),
       extensionPriority: true,
       extensionClock: true,
       modelCommit: true,
@@ -2927,8 +3142,9 @@ async function runRound(force = false, expectedJobId = null, expectedIntentVersi
   const trace = snapshot.runKind === 'send' ? await newDeliveryTrace() : null;
   const checkReplyTurn = async (tab, activeSnapshot) => {
     let probeResult = await probe(tab, { ...activeSnapshot, waitForIdle: true }, activeSnapshot.targetIdentity,
-      activeSnapshot.autoAllow === true, activeSnapshot.autoAuthorizeTakeover === true, activeSnapshot.autoAuthorizeTakeover === true);
-    if (['blocked', 'busy'].includes(probeResult.status) && (probeResult.pauseJob === true || probeResult.revokedPermission === true || ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'oauth-required', 'captcha-required', 'takeover-needed'].includes(probeResult.diagnosticCode))) {
+      activeSnapshot.autoAllow === true, activeSnapshot.autoAuthorizeTakeover === true, activeSnapshot.autoAuthorizeTakeover === true,
+      undefined, activeSnapshot.decisionPolicy?.enabled === true);
+    if (['blocked', 'busy'].includes(probeResult.status) && (probeResult.pauseJob === true || probeResult.revokedPermission === true || ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'oauth-required', 'captcha-required', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(probeResult.diagnosticCode))) {
       return probeResult;
     }
     if (['unknown', 'cancelled'].includes(probeResult.status)) probeResult = { status: 'error', message: t('回复检查暂不可用，继续等待新回复。') };
@@ -2951,6 +3167,7 @@ async function runRound(force = false, expectedJobId = null, expectedIntentVersi
       autoAuthorizeTakeover: activeSnapshot.autoAuthorizeTakeover === true,
       autoContinueGeneration: activeSnapshot.autoContinueGeneration === true,
       lastTakeoverToken: activeSnapshot.lastTakeoverToken ?? null,
+      decisionPolicy: readDecisionPolicy(activeSnapshot.decisionPolicy),
       extensionPriority: true,
       extensionClock: true,
       modelCommit: true,
@@ -3277,9 +3494,10 @@ async function handleDialogException(message, sender) {
   return outcome;
 }
 
-async function handlePagePromptObserved(sender, mode) {
+async function handlePagePromptObserved(sender, mode, payload = null) {
   if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)
       || typeof sender.url !== 'string') return { ok: false };
+  const payloadFp = typeof payload?.fingerprint === 'string' && /^[0-9a-f]{8}$/.test(payload.fingerprint) ? payload.fingerprint : null;
   const claimResult = await transact(async () => {
     const job = await getJob();
     if (!job?.enabled) return { claim: null, transient: false };
@@ -3289,6 +3507,13 @@ async function handlePagePromptObserved(sender, mode) {
     if (mode === 'approval' && job.autoAllow !== true) return { claim: null, transient: false };
     if (mode === 'takeover' && (job.autoAuthorizeTakeover !== true || targetKindFromUrl(job.url) !== 'dot' || takeoverCapReached(job))) {
       return { claim: null, transient: false };
+    }
+    if (mode === 'decision') {
+      if (targetKindFromUrl(job.url) !== 'dot') return { claim: null, transient: false };
+      if (payloadFp && (job.pendingRecovery?.decisionFingerprint === payloadFp
+          || (job.agentStatus?.state === 'still-blocked' && job.agentStatus?.decisionFingerprint === payloadFp))) {
+        return { claim: null, alreadyTracked: true };
+      }
     }
     if (job.phase !== 'idle') return { claim: null, transient: true };
     const claimed = { ...job, phase: 'sending', runKind: 'approval-check', runId: token(), runDeadline: Date.now() + EXECUTION_MS };
@@ -3306,6 +3531,7 @@ async function handlePagePromptObserved(sender, mode) {
     }
     return { claim: { claimed, version: intentVersion }, transient: false };
   });
+  if (claimResult.alreadyTracked) return { ok: true, handled: true, decisionHandled: false };
   if (claimResult.transient) return { ok: false, transient: true, handled: false };
   const claim = claimResult.claim;
   if (!claim) return claimResult.handled === false ? { ok: false, handled: false } : { ok: false };
@@ -3319,7 +3545,8 @@ async function handlePagePromptObserved(sender, mode) {
       throw fail(t('目标标签页已关闭或切换，请重新选择目标对话。'));
     }
     res = await probe(tab, claim.claimed, claim.claimed.targetIdentity, claim.claimed.autoAllow === true,
-      claim.claimed.autoAuthorizeTakeover === true, mode === 'takeover', sender.documentId);
+      claim.claimed.autoAuthorizeTakeover === true, mode === 'takeover', sender.documentId,
+      mode === 'decision' || claim.claimed.decisionPolicy?.enabled === true);
   } catch {
     res = null;
   }
@@ -3335,9 +3562,14 @@ async function handlePagePromptObserved(sender, mode) {
       ...res?.executionDiagnostic,
       ...(typeof res?.surface === 'string' ? { surface: res.surface } : {}),
       ...(typeof res?.optionKind === 'string' ? { optionKind: res.optionKind } : {}),
+      ...(DECISION_REQUEST_TYPES.includes(res?.requestType) ? { requestType: res.requestType } : {}),
+      ...(DECISION_POLICY_OUTCOMES.includes(res?.policyOutcome) ? { policyOutcome: res.policyOutcome } : {}),
+      ...(typeof res?.decisionFingerprint === 'string' ? { decisionFingerprint: res.decisionFingerprint } : {}),
+      ...(Number.isSafeInteger(res?.optionCount) ? { optionCount: res.optionCount } : {}),
       ...(Array.isArray(res?.evidenceFlags) && res.evidenceFlags.length ? { evidence: res.evidenceFlags } : {}),
       code,
     });
+    const obsNow = Date.now();
     if (res?.status === 'blocked' && res.diagnosticCode === 'oauth-required') {
       cleared.lastResult = res.status;
       cleared.lastDiagnosticCode = 'oauth-required';
@@ -3350,17 +3582,86 @@ async function handlePagePromptObserved(sender, mode) {
       await pauseLocked(cleared, t('检测到需要人工完成人机验证或密码/验证码；已暂停，请手动完成后再继续。'), 'paused', obsDiag('captcha-required'));
       return { ok: true, handled: true };
     }
+    if (res?.status === 'blocked' && res.diagnosticCode === 'decision-blocked-safety') {
+      cleared.lastResult = res.status;
+      cleared.lastDiagnosticCode = 'decision-blocked-safety';
+      await pauseLocked(cleared, res.message || t('检测到需要签署协议或绑定条款确认，已拦截自动决策并等待人工处理。'), 'blocked', obsDiag('decision-blocked-safety'));
+      return { ok: true, handled: true, decisionHandled: false };
+    }
+    if (res?.status === 'blocked' && res.diagnosticCode === 'decision-still-blocked') {
+      const next = {
+        ...cleared,
+        pendingRecovery: undefined,
+        nextAt: obsNow + RETRY_MS,
+        needsAttention: true,
+        lastResult: 'blocked',
+        lastDiagnosticCode: 'decision-still-blocked',
+        agentStatus: makeAgentStatus({
+          state: 'still-blocked',
+          requestType: res.requestType,
+          policyOutcome: 'still-blocked',
+          decisionFingerprint: res.decisionFingerprint || null,
+          recoveryStep: current.pendingRecovery?.verifyStep || current.agentStatus?.recoveryStep || 0,
+          lastVerifiedAt: obsNow,
+        }, current.agentStatus, obsNow),
+        statusText: res.message || t('已执行一次自动选择但仍被阻塞，请人工接管处理。'),
+      };
+      await setJob(next);
+      await syncAlarm(next);
+      if (current.agentStatus?.state !== 'still-blocked' || current.agentStatus?.decisionFingerprint !== res.decisionFingerprint) {
+        await recordActivityEvent('action-executed-but-still-blocked', next.statusText, obsDiag('decision-still-blocked'));
+      }
+      await updateBadge(next);
+      return { ok: true, handled: true, decisionHandled: false, clearRecoveryAlarm: true };
+    }
     if (res?.status === 'blocked' && (res.pauseJob === true || res.revokedPermission === true)) {
       cleared.lastResult = res.status;
       cleared.lastDiagnosticCode = res.diagnosticCode || 'target-closed';
       await pauseLocked(cleared, res.message || t('该站点的可选页面权限已被撤销；任务已暂停，请重新授权后再继续。'), 'paused', obsDiag(res.diagnosticCode || 'target-closed'));
       return { ok: true, handled: true };
     }
+    if (res?.status === 'busy' && res.diagnosticCode === 'decision-policy-acted') {
+      const next = { ...cleared, lastResult: 'busy', lastDiagnosticCode: 'decision-policy-acted' };
+      const buildObsDiag = (code, _job, extra = {}) => obsDiag(code, extra);
+      await applyDecisionActionExecuted(next, res, buildObsDiag, obsNow);
+      await setJob(next);
+      await syncAlarm(next);
+      await updateBadge(next);
+      return { ok: true, handled: true, decisionHandled: true, scheduleRecoveryVerify: true, version: claim.version };
+    }
+    if (res?.status === 'busy' && res.diagnosticCode === 'decision-required') {
+      const next = {
+        ...cleared,
+        pendingRecovery: undefined,
+        nextAt: obsNow + RETRY_MS,
+        needsAttention: true,
+        lastResult: 'busy',
+        lastDiagnosticCode: 'decision-required',
+        agentStatus: makeAgentStatus({
+          state: 'waiting-decision',
+          requestType: res.requestType,
+          policyOutcome: res.policyOutcome,
+          decisionFingerprint: res.decisionFingerprint || null,
+          recoveryStep: 0,
+        }, current.agentStatus, obsNow),
+        statusText: res.message || t('目标页面等待人工决策；请在页面中选择后继续。'),
+      };
+      await setJob(next);
+      await syncAlarm(next);
+      if (current.lastDiagnosticCode !== 'decision-required'
+          || current.agentStatus?.decisionFingerprint !== res.decisionFingerprint
+          || current.agentStatus?.policyOutcome !== res.policyOutcome) {
+        await recordActivityEvent('decision-detected', next.statusText, obsDiag('decision-required'));
+      }
+      await updateBadge(next);
+      return { ok: true, handled: true, decisionHandled: false, clearRecoveryAlarm: true };
+    }
     if (res?.status === 'busy' && res.diagnosticCode === 'auto-allowed-prompt') {
       const retryAt = Date.now() + FAST_RETRY_MS;
       const handback = ['give-control-back', 'return-control'].includes(res.optionKind);
       const nextAt = handback && Number.isFinite(cleared.nextAt) ? Math.max(cleared.nextAt, retryAt) : retryAt;
-      const next = { ...cleared, nextAt, needsAttention: false, lastResult: 'busy', lastDiagnosticCode: 'auto-allowed-prompt',
+      const next = { ...cleared, pendingRecovery: undefined, nextAt, needsAttention: false, lastResult: 'busy', lastDiagnosticCode: 'auto-allowed-prompt',
+        agentStatus: makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, obsNow),
         statusText: t('已自动确认常规工具权限，等待 Agent 继续执行。') };
       await setJob(next);
       await syncAlarm(next);
@@ -3370,6 +3671,7 @@ async function handlePagePromptObserved(sender, mode) {
         ok: true,
         handled: mode !== 'takeover' || ['give-control-back', 'return-control', 'close'].includes(res?.optionKind),
         ...(mode === 'approval' ? { approvalAction: true } : {}),
+        ...(mode === 'decision' ? { decisionHandled: false } : {}),
         followUpScan: res.surface !== 'modal' && res.optionKind === 'always-allow',
         tabId: claim.claimed.tabId,
         version: claim.version,
@@ -3381,18 +3683,21 @@ async function handlePagePromptObserved(sender, mode) {
       const statusText = diagCode === 'auto-continued-generation'
         ? t('已自动点击“继续生成”，等待输出完成。')
         : t('检测到瞬时生成错误，已自动点击重试继续推进。');
-      const next = { ...cleared, nextAt: retryAt, needsAttention: false, lastResult: 'busy', lastDiagnosticCode: diagCode, statusText };
+      const next = { ...cleared, pendingRecovery: undefined, nextAt: retryAt, needsAttention: false, lastResult: 'busy', lastDiagnosticCode: diagCode,
+        agentStatus: makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, obsNow),
+        statusText };
       await setJob(next);
       await syncAlarm(next);
       if (current.lastDiagnosticCode !== diagCode) {
         await recordActivityEvent('busy', statusText, obsDiag(diagCode));
       }
       await updateBadge(next);
-      return { ok: true, handled: true };
+      return { ok: true, handled: true, ...(mode === 'decision' ? { decisionHandled: false } : {}) };
     }
     if (mode === 'takeover' && res?.status === 'busy' && res.diagnosticCode === 'takeover-needed'
         && res.takeoverAssistantToken && res.takeoverAssistantToken !== cleared.lastTakeoverToken) {
       const next = { ...cleared, nextAt: Date.now() + RETRY_MS, lastResult: 'busy', lastDiagnosticCode: 'takeover-needed',
+        agentStatus: makeAgentStatus({ state: 'waiting-takeover', requestType: 'takeover-handover', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, obsNow),
         statusText: t('检测到 Dot 请求接管或登录授权，准备自动发送授权回复。') };
       await setJob(next);
       await syncAlarm(next);
@@ -3403,12 +3708,13 @@ async function handlePagePromptObserved(sender, mode) {
       return { ok: true, handled: true, triggerTakeover: true, token: res.takeoverAssistantToken, language: res.takeoverLanguage ?? null, jobId: next.id, version: claim.version };
     }
     if (res?.status === 'busy' && res.diagnosticCode === 'approval-required') {
-      const next = { ...cleared, nextAt: Date.now() + RETRY_MS, needsAttention: true, lastResult: 'busy', lastDiagnosticCode: 'approval-required',
+      const next = { ...cleared, pendingRecovery: undefined, nextAt: Date.now() + RETRY_MS, needsAttention: true, lastResult: 'busy', lastDiagnosticCode: 'approval-required',
+        agentStatus: makeAgentStatus({ state: 'waiting-approval', requestType: 'tool-approval', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, obsNow),
         statusText: t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。') };
       await setJob(next);
       await syncAlarm(next);
       await updateBadge(next);
-      return { ok: true, handled: true, ...(mode === 'approval' ? { approvalAction: false } : {}) };
+      return { ok: true, handled: true, ...(mode === 'approval' ? { approvalAction: false } : {}), ...(mode === 'decision' ? { decisionHandled: false } : {}) };
     }
     await setJob(cleared);
     await updateBadge(cleared);
@@ -3416,8 +3722,14 @@ async function handlePagePromptObserved(sender, mode) {
       ok: true,
       handled: res !== null && !['unknown', 'error', 'cancelled'].includes(res.status),
       ...(mode === 'approval' ? { approvalAction: false } : {}),
+      ...(mode === 'decision' ? { decisionHandled: false, ...(res === null ? { transient: true } : {}) } : {}),
     };
   });
+  if (settlement?.scheduleRecoveryVerify && settlement.version === intentVersion) {
+    await scheduleRecoveryVerifyAlarm(RECOVERY_VERIFY_STEP1_MS);
+  } else if (settlement?.clearRecoveryAlarm) {
+    await clearRecoveryVerifyAlarm();
+  }
   if (settlement?.followUpScan && settlement.version === intentVersion && Number.isInteger(settlement.tabId)) {
     setTimeout(() => {
       if (settlement.version !== intentVersion) return;
@@ -3432,7 +3744,307 @@ async function handlePagePromptObserved(sender, mode) {
     ok: Boolean(settlement?.ok),
     ...(settlement?.handled === undefined ? {} : { handled: settlement.handled }),
     ...(settlement?.approvalAction === undefined ? {} : { approvalAction: settlement.approvalAction }),
+    ...(settlement?.decisionHandled === undefined ? {} : { decisionHandled: settlement.decisionHandled }),
+    ...(settlement?.transient === undefined ? {} : { transient: settlement.transient }),
   };
+}
+async function handleDecisionCardObserved(message, sender) {
+  return handlePagePromptObserved(sender, 'decision', message);
+}
+async function handleAgentActivityObserved(message, sender) {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)
+      || typeof sender.url !== 'string') return { ok: false };
+  const fp = typeof message?.fingerprint === 'string' && /^[0-9a-f]{8}$/.test(message.fingerprint) ? message.fingerprint : null;
+  const cardDismissed = message?.cardDismissed === true;
+  const agentStreaming = message?.agentStreaming === true;
+  const nextTok = typeof message?.assistantToken === 'string' && message.assistantToken.length <= 500 ? message.assistantToken : null;
+  const nextLen = Number.isSafeInteger(message?.assistantTextLen) && message.assistantTextLen >= 0 ? message.assistantTextLen : null;
+  const outcome = await transact(async () => {
+    const job = await getJob();
+    if (!job?.enabled || !senderMatchesTarget(sender, job.tabId, job.url)) return { ok: false };
+    const now = Date.now();
+    const rec = job.pendingRecovery;
+    const obsDiag = (code, requestType, policyOutcome, decisionFingerprint, evidence) => ({
+      ...jobLogContext(job, null, {
+        code,
+        trigger: 'observer',
+        ...(DECISION_REQUEST_TYPES.includes(requestType) ? { requestType } : {}),
+        ...(DECISION_POLICY_OUTCOMES.includes(policyOutcome) ? { policyOutcome } : {}),
+        ...(typeof decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(decisionFingerprint) ? { decisionFingerprint } : {}),
+        ...(evidence?.length ? { evidence } : {}),
+      }),
+    });
+    if (rec && (!fp || !rec.decisionFingerprint || rec.decisionFingerprint === fp)) {
+      const nextRec = { ...rec };
+      const advanced = Boolean(
+        (nextTok && nextRec.prevAssistantToken && nextTok !== nextRec.prevAssistantToken)
+        || (nextLen !== null && Number.isSafeInteger(nextRec.prevAssistantTextLen) && nextLen > nextRec.prevAssistantTextLen)
+      );
+      let changed = false;
+      if (cardDismissed && !nextRec.dismissedLogged) {
+        nextRec.dismissedLogged = true;
+        changed = true;
+        await recordActivityEvent('decision-dismissed', t('已确认阻塞决策卡关闭。'),
+          obsDiag('decision-dismissed', nextRec.requestType, 'matched-click', nextRec.decisionFingerprint, ['decision-card', 'recovery-dismissed']));
+      }
+      if (agentStreaming && !nextRec.resumedLogged) {
+        nextRec.resumedLogged = true;
+        changed = true;
+        await recordActivityEvent('agent-resumed', t('检测到 Agent 已恢复生成。'),
+          obsDiag('agent-resumed', nextRec.requestType, 'matched-click', nextRec.decisionFingerprint, ['decision-card', 'recovery-streaming']));
+      }
+      if (advanced && !nextRec.progressLogged) {
+        nextRec.progressLogged = true;
+        changed = true;
+        await recordActivityEvent('progress-observed', t('已观测到 Agent 恢复后产生新进展。'),
+          obsDiag('progress-observed', nextRec.requestType, 'matched-click', nextRec.decisionFingerprint, ['decision-card', 'recovery-progress']));
+      }
+      const fullyRecovered = Boolean(nextRec.dismissedLogged && (nextRec.resumedLogged || nextRec.progressLogged));
+      if (fullyRecovered) {
+        const next = {
+          ...job,
+          pendingRecovery: undefined,
+          lastRecoveredDecision: {
+            decisionFingerprint: nextRec.decisionFingerprint,
+            requestType: nextRec.requestType,
+            prevAssistantToken: nextRec.prevAssistantToken,
+            prevAssistantTextLen: nextRec.prevAssistantTextLen,
+            progressLogged: nextRec.progressLogged,
+            at: now,
+          },
+          needsAttention: false,
+          lastDiagnosticCode: null,
+          agentStatus: makeAgentStatus({
+            state: agentStreaming ? 'working' : 'idle',
+            requestType: 'none',
+            policyOutcome: 'none',
+            decisionFingerprint: null,
+            recoveryStep: 0,
+            lastVerifiedAt: now,
+          }, job.agentStatus, now),
+          statusText: t('低风险决策已生效，Agent 已恢复推进。'),
+        };
+        await setJob(next);
+        await updateBadge(next);
+        return { ok: true, clearAlarm: true };
+      }
+      if (changed) {
+        const next = {
+          ...job,
+          pendingRecovery: nextRec,
+          agentStatus: makeAgentStatus({ lastVerifiedAt: now }, job.agentStatus, now),
+        };
+        await setJob(next);
+      }
+      return { ok: true };
+    }
+    const post = job.lastRecoveredDecision;
+    if (post && (!fp || post.decisionFingerprint === fp) && now - post.at < 120_000) {
+      const advanced = Boolean(
+        (nextTok && post.prevAssistantToken && nextTok !== post.prevAssistantToken)
+        || (nextLen !== null && Number.isSafeInteger(post.prevAssistantTextLen) && nextLen > post.prevAssistantTextLen)
+      );
+      let next = job;
+      let dirty = false;
+      if (advanced && !post.progressLogged) {
+        await recordActivityEvent('progress-observed', t('已观测到 Agent 恢复后产生新进展。'),
+          obsDiag('progress-observed', post.requestType, 'matched-click', post.decisionFingerprint, ['decision-card', 'recovery-progress']));
+        next = { ...next, lastRecoveredDecision: { ...post, progressLogged: true } };
+        dirty = true;
+      }
+      if (!agentStreaming && next.agentStatus?.state === 'working') {
+        next = { ...next, lastRecoveredDecision: undefined, agentStatus: makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0, lastVerifiedAt: now }, next.agentStatus, now) };
+        dirty = true;
+      }
+      if (dirty) {
+        await setJob(next);
+        await updateBadge(next);
+      }
+      return { ok: true };
+    }
+    if (['waiting-decision', 'still-blocked'].includes(job.agentStatus?.state)
+        && (!fp || !job.agentStatus?.decisionFingerprint || job.agentStatus.decisionFingerprint === fp)
+        && (cardDismissed || agentStreaming)) {
+      const priorReq = job.agentStatus?.requestType;
+      const priorOutcome = job.agentStatus?.policyOutcome;
+      const priorFp = job.agentStatus?.decisionFingerprint;
+      if (cardDismissed) {
+        await recordActivityEvent('decision-dismissed', t('已确认阻塞决策卡关闭。'),
+          obsDiag('decision-dismissed', priorReq, priorOutcome, priorFp, ['decision-card', 'recovery-dismissed']));
+      }
+      if (agentStreaming) {
+        await recordActivityEvent('agent-resumed', t('检测到 Agent 已恢复生成。'),
+          obsDiag('agent-resumed', priorReq, priorOutcome, priorFp, ['decision-card', 'recovery-streaming']));
+      }
+      const next = {
+        ...job,
+        needsAttention: false,
+        lastDiagnosticCode: null,
+        agentStatus: makeAgentStatus({
+          state: agentStreaming ? 'working' : 'idle',
+          requestType: 'none',
+          policyOutcome: 'none',
+          decisionFingerprint: null,
+          recoveryStep: 0,
+          lastVerifiedAt: now,
+        }, job.agentStatus, now),
+        statusText: t('低风险决策已生效，Agent 已恢复推进。'),
+      };
+      await setJob(next);
+      await updateBadge(next);
+      return { ok: true };
+    }
+    return { ok: true };
+  });
+  if (outcome.clearAlarm) await clearRecoveryVerifyAlarm();
+  return { ok: Boolean(outcome.ok) };
+}
+async function handleRecoveryVerifyAlarm(version = intentVersion) {
+  const prep = await transact(async () => {
+    const job = await getJob();
+    if (!job?.enabled || !job.pendingRecovery || job.agentStatus?.state !== 'verifying-recovery' || version !== intentVersion) {
+      return { action: 'skip' };
+    }
+    if (job.phase === 'sending') {
+      const step = job.pendingRecovery.verifyStep || 1;
+      if (step < 2) return { action: 'reschedule', delayMs: 5000 };
+      return { action: 'skip' };
+    }
+    return { action: 'probe', job };
+  });
+  if (prep.action === 'skip') return;
+  if (prep.action === 'reschedule') {
+    await scheduleRecoveryVerifyAlarm(prep.delayMs);
+    return;
+  }
+  const snapJob = prep.job;
+  const recSnap = snapJob.pendingRecovery;
+  let probeRes = null;
+  try {
+    const tab = await chrome.tabs.get(snapJob.tabId);
+    if (normalizeUrl(tab.url) === snapJob.url && (!tab.pendingUrl || normalizeUrl(tab.pendingUrl) === snapJob.url)
+        && (!OPTIONAL_SITE_ORIGIN_MAP[siteKindFromUrl(tab.url)] || await hasOptionalSitePermissionForUrl(tab.url))) {
+      probeRes = await executePage({
+        mode: 'verify-recovery',
+        expectedUrl: snapJob.url,
+        targetIdentity: snapJob.targetIdentity,
+        verifyDecisionFingerprint: recSnap.decisionFingerprint,
+        prevAssistantToken: recSnap.prevAssistantToken,
+        prevAssistantTextLen: recSnap.prevAssistantTextLen,
+        sendMethod: snapJob.sendMethod ?? 'auto',
+      }, tab.id);
+    }
+  } catch {
+    probeRes = null;
+  }
+  const followUp = await transact(async () => {
+    const current = await getJob();
+    if (!current?.enabled || !current.pendingRecovery || current.id !== snapJob.id
+        || current.agentStatus?.state !== 'verifying-recovery' || version !== intentVersion) {
+      return { alarmAction: 'none' };
+    }
+    const now = Date.now();
+    const rec = { ...current.pendingRecovery };
+    const step = rec.verifyStep || 1;
+    const alarmDiag = (code, evidence) => ({
+      ...jobLogContext(current, null, {
+        code,
+        trigger: 'alarm',
+        ...(DECISION_REQUEST_TYPES.includes(rec.requestType) ? { requestType: rec.requestType } : {}),
+        policyOutcome: 'matched-click',
+        ...(rec.decisionFingerprint ? { decisionFingerprint: rec.decisionFingerprint } : {}),
+        ...(evidence?.length ? { evidence } : {}),
+      }),
+    });
+    const nextTok = typeof probeRes?.assistantToken === 'string' ? probeRes.assistantToken : null;
+    const nextLen = Number.isSafeInteger(probeRes?.assistantTextLen) ? probeRes.assistantTextLen : null;
+    const progressed = Boolean(
+      probeRes?.progressObserved === true
+      || (nextTok && rec.prevAssistantToken && nextTok !== rec.prevAssistantToken)
+      || (nextLen !== null && Number.isSafeInteger(rec.prevAssistantTextLen) && nextLen > rec.prevAssistantTextLen)
+    );
+    if (probeRes?.cardDismissed === true && !rec.dismissedLogged) {
+      rec.dismissedLogged = true;
+      await recordActivityEvent('decision-dismissed', t('已确认阻塞决策卡关闭。'), alarmDiag('decision-dismissed', ['decision-card', 'recovery-dismissed']));
+    }
+    if (probeRes?.agentResumed === true && !rec.resumedLogged) {
+      rec.resumedLogged = true;
+      await recordActivityEvent('agent-resumed', t('检测到 Agent 已恢复生成。'), alarmDiag('agent-resumed', ['decision-card', 'recovery-streaming']));
+    }
+    if (progressed && !rec.progressLogged) {
+      rec.progressLogged = true;
+      await recordActivityEvent('progress-observed', t('已观测到 Agent 恢复后产生新进展。'), alarmDiag('progress-observed', ['decision-card', 'recovery-progress']));
+    }
+    const recovered = Boolean(rec.dismissedLogged && (rec.resumedLogged || rec.progressLogged));
+    if (recovered) {
+      const next = {
+        ...current,
+        pendingRecovery: undefined,
+        needsAttention: false,
+        lastDiagnosticCode: null,
+        agentStatus: makeAgentStatus({
+          state: probeRes?.agentResumed === true ? 'working' : 'idle',
+          requestType: 'none',
+          policyOutcome: 'none',
+          decisionFingerprint: null,
+          recoveryStep: 0,
+          lastVerifiedAt: now,
+        }, current.agentStatus, now),
+        statusText: t('低风险决策已生效，Agent 已恢复推进。'),
+      };
+      await setJob(next);
+      await updateBadge(next);
+      return { alarmAction: 'clear' };
+    }
+    if (step < 2 && now - rec.actedAt < RECOVERY_VERIFY_STEP2_MS - 1500) {
+      rec.verifyStep = 2;
+      const remaining = Math.max(5000, (rec.actedAt + RECOVERY_VERIFY_STEP2_MS) - now);
+      const next = {
+        ...current,
+        pendingRecovery: rec,
+        agentStatus: makeAgentStatus({
+          state: 'verifying-recovery',
+          recoveryStep: 2,
+          lastVerifiedAt: now,
+        }, current.agentStatus, now),
+      };
+      await setJob(next);
+      return { alarmAction: 'schedule', delayMs: remaining };
+    }
+    const stillBlockedDiag = {
+      ...jobLogContext(current, null, {
+        code: 'decision-still-blocked',
+        trigger: 'alarm',
+        ...(DECISION_REQUEST_TYPES.includes(rec.requestType) ? { requestType: rec.requestType } : {}),
+        policyOutcome: 'still-blocked',
+        ...(rec.decisionFingerprint ? { decisionFingerprint: rec.decisionFingerprint } : {}),
+        evidence: ['decision-card', 'still-blocked'],
+      }),
+    };
+    const next = {
+      ...current,
+      pendingRecovery: undefined,
+      needsAttention: true,
+      lastResult: 'blocked',
+      lastDiagnosticCode: 'decision-still-blocked',
+      agentStatus: makeAgentStatus({
+        state: 'still-blocked',
+        requestType: rec.requestType,
+        policyOutcome: 'still-blocked',
+        decisionFingerprint: rec.decisionFingerprint,
+        recoveryStep: step,
+        lastVerifiedAt: now,
+      }, current.agentStatus, now),
+      statusText: t('已执行一次自动选择但仍被阻塞，请人工接管处理。'),
+    };
+    await setJob(next);
+    await syncAlarm(next);
+    await recordActivityEvent('action-executed-but-still-blocked', next.statusText, stillBlockedDiag);
+    await updateBadge(next);
+    return { alarmAction: 'clear' };
+  });
+  if (followUp.alarmAction === 'clear') await clearRecoveryVerifyAlarm();
+  else if (followUp.alarmAction === 'schedule') await scheduleRecoveryVerifyAlarm(followUp.delayMs);
 }
 
 async function rebindOrphanedJobIfUnique(version, expectedTabId = null) {
@@ -3507,7 +4119,7 @@ async function dispatch(message, sender, version) {
     return { ok: true };
   }
   /* @cws-device-end */
-  if (!['CHECK_RUN', 'WAIT_RUN', 'COMMIT_RUN', 'PAGE_RESULT', 'MANUAL_SUBMISSION', 'DIALOG_EXCEPTION', 'ROUTINE_APPROVAL_OBSERVED', 'TAKEOVER_PROMPT_OBSERVED'].includes(message.type) && sender.tab && !ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+  if (!['CHECK_RUN', 'WAIT_RUN', 'COMMIT_RUN', 'PAGE_RESULT', 'MANUAL_SUBMISSION', 'DIALOG_EXCEPTION', 'ROUTINE_APPROVAL_OBSERVED', 'TAKEOVER_PROMPT_OBSERVED', 'DECISION_CARD_OBSERVED', 'AGENT_ACTIVITY_OBSERVED'].includes(message.type) && sender.tab && !ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
   if (['PREPARE_START', 'START', 'RESUME'].includes(message.type) && (draftClearPending || draftClearFailed))
     throw fail(t('配置暂时无法读取；暂停仍可使用，重试前不会覆盖本地配置。'));
   switch (message.type) {
@@ -3550,6 +4162,8 @@ async function dispatch(message, sender, version) {
     case 'DIALOG_EXCEPTION': return handleDialogException(message, sender);
     case 'ROUTINE_APPROVAL_OBSERVED': return handlePagePromptObserved(sender, 'approval');
     case 'TAKEOVER_PROMPT_OBSERVED': return handlePagePromptObserved(sender, 'takeover');
+    case 'DECISION_CARD_OBSERVED': return handleDecisionCardObserved(message, sender);
+    case 'AGENT_ACTIVITY_OBSERVED': return handleAgentActivityObserved(message, sender);
     case 'PREPARE_START':
       assertIntent(version);
       if (pendingStartReservation?.version !== version) throw fail(t('此操作已被较新的开始或暂停操作取消。'));
@@ -3604,6 +4218,7 @@ async function dispatch(message, sender, version) {
         clearing = clearDeliveryDiagnostics();
         activityClearing = clearActivityLog();
         await chrome.alarms?.clear?.(BRIDGE_HEAL_ALARM)?.catch?.(() => undefined);
+        await chrome.alarms?.clear?.(RECOVERY_VERIFY_ALARM)?.catch?.(() => undefined);
         for (const key of ['uiTheme', /* @cws-device-start */ ADMIN_BROWSER_RESTORE, /* @cws-device-end */ PAUSE_MARKER, 'acExtToken', 'acPairCode', 'acPairCreatedAt', 'acBridgeHealth', 'acBridgeLastHealAt']) await chrome.storage.local.remove(key);
         if (BUNDLED_PROMPT) await chrome.storage.local.set({ privatePresetImported: true });
       });
@@ -3690,6 +4305,11 @@ chrome.alarms.onAlarm.addListener(alarm => {
     return;
   }
   /* @cws-device-end */
+  if (alarm.name === RECOVERY_VERIFY_ALARM) {
+    const version = intentVersion;
+    ensureInitialized().then(() => handleRecoveryVerifyAlarm(version)).catch(() => undefined);
+    return;
+  }
   if (alarm.name !== ALARM_NAME) return;
   const version = intentVersion;
   ensureInitialized().then(() => runRound(false, null, version)).catch(() => undefined);

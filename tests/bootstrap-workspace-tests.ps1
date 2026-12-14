@@ -44,20 +44,20 @@ try {
     }
     $env:AC_GUIDE = 'latest'
     Assert-Rejected { & $probe } 'BRIDGE_GUIDED_VERSION_MISMATCH'
-    $env:AC_GUIDE = '5.9.2'
+    $env:AC_GUIDE = '5.10.0'
     Assert-Rejected { & $probe -Version '5.9.1' } 'BRIDGE_GUIDED_VERSION_MISMATCH'
     # Never inherit a broad ambient root in the browser flow.
     $env:AC_INSTALL_WORKSPACE = $PSScriptRoot
     $answer = ''
     function Read-Host { $answer }
-    $env:AC_GUIDE = '5.9.2'
+    $env:AC_GUIDE = '5.10.0'
     Assert-Rejected { & $probe } 'BRIDGE_LOCAL_WORKSPACE_REQUIRED'
     if ($env:OS -eq 'Windows_NT') {
         $answer = $root
-        $env:AC_GUIDE = '5.9.2'
+        $env:AC_GUIDE = '5.10.0'
         $r = & $probe
         if (!$r.readOnly -or !$r.restricted -or $r.roots[0] -cne $root -or
-            $r.release -ne '5.9.2' -or $env:AC_GUIDE) { throw 'Guided pin or scope lost' }
+            $r.release -ne '5.10.0' -or $env:AC_GUIDE) { throw 'Guided pin or scope lost' }
         $inner = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../bridge/Install-WindowsBridge.ps1')
         $line = $inner.IndexOf('function Build-BridgeCliArgLine(')
         $end = $inner.IndexOf('$argLine = Build-BridgeCliArgLine')
@@ -77,12 +77,12 @@ try {
         [IO.File]::WriteAllText($cfg,'{"fullAccess":true}')
         $refusal = 'BRIDGE_REVIEW_EXISTING_INSTALL: The saved installation is not read-only. Upgrade will not replace its access grant.'
         Assert-Rejected { & $preflight @params } $refusal
-        $env:AC_GUIDE = '5.9.2'
+        $env:AC_GUIDE = '5.10.0'
         $existing = 'BRIDGE_REVIEW_EXISTING_INSTALL: Existing configuration found.'
         Assert-Rejected { & $probe -InstallDir $control } $existing
         $stored = @{fullAccess=$false;workspaceRoots=@($root);workspaceReadOnly=$true} | ConvertTo-Json
         [IO.File]::WriteAllText($cfg,$stored)
-        $env:AC_GUIDE = '5.9.2'
+        $env:AC_GUIDE = '5.10.0'
         Assert-Rejected { & $probe -InstallDir $control } $existing
         if ((& $preflight -InstallDir $control) -cne $cli) { throw 'Upgrade lost the existing read-only grant' }
         $mixed = $root.Substring(0,3) + $root.Substring(3).Replace('\','/')

@@ -22,17 +22,91 @@ import { sanitizeDeliveryDiagnostics } from './delivery-diagnostics.js';
 const $ = id => document.getElementById(id);
 const clone = value => structuredClone(value);
 const request = message => chrome.runtime.sendMessage(message);
+const DEFAULT_DECISION_POLICY_FALLBACK = Object.freeze({
+  enabled: false,
+  allowLocalFallback: false,
+  allowContinueInvestigation: false,
+  allowContinueDev: false,
+  releasePolicy: 'ask',
+  blockOtherAccountSubmit: true,
+});
+const TASK_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
+const AGENT_RUNTIME_STATES_SET = new Set([
+  'idle', 'working', 'waiting-decision', 'waiting-approval', 'waiting-takeover',
+  'verifying-recovery', 'still-blocked', 'waiting-auth', 'completed', 'unknown',
+]);
+const BANNER_AGENT_STATES = new Set([
+  'waiting-decision', 'waiting-approval', 'waiting-takeover',
+  'verifying-recovery', 'still-blocked', 'waiting-auth',
+]);
+const isValidTaskId = value => typeof value === 'string' && (value === '' || TASK_ID_PATTERN.test(value));
+function sameJsonValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) return a.length === b.length && a.every((item, index) => sameJsonValue(item, b[index]));
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every(key => Object.hasOwn(b, key) && sameJsonValue(a[key], b[key]));
+}
+function normalizeDecisionPolicy(value) {
+  const base = DEFAULT_CONFIG.decisionPolicy ?? DEFAULT_DECISION_POLICY_FALLBACK;
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    allowLocalFallback: typeof raw.allowLocalFallback === 'boolean' ? raw.allowLocalFallback : base.allowLocalFallback,
+    allowContinueInvestigation: typeof raw.allowContinueInvestigation === 'boolean' ? raw.allowContinueInvestigation : base.allowContinueInvestigation,
+    allowContinueDev: typeof raw.allowContinueDev === 'boolean' ? raw.allowContinueDev : base.allowContinueDev,
+    releasePolicy: ['ask', 'allow-after-verified'].includes(raw.releasePolicy) ? raw.releasePolicy : base.releasePolicy,
+    blockOtherAccountSubmit: typeof raw.blockOtherAccountSubmit === 'boolean' ? raw.blockOtherAccountSubmit : base.blockOtherAccountSubmit,
+  };
+}
+function formatElapsedMmSs(sinceAt, now = Date.now()) {
+  if (!Number.isFinite(sinceAt) || sinceAt <= 0) return '00:00';
+  const totalSec = Math.max(0, Math.floor((now - sinceAt) / 1000));
+  return `${String(Math.floor(totalSec / 60)).padStart(2, '0')}:${String(totalSec % 60).padStart(2, '0')}`;
+}
+function resolveAgentStatus(job) {
+  const raw = job?.agentStatus && typeof job.agentStatus === 'object' ? job.agentStatus : null;
+  let state = AGENT_RUNTIME_STATES_SET.has(raw?.state) ? raw.state : '';
+  if (!state) {
+    if (!job?.enabled) {
+      state = job?.needsAttention && ['oauth-required', 'captcha-required', 'session-expired'].includes(job?.lastDiagnosticCode)
+        ? 'waiting-auth'
+        : (job?.needsAttention && job?.lastDiagnosticCode === 'decision-still-blocked' ? 'still-blocked' : 'idle');
+    } else if (job.lastDiagnosticCode === 'approval-required') state = 'waiting-approval';
+    else if (job.lastDiagnosticCode === 'takeover-needed') state = 'waiting-takeover';
+    else if (['oauth-required', 'captcha-required', 'session-expired'].includes(job.lastDiagnosticCode)) state = 'waiting-auth';
+    else if (job.lastDiagnosticCode === 'decision-still-blocked') state = 'still-blocked';
+    else if (job.lastDiagnosticCode === 'decision-required' || job.lastDiagnosticCode === 'decision-blocked-safety') state = 'waiting-decision';
+    else if (job.needsAttention || ['waiting', 'blocked', 'unknown'].includes(job.phase)) state = 'waiting-approval';
+    else state = 'working';
+  }
+  return {
+    state,
+    requestType: typeof raw?.requestType === 'string' ? raw.requestType : 'none',
+    policyOutcome: typeof raw?.policyOutcome === 'string' ? raw.policyOutcome : 'none',
+    sinceAt: Number.isFinite(raw?.sinceAt) && raw.sinceAt > 0 ? raw.sinceAt : null,
+    decisionFingerprint: typeof raw?.decisionFingerprint === 'string' ? raw.decisionFingerprint : '',
+    recoveryStep: typeof raw?.recoveryStep === 'string' ? raw.recoveryStep : '',
+    lastVerifiedAt: Number.isFinite(raw?.lastVerifiedAt) ? raw.lastVerifiedAt : null,
+  };
+}
 const fallbackConfig = {
   ...DEFAULT_CONFIG, intervalMinutes: DEFAULT_CONFIG.intervalMinutes ?? 20,
   mode: 'repeat', queue: [], scheduleMode: 'interval', keepAwake: false,
   autoAllow: false, autoAuthorizeTakeover: false, unlimitedTakeover: false, autoContinueGeneration: false, takeoverReply: '',
   startImmediately: false, waitForIdle: false, sendMethod: 'auto',
   quietHours: { enabled: false, start: '23:00', end: '07:00' },
+  decisionPolicy: clone(DEFAULT_CONFIG.decisionPolicy ?? DEFAULT_DECISION_POLICY_FALLBACK),
+  taskId: DEFAULT_CONFIG.taskId ?? '',
 };
 const normalized = value => ({ ...clone(fallbackConfig), ...clone(value || {}),
   extensionPriority: true,
   queue: Array.isArray(value?.queue) ? clone(value.queue) : [],
   quietHours: { ...fallbackConfig.quietHours, ...(value?.quietHours || {}) },
+  decisionPolicy: normalizeDecisionPolicy(value?.decisionPolicy),
+  taskId: typeof value?.taskId === 'string' ? value.taskId : (DEFAULT_CONFIG.taskId ?? ''),
 });
 const parameters = new URLSearchParams(location.search);
 const fullView = parameters.get('view') === 'full';
@@ -85,8 +159,10 @@ let activePanel = 'task';
 let targetSignature = '';
 let queueSignature = '';
 let currentSourceIdentity = null;
+let showingTaskIdError = false;
 const configFields = ['interval', 'maxSends', 'stopMarkers', 'preventDiscard', 'mode',
-  'scheduleMode', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'sendMethod', 'quietEnabled', 'quietStart', 'quietEnd'];
+  'scheduleMode', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'sendMethod', 'quietEnabled', 'quietStart', 'quietEnd',
+  'decisionPolicyEnabled', 'policyAllowLocalFallback', 'policyAllowContinueInvestigation', 'policyAllowContinueDev', 'policyReleasePolicy', 'policyBlockOtherAccount', 'taskCorrelationId'];
 const editableButtons = ['importPrompt', 'importQueue', 'addToQueue', 'loadTemplate', 'deleteTemplate', 'exportPromptTxt',
   'saveTemplate', 'importConfig', 'saveQueueItem', 'fillMaintenancePrompt'];
 const eventLabels = () => ({
@@ -102,6 +178,13 @@ const eventLabels = () => ({
   'timing-diagnostics': t('只读计时诊断'), 'auto-allowed': t('自动确认权限'),
   'exception-detected': t('检测到未知对话框，需要手动检查。'),
   'bridge-heal': t('连接器自检'),
+  'decision-detected': t('检测到决策卡片'),
+  'policy-matched': t('命中决策策略'),
+  'action-executed': t('已执行自动决策'),
+  'decision-dismissed': t('决策卡片已消退'),
+  'agent-resumed': t('Agent 已恢复推进'),
+  'progress-observed': t('观测到新进展'),
+  'action-executed-but-still-blocked': t('执行后仍处于阻塞'),
 });
 
 if (fullView) {
@@ -183,6 +266,15 @@ function gatherConfig() {
     sendMethod: $('sendMethod').value,
     keepAwake: $('keepAwake').checked,
     quietHours: { enabled: $('quietEnabled').checked, start: $('quietStart').value, end: $('quietEnd').value },
+    decisionPolicy: {
+      enabled: $('decisionPolicyEnabled').checked,
+      allowLocalFallback: $('policyAllowLocalFallback').checked,
+      allowContinueInvestigation: $('policyAllowContinueInvestigation').checked,
+      allowContinueDev: $('policyAllowContinueDev').checked,
+      releasePolicy: $('policyReleasePolicy').value,
+      blockOtherAccountSubmit: $('policyBlockOtherAccount').checked,
+    },
+    taskId: $('taskCorrelationId').value.trim(),
   };
 }
 async function persistDraftNow() {
@@ -190,6 +282,9 @@ async function persistDraftNow() {
   saveTimer = null;
   if (!loaded || pendingAction === 'CLEAR_DATA' || !draftGeneration || !Number.isSafeInteger(draftRevision))
     throw new Error(t('本机保存失败，请检查扩展存储空间。'));
+  if (!isValidTaskId(draftConfig.taskId ?? '')) {
+    throw new Error(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'));
+  }
   const snapshot = readConfig(clone(draftConfig), { allowEmpty: true });
   const epoch = contentEpoch;
   const work = draftSaveQueue.then(async () => {
@@ -227,6 +322,18 @@ function saveDraft() {
 function onConfigurationInput() {
   if (!canEdit()) return;
   draftConfig = gatherConfig();
+  if (!isValidTaskId(draftConfig.taskId)) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    showingTaskIdError = true;
+    tell(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'), true);
+    paint(latestJob);
+    return;
+  }
+  if (showingTaskIdError) {
+    showingTaskIdError = false;
+    tell('');
+  }
   saveDraft();
   paint(latestJob);
 }
@@ -347,7 +454,10 @@ function renderLogs() {
   $('logList').replaceChildren();
   for (const log of [...entries].reverse()) {
     const row = document.createElement('li'); row.className = 'log-item';
-    if (['unknown', 'unconfirmed', 'error', 'blocked'].includes(log.event)) row.classList.add('warning');
+    if (['unknown', 'unconfirmed', 'error', 'blocked', 'action-executed-but-still-blocked'].includes(log.event)
+        || ['decision-still-blocked', 'decision-blocked-safety', 'decision-required'].includes(log.diagnostic?.code)) {
+      row.classList.add('warning');
+    }
     const time = document.createElement('time');
     const date = new Date(typeof log.at === 'number' ? log.at : NaN);
     time.textContent = Number.isFinite(date.getTime()) ? date.toLocaleString(getLanguage() === 'zh_CN' ? 'zh-CN' : 'en-US') : t('时间未提供');
@@ -363,7 +473,14 @@ function renderLogs() {
       diag.style.opacity = '0.75';
       diag.style.display = 'block';
       const parts = [];
-      if (log.diagnostic.code) parts.push(log.diagnostic.code);
+      if (log.diagnostic.code) {
+        const codeLabel = decisionCodeLabel(log.diagnostic.code);
+        parts.push(codeLabel ? `${codeLabel} (${log.diagnostic.code})` : log.diagnostic.code);
+      }
+      if (log.diagnostic.requestType && log.diagnostic.requestType !== 'none') parts.push(requestTypeLabel(log.diagnostic.requestType));
+      if (log.diagnostic.policyOutcome && log.diagnostic.policyOutcome !== 'none') parts.push(policyOutcomeLabel(log.diagnostic.policyOutcome));
+      if (typeof log.diagnostic.taskId === 'string' && log.diagnostic.taskId) parts.push(`task:${log.diagnostic.taskId}`);
+      if (typeof log.diagnostic.decisionFingerprint === 'string' && log.diagnostic.decisionFingerprint) parts.push(`fp:${log.diagnostic.decisionFingerprint}`);
       if (log.diagnostic.trigger) parts.push(log.diagnostic.trigger);
       if (log.diagnostic.targetKind) parts.push(log.diagnostic.targetKind);
       if (log.diagnostic.surface) parts.push(log.diagnostic.surface);
@@ -414,6 +531,68 @@ function renderDeliveryDiagnostics() {
     details.append(summary, data); list.append(details);
   }
 }
+function decisionCodeLabel(code) {
+  const map = {
+    'decision-required': t('等待决策'),
+    'decision-policy-acted': t('已按策略选择'),
+    'decision-still-blocked': t('操作后仍阻塞'),
+    'decision-blocked-safety': t('安全护栏拦截'),
+    'recovery-probe': t('恢复验证探针'),
+    'decision-detected': t('检测到决策卡片'),
+    'policy-matched': t('命中决策策略'),
+    'action-executed': t('已执行自动决策'),
+    'decision-dismissed': t('决策卡片已消退'),
+    'agent-resumed': t('Agent 已恢复推进'),
+    'progress-observed': t('观测到新进展'),
+    'action-executed-but-still-blocked': t('执行后仍处于阻塞'),
+  };
+  return typeof code === 'string' && Object.hasOwn(map, code) ? map[code] : '';
+}
+function requestTypeLabel(requestType, fallbackState = '') {
+  const resolved = requestType && requestType !== 'none'
+    ? requestType
+    : ({
+      'waiting-approval': 'tool-approval',
+      'waiting-takeover': 'takeover-handover',
+      'waiting-auth': 'oauth-or-login',
+      'still-blocked': 'ambiguous-decision',
+      'waiting-decision': 'alternative-choice',
+    }[fallbackState] || 'none');
+  const map = {
+    'tool-approval': t('请求类型：工具权限确认'),
+    'takeover-handover': t('请求类型：接管 / 交还控制权'),
+    'alternative-choice': t('请求类型：方案选择'),
+    'fallback-tool': t('请求类型：本地替代工具'),
+    'continue-investigation': t('请求类型：继续排查'),
+    'continue-dev': t('请求类型：继续开发'),
+    'test-fix-retry': t('请求类型：修复并重测'),
+    'release-decision': t('请求类型：上线发布决策'),
+    'account-mismatch': t('请求类型：跨账号操作'),
+    'ambiguous-decision': t('请求类型：需人工裁决'),
+    'oauth-or-login': t('请求类型：登录 / OAuth 授权'),
+    'captcha-or-2fa': t('请求类型：人机验证 / 2FA'),
+    none: fallbackState === 'verifying-recovery' ? t('请求类型：验证恢复') : t('请求类型：等待确认'),
+  };
+  return Object.hasOwn(map, resolved) ? map[resolved] : t('请求类型：等待确认');
+}
+function policyOutcomeLabel(policyOutcome, fallbackState = '') {
+  const map = {
+    'matched-click': t('策略结果：已匹配规则并自动选择'),
+    'blocked-policy-disabled': t('策略结果：Auto-Unblock 未开启'),
+    'blocked-release-bundled': t('策略结果：已拦截捆绑上线'),
+    'blocked-other-account': t('策略结果：已拦截他人账号提交'),
+    'blocked-safety-guard': t('策略结果：安全护栏拦截'),
+    'blocked-ambiguous': t('策略结果：选项存在歧义需确认'),
+    'blocked-no-rule-match': t('策略结果：未命中允许规则'),
+    'still-blocked': t('策略结果：操作后卡片仍阻塞'),
+  };
+  if (typeof policyOutcome === 'string' && Object.hasOwn(map, policyOutcome)) return map[policyOutcome];
+  if (fallbackState === 'waiting-approval') return t('策略结果：等待权限确认');
+  if (fallbackState === 'waiting-takeover') return t('策略结果：等待接管确认');
+  if (fallbackState === 'waiting-auth') return t('策略结果：等待手动登录或验证');
+  if (fallbackState === 'verifying-recovery') return t('策略结果：正在验证恢复进度');
+  return t('策略结果：等待人工确认');
+}
 function renderCountdown() {
   const config = displayedConfig();
   let seconds = Math.max(0, Math.ceil((latestJob?.enabled && latestJob.nextAt ? latestJob.nextAt - Date.now() : config.intervalMinutes * 60_000) / 1000));
@@ -423,6 +602,15 @@ function renderCountdown() {
   if (!Number.isFinite(seconds)) seconds = 1200;
   $('countdown').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   $('countdownLabel').textContent = latestJob?.phase === 'sending' ? t('正在检查 / 发送') : latestJob?.awaitingReply ? t('等待回复结束') : latestJob?.enabled ? t('下一次检查') : t('设定的发送间隔');
+  const waitEl = $('decisionWaitText');
+  const bannerEl = $('agentDecisionBanner');
+  if (waitEl && bannerEl && !bannerEl.hidden) {
+    const agentStatus = resolveAgentStatus(latestJob);
+    if (BANNER_AGENT_STATES.has(agentStatus.state)) {
+      const elapsed = formatElapsedMmSs(agentStatus.sinceAt);
+      waitEl.textContent = t`已等待 ${elapsed}`;
+    }
+  }
 }
 const BRIDGE_ORIGIN_POPUP = DEFAULT_BRIDGE_ORIGIN;
 const BRIDGE_HOST_PATTERN_POPUP = getDeclaredBridgeHostPattern();
@@ -767,24 +955,82 @@ async function refreshBridgeSummaryAndLogs() {
     /* Non-fatal read-only popup summary refresh */
   }
 }
+function agentStateChipInfo(state) {
+  const labels = {
+    idle: [t('Agent：空闲'), 'idle'],
+    working: [t('Agent：正常推进'), 'running'],
+    'waiting-decision': [t('Agent：等待决策'), 'attention'],
+    'waiting-approval': [t('Agent：等待权限'), 'attention'],
+    'waiting-takeover': [t('Agent：等待接管'), 'attention'],
+    'verifying-recovery': [t('Agent：验证恢复中'), 'attention'],
+    'still-blocked': [t('Agent：操作后仍阻塞'), 'blocked'],
+    'waiting-auth': [t('Agent：等待登录验证'), 'blocked'],
+    completed: [t('Agent：已完成'), 'running'],
+    unknown: [t('Agent：状态未知'), 'attention'],
+  };
+  return Object.hasOwn(labels, state) ? labels[state] : [t('Agent：状态未知'), 'attention'];
+}
+function renderDualStatus(job, agentStatus = resolveAgentStatus(job)) {
+  const enabled = job?.enabled === true;
+  const schedEl = $('schedulerStateText');
+  if (schedEl) {
+    schedEl.textContent = enabled ? t('调度器：运行中') : job ? t('调度器：已暂停') : t('调度器：未开始');
+    schedEl.dataset.tone = enabled ? 'running' : job ? 'paused' : 'idle';
+  }
+  const agentEl = $('agentStateText');
+  if (agentEl) {
+    const [label, tone] = agentStateChipInfo(agentStatus.state);
+    agentEl.textContent = label;
+    agentEl.dataset.tone = tone;
+  }
+  const bannerEl = $('agentDecisionBanner');
+  if (bannerEl) {
+    const showBanner = BANNER_AGENT_STATES.has(agentStatus.state);
+    bannerEl.hidden = !showBanner;
+    bannerEl.classList.toggle('danger', agentStatus.state === 'still-blocked' || agentStatus.state === 'waiting-auth');
+    if (showBanner) {
+      $('decisionTypeText').textContent = requestTypeLabel(agentStatus.requestType, agentStatus.state);
+      const elapsed = formatElapsedMmSs(agentStatus.sinceAt);
+      $('decisionWaitText').textContent = t`已等待 ${elapsed}`;
+      $('decisionPolicyText').textContent = policyOutcomeLabel(agentStatus.policyOutcome, agentStatus.state);
+    } else {
+      $('decisionTypeText').textContent = '';
+      $('decisionWaitText').textContent = '';
+      $('decisionPolicyText').textContent = '';
+    }
+  }
+}
 function paint(job) {
   const sourceIdentity = job?.enabled ? `job:${job.id}` : 'draft';
   latestJob = job;
   if (currentSourceIdentity !== sourceIdentity) { hidePrompt(); closeQueueEditor(); currentSourceIdentity = sourceIdentity; }
   const config = displayedConfig();
+  const policy = normalizeDecisionPolicy(config.decisionPolicy ?? DEFAULT_DECISION_POLICY_FALLBACK);
+  const taskId = typeof config.taskId === 'string' ? config.taskId : '';
   const enabled = job?.enabled === true;
   const busy = !!pendingAction || !!startPreparation || importing;
   const activating = !!startPreparation || pendingAction === 'START' || pendingAction === 'RESUME';
   const blocked = job?.needsAttention || ['waiting', 'blocked', 'unknown'].includes(job?.phase);
-  const heroState = !enabled ? (job ? 'paused' : 'idle') : (blocked ? 'attention' : 'running');
+  const agentStatus = resolveAgentStatus(job);
+  const badgeAttention = (enabled && (blocked || BANNER_AGENT_STATES.has(agentStatus.state)))
+    || ['waiting-decision', 'still-blocked', 'waiting-auth'].includes(agentStatus.state);
+  const heroState = badgeAttention ? 'attention' : (!enabled ? (job ? 'paused' : 'idle') : 'running');
   const heroStage = $('heroStage');
   if (heroStage && heroStage.dataset.heroState !== heroState) {
     heroStage.dataset.heroState = heroState;
     heroArt?.renderNow?.();
   }
   heroArt?.setActive?.(enabled && activePanel === 'task');
-  $('badge').textContent = enabled ? blocked ? t('运行 · 等待') : t('运行中') : job ? t('已暂停') : t('未开始');
-  $('badge').classList.toggle('on', enabled); $('badge').classList.toggle('attention', enabled && blocked);
+  let badgeText;
+  if (agentStatus.state === 'waiting-decision') badgeText = t('等待决策');
+  else if (agentStatus.state === 'still-blocked') badgeText = t('仍阻塞');
+  else if (agentStatus.state === 'waiting-auth') badgeText = t('待人工验证');
+  else if (enabled) badgeText = (blocked || BANNER_AGENT_STATES.has(agentStatus.state)) ? t('运行 · 等待') : t('运行中');
+  else badgeText = job ? t('已暂停') : t('未开始');
+  $('badge').textContent = badgeText;
+  $('badge').classList.toggle('on', enabled && !badgeAttention);
+  $('badge').classList.toggle('attention', badgeAttention);
+  renderDualStatus(job, agentStatus);
   $('target').textContent = job?.title || t('选择你希望持续推进的页面');
   $('targetState').textContent = enabled ? t('已绑定') : job ? t('已暂停') : t('尚未绑定');
   $('statusText').textContent = job?.statusText || t('先设置提示词，再绑定你的 dot、ChatGPT、Gemini 或 Claude 会话。');
@@ -798,9 +1044,12 @@ function paint(job) {
   $('powerStatus').textContent = t('电脑防休眠 · ') + (enabled && config.keepAwake ? (job.systemAwake === true ? t('已启用') : t('不可用')) : t('关闭'));
   for (const [id, value] of Object.entries({ interval: config.intervalMinutes, maxSends: config.maxSends,
     stopMarkers: (config.stopMarkers || []).join('\n'), mode: config.mode, scheduleMode: config.scheduleMode, takeoverReply: config.takeoverReply ?? '', sendMethod: config.sendMethod,
-    quietStart: config.quietHours.start, quietEnd: config.quietHours.end })) setField(id, value);
+    quietStart: config.quietHours.start, quietEnd: config.quietHours.end,
+    policyReleasePolicy: policy.releasePolicy, taskCorrelationId: taskId })) setField(id, value);
+  $('taskCorrelationId')?.setAttribute('aria-invalid', isValidTaskId(taskId) ? 'false' : 'true');
   for (const [id, value] of Object.entries({ preventDiscard: config.preventDiscard, keepAwake: config.keepAwake,
-    startImmediately: config.startImmediately, waitForIdle: config.waitForIdle, autoAllow: config.autoAllow, taskAutoAllow: config.autoAllow, autoAuthorizeTakeover: config.autoAuthorizeTakeover, taskAutoAuthorizeTakeover: config.autoAuthorizeTakeover, unlimitedTakeover: config.unlimitedTakeover, autoContinueGeneration: config.autoContinueGeneration, quietEnabled: config.quietHours.enabled })) $(id).checked = !!value;
+    startImmediately: config.startImmediately, waitForIdle: config.waitForIdle, autoAllow: config.autoAllow, taskAutoAllow: config.autoAllow, autoAuthorizeTakeover: config.autoAuthorizeTakeover, taskAutoAuthorizeTakeover: config.autoAuthorizeTakeover, unlimitedTakeover: config.unlimitedTakeover, autoContinueGeneration: config.autoContinueGeneration, quietEnabled: config.quietHours.enabled,
+    decisionPolicyEnabled: policy.enabled, policyAllowLocalFallback: policy.allowLocalFallback, policyAllowContinueInvestigation: policy.allowContinueInvestigation, policyAllowContinueDev: policy.allowContinueDev, policyBlockOtherAccount: policy.blockOtherAccountSubmit })) $(id).checked = !!value;
   $('start').hidden = enabled || activating; $('start').disabled = !loaded || busy;
   $('pause').hidden = !enabled && !activating; $('pause').disabled = false;
   $('resume').hidden = enabled || activating || !job; $('resume').disabled = !loaded || busy;
@@ -844,7 +1093,7 @@ function paint(job) {
   }
   const deliveryHint = config.waitForIdle ? t('当前方式：等待 Agent 空闲再发送。') : t('当前方式：到点打断并发送。');
   const submitHint = t('提交方式：') + ({ auto: t('自动选择单次提交'), 'ctrl-enter': t('仅 Ctrl+Enter'), button: t('仅发送按钮') }[config.sendMethod] || t('自动选择单次提交')) + t('。');
-  const cadenceHint = (config.scheduleMode === 'after-reply' ? t('已选择回复结束后才开始下一间隔。') : '') + (config.autoAllow ? t('已开启常规权限自动允许。') : '') + (config.autoAuthorizeTakeover ? t('已开启 Dot 接管与登录授权自动回复。') : '') + (config.autoAuthorizeTakeover && config.unlimitedTakeover ? t('已解除接管上限。') : '') + (config.autoContinueGeneration ? t('已开启继续生成与错误重试。') : '');
+  const cadenceHint = (config.scheduleMode === 'after-reply' ? t('已选择回复结束后才开始下一间隔。') : '') + (config.autoAllow ? t('已开启常规权限自动允许。') : '') + (config.autoAuthorizeTakeover ? t('已开启 Dot 接管与登录授权自动回复。') : '') + (config.autoAuthorizeTakeover && config.unlimitedTakeover ? t('已解除接管上限。') : '') + (config.autoContinueGeneration ? t('已开启继续生成与错误重试。') : '') + (policy.enabled ? t('已开启 Auto-Unblock 决策策略。') : '');
   $('configHint').textContent = deliveryHint + submitHint + cadenceHint + (enabled
     ? t('这里显示正在运行任务的实际配置。暂停后可编辑；“继续原任务”会沿用原配置。')
     : job ? t('修改设置后点击“绑定目标并开始”建立新任务。“继续原任务”沿用原提示词、间隔和计数。')
@@ -1243,7 +1492,9 @@ function downloadJson(filename, value) {
 function exportableConfig(config, includePrompt) {
   const safe = {};
   for (const key of ['intervalMinutes', 'maxSends', 'stopMarkers', 'preventDiscard', 'mode', 'scheduleMode',
-    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'sendMethod', 'quietHours']) safe[key] = clone(config[key]);
+    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'sendMethod', 'quietHours', 'decisionPolicy', 'taskId']) {
+    if (config[key] !== undefined) safe[key] = clone(config[key]);
+  }
   if (includePrompt) { safe.prompt = config.prompt; safe.queue = clone(config.queue); if (typeof config.takeoverReply === 'string' && config.takeoverReply) safe.takeoverReply = config.takeoverReply; }
   return safe;
 }
@@ -1252,11 +1503,25 @@ function checkedImport(value) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error(t('配置文件格式不正确。'));
   const next = clone(draftConfig);
   for (const key of ['intervalMinutes', 'maxSends', 'stopMarkers', 'preventDiscard', 'mode', 'scheduleMode',
-    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'extensionPriority', 'sendMethod', 'quietHours', 'prompt', 'queue']) {
+    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'extensionPriority', 'sendMethod', 'quietHours', 'decisionPolicy', 'taskId', 'prompt', 'queue']) {
     if (Object.hasOwn(source, key)) next[key] = source[key];
   }
   if ('prompt' in source && typeof source.prompt !== 'string') throw new Error(t('提示词必须是文本。'));
   if ('takeoverReply' in source && typeof source.takeoverReply !== 'string') throw new Error(t('接管回复内容必须是文本。'));
+  if ('taskId' in source && !isValidTaskId(source.taskId)) {
+    throw new Error(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'));
+  }
+  if ('decisionPolicy' in source) {
+    const dp = source.decisionPolicy;
+    if (!dp || typeof dp !== 'object' || Array.isArray(dp)) throw new Error(t('决策策略配置格式不正确。'));
+    for (const boolKey of ['enabled', 'allowLocalFallback', 'allowContinueInvestigation', 'allowContinueDev', 'blockOtherAccountSubmit']) {
+      if (Object.hasOwn(dp, boolKey) && typeof dp[boolKey] !== 'boolean') throw new Error(t('开关设置必须为布尔值。'));
+    }
+    if (Object.hasOwn(dp, 'releasePolicy') && !['ask', 'allow-after-verified'].includes(dp.releasePolicy)) {
+      throw new Error(t('请选择有效的发布审批策略。'));
+    }
+    next.decisionPolicy = normalizeDecisionPolicy(dp);
+  }
   if ('prompt' in source) next.promptSource = 'file';
   return readConfig(next, { allowEmpty: true });
 }
@@ -1318,6 +1583,7 @@ $('start').addEventListener('click', async () => {
     if (outcome.error) throw outcome.error;
     const reserved = outcome.value;
     if (!reserved?.ok || typeof reserved.startToken !== 'string') throw new Error(reserved?.error || t('操作未完成，请重试。'));
+    if (!isValidTaskId(draftConfig.taskId ?? '')) throw new Error(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'));
     draftConfig = readConfig(draftConfig);
     await persistDraftNow();
     if (!currentStart()) return;
@@ -1677,7 +1943,7 @@ $('clearData').addEventListener('click', () => $('clearDialog').showModal());
 $('cancelClear').addEventListener('click', () => $('clearDialog').close());
 $('confirmClear').addEventListener('click', () => { $('clearDialog').close(); clearTimeout(saveTimer); act('CLEAR_DATA'); });
 function invalidateDraft() {
-  contentEpoch++; clearTimeout(saveTimer); saveTimer = null; loaded = false;
+  contentEpoch++; clearTimeout(saveTimer); saveTimer = null; loaded = false; showingTaskIdError = false;
   persistedDraft = null; draftGeneration = null; draftRevision = null;
   draftConfig = normalized();
   templateRevision++; templates = []; renderTemplates();
@@ -1699,12 +1965,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
       if (loaded) {
         const localPromptChanged = draftConfig.prompt !== previous.prompt;
         for (const key of Object.keys(next)) {
-          if (JSON.stringify(draftConfig[key]) !== JSON.stringify(previous[key])) next[key] = clone(draftConfig[key]);
+          if (!sameJsonValue(draftConfig[key], previous[key])) next[key] = clone(draftConfig[key]);
         }
         if (localPromptChanged) next.promptSource = draftConfig.promptSource;
       }
-      if (JSON.stringify(next) !== JSON.stringify(draftConfig) &&
-          JSON.stringify(next) !== JSON.stringify(normalized(draftConfig))) contentEpoch++;
+      if (!sameJsonValue(next, draftConfig) &&
+          !sameJsonValue(next, normalized(draftConfig))) contentEpoch++;
       draftConfig = next; loaded = true;
       queueSignature = ''; paint(latestJob);
     }

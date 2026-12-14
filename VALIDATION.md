@@ -1,5 +1,17 @@
 # Validation and Evidence Boundaries
 
+## 5.10.0 source candidate, December 14, 2026
+
+Use the [v5.10.0 Auto-Unblock maintainer handoff](docs/handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)
+and keep the six verification gates strictly separated:
+
+1. **Source**: `5.10.0` parity (`python scripts/check_version_parity.py --expected 5.10.0`), Draw.io SVG determinism (`python scripts/render_drawio_svg.py --check`), and flat MCP payload sync (`prepareCompatibilityPayload()`).
+2. **Tests**: Local/CI unit and isolated Playwright/Chromium suites (`decision-unblock-tests.mjs`, `windows-full-mcp.test.mjs`, `bridge.test.mjs`, `test_public_site.py`, `test_engineering_diagrams.py`, `npm run check`, `npm run test:safety`) exercise synthetic fixtures and mock SSH wrappers, not live ChatGPT/Dot sessions or real remote hosts.
+3. **Release**: Archive generation (`scripts/package.py`), checksums, and GitHub Release / Chrome Web Store publication remain independent of source commits.
+4. **Installed**: Local installation state must be verified read-only (`node bridge/windows-bridge-cli.mjs review-install --summary en`) without resetting bindings or overwriting existing scopes.
+5. **Real E2E**: Live Layer-3 policy gating, dual scheduler/agent status display, and multi-hop SSH `fallbackJumpHosts` recovery require separate authorized end-to-end verification on real targets.
+6. **Natural Recovery**: Reboot, browser reopen, sleep/wake, and natural network interruption recovery must be verified separately from synthetic mock tests, with zero private IP addresses, SSH aliases, paths, keys, or raw chat logs recorded in public files.
+
 ## Interrupted read checks, December 13, 2026 UTC
 
 Run `node --test tests/bridge-runtime-snapshot-tests.mjs tests/packaged-mcp-read.test.mjs`.

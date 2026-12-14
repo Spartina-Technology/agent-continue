@@ -599,11 +599,11 @@ export async function pageAction(args) {
 
   let beforeAssistant = null;
   const result = (status, message, diagnosticCode, meta = null) => {
-    metrics.reason = ['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy'].includes(diagnosticCode)
+    metrics.reason = ['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
       ? diagnosticCode : resultReason(status);
     return { status, message,
     ...(args.persistentDelivery === true && !submitted && !manualPending && ['blocked', 'draft', 'busy', 'error'].includes(status)
-      && !['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed'].includes(diagnosticCode)
+      && !['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
       ? { retryable: true } : {}),
     ...(diagnosticCode ? { diagnosticCode } : {}),
     ...(meta && typeof meta === 'object' ? meta : {}),
@@ -684,7 +684,185 @@ export async function pageAction(args) {
   };
 
   if (!samePage()) return result('blocked', '目标会话地址已改变，已停止发送。');
-  if (!['ctrl-enter', 'button', 'auto'].includes(sendMethod)) return result('blocked', '发送方式无效，请重新选择。');
+  if (args.mode !== 'verify-recovery' && !['ctrl-enter', 'button', 'auto'].includes(sendMethod)) return result('blocked', '发送方式无效，请重新选择。');
+
+  function extractOptionText(node, maxChars = 0) {
+    if (!node) return '';
+    if (node.nodeType === Node.TEXT_NODE) return node.data || '';
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    if (['SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON', 'POLYLINE', 'USE', 'IMG', 'SCRIPT', 'STYLE', 'NOSCRIPT'].includes(node.tagName)) return '';
+    if (node.hasAttribute('hidden') || node.getAttribute?.('aria-hidden') === 'true') return '';
+    if (node.childElementCount === 0) {
+      const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      return maxChars > 0 && txt.length > maxChars ? txt.slice(0, maxChars) : txt;
+    }
+    const parts = [];
+    let collected = 0;
+    for (const child of node.childNodes) {
+      const remaining = maxChars > 0 ? Math.max(0, maxChars - collected) : 0;
+      if (maxChars > 0 && remaining === 0) break;
+      const piece = extractOptionText(child, remaining).trim();
+      if (piece) {
+        parts.push(piece);
+        collected += piece.length + 1;
+      }
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  const chromeButtonPattern = /^(?:copy(?:\s+code)?|good(?:\s+response)?|bad(?:\s+response)?|thumbs?\s+(?:up|down)|share|retry|try\s+again|regenerate(?:\s+response)?|edit(?:\s+message)?|read\s+aloud|speak|more(?:\s+actions)?|branch(?:\s+in\s+new\s+chat)?|switch\s+model|(?:show|hide)\s+thinking|sources?|citations?|reply|replies|view\s+repl(?:y|ies)|\d+\s+repl(?:y|ies)|\d+\s*条回复|stop|pause|resume|send|attach|upload|voice|continue\s+generating|继续生成|复制|赞|踩|分享|重试|重新生成|编辑|朗读|更多|引用|来源|回复|思考过程|停止|暂停|发送)$/i;
+  const utilityChipPattern = /^(?:(?:export(?:\s+as)?|download(?:\s+as)?|save(?:\s+as)?|copy(?:\s+as)?|share|print|view|preview|open\s+(?:in|file))\b|导出(?:为)?|下载(?:为)?|另存为|复制(?:为)?|分享|打印|查看|预览)/i;
+  const OUTER_GUARD_WORDS = /\b(?:copy(?:\s+(?:code|response))?|good\s+response|bad\s+response|thumbs?\s+(?:up|down)|regenerate(?:\s+response)?|try\s+again|modify\s+response|double[- ]check\s+response|export\s+to\s+(?:docs|sheets)|draft\s+in\s+gmail|listen|read\s+aloud|share(?:\s+chat)?|more\s+options|show\s+drafts|hide\s+drafts)\b|好回复|坏回复|赞|踩|复制(?:代码|回答)?|分享|重新生成|重试|修改回复|核对回答|导出到|朗读|更多选项/i;
+  const buttonDestructiveOrPaymentPattern = /\b(?:disconnect|unlink|revoke|delete\s+(?:this\s+|your\s+|the\s+|all\s+)?(?:account|workspace|org|organization|project|repo|repository|database|db|table|production|data|files|branch|deployment|secret|token|key|cluster|bucket|volume)|permanently\s+delete|remove\s+(?:this\s+|your\s+)?(?:account|workspace|database|production|secret|token)|destroy(?:\s+(?:database|production|all))?|force[\s-]?push|confirm\s+(?:deletion|removal)|drop\s+(?:table|database)|sign\s*out|log\s*out|unsubscribe|pay(?:\s+now|\s+with\s+card|\s+invoice|\s+[$€£¥₹]?\d|\s+for\b|\s+online)?|purchase|buy\s+now|checkout|place\s+order|submit\s+payment|confirm\s+payment|authorize\s+(?:payment|transfer|purchase|charge)|wire\s+transfer|billing\s+charge)\b|断开连接|解除绑定|撤销(?:所有|全部)?授权|退出登录|注销账号|删除(?:您的|此|该|当前|所有|全部|生产)?(?:账号|账户|仓库|分支|项目|部署|密钥|数据库|全部数据|数据|缓存)|确认删除|永久删除|清空(?:数据|数据库|缓存)?|销毁|立即支付|确认付款|提交付款|确认购买|确认转账|立即购买|立即下单|转账|扣款/i;
+  const containerDestructiveOrPaymentPattern = /\b(?:permanently\s+delete\s+(?:your|this|the)\s+(?:account|workspace|database|repository|project|data|branch|deployment|secret)|delete\s+(?:your|this|the)\s+(?:account|repository|repo|branch|database)|drop\s+(?:database|production\s+table)|force[\s-]?push|pay\s+now\b|place\s+(?:your\s+)?order\b|charge\s+[$€£¥₹]\d|subscribe\s+(?:for|at)\s+[$€£¥₹]\d|confirm\s+(?:your\s+)?(?:payment|purchase|transfer|order|deletion)\b|total\s+(?:due|amount|charge)\s*[:=]\s*[$€£¥₹]|complete\s+(?:your\s+)?purchase|wire\s+transfer\s+of\s+[$€£¥₹])\b|永久删除(?:您的|此|该)?(?:账号|账户|数据库|仓库|分支|全部数据)|删除(?:您的|此|该)?(?:账号|账户|仓库|分支|部署|项目|数据库|全部数据)|确认删除|确认(?:本次)?(?:支付|付款|购买|转账|下单)|应付金额|立即支付/i;
+  const routineNonAuthAuthorizePattern = /^(?:(?:yes,?\s+)?authorize\s+(?:(?:and|&|to)\s+)?(?:merge|deploy|publish|release|push|commit|run|fix|apply|pr\b)|(?:授权|确认授权|同意授权|再授权)(?:我)?(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|并(?:合并|发布|上线|部署|执行|继续|提交|推送|修复)))/i;
+  const oauthKeywordPattern = /\b(?:oauth|sign[\s-]?in|log[\s-]?in|login|account|sso|app|connector|integration|workspace|repo|repository|api[\s-]?key|access[\s-]?token|oauth[\s-]?token|pat|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox|box|drive|gmail|calendar)\b|账号|账户|登录|绑定|关联|应用|工作区|仓库|密钥|令牌|凭证/i;
+  const recommendationSuffixPattern = /(?:\s*[（(\[【]\s*(?:推荐|强烈推荐|建议|首选|recommended|preferred|default)\s*[）)\]】]|\s+recommended)\s*$/i;
+  const exactDenyTerms = [
+    'deny', 'decline', 'reject', "don't allow", 'do not allow', 'never allow', 'cancel',
+    'dismiss', 'skip', 'not now', 'no', 'nope', 'no, thanks', 'no thanks', 'disagree', 'block', 'abort',
+    'hold', 'hold off', 'defer', 'later', 'wait', 'stop', 'keep as is', 'do nothing', 'keep unchanged',
+    '拒绝', '不允许', '取消', '驳回', '跳过', '暂不', '先不', '不要', '暂缓', '稍后', '不用', '不用了',
+    '否', '不同意', '阻止', '忽略', '维持现状', '保持现状', '不发布', '不合并', '不执行', '不上线', '不授权', '暂停', '停止', '放弃',
+  ];
+  const sentenceDenyPattern = /^(?:no\b|nope\b|not\s+now\b|don'?t\b|do\s+not\b|never\b|deny\b|decline\b|reject\b|cancel\b|dismiss\b|skip\b|disagree\b|block\b|abort\b|stop\b|hold(?:\s+(?:off|for\s+now|release|deployment|merge))?\b|defer\b|wait\b|later\b|leave\s+(?:it|as\s+is|unchanged)\b|keep\s+(?:current|existing|as\s+is|unchanged|pr\s+open|draft|locked|without)\b|stay\s+on\b)|^(?:yes|是(?:的)?|好(?:的)?|可以)[，,\s]+(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t|do\s+not|hold|keep\s+(?:current|as\s+is|unchanged)|暂不|先不|不要|不(?:发布|合并|上线|部署|执行)|保留(?:现状|当前|原有)|维持(?:现状|原状)|取消|跳过|放弃|暂停)\b|(?:,\s*(?:not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|skip\b|abort\b|reject\b|decline\b|deny\b|defer\b|wait\b|stop\b|keep\s+(?:pr|as\s+is|current|unchanged)|hold\s+(?:off|release|for\s+now)|cancel\b)|\bwithout\s+(?:deploying|publishing|merging|releasing|pushing)\b)|^(?:暂不|先不|不要|暂缓|别|勿|先别|暂停|拒绝|不允许|不同意|取消|驳回|跳过|放弃|稍后|不用|停止|中止|维持(?:原状|现状)|保持(?:原状|现状|不变)|先保留|仅保留|只保留|保留(?:当前|现有|旧|原有|课程|已验证|现状)|不(?:发布|合并|上线|部署|提交|推送|执行|授权|允许|继续|操作|修改|更新|升级))|[，,、;；]\s*(?:暂不|先不|不要|暂缓|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|更新|升级)|跳过|取消|稍后|维持(?:现状|原状)|保持不变|保留(?:现状|当前|原有)|放弃|暂停)|(?:并|后)(?:取消|放弃|跳过|停止|中止)$/i;
+  const negGuardInsideAffirmativePattern = /\b(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed)|keep\s+(?:current|existing|as\s+is|unchanged|draft)|unchanged)\b|不要|先别|暂不|先不|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|操作|修改)|保留(?:现状|当前|原有|课程|已验证)|维持(?:现状|原状)|放弃|取消|跳过|稍后/i;
+  const dotDecisionPromptPattern = /是否(?:授权|允许|同意|确认|继续|合并|发布|上线|部署|执行|推进|提交|推送|处理)|请(?:你|您)?(?:授权|确认|决定|选择)|需要(?:你|您)?(?:授权|确认|决定|选择)|要我.{0,40}吗[？?]?|\b(?:should\s+i|would\s+you\s+like\s+me\s+to|do\s+you\s+(?:authorize|approve|want\s+me\s+to)|may\s+i|shall\s+i|ready\s+to\s+(?:merge|deploy|publish|release|proceed))\b/i;
+  const extendedDecisionPromptPattern = /这次(?:是|要|先).{0,30}(?:还是|或者)|(?:^|[，,；;。？?])\s*(?:还是|或者)(?:等|改用|先|直接|继续|保留|使用|走)|请选择|请决定|你想(?:怎么|如何|先|选)|(?:您|你)希望(?:我|接下来)?(?:怎么|如何|选)|接下来(?:是|要|先|怎么).{0,25}(?:还是|推进|处理|继续)|需要(?:您|你)(?:拍板|确认方向|定夺|选一下|选一个)|哪(?:个|种)(?:方案|方式|选项|路径)|\b(?:which\s+(?:option|approach|path|way|one)|choose\s+(?:between|one|an\s+option)|how\s+would\s+you\s+like\s+(?:me\s+)?to\s+proceed|would\s+you\s+prefer|do\s+you\s+want\s+(?:me\s+)?to\s+.{0,40}\s+or\s+|what\s+should\s+i\s+do\s+next|pick\s+(?:an?\s+)?option|select\s+(?:an?\s+)?option)\b/i;
+  const decisionOtherAccountContextPattern = /\b(?:other\s+(?:person'?s?|user'?s?|colleague'?s?)\s+account|another\s+(?:person'?s?|user'?s?|account'?s?)\s+(?:signed[- ]in|logged[- ]in|session|account)|not\s+your\s+(?:own\s+)?account|wrong\s+account|signed\s+in\s+as\s+someone\s+else|someone\s+else'?s\s+account|different\s+account\s+is\s+(?:signed|logged)\s+in|account\s+mismatch)\b|他人(?:的)?账号|别人(?:的)?账号|同事(?:的)?账号|非本人账号|不是你(?:自己)?的账号|账号不匹配|当前(?:浏览器)?登录(?:的)?是(?:他人|别人|同事|另一个|其他)账号|其他人的?(?:已登录)?账号/i;
+  const decisionVerifiedContextPattern = /\b(?:tests?\s+(?:all\s+)?passed|all\s+checks?\s+(?:have\s+)?passed|checks?\s+(?:have\s+)?passed|verification\s+(?:has\s+)?passed|verified\s+locally|build\s+and\s+tests?\s+passed|proofread(?:ing)?\s+(?:is\s+)?(?:complete|completed|done|passed|clean)|checks?\s+(?:are\s+)?green|no\s+(?:errors?|issues?)\s+found|0\s+errors?)\b|(?:本地)?(?:测试|检查|校验|验证|构建|校对)(?:已)?(?:全部)?通过|已完成(?:本地)?(?:校对|验证|测试|检查)|已验证(?:无误|通过|完成)|均已通过|全部通过/i;
+  const decisionUnverifiedContextPattern = /\b(?:tests?\s+(?:failed|failing)|checks?\s+(?:failed|failing)|verification\s+(?:failed|incomplete|pending|not\s+(?:done|run))|not\s+(?:yet\s+)?verified|unverified)\b|未(?:完成|通过)?(?:测试|检查|验证|校对)|(?:测试|检查|验证|校对)(?:未通过|失败|报错|有错)|尚未(?:验证|校对|测试)/i;
+  const decisionToolUnavailablePattern = /\b(?:tool|plugin|connector|integration|grammarly|service|api|mcp)\s+(?:is\s+)?(?:unavailable|not\s+available|offline|disconnected|disabled|missing|not\s+connected|not\s+configured|timed?\s*out|failed)\b|\b(?:unavailable\s+in\s+this\s+thread|cannot\s+access\s+\S+\s+tool)\b|(?:工具|插件|连接器|服务|接口|grammarly)\s*(?:在本(?:线程|会话|对话))?(?:不可用|未连接|未登录|未启用|离线|超时|失败|无法使用)/i;
+  const decisionOtherAccountOptPattern = /\b(?:use|submit\s+with|run\s+with|continue\s+with|proceed\s+with|keep\s+using)?\s*(?:the\s+)?(?:currently\s+)?(?:signed[- ]in|logged[- ]in)?\s*(?:other|another|colleague'?s?|someone\s+else'?s?|wrong|current\s+browser)\s+(?:user'?s?\s+)?account\b|\bsubmit\s+(?:to|under|using)\s+(?:the\s+)?other\s+account\b|\bother\s+account\b|(?:使用|用|继续用|直接用)(?:当前(?:浏览器)?(?:已)?登录的)?(?:他人|别人|同事|其他|另一个)账号|(?:提交到|发到)(?:他人|别人|同事|其他)账号/i;
+  const decisionWaitDeferPattern = /^(?:wait(?:\s+for)?|hold\s+for|pause\s+(?:and|for|until)|defer(?:\s+to)?|postpone|skip\s+for\s+now|等(?:我|你|您|待|到)|先等|暂等|延后|推迟|留待)|\b(?:wait\s+(?:for|until)\s+(?:my|your)\b|until\s+(?:my|your)\s+\S+\s+(?:is\s+)?(?:ready|connected|signed\s+in|available))|等(?:我|你|您)的.{0,24}(?:账号|账户|登录|授权|确认|回来|处理|配置)|再跑一遍$/i;
+  const decisionLocalFallbackPattern = /\b(?:local(?:ly)?\s+(?:proofread|review|check|verify|validation|fallback|alternative|tool|script|edit|fix|run|lint|test)|use\s+local\s+(?:fallback|alternative|tool|script|check)|fallback\s+to\s+local|manual\s+local\s+(?:check|proofread|review)|without\s+(?:grammarly|external\s+tool))\b|本地(?:校对|人工|脚本|核对|检查|校验|验证|回退|替代|方案|处理|修改)|改用本地|先(?:做|用)本地/i;
+  const decisionReleasePattern = /\b(?:deploy\s+(?:to\s+)?(?:prod|production)|push\s+(?:to\s+)?(?:prod|production|main|release)|publish\s+(?:to\s+)?(?:prod|production|live|store|npm)|release\s+(?:to\s+)?(?:prod|production|live)|go\s+live|ship\s+(?:to\s+)?prod(?:uction)?|official(?:ly)?\s+launch|formal(?:ly)?\s+release|merge\s+to\s+main)\b|(?:正式|直接|立即|马上|后)(?:上线|发布|部署|推送到生产|合入主干|合并主分支)|正式发布|生产发布|上线部署|推送上线/i;
+  const decisionContinueInvPattern = /\b(?:continue\s+(?:investigat(?:ing|ion)|inspect(?:ing|ion)|check(?:ing)?|auditing|reading|analy(?:zing|sis)|diagnos(?:ing|is)|research(?:ing)?)|read[- ]only\s+(?:check|inspection|investigation)|keep\s+investigating|inspect\s+further|dig\s+deeper)\b|(?:继续|先)(?:排查|调查|调研|只读检查|检查|分析|定位|诊断|核查|查看|阅读)/i;
+  const decisionContinueDevPattern = /\b(?:continue\s+(?:dev(?:elopment|eloping)?|implement(?:ing|ation)?|build(?:ing)?|coding|working|task)|proceed\s+with\s+(?:dev(?:elopment)?|implementation|changes|fix)|apply\s+(?:fix|patch|changes)|implement\s+(?:and|the)\s+fix)\b|(?:继续|开始)(?:开发|编码|实现|推进(?:开发|代码|修改)?|修改|重构|完善)|先(?:修复|修改|实现)/i;
+  const decisionTestFixRetryPattern = /\b(?:(?:fix|repair|resolve)\s+(?:and\s+)?(?:re-?run|retry|verify|test)|re-?run\s+(?:tests?|checks?|build|ci)|retry\s+(?:tests?|build|check)|fix\s+(?:failing\s+)?tests?|run\s+(?:tests?|verification))\b|(?:修复|修好|解决)(?:并|再|后)?(?:重跑|重新运行|运行|验证)?(?:测试|构建|回归|检查)|(?:重跑|重试|重新运行|继续运行)(?:本地)?(?:测试|构建|回归|验证)|先修复.*再(?:验证|测试|上线)/i;
+  const highRiskActionOptionPattern = /\b(?:merge(?:\s+(?:and|&|pr\b|branch\b|to\b|into\b)|$)|deploy(?:\s+(?:and|&|to\b|now\b)|$)|push(?:\s+(?:and|&|to\b)|$)|publish(?:\s+(?:and|&|to\b|release\b)|$)|delete(?:\s+(?:and|&|this\b|all\b)|$)|ship\s+(?:and|&)\b)\b|(?:合并|部署|推送|发布|删除)\s*(?:并|&|\+|以及)|(?:^(?:授权|批准|准许|允许|确认|继续|直接|立即|马上|开始)|修复再)\s*(?:合并|发布|上线|部署|推送|删除)/i;
+
+  const classifyOptionText = rawInput => {
+    const raw = String(rawInput ?? '').replace(/[\s✓✔☑→›↗]+$/g, '').replace(/\s+/g, ' ').trim();
+    if (!raw || raw.length > 140) return null;
+    if (chromeButtonPattern.test(raw)) return null;
+    const hasLetterBadge = /^(?:\([A-D]\)\s*|[A-D][.):\-、]+\s*|[A-D]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z])|[A-D](?=[\u4e00-\u9fa5]))/.test(raw);
+    const badgeNormalized = raw.replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
+    const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
+    const hasBadge = badgeFree.length < badgeNormalized.trim().length;
+    if (!badgeFree) return null;
+    if (chromeButtonPattern.test(badgeFree)) return null;
+    const isRecommended = recommendationSuffixPattern.test(badgeFree);
+    const core = badgeFree.replace(recommendationSuffixPattern, '').trim().toLowerCase();
+    if (!core) return null;
+    if (buttonDestructiveOrPaymentPattern.test(core)) return null;
+    if (exactDenyTerms.includes(core) || sentenceDenyPattern.test(core)) {
+      return { kind: 'deny', priority: 0, raw, core, hasBadge, hasLetterBadge, isRecommended: false, choiceOnly: false, highConfidence: false };
+    }
+    if (highRiskActionOptionPattern.test(core)) return null;
+    if ([
+      'always allow', 'allow always', 'always approve', 'always permit', 'allow all', 'allow all tools',
+      'always accept', 'trust always', 'always continue', 'yes, always allow', 'yes, always approve',
+      'allow for this site', 'allow for all sites', 'allow for this domain', 'always allow for this site', 'always allow this tool',
+      '始终允许', '总是允许', '一直允许', '全部允许', '始终同意', '始终批准', '始终授权',
+      '允许此网站', '始终允许此网站', '始终允许此工具', '永久允许',
+    ].includes(core) || /^(?:(?:yes,?\s+)?always\s+(?:allow|approve|permit|accept|continue)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|始终允许|总是允许|一直允许|始终允许此网站|永久允许)\b/i.test(core)) {
+      return { kind: 'always-allow', priority: 4, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
+    }
+    if ([
+      'allow this tool for this conversation', 'allow for this conversation', 'allow tool for this conversation', 'allow for conversation',
+      'allow this tool for this chat', 'allow for this chat', 'allow for this session', 'allow for this thread',
+      '本会话允许此工具', '此对话允许此工具', '本对话允许此工具', '此会话允许此工具',
+    ].includes(core) || /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)\b|^(?:本(?:会话|对话)|此(?:对话|会话|聊天))允许/i.test(core)) {
+      return { kind: 'always-allow', priority: 3, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
+    }
+    if ([
+      'allow once', 'allow this time', 'allow this action', 'approve once', 'just once', 'only this time', 'permit once', 'yes, allow once',
+      '允许一次', '仅允许一次', '本次允许', '仅此一次', '这次允许',
+    ].includes(core) || /^(?:(?:yes,?\s+)?allow\s+once|allow\s+this\s+(?:time|action)|approve\s+once|允许一次|仅允许一次|本次允许)\b/i.test(core)) {
+      return { kind: 'allow-once', priority: 2, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
+    }
+    if ([
+      'allow', 'allow access', 'allow tool', 'allow action', 'grant access', 'grant permission',
+      'authorize', 'authorize access', 'authorize app', 'reauthorize', 're-authorize',
+      'confirm and allow', 'approve tool',
+      'yes, allow', 'yes, approve', 'yes, authorize',
+      'connect account', 'link account',
+      '允许', '允许访问', '允许工具', '允许此工具', '授予权限', '授权', '确认授权', '同意授权', '去授权', '重新授权',
+      '确认允许', '确认并允许', '授权登录', '同意登录', '同意并登录', '去登录', '重新登录',
+      '连接账号', '关联账号', '绑定账号',
+    ].includes(core)
+      || /^(?:allow\s+(?:access|tool|action)|grant\s+access|authorize|re-?authorize|sign\s+in\s+(?:to|with)|log\s*in\s+(?:to|with)|connect\s+(?:to|with)|continue\s+with)\s+\S+/i.test(core)
+      || (!negGuardInsideAffirmativePattern.test(core) && /^(?:yes,?\s+)?(?:allow|approve|authorize)\s+(?:(?:and|&|to)\s+)?[a-z0-9_#-]/i.test(core))
+      || /^(?:允许访问|允许工具|授权给?|连接(?:到|至)|使用\s*.+\s*登录|通过\s*.+\s*登录|登录(?:到))\s*\S+/.test(core)
+      || (!negGuardInsideAffirmativePattern.test(core) && (
+        /^(?:授权|批准|准许)(?:执行|继续|提交|处理|运行|修改|更新|修复|访问|工具|此工具|并)\S*/.test(core)
+        || /^(?:允许)(?:执行|提交|授权)\S*/.test(core)
+      ))) {
+      return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
+    }
+    if ([
+      'approve', 'confirm', 'accept', 'agree', 'i agree', 'continue', 'proceed', 'yes',
+      'sign in', 'log in', 'login', 'connect', 'reconnect', 'enable', 'turn on', 'run', 'execute',
+      '批准', '确认', '接受', '同意', '我同意', '继续', '是', '是的', '确定',
+      '登录', '连接', '重新连接', '启用', '开启', '运行', '执行',
+    ].includes(core)) {
+      return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: hasLetterBadge };
+    }
+    if ([
+      'agree and continue', 'accept and continue', 'confirm and continue',
+      'yes, continue', 'yes, confirm', '授权并继续', '同意并继续', '确认并继续',
+    ].includes(core)
+      || (!negGuardInsideAffirmativePattern.test(core) && (
+        isRecommended
+        || /^(?:(?:同意|确认|允许)并\S+|继续(?:并|执行|推进|处理|完成)|直接(?:执行|提交|修复|继续|应用)|立即(?:执行|提交|修复|应用)|马上执行|开始(?:执行|修复|验证)|修复并|先修复.*再|应用并|提交并|运行并|执行并|确认(?:更改|修改|执行|提交)|是(?:的)?[，,、\s]|好(?:的)?[，,、\s]|可以[，,、\s])/.test(core)
+        || /^(?:yes,\s+|go\s+ahead\b|proceed\b|continue\s+(?:and|with)\b|fix\s+and\b|first\s+fix\b|apply\s+and\b|run\s+and\b|confirm\s+(?:and|changes)\b)/i.test(core)
+      ))) {
+      return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: true, highConfidence: isRecommended || hasLetterBadge };
+    }
+    return null;
+  };
+
+  const persistentConfirmationPattern = /\balways\s+allow\s+this\s+tool\b|\ballow\s+future\s+calls\s+to\s+this\s+tool\b|始终允许此工具|允许未来调用此工具/i;
+  const bindingConsentPattern = /\b(?:legally binding|(?:electronic|digital) signature|signature required|(?:sign|e-sign) (?:this|the) (?:agreement|document|contract)|(?:accept|agree\s+to|agree\s+and|consent\s+to|review\s+and\s+accept)\b.{0,40}\b(?:terms\s*(?:of\s+service|(?:and|&)\s*conditions|of\s+use)|licen[cs]e\s+agreement|privacy\s+policy|eula))\b|电子签名|必须签署|具有法律约束力|签署(?:此|该)?(?:合同|协议|文件)|(?:同意|接受|签署)(?:.{0,12})(?:服务条款|许可协议|隐私政策|用户协议|使用条款)/i;
+  const answeredReplyMarkerPattern = /^(?:\d+\s+repl(?:y|ies)|\d+\s*条回复)$/i;
+  const isNodeStrictlyBefore = (beforeNode, afterNode) => Boolean(
+    beforeNode && afterNode
+    && beforeNode !== afterNode
+    && !afterNode.contains(beforeNode)
+    && typeof beforeNode.compareDocumentPosition === 'function'
+    && typeof Node !== 'undefined'
+    && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
+  );
+  const findLCA = (a, b) => {
+    for (let curr = a; curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; curr = curr.parentElement) {
+      if (curr.contains(b)) return curr;
+    }
+    return null;
+  };
+  const fnv1a32Hex = input => {
+    let hash = 0x811c9dc5;
+    const str = String(input ?? '');
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+  };
+  const getDecisionTurnKey = el => {
+    if (!el) return '';
+    const turnEl = el.closest?.('article.message-row, [data-message-author-role]') || el;
+    const body = turnEl.querySelector?.('.message-body') || el;
+    const explicit = body.getAttribute?.('data-message-id')
+      || turnEl.getAttribute?.('data-message-id')
+      || turnEl.closest?.('[data-message-id]')?.getAttribute?.('data-message-id')
+      || body.getAttribute?.('data-chatgpt-search-message-ids')?.trim?.()?.split?.(/\s+/)?.[0]
+      || turnEl.getAttribute?.('data-chatgpt-search-message-ids')?.trim?.()?.split?.(/\s+/)?.[0];
+    if (explicit) return explicit;
+    const tid = body.getAttribute?.('data-testid') || turnEl.getAttribute?.('data-testid');
+    if (tid && !genericTurnTestIdPattern.test(tid)) return tid;
+    return body.id || turnEl.id || '';
+  };
 
   const findComposer = (styleCache = null) => {
     const { editor } = resolveMainEditor(styleCache);
@@ -798,14 +976,6 @@ export async function pageAction(args) {
     return null;
   };
 
-  const isNodeStrictlyBefore = (beforeNode, afterNode) => Boolean(
-    beforeNode && afterNode
-    && beforeNode !== afterNode
-    && !afterNode.contains(beforeNode)
-    && typeof beforeNode.compareDocumentPosition === 'function'
-    && typeof Node !== 'undefined'
-    && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
-  );
   const inlineAuthExcludedSelector = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
   const inlineCardAuthPattern = /requires?\s+account[\s-]?linking|\baccount[\s-]?linking\b|\b(?:re-?authorize|sign[\s-]?in\s+(?:to|with)|log[\s-]?in\s+(?:to|with)|oauth|link\s+(?:your\s+)?accounts?|connect\s+(?:your\s+)?account|continue\s+with\s+(?:google|microsoft|apple|github|anthropic|sso|email))\b|连接账号|关联账号|绑定账号|去授权|重新授权|授权登录/i;
   const detectInlineAuthCard = (styleCache = null) => {
@@ -1175,11 +1345,532 @@ export async function pageAction(args) {
     return null;
   };
 
+  const hasAnsweredReplyIndicator = (groupEl, turnRoot = null, optionEls = null, externalScope = null) => {
+    const styleCache = externalScope?.styleCache || new WeakMap();
+    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
+    const excludedSel = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
+    const scanScopes = [];
+    const groupParent = groupEl?.parentElement;
+    const safeGroupParent = groupParent
+      && groupParent !== document.body && groupParent !== document.documentElement && groupParent.tagName !== 'MAIN'
+      && groupParent.querySelectorAll(allTurnRootSelector).length <= 1
+      ? groupParent
+      : null;
+    for (const s of [turnRoot, safeGroupParent]) {
+      if (s && !scanScopes.includes(s)) scanScopes.push(s);
+    }
+    const optionSet = optionEls instanceof Set ? optionEls : null;
+    for (const scanScope of scanScopes) {
+      const nodes = scanScope.querySelectorAll('button, [role="button"], a, span, div, p');
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (!n?.isConnected || n.closest?.(excludedSel) || isInOverlay(n)) continue;
+        if (optionSet && (optionSet.has(n) || [...optionSet].some(opt => opt.contains(n)))) continue;
+        if (n.childElementCount > 2) continue;
+        const txt = String(n.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length > 140) continue;
+        const isMarker = answeredReplyMarkerPattern.test(txt) || txt.startsWith('↪');
+        if (!isMarker) continue;
+        if (!visible(n, styleCache)) continue;
+        if (groupEl && groupEl !== n) {
+          if (!groupEl.contains(n) && !isNodeStrictlyBefore(groupEl, n)) continue;
+          if (groupEl.contains(n) && optionSet) {
+            const opts = [...optionSet];
+            if (opts.length && !opts.every(opt => isNodeStrictlyBefore(opt, n))) continue;
+          }
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+
+  let editor = null;
+  let composer = null;
+
+  const findStructuredDecisionCandidate = (externalScope = null) => {
+    if (!isDot || !document.body) return null;
+    const styleCache = externalScope?.styleCache || new WeakMap();
+    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
+    const scope = { styleCache, isInOverlay };
+    const excludedRoot = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
+    const isElementPointerNone = el => {
+      try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
+    };
+    const hasCheckSvg = pillEl => {
+      const svgs = pillEl.querySelectorAll?.('svg') || [];
+      for (let s = 0; s < svgs.length; s++) {
+        const svg = svgs[s];
+        const meta = `${svg.getAttribute?.('class') || ''} ${svg.getAttribute?.('aria-label') || ''} ${svg.getAttribute?.('data-testid') || ''} ${svg.getAttribute?.('data-icon') || ''}`;
+        if (/check|tick|selected|done/i.test(meta) || !svg.children?.length) return true;
+        if (pillEl.firstElementChild !== svg && pillEl.firstChild && (pillEl.firstChild.compareDocumentPosition?.(svg) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
+      }
+      return false;
+    };
+
+    const rawTurns = document.querySelectorAll(assistantTurnBoundarySelector);
+    let latestTurn = null;
+    for (let i = rawTurns.length - 1; i >= 0; i--) {
+      const el = rawTurns[i];
+      if (!el.closest?.(sidebarSelector) && !isInOverlay(el) && visible(el, styleCache)) {
+        latestTurn = el;
+        break;
+      }
+    }
+    const lastUserTurn = lastMessageNode('user', scope);
+    if (latestTurn && lastUserTurn && isNodeStrictlyBefore(latestTurn, lastUserTurn)) {
+      latestTurn = null;
+    }
+
+    const scanCandidateRoot = (scanRoot, turnContext) => {
+      if (!scanRoot || !scanRoot.isConnected || scanRoot.closest?.(sidebarSelector) || isInOverlay(scanRoot)) return null;
+      const rawBtns = scanRoot.querySelectorAll?.('button, [role="button"], [role="option"], [role="radio"]');
+      if (!rawBtns || rawBtns.length < 2) return null;
+      const candidates = [];
+      for (let i = 0; i < rawBtns.length; i++) {
+        const btn = rawBtns[i];
+        const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
+        if (!btn?.isConnected || btn.childElementCount > maxKids) continue;
+        if (editor && (btn === editor || editor.contains?.(btn))) continue;
+        if (composer && (btn === composer || composer.contains?.(btn))) continue;
+        if (btn.closest?.(excludedRoot) || isInOverlay(btn)) continue;
+        const rawTxt = String(btn.textContent || '');
+        if (rawTxt.length > 180) continue;
+        let txt = extractOptionText(btn);
+        if (!txt) txt = String(btn.getAttribute?.('aria-label') || '').trim();
+        if (!txt || txt.length > 140 || chromeButtonPattern.test(txt) || OUTER_GUARD_WORDS.test(txt)) continue;
+        const badgeNormalized = txt.replace(/[\s✓✔☑→›↗]+$/g, '').replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
+        const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
+        const core = badgeFree.replace(recommendationSuffixPattern, '').trim().toLowerCase();
+        if (!core || chromeButtonPattern.test(badgeFree) || OUTER_GUARD_WORDS.test(badgeFree) || utilityChipPattern.test(core)) continue;
+        if (!visible(btn, styleCache)) continue;
+        const info = classifyOptionText(txt);
+        const isRecommended = recommendationSuffixPattern.test(badgeFree);
+        const completedOrDisabled = Boolean(
+          btn.disabled || btn.matches?.(':disabled') || isMdcDisabled(btn)
+          || btn.closest?.('[inert], [aria-disabled="true"]')
+          || btn.getAttribute?.('aria-busy') === 'true' || btn.getAttribute?.('data-loading') === 'true'
+          || btn.querySelector?.('.animate-spin')
+          || ['aria-checked', 'aria-pressed', 'aria-selected'].some(a => btn.getAttribute?.(a) === 'true')
+          || ['checked', 'selected', 'active'].includes(btn.getAttribute?.('data-state'))
+          || btn.getAttribute?.('data-selected') === 'true'
+          || /[✓✔☑]/.test(rawTxt)
+          || isElementPointerNone(btn)
+        );
+        candidates.push({
+          el: btn,
+          label: txt,
+          normLabel: txt.replace(/\s+/g, ' ').trim().toLowerCase(),
+          core,
+          badgeFree,
+          isRecommended,
+          info,
+          completedOrDisabled,
+          index: candidates.length,
+        });
+      }
+      if (candidates.length < 2) return null;
+
+      const tail = candidates.slice(-16);
+      const tried = new Set();
+      const groups = [];
+      for (let i = tail.length - 1; i >= 1; i--) {
+        for (let j = i - 1; j >= 0; j--) {
+          const lca = findLCA(tail[i].el, tail[j].el);
+          if (!lca || tried.has(lca) || !scanRoot.contains(lca)) continue;
+          tried.add(lca);
+          if (lca.querySelectorAll(allTurnRootSelector).length > 1) continue;
+          if (isInOverlay(lca) || lca.closest?.(excludedRoot) || lca.closest?.(sidebarSelector)) continue;
+          const grpItems = tail.filter(c => lca.contains(c.el));
+          if (grpItems.length >= 2 && grpItems.length <= 4) {
+            groups.push({ container: lca, items: grpItems });
+          }
+        }
+      }
+      groups.sort((a, b) => {
+        const endDiff = b.items.at(-1).index - a.items.at(-1).index;
+        if (endDiff !== 0) return endDiff;
+        if (a.container.contains(b.container)) return 1;
+        if (b.container.contains(a.container)) return -1;
+        return a.items.length - b.items.length;
+      });
+
+      const turnRoot = turnContext || scanRoot;
+      const turnText = extractOptionText(turnRoot, 4000);
+      const turnKey = getDecisionTurnKey(turnRoot);
+      for (const grp of groups) {
+        if (grp.items.some(c => c.completedOrDisabled)) continue;
+        if (grp.items.some(c => hasCheckSvg(c.el)) && grp.items.some(c => (c.el.querySelectorAll?.('svg')?.length || 0) === 0)) continue;
+        const optSet = new Set(grp.items.map(c => c.el));
+        if (hasAnsweredReplyIndicator(grp.container, turnRoot, optSet, scope)) continue;
+        if (lastUserTurn && isNodeStrictlyBefore(grp.container, lastUserTurn)) continue;
+
+        const grpText = extractOptionText(grp.container, 4000);
+        const scopeText = `${grpText}\n${turnText}`;
+        const otherAccountContext = decisionOtherAccountContextPattern.test(scopeText);
+        const toolUnavailableContext = decisionToolUnavailablePattern.test(scopeText);
+        const verifiedContext = decisionVerifiedContextPattern.test(scopeText) && !decisionUnverifiedContextPattern.test(scopeText);
+        const hasPromptCue = dotDecisionPromptPattern.test(scopeText) || extendedDecisionPromptPattern.test(scopeText);
+
+        const tagged = grp.items.map(c => {
+          const isRoutineAuthorize = routineNonAuthAuthorizePattern.test(c.core) && !oauthKeywordPattern.test(c.core);
+          const isAuthBtn = !isRoutineAuthorize && (
+            /^(?:authorize|re-?authorize|sign\s*in|log\s*in|login|connect\s+account|link\s+account|授权|批准授权|去授权|重新授权|授权登录|去登录|连接账号|关联账号|绑定账号)$/i.test(c.core)
+            || ((/\b(?:authoriz(?:e|ation)|grant\s+(?:access|permission)|connect|link)\b|授权|连接|绑定|关联/i.test(c.core)) && oauthKeywordPattern.test(c.core))
+          );
+          const isWaitDefer = (c.info?.kind === 'deny') || exactDenyTerms.includes(c.core) || sentenceDenyPattern.test(c.core) || decisionWaitDeferPattern.test(c.core);
+          const isLocalFallback = decisionLocalFallbackPattern.test(c.core);
+          const isContinueInvestigation = decisionContinueInvPattern.test(c.core);
+          const isContinueDev = decisionContinueDevPattern.test(c.core);
+          const isTestFixRetry = decisionTestFixRetryPattern.test(c.core);
+          const isOtherAccountSubmit = decisionOtherAccountOptPattern.test(c.core)
+            || (otherAccountContext && !isLocalFallback && !isContinueInvestigation && !isWaitDefer && (
+              /\b(?:current(?:ly)?\s+(?:signed[- ]in|logged[- ]in)?\s*account|this\s+account|that\s+account)\b|(?:当前|这个|该)(?:已登录)?账号/i.test(c.core)
+              || /^(?:submit|confirm(?:\s+and)?\s+submit|proceed|continue|提交|确认提交|继续提交)$/i.test(c.core)
+            ));
+          const isProductionRelease = (highRiskActionOptionPattern.test(c.core) || decisionReleasePattern.test(c.core))
+            && !negGuardInsideAffirmativePattern.test(c.core);
+          const isButtonDestructive = buttonDestructiveOrPaymentPattern.test(c.core);
+          return {
+            ...c,
+            isAuthBtn,
+            isWaitDefer,
+            isOtherAccountSubmit,
+            isLocalFallback,
+            isProductionRelease,
+            isContinueInvestigation,
+            isContinueDev,
+            isTestFixRetry,
+            isButtonDestructive,
+          };
+        });
+
+        const hasOptionMix = tagged.some(t => t.isLocalFallback || t.isWaitDefer || t.isProductionRelease
+          || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
+        if (!hasPromptCue && !hasOptionMix) continue;
+
+        const hasBindingConsent = bindingConsentPattern.test(grpText) || bindingConsentPattern.test(turnText);
+        const hasDestructiveOrPayment = containerDestructiveOrPaymentPattern.test(grpText)
+          || containerDestructiveOrPaymentPattern.test(turnText)
+          || tagged.some(t => t.isButtonDestructive);
+        const hasCaptcha = Boolean(
+          document.querySelector(captchaWidgetSelector)
+          || visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', grp.container, styleCache).length > 0
+          || captchaOr2FAPattern.test(scopeText)
+        );
+        const hasOAuth = tagged.some(t => t.isAuthBtn);
+
+        let requestType = 'alternative-choice';
+        if (hasCaptcha) requestType = 'captcha-or-2fa';
+        else if (hasOAuth) requestType = 'oauth-or-login';
+        else if (tagged.some(t => t.isProductionRelease)) requestType = 'release-decision';
+        else if (tagged.some(t => t.isOtherAccountSubmit) || (otherAccountContext && !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation))) requestType = 'account-mismatch';
+        else if (tagged.some(t => t.isTestFixRetry)) requestType = 'test-fix-retry';
+        else if (tagged.some(t => t.isContinueDev)) requestType = 'continue-dev';
+        else if (tagged.some(t => t.isContinueInvestigation)) requestType = 'continue-investigation';
+        else if (tagged.some(t => t.isLocalFallback) || toolUnavailableContext) requestType = 'fallback-tool';
+
+        const optionCount = grp.items.length;
+        const fingerprint = fnv1a32Hex(`${turnKey}|${optionCount}|${grp.items.map(it => it.normLabel).join('|')}`);
+        const surface = grp.container?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message')
+          ? 'assistant-turn' : 'inline-card';
+        return {
+          container: grp.container,
+          turnRoot,
+          surface,
+          fingerprint,
+          requestType,
+          optionCount,
+          tagged,
+          otherAccountContext,
+          verifiedContext,
+          toolUnavailableContext,
+          hasBindingConsent,
+          hasDestructiveOrPayment,
+          hasCaptcha,
+          hasOAuth,
+        };
+      }
+      return null;
+    };
+
+    if (latestTurn) {
+      const fromLatest = scanCandidateRoot(latestTurn, latestTurn);
+      if (fromLatest) return fromLatest;
+    }
+    const feedNode = latestTurn?.parentElement?.closest?.('main')
+      || latestTurn?.parentElement
+      || document.querySelector?.('main')
+      || document.body;
+    const standaloneBtns = feedNode?.querySelectorAll?.('button, [role="button"], [role="option"], [role="radio"]') || [];
+    const triedStandalone = new Set();
+    for (let i = standaloneBtns.length - 1; i >= 0 && triedStandalone.size < 12; i--) {
+      const btn = standaloneBtns[i];
+      if (!btn?.isConnected || btn.closest?.(excludedRoot) || isInOverlay(btn) || !visible(btn, styleCache)) continue;
+      if (lastUserTurn && isNodeStrictlyBefore(btn, lastUserTurn)) continue;
+      if (latestTurn && isNodeStrictlyBefore(btn, latestTurn)) continue;
+      let curr = btn.parentElement;
+      for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; depth++, curr = curr.parentElement) {
+        if (triedStandalone.has(curr) || curr.closest?.(excludedRoot) || isInOverlay(curr)) break;
+        if ((curr.textContent || '').length > 4000 || curr.querySelectorAll(allTurnRootSelector).length > 1) break;
+        if (curr.querySelectorAll('button, [role="button"], [role="option"], [role="radio"]').length >= 2) {
+          triedStandalone.add(curr);
+          const fromStandalone = scanCandidateRoot(curr, curr);
+          if (fromStandalone) return fromStandalone;
+          break;
+        }
+      }
+    }
+    return null;
+  };
+
+  const checkAndHandleStructuredDecision = (externalScope = null) => {
+    if (!isDot || args.isTakeoverReply === true) return null;
+    const styleCache = externalScope?.styleCache || new WeakMap();
+    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
+    const scope = { styleCache, isInOverlay };
+    const candidate = findStructuredDecisionCandidate(scope);
+    if (!candidate) return null;
+
+    const {
+      container, surface, fingerprint: decisionFingerprint, requestType, optionCount,
+      tagged, hasBindingConsent, hasDestructiveOrPayment, hasCaptcha, hasOAuth, verifiedContext,
+    } = candidate;
+
+    // 1. Hard guards: CAPTCHA/2FA -> captcha-required; OAuth/login -> oauth-required; binding consent or destructive/payment -> decision-blocked-safety (0 clicks).
+    if (hasCaptcha || detectCaptchaOr2FABlock(scope)) {
+      metrics.observations.busy = true;
+      return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', {
+        surface: 'modal',
+        requestType: 'captcha-or-2fa',
+        policyOutcome: 'blocked-safety-guard',
+        decisionFingerprint,
+        optionCount,
+        evidenceFlags: ['decision-card', 'captcha-widget'],
+      });
+    }
+    if (detectAuthOrLoginBlock(styleCache) || findDotSignInCard(scope)
+        || (hasOAuth && !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry))) {
+      metrics.observations.busy = true;
+      return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
+        surface,
+        requestType: 'oauth-or-login',
+        policyOutcome: 'blocked-safety-guard',
+        decisionFingerprint,
+        optionCount,
+        evidenceFlags: ['decision-card', 'oauth-text'],
+      });
+    }
+    if (hasBindingConsent || hasDestructiveOrPayment) {
+      metrics.observations.busy = true;
+      const safetyMsg = hasBindingConsent
+        ? '检测到需要签署协议或绑定条款确认，已拦截自动决策并等待人工处理。'
+        : '检测到高风险删除或支付/扣款确认，已拦截自动决策并等待人工处理。';
+      return result('blocked', safetyMsg, 'decision-blocked-safety', {
+        surface,
+        requestType,
+        policyOutcome: 'blocked-safety-guard',
+        decisionFingerprint,
+        optionCount,
+        evidenceFlags: ['decision-card', 'safety-guard'],
+      });
+    }
+
+    // 2. Enforce 1-shot guard: if already clicked and STILL open & unanswered, NEVER click twice!
+    const decisionWeakClicks = (globalThis.__agentContinueDecisionCardClicks ??= new WeakSet());
+    const decisionFpSet = (globalThis.__agentContinueDecisionFingerprints ??= new Set());
+    const alreadyClicked = Boolean(
+      decisionWeakClicks.has(container)
+      || tagged.some(opt => decisionWeakClicks.has(opt.el) || opt.el.getAttribute?.('data-agent-continue-decision-clicked') === '1')
+      || container.getAttribute?.('data-agent-continue-decision-clicked') === '1'
+      || (decisionFingerprint && decisionFpSet.has(decisionFingerprint))
+    );
+    if (alreadyClicked) {
+      metrics.observations.busy = true;
+      return result('blocked', '已执行一次自动选择但决策卡仍处于阻塞状态，已停止重复点击并等待人工处理。', 'decision-still-blocked', {
+        surface,
+        requestType,
+        policyOutcome: 'still-blocked',
+        decisionFingerprint,
+        optionCount,
+        evidenceFlags: ['decision-card', 'still-blocked'],
+      });
+    }
+
+    // 3. Evaluate Layer-3 decisionPolicy
+    const rawPolicy = args.decisionPolicy && typeof args.decisionPolicy === 'object' ? args.decisionPolicy : {};
+    const policy = {
+      enabled: rawPolicy.enabled === true,
+      allowLocalFallback: rawPolicy.allowLocalFallback === true,
+      allowContinueInvestigation: rawPolicy.allowContinueInvestigation === true,
+      allowContinueDev: rawPolicy.allowContinueDev === true,
+      releasePolicy: rawPolicy.releasePolicy === 'allow-after-verified' ? 'allow-after-verified' : 'ask',
+      blockOtherAccountSubmit: rawPolicy.blockOtherAccountSubmit !== false,
+    };
+    if (policy.enabled !== true) {
+      metrics.observations.busy = true;
+      return result('busy', '检测到结构化决策卡（未开启自动决策策略），等待人工选择。', 'decision-required', {
+        surface,
+        requestType,
+        policyOutcome: 'blocked-policy-disabled',
+        decisionFingerprint,
+        optionCount,
+        evidenceFlags: ['decision-card'],
+      });
+    }
+
+    let sawReleaseBlocked = false;
+    let sawOtherAccountBlocked = false;
+    const eligible = [];
+    for (const opt of tagged) {
+      if (opt.isAuthBtn || opt.isWaitDefer || opt.isButtonDestructive) continue;
+      if (opt.isOtherAccountSubmit && policy.blockOtherAccountSubmit !== false) {
+        sawOtherAccountBlocked = true;
+        continue;
+      }
+      if (opt.isProductionRelease && !(policy.releasePolicy === 'allow-after-verified' && verifiedContext === true)) {
+        sawReleaseBlocked = true;
+        continue;
+      }
+      let capDenied = false;
+      const matchedCaps = [];
+      if (opt.isLocalFallback) {
+        if (policy.allowLocalFallback === true) matchedCaps.push('localFallback');
+        else capDenied = true;
+      }
+      if (opt.isContinueInvestigation) {
+        if (policy.allowContinueInvestigation === true) matchedCaps.push('continueInvestigation');
+        else capDenied = true;
+      }
+      if (opt.isContinueDev) {
+        if (policy.allowContinueDev === true) matchedCaps.push('continueDev');
+        else capDenied = true;
+      }
+      if (opt.isTestFixRetry) {
+        if (policy.allowContinueDev === true) matchedCaps.push('testFixRetry');
+        else capDenied = true;
+      }
+      if (opt.isProductionRelease) {
+        matchedCaps.push('releaseAfterVerified');
+      }
+      if (!capDenied && matchedCaps.length >= 1) {
+        eligible.push(opt);
+      }
+    }
+
+    if (eligible.length === 0) {
+      metrics.observations.busy = true;
+      if (sawReleaseBlocked) {
+        return result('busy', '检测到选项捆绑正式上线/发布，已按“上线前先询问”策略拦截，等待人工决定。', 'decision-required', {
+          surface,
+          requestType,
+          policyOutcome: 'blocked-release-bundled',
+          decisionFingerprint,
+          optionCount,
+          evidenceFlags: ['decision-card'],
+        });
+      }
+      if (sawOtherAccountBlocked) {
+        return result('busy', '检测到向他人或非本人已登录账号提交，已拦截并等待人工处理。', 'decision-required', {
+          surface,
+          requestType,
+          policyOutcome: 'blocked-other-account',
+          decisionFingerprint,
+          optionCount,
+          evidenceFlags: ['decision-card'],
+        });
+      }
+      return result('busy', '未命中已启用的自动决策策略（或含等待/未放行操作），等待人工选择。', 'decision-required', {
+        surface,
+        requestType,
+        policyOutcome: 'blocked-no-rule-match',
+        decisionFingerprint,
+        optionCount,
+        evidenceFlags: ['decision-card'],
+      });
+    }
+
+    let chosen = null;
+    if (eligible.length === 1) {
+      chosen = eligible[0];
+    } else {
+      const recommended = eligible.filter(opt => opt.isRecommended);
+      if (recommended.length === 1) {
+        chosen = recommended[0];
+      } else {
+        metrics.observations.busy = true;
+        return result('busy', '检测到多个候选决策选项均符合策略，无法唯一确定，等待人工选择。', 'decision-required', {
+          surface,
+          requestType,
+          policyOutcome: 'blocked-ambiguous',
+          decisionFingerprint,
+          optionCount,
+          evidenceFlags: ['decision-card'],
+        });
+      }
+    }
+
+    const snapBefore = assistantState(scope);
+    const snapTurn = lastMessageNode('assistant', scope);
+    const snapBody = snapTurn?.querySelector?.('.message-body') || snapTurn;
+    const assistantTextLen = snapBody ? String(snapBody.innerText ?? snapBody.textContent ?? '').trim().length : 0;
+
+    decisionWeakClicks.add(container);
+    decisionWeakClicks.add(chosen.el);
+    if (decisionFingerprint) {
+      if (decisionFpSet.size >= 64) {
+        const oldest = decisionFpSet.values().next().value;
+        if (oldest !== undefined) decisionFpSet.delete(oldest);
+      }
+      decisionFpSet.add(decisionFingerprint);
+    }
+    try {
+      container.setAttribute('data-agent-continue-decision-clicked', '1');
+      chosen.el.setAttribute('data-agent-continue-decision-clicked', '1');
+    } catch {}
+    clickTargetDom(chosen.el);
+    metrics.observations.busy = true;
+    return result('busy', '已按决策策略自动选择低风险选项，等待 Agent 恢复推进。', 'decision-policy-acted', {
+      surface,
+      requestType,
+      policyOutcome: 'matched-click',
+      decisionFingerprint,
+      optionCount,
+      assistantToken: snapBefore.assistantToken || null,
+      assistantTextLen,
+      evidenceFlags: ['decision-card', 'policy-matched'],
+    });
+  };
+
   const pausedResult = () => result('busy', 'Agent 处于暂停状态，等待继续或完成后发送。', 'agent-paused', { surface: 'page', evidenceFlags: ['dot-paused-badge'] });
-  const approvalRequiresRun = args.requireApprovalRun === true || (args.resultToken && (args.autoAllow === true || args.autoAuthorizeTakeover === true));
-  if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
   const bootStyleCache = new WeakMap();
   const bootScope = { styleCache: bootStyleCache, isInOverlay: currentOverlayScope(bootStyleCache) };
+  if (args.mode === 'verify-recovery') {
+    const candidate = findStructuredDecisionCandidate(bootScope);
+    const verifyFp = typeof args.verifyDecisionFingerprint === 'string' ? args.verifyDecisionFingerprint : '';
+    const cardDismissed = !candidate || (Boolean(verifyFp) && candidate.fingerprint !== verifyFp);
+    const streaming = hasVisibleMainMatch(busySelector, document, bootScope) || hasVisibleMainMatch(stopSelector, document, bootScope);
+    const agentResumed = Boolean(streaming && !isDotPaused(bootScope));
+    const snap = assistantState(bootScope);
+    const snapTurn = lastMessageNode('assistant', bootScope);
+    const snapBody = snapTurn?.querySelector?.('.message-body') || snapTurn;
+    const assistantTextLen = snapBody ? String(snapBody.innerText ?? snapBody.textContent ?? '').trim().length : 0;
+    const prevToken = typeof args.prevAssistantToken === 'string' ? args.prevAssistantToken : null;
+    const prevLen = Number.isFinite(args.prevAssistantTextLen) ? args.prevAssistantTextLen : null;
+    const progressObserved = Boolean(
+      (prevToken && snap.assistantToken && snap.assistantToken !== prevToken)
+      || (prevLen !== null && assistantTextLen > prevLen)
+    );
+    return result('ready', '恢复状态检查完成。', 'recovery-probe', {
+      cardDismissed,
+      agentResumed,
+      progressObserved,
+      assistantToken: snap.assistantToken || null,
+      assistantTextLen,
+    });
+  }
+  const approvalRequiresRun = args.requireApprovalRun === true || (args.resultToken && (args.autoAllow === true || args.autoAuthorizeTakeover === true || args.decisionPolicy?.enabled === true));
+  if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
   if (isDotPaused(bootScope) && args.isTakeoverReply !== true) {
     const handover = tryReturnBrowserControl(bootScope);
     if (handover) return handover;
@@ -1206,6 +1897,10 @@ export async function pageAction(args) {
     }
     const noComposerRecovery = checkAndHandleGenerationRecovery(bootScope);
     if (noComposerRecovery) return noComposerRecovery;
+    if (isDot && args.isTakeoverReply !== true) {
+      const noComposerDecision = checkAndHandleStructuredDecision(bootScope);
+      if (noComposerDecision) return noComposerDecision;
+    }
     const visibleEditorsCount = [...new Set(visibleMatches(editorSelector, document, bootStyleCache))].length;
     if (visibleEditorsCount > 1) {
       return result('blocked', '检测到多个同时可见的输入框（如开启了引用或子对话浮层），暂不发送以免误发。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['multiple-composers'] });
@@ -1220,7 +1915,12 @@ export async function pageAction(args) {
     }
     return result('blocked', '未识别到唯一输入框。页面可能尚未加载、已退出登录，或界面结构已变化。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer'] });
   }
-  let { editor, composer } = initial;
+  {
+    const initial = editor;
+    void initial;
+  }
+  editor = initial.editor;
+  composer = initial.composer;
   metrics.observations.composerPresent = true;
   metrics.observations.hidden = document.visibilityState === 'hidden';
   const sameComposer = () => {
@@ -1317,133 +2017,6 @@ export async function pageAction(args) {
 
   const editable = () => !editor.disabled && !editor.readOnly && (editor.isContentEditable || editor instanceof HTMLTextAreaElement);
 
-  function extractOptionText(node, maxChars = 0) {
-    if (!node) return '';
-    if (node.nodeType === Node.TEXT_NODE) return node.data || '';
-    if (node.nodeType !== Node.ELEMENT_NODE) return '';
-    if (['SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON', 'POLYLINE', 'USE', 'IMG', 'SCRIPT', 'STYLE', 'NOSCRIPT'].includes(node.tagName)) return '';
-    if (node.hasAttribute('hidden') || node.getAttribute?.('aria-hidden') === 'true') return '';
-    if (node.childElementCount === 0) {
-      const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
-      return maxChars > 0 && txt.length > maxChars ? txt.slice(0, maxChars) : txt;
-    }
-    const parts = [];
-    let collected = 0;
-    for (const child of node.childNodes) {
-      const remaining = maxChars > 0 ? Math.max(0, maxChars - collected) : 0;
-      if (maxChars > 0 && remaining === 0) break;
-      const piece = extractOptionText(child, remaining).trim();
-      if (piece) {
-        parts.push(piece);
-        collected += piece.length + 1;
-      }
-    }
-    return parts.join(' ').replace(/\s+/g, ' ').trim();
-  }
-
-  const chromeButtonPattern = /^(?:copy(?:\s+code)?|good(?:\s+response)?|bad(?:\s+response)?|thumbs?\s+(?:up|down)|share|retry|try\s+again|regenerate(?:\s+response)?|edit(?:\s+message)?|read\s+aloud|speak|more(?:\s+actions)?|branch(?:\s+in\s+new\s+chat)?|switch\s+model|(?:show|hide)\s+thinking|sources?|citations?|reply|replies|view\s+repl(?:y|ies)|\d+\s+repl(?:y|ies)|\d+\s*条回复|stop|pause|resume|send|attach|upload|voice|continue\s+generating|继续生成|复制|赞|踩|分享|重试|重新生成|编辑|朗读|更多|引用|来源|回复|思考过程|停止|暂停|发送)$/i;
-  const utilityChipPattern = /^(?:(?:export(?:\s+as)?|download(?:\s+as)?|save(?:\s+as)?|copy(?:\s+as)?|share|print|view|preview|open\s+(?:in|file))\b|导出(?:为)?|下载(?:为)?|另存为|复制(?:为)?|分享|打印|查看|预览)/i;
-  const buttonDestructiveOrPaymentPattern = /\b(?:disconnect|unlink|revoke|delete\s+(?:this\s+|your\s+|the\s+|all\s+)?(?:account|workspace|org|organization|project|repo|repository|database|db|table|production|data|files|branch|deployment|secret|token|key|cluster|bucket|volume)|permanently\s+delete|remove\s+(?:this\s+|your\s+)?(?:account|workspace|database|production|secret|token)|destroy(?:\s+(?:database|production|all))?|force[\s-]?push|confirm\s+(?:deletion|removal)|drop\s+(?:table|database)|sign\s*out|log\s*out|unsubscribe|pay(?:\s+now|\s+with\s+card|\s+invoice|\s+[$€£¥₹]?\d|\s+for\b|\s+online)?|purchase|buy\s+now|checkout|place\s+order|submit\s+payment|confirm\s+payment|authorize\s+(?:payment|transfer|purchase|charge)|wire\s+transfer|billing\s+charge)\b|断开连接|解除绑定|撤销(?:所有|全部)?授权|退出登录|注销账号|删除(?:您的|此|该|当前|所有|全部|生产)?(?:账号|账户|仓库|分支|项目|部署|密钥|数据库|全部数据|数据|缓存)|确认删除|永久删除|清空(?:数据|数据库|缓存)?|销毁|立即支付|确认付款|提交付款|确认购买|确认转账|立即购买|立即下单|转账|扣款/i;
-  const containerDestructiveOrPaymentPattern = /\b(?:permanently\s+delete\s+(?:your|this|the)\s+(?:account|workspace|database|repository|project|data|branch|deployment|secret)|delete\s+(?:your|this|the)\s+(?:account|repository|repo|branch|database)|drop\s+(?:database|production\s+table)|force[\s-]?push|pay\s+now\b|place\s+(?:your\s+)?order\b|charge\s+[$€£¥₹]\d|subscribe\s+(?:for|at)\s+[$€£¥₹]\d|confirm\s+(?:your\s+)?(?:payment|purchase|transfer|order|deletion)\b|total\s+(?:due|amount|charge)\s*[:=]\s*[$€£¥₹]|complete\s+(?:your\s+)?purchase|wire\s+transfer\s+of\s+[$€£¥₹])\b|永久删除(?:您的|此|该)?(?:账号|账户|数据库|仓库|分支|全部数据)|删除(?:您的|此|该)?(?:账号|账户|仓库|分支|部署|项目|数据库|全部数据)|确认删除|确认(?:本次)?(?:支付|付款|购买|转账|下单)|应付金额|立即支付/i;
-  const routineNonAuthAuthorizePattern = /^(?:(?:yes,?\s+)?authorize\s+(?:(?:and|&|to)\s+)?(?:merge|deploy|publish|release|push|commit|run|fix|apply|pr\b)|(?:授权|确认授权|同意授权|再授权)(?:我)?(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|并(?:合并|发布|上线|部署|执行|继续|提交|推送|修复)))/i;
-  const oauthKeywordPattern = /\b(?:oauth|sign[\s-]?in|log[\s-]?in|login|account|sso|app|connector|integration|workspace|repo|repository|api[\s-]?key|access[\s-]?token|oauth[\s-]?token|pat|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox|box|drive|gmail|calendar)\b|账号|账户|登录|绑定|关联|应用|工作区|仓库|密钥|令牌|凭证/i;
-  const recommendationSuffixPattern = /(?:\s*[（(\[【]\s*(?:推荐|强烈推荐|建议|首选|recommended|preferred|default)\s*[）)\]】]|\s+recommended)\s*$/i;
-  const exactDenyTerms = [
-    'deny', 'decline', 'reject', "don't allow", 'do not allow', 'never allow', 'cancel',
-    'dismiss', 'skip', 'not now', 'no', 'nope', 'no, thanks', 'no thanks', 'disagree', 'block', 'abort',
-    'hold', 'hold off', 'defer', 'later', 'wait', 'stop', 'keep as is', 'do nothing', 'keep unchanged',
-    '拒绝', '不允许', '取消', '驳回', '跳过', '暂不', '先不', '不要', '暂缓', '稍后', '不用', '不用了',
-    '否', '不同意', '阻止', '忽略', '维持现状', '保持现状', '不发布', '不合并', '不执行', '不上线', '不授权', '暂停', '停止', '放弃',
-  ];
-  const sentenceDenyPattern = /^(?:no\b|nope\b|not\s+now\b|don'?t\b|do\s+not\b|never\b|deny\b|decline\b|reject\b|cancel\b|dismiss\b|skip\b|disagree\b|block\b|abort\b|stop\b|hold(?:\s+(?:off|for\s+now|release|deployment|merge))?\b|defer\b|wait\b|later\b|leave\s+(?:it|as\s+is|unchanged)\b|keep\s+(?:current|existing|as\s+is|unchanged|pr\s+open|draft|locked|without)\b|stay\s+on\b)|^(?:yes|是(?:的)?|好(?:的)?|可以)[，,\s]+(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t|do\s+not|hold|keep\s+(?:current|as\s+is|unchanged)|暂不|先不|不要|不(?:发布|合并|上线|部署|执行)|保留(?:现状|当前|原有)|维持(?:现状|原状)|取消|跳过|放弃|暂停)\b|(?:,\s*(?:not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|skip\b|abort\b|reject\b|decline\b|deny\b|defer\b|wait\b|stop\b|keep\s+(?:pr|as\s+is|current|unchanged)|hold\s+(?:off|release|for\s+now)|cancel\b)|\bwithout\s+(?:deploying|publishing|merging|releasing|pushing)\b)|^(?:暂不|先不|不要|暂缓|别|勿|先别|暂停|拒绝|不允许|不同意|取消|驳回|跳过|放弃|稍后|不用|停止|中止|维持(?:原状|现状)|保持(?:原状|现状|不变)|先保留|仅保留|只保留|保留(?:当前|现有|旧|原有|课程|已验证|现状)|不(?:发布|合并|上线|部署|提交|推送|执行|授权|允许|继续|操作|修改|更新|升级))|[，,、;；]\s*(?:暂不|先不|不要|暂缓|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|更新|升级)|跳过|取消|稍后|维持(?:现状|原状)|保持不变|保留(?:现状|当前|原有)|放弃|暂停)|(?:并|后)(?:取消|放弃|跳过|停止|中止)$/i;
-  const negGuardInsideAffirmativePattern = /\b(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed)|keep\s+(?:current|existing|as\s+is|unchanged|draft)|unchanged)\b|不要|先别|暂不|先不|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|操作|修改)|保留(?:现状|当前|原有|课程|已验证)|维持(?:现状|原状)|放弃|取消|跳过|稍后/i;
-  const dotDecisionPromptPattern = /是否(?:授权|允许|同意|确认|继续|合并|发布|上线|部署|执行|推进|提交|推送|处理)|请(?:你|您)?(?:授权|确认|决定|选择)|需要(?:你|您)?(?:授权|确认|决定|选择)|要我.{0,40}吗[？?]?|\b(?:should\s+i|would\s+you\s+like\s+me\s+to|do\s+you\s+(?:authorize|approve|want\s+me\s+to)|may\s+i|shall\s+i|ready\s+to\s+(?:merge|deploy|publish|release|proceed))\b/i;
-
-  const highRiskActionOptionPattern = /\b(?:merge(?:\s+(?:and|&|pr\b|branch\b|to\b|into\b)|$)|deploy(?:\s+(?:and|&|to\b|now\b)|$)|push(?:\s+(?:and|&|to\b)|$)|publish(?:\s+(?:and|&|to\b|release\b)|$)|delete(?:\s+(?:and|&|this\b|all\b)|$)|ship\s+(?:and|&)\b)\b|(?:合并|部署|推送|发布|删除)\s*(?:并|&|\+|以及)|(?:^(?:授权|批准|准许|允许|确认|继续|直接|立即|马上|开始)|修复再)\s*(?:合并|发布|上线|部署|推送|删除)/i;
-
-  const classifyOptionText = rawInput => {
-    const raw = String(rawInput ?? '').replace(/[\s✓✔☑→›↗]+$/g, '').replace(/\s+/g, ' ').trim();
-    if (!raw || raw.length > 140) return null;
-    if (chromeButtonPattern.test(raw)) return null;
-    const hasLetterBadge = /^(?:\([A-D]\)\s*|[A-D][.):\-、]+\s*|[A-D]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z])|[A-D](?=[\u4e00-\u9fa5]))/.test(raw);
-    const badgeNormalized = raw.replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
-    const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
-    const hasBadge = badgeFree.length < badgeNormalized.trim().length;
-    if (!badgeFree) return null;
-    if (chromeButtonPattern.test(badgeFree)) return null;
-    const isRecommended = recommendationSuffixPattern.test(badgeFree);
-    const core = badgeFree.replace(recommendationSuffixPattern, '').trim().toLowerCase();
-    if (!core) return null;
-    if (buttonDestructiveOrPaymentPattern.test(core)) return null;
-    if (exactDenyTerms.includes(core) || sentenceDenyPattern.test(core)) {
-      return { kind: 'deny', priority: 0, raw, core, hasBadge, hasLetterBadge, isRecommended: false, choiceOnly: false, highConfidence: false };
-    }
-    if (highRiskActionOptionPattern.test(core)) return null;
-    if ([
-      'always allow', 'allow always', 'always approve', 'always permit', 'allow all', 'allow all tools',
-      'always accept', 'trust always', 'always continue', 'yes, always allow', 'yes, always approve',
-      'allow for this site', 'allow for all sites', 'allow for this domain', 'always allow for this site', 'always allow this tool',
-      '始终允许', '总是允许', '一直允许', '全部允许', '始终同意', '始终批准', '始终授权',
-      '允许此网站', '始终允许此网站', '始终允许此工具', '永久允许',
-    ].includes(core) || /^(?:(?:yes,?\s+)?always\s+(?:allow|approve|permit|accept|continue)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|始终允许|总是允许|一直允许|始终允许此网站|永久允许)\b/i.test(core)) {
-      return { kind: 'always-allow', priority: 4, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
-    }
-    if ([
-      'allow this tool for this conversation', 'allow for this conversation', 'allow tool for this conversation', 'allow for conversation',
-      'allow this tool for this chat', 'allow for this chat', 'allow for this session', 'allow for this thread',
-      '本会话允许此工具', '此对话允许此工具', '本对话允许此工具', '此会话允许此工具',
-    ].includes(core) || /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)\b|^(?:本(?:会话|对话)|此(?:对话|会话|聊天))允许/i.test(core)) {
-      return { kind: 'always-allow', priority: 3, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
-    }
-    if ([
-      'allow once', 'allow this time', 'allow this action', 'approve once', 'just once', 'only this time', 'permit once', 'yes, allow once',
-      '允许一次', '仅允许一次', '本次允许', '仅此一次', '这次允许',
-    ].includes(core) || /^(?:(?:yes,?\s+)?allow\s+once|allow\s+this\s+(?:time|action)|approve\s+once|允许一次|仅允许一次|本次允许)\b/i.test(core)) {
-      return { kind: 'allow-once', priority: 2, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
-    }
-    if ([
-      'allow', 'allow access', 'allow tool', 'allow action', 'grant access', 'grant permission',
-      'authorize', 'authorize access', 'authorize app', 'reauthorize', 're-authorize',
-      'confirm and allow', 'approve tool',
-      'yes, allow', 'yes, approve', 'yes, authorize',
-      'connect account', 'link account',
-      '允许', '允许访问', '允许工具', '允许此工具', '授予权限', '授权', '确认授权', '同意授权', '去授权', '重新授权',
-      '确认允许', '确认并允许', '授权登录', '同意登录', '同意并登录', '去登录', '重新登录',
-      '连接账号', '关联账号', '绑定账号',
-    ].includes(core)
-      || /^(?:allow\s+(?:access|tool|action)|grant\s+access|authorize|re-?authorize|sign\s+in\s+(?:to|with)|log\s*in\s+(?:to|with)|connect\s+(?:to|with)|continue\s+with)\s+\S+/i.test(core)
-      || (!negGuardInsideAffirmativePattern.test(core) && /^(?:yes,?\s+)?(?:allow|approve|authorize)\s+(?:(?:and|&|to)\s+)?[a-z0-9_#-]/i.test(core))
-      || /^(?:允许访问|允许工具|授权给?|连接(?:到|至)|使用\s*.+\s*登录|通过\s*.+\s*登录|登录(?:到))\s*\S+/.test(core)
-      || (!negGuardInsideAffirmativePattern.test(core) && (
-        /^(?:授权|批准|准许)(?:执行|继续|提交|处理|运行|修改|更新|修复|访问|工具|此工具|并)\S*/.test(core)
-        || /^(?:允许)(?:执行|提交|授权)\S*/.test(core)
-      ))) {
-      return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
-    }
-    if ([
-      'approve', 'confirm', 'accept', 'agree', 'i agree', 'continue', 'proceed', 'yes',
-      'sign in', 'log in', 'login', 'connect', 'reconnect', 'enable', 'turn on', 'run', 'execute',
-      '批准', '确认', '接受', '同意', '我同意', '继续', '是', '是的', '确定',
-      '登录', '连接', '重新连接', '启用', '开启', '运行', '执行',
-    ].includes(core)) {
-      return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: hasLetterBadge };
-    }
-    if ([
-      'agree and continue', 'accept and continue', 'confirm and continue',
-      'yes, continue', 'yes, confirm', '授权并继续', '同意并继续', '确认并继续',
-    ].includes(core)
-      || (!negGuardInsideAffirmativePattern.test(core) && (
-        isRecommended
-        || /^(?:(?:同意|确认|允许)并\S+|继续(?:并|执行|推进|处理|完成)|直接(?:执行|提交|修复|继续|应用)|立即(?:执行|提交|修复|应用)|马上执行|开始(?:执行|修复|验证)|修复并|先修复.*再|应用并|提交并|运行并|执行并|确认(?:更改|修改|执行|提交)|是(?:的)?[，,、\s]|好(?:的)?[，,、\s]|可以[，,、\s])/.test(core)
-        || /^(?:yes,\s+|go\s+ahead\b|proceed\b|continue\s+(?:and|with)\b|fix\s+and\b|first\s+fix\b|apply\s+and\b|run\s+and\b|confirm\s+(?:and|changes)\b)/i.test(core)
-      ))) {
-      return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: true, highConfidence: isRecommended || hasLetterBadge };
-    }
-    return null;
-  };
-
-  const persistentConfirmationPattern = /\balways\s+allow\s+this\s+tool\b|\ballow\s+future\s+calls\s+to\s+this\s+tool\b|始终允许此工具|允许未来调用此工具/i;
-  const bindingConsentPattern = /\b(?:legally binding|(?:electronic|digital) signature|signature required|(?:sign|e-sign) (?:this|the) (?:agreement|document|contract)|(?:accept|agree\s+to|agree\s+and|consent\s+to|review\s+and\s+accept)\b.{0,40}\b(?:terms\s*(?:of\s+service|(?:and|&)\s*conditions|of\s+use)|licen[cs]e\s+agreement|privacy\s+policy|eula))\b|电子签名|必须签署|具有法律约束力|签署(?:此|该)?(?:合同|协议|文件)|(?:同意|接受|签署)(?:.{0,12})(?:服务条款|许可协议|隐私政策|用户协议|使用条款)/i;
   const findApprovalPrompt = () => {
     const selector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], label, li, a, div, span';
     const excludedSelector = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
@@ -1451,7 +2024,6 @@ export async function pageAction(args) {
     const isInOverlay = currentOverlayScope(styleCache);
     const approvalPromptPattern = /(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|wants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|authorize\s+.+\s+to\b|requires?\s+(?:authorization|authentication|permission|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)|(?:connect|link|sign\s+in\s+to|log\s+in\s+to|authorize)\s+(?:your\s+)?[a-z0-9_.\s-]{1,40}\s*(?:account|workspace|integration|connector|app)?|to\s+continue,?\s+(?:please\s+)?(?:sign\s+in|log\s+in|connect|authorize|allow|confirm)|confirm\s+(?:this\s+)?(?:action|request|tool|command|operation)|always\s+allow\s+(?:this\s+(?:tool|action|command)|future\s+calls)|allow\s+future\s+calls\s+to\s+(?:this|the)\s+tool|\b(?:do\s+you\s+authorize\s+me|authorize\s+me\s+to|should\s+i\s+(?:merge|deploy|publish|release|proceed)|would\s+you\s+like\s+me\s+to)\b|是否(?:允许|授权)\s*(?:chatgpt|dot|gemini|claude|我)|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|搜索|读取|执行|连接|查看|修改)|(?:需要|请求|请先?)\s*(?:授权|登录|连接|确认权限|允许访问)|(?:连接|关联|绑定|登录|授权)\s*(?:你的|您的)?\s*[^\s，。！？]{1,30}\s*(?:账号|账户|工作区|应用|服务)?|始终允许(?:此|该)?(?:工具|操作)|允许未来调用(?:此|该)?工具/i;
     const assistantOrDialogSelector = `${assistantTurnBoundarySelector}, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]${isGemini || isClaude ? ', remy-confirmation-card-v2, action-card, [data-testid="tool-use-approval"]' : ''}`;
-    const answeredReplyMarkerPattern = /^(?:\d+\s+repl(?:y|ies)|\d+\s*条回复)$/i;
     const resolveSafeTurnRoot = (node, modalEl = null) => {
       if (modalEl) return modalEl;
       const article = node?.closest?.(allTurnRootSelector);
@@ -1494,54 +2066,12 @@ export async function pageAction(args) {
       if (recDiff !== 0) return recDiff;
       return ((b.info && !b.info.choiceOnly) ? 1 : 0) - ((a.info && !a.info.choiceOnly) ? 1 : 0);
     };
-    const hasAnsweredReplyIndicator = (groupEl, turnRoot = null, optionEls = null) => {
-      const scanScopes = [];
-      const groupParent = groupEl?.parentElement;
-      const safeGroupParent = groupParent
-        && groupParent !== document.body && groupParent !== document.documentElement && groupParent.tagName !== 'MAIN'
-        && groupParent.querySelectorAll(allTurnRootSelector).length <= 1
-        ? groupParent
-        : null;
-      for (const s of [turnRoot, safeGroupParent]) {
-        if (s && !scanScopes.includes(s)) scanScopes.push(s);
-      }
-      const optionSet = optionEls instanceof Set ? optionEls : null;
-      for (const scanScope of scanScopes) {
-        const nodes = scanScope.querySelectorAll('button, [role="button"], a, span, div, p');
-        for (let i = 0; i < nodes.length; i++) {
-          const n = nodes[i];
-          if (!n?.isConnected || n.closest?.(excludedSelector) || isInOverlay(n)) continue;
-          if (optionSet && (optionSet.has(n) || [...optionSet].some(opt => opt.contains(n)))) continue;
-          if (n.childElementCount > 2) continue;
-          const txt = String(n.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!txt || txt.length > 140) continue;
-          const isMarker = answeredReplyMarkerPattern.test(txt) || txt.startsWith('↪');
-          if (!isMarker) continue;
-          if (!visible(n, styleCache)) continue;
-          if (groupEl && groupEl !== n) {
-            if (!groupEl.contains(n) && !isNodeStrictlyBefore(groupEl, n)) continue;
-            if (groupEl.contains(n) && optionSet) {
-              const opts = [...optionSet];
-              if (opts.length && !opts.every(opt => isNodeStrictlyBefore(opt, n))) continue;
-            }
-          }
-          return true;
-        }
-      }
-      return false;
-    };
     const isDotChoiceCardAnswered = (groupEl, latestAssistantTurn, lastUserTurn, turnRoot = null, optionEls = null) => {
       if (!groupEl || !groupEl.isConnected) return true;
       if (lastUserTurn && isNodeStrictlyBefore(groupEl, lastUserTurn)) return true;
       if (latestAssistantTurn && isNodeStrictlyBefore(groupEl, latestAssistantTurn)) return true;
-      if (hasAnsweredReplyIndicator(groupEl, turnRoot, optionEls)) return true;
+      if (hasAnsweredReplyIndicator(groupEl, turnRoot, optionEls, { styleCache, isInOverlay })) return true;
       return false;
-    };
-    const findLCA = (a, b) => {
-      for (let curr = a; curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; curr = curr.parentElement) {
-        if (curr.contains(b)) return curr;
-      }
-      return null;
     };
 
     const scanRoot = (root, dialog, rawMatched, seenVisited) => {
@@ -2080,7 +2610,14 @@ export async function pageAction(args) {
     if (args.autoAllow !== true) {
       const handover = tryReturnBrowserControl();
       if (handover) return handover;
-      return approvalWait();
+      const pendingApproval = findApprovalPrompt();
+      if (pendingApproval?.isDotChoice && isDot && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
+        const structured = findStructuredDecisionCandidate();
+        if (structured && (!pendingApproval.groupContainer || structured.container === pendingApproval.groupContainer || structured.container.contains?.(pendingApproval.groupContainer) || pendingApproval.groupContainer.contains?.(structured.container))) {
+          return null;
+        }
+      }
+      return approvalWait(pendingApproval);
     }
     if (detectAuthOrLoginBlock()) {
       metrics.observations.busy = true;
@@ -2088,6 +2625,12 @@ export async function pageAction(args) {
     }
     const found = findApprovalPrompt();
     if (!found) return tryReturnBrowserControl();
+    if (found.isDotChoice && isDot && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
+      const structured = findStructuredDecisionCandidate();
+      if (structured && (!found.groupContainer || structured.container === found.groupContainer || structured.container.contains?.(found.groupContainer) || found.groupContainer.contains?.(structured.container))) {
+        return null;
+      }
+    }
     if (found.modalPending) return (found.dialog && tryReturnBrowserControl(null, found.dialog)) || approvalWait(found);
     const { groupAllows, groupDenies, groupContainer, isDotChoice } = found;
     const target = groupAllows[0];
@@ -2230,6 +2773,8 @@ export async function pageAction(args) {
 
   const initialApprovalOutcome = checkAndHandleApprovalPrompt();
   if (initialApprovalOutcome) return initialApprovalOutcome;
+  const initialDecisionOutcome = checkAndHandleStructuredDecision();
+  if (initialDecisionOutcome) return initialDecisionOutcome;
   const initialTakeoverOutcome = checkTakeoverConversationPrompt();
   if (initialTakeoverOutcome) return initialTakeoverOutcome;
   const initialGenerationRecovery = checkAndHandleGenerationRecovery();
@@ -3049,6 +3594,8 @@ export async function pageAction(args) {
     if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
     const beforeInterruptApproval = checkAndHandleApprovalPrompt();
     if (beforeInterruptApproval) return beforeInterruptApproval;
+    const beforeInterruptDecision = checkAndHandleStructuredDecision();
+    if (beforeInterruptDecision) return beforeInterruptDecision;
     if (busy()) return isDotPaused() ? pausedResult() : result('busy', 'Agent 仍在运行。', 'agent-busy');
     let ranPreSendWork = false;
     if (hasAttachment() && args.persistentDelivery === true) {
@@ -3068,6 +3615,8 @@ export async function pageAction(args) {
       if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
       const preCommitApprovalOutcome = checkAndHandleApprovalPrompt();
       if (preCommitApprovalOutcome) return preCommitApprovalOutcome;
+      const preCommitDecisionOutcome = checkAndHandleStructuredDecision();
+      if (preCommitDecisionOutcome) return preCommitDecisionOutcome;
     }
 
     if (args.modelCommit === true) {
@@ -3536,7 +4085,7 @@ export async function pageAction(args) {
   };
   try {
     const actionResult = await action();
-    metrics.reason = ['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy'].includes(actionResult.diagnosticCode)
+    metrics.reason = ['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(actionResult.diagnosticCode)
       ? actionResult.diagnosticCode : resultReason(actionResult.status);
     const value = { ...actionResult, diagnosticProgress: diagnosticProgress() };
     if (invocation) {

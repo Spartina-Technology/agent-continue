@@ -1,4 +1,5 @@
 import { sanitizeDeliveryDiagnostics, evictionCounts } from './delivery-diagnostics.js';
+import { DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES } from './config.js';
 /* @cws-device-start */
 import { sanitizeNativeBridgeDiagnostic } from './native-bridge-diagnostics.js';
 /* @cws-device-end */
@@ -9,26 +10,31 @@ const EVENTS = new Set([
   'reply-complete', 'limit-reached', 'queue-complete', 'marker-reached',
   'target-closed', 'quiet', 'skipped', 'done', 'stopped', 'browser-restored',
   'interrupted', 'cancelled', 'ready', 'replaced', 'scheduler-error', 'timing-diagnostics', 'auto-allowed', 'takeover-replied', 'exception-detected', 'bridge-heal',
+  'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked',
 ]);
 const DIAGNOSTICS = new Set([
   'adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft',
   'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment',
   'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed',
   'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced',
-  'unconfirmed-retry', 'auto-allowed-prompt', 'approval-required', 'oauth-required', 'captcha-required',
+  'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'oauth-required', 'captcha-required',
   'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'composer-unavailable',
   'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached',
   'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable',
   'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed',
   'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge',
   'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused',
+  'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety',
+  'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked',
 ]);
 const TARGET_KINDS = new Set(['dot', 'chatgpt', 'gemini', 'claude']);
 const RUN_KINDS = new Set(['send', 'takeover-reply', 'reply-check', 'approval-check', 'check']);
 const TRIGGERS = new Set(['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send']);
 const SURFACES = new Set(['modal', 'inline-card', 'assistant-turn', 'page', 'composer']);
 const OPTION_KINDS = new Set(['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other']);
-const EVIDENCE_FLAGS = new Set(['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'multiple-composers', 'composer-present', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal']);
+const REQUEST_TYPES = new Set(DECISION_REQUEST_TYPES);
+const POLICY_OUTCOMES = new Set(DECISION_POLICY_OUTCOMES);
+const EVIDENCE_FLAGS = new Set(['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'multiple-composers', 'composer-present', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress']);
 const BOUNDED_DIAG_COUNTS = ['sentCount', 'manualSentCount', 'unknownCount', 'consecutiveTakeoverReplies', 'suppressedCount', 'domWrites', 'textChunks'];
 const BOUNDED_DIAG_FLAGS = ['enabled', 'autoAllow', 'autoAuthorizeTakeover', 'tabBound', 'composerPresent', 'manualReply'];
 
@@ -73,11 +79,21 @@ function sanitizeLogCollection(source) {
       const trigger = own(detail, 'trigger');
       const surface = own(detail, 'surface');
       const optionKind = own(detail, 'optionKind');
+      const requestType = own(detail, 'requestType');
+      const policyOutcome = own(detail, 'policyOutcome');
+      const taskId = own(detail, 'taskId');
+      const decisionFingerprint = own(detail, 'decisionFingerprint');
+      const optionCount = own(detail, 'optionCount');
       if (TARGET_KINDS.has(targetKind)) entry.diagnostic.targetKind = targetKind;
       if (RUN_KINDS.has(runKind)) entry.diagnostic.runKind = runKind;
       if (TRIGGERS.has(trigger)) entry.diagnostic.trigger = trigger;
       if (SURFACES.has(surface)) entry.diagnostic.surface = surface;
       if (OPTION_KINDS.has(optionKind)) entry.diagnostic.optionKind = optionKind;
+      if (REQUEST_TYPES.has(requestType)) entry.diagnostic.requestType = requestType;
+      if (POLICY_OUTCOMES.has(policyOutcome)) entry.diagnostic.policyOutcome = policyOutcome;
+      if (typeof taskId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(taskId)) entry.diagnostic.taskId = taskId;
+      if (typeof decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(decisionFingerprint)) entry.diagnostic.decisionFingerprint = decisionFingerprint;
+      if (Number.isSafeInteger(optionCount) && optionCount >= 2 && optionCount <= 4) entry.diagnostic.optionCount = optionCount;
       const rawEvidence = own(detail, 'evidence');
       if (Array.isArray(rawEvidence)) {
         const len = own(rawEvidence, 'length') ?? 0;

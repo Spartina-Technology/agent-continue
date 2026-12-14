@@ -1,6 +1,12 @@
 # Agent Continue Development Handoff
 
-Start here: [2026-12-13 operations and acceptance handoff (Chinese)](handoffs/2026-12-13-OPERATIONS.zh-CN.md).
+Start here: [2026-12-14 v5.10.0 Auto-Unblock handoff (Chinese)](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md) (previous: [2026-12-13 operations handoff](handoffs/2026-12-13-OPERATIONS.zh-CN.md)).
+
+## 5.10.0 source candidate (2026-12-14)
+
+Start with the [v5.10.0 Auto-Unblock checklist (Chinese)](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md),
+[validation record](../VALIDATION.md), and [Windows Bridge guide](../bridge/README.md).
+Candidate `5.10.0` adds opt-in fail-closed Layer-3 Auto-Unblock (`decisionPolicy` + one-shot click guard + closed-loop recovery verification), Dual Scheduler/Agent status separation (`agentStatus`), and transport-only multi-hop SSH `fallbackJumpHosts` (`exitCode === 255 || timedOut === true` only, never `1..254`) with sanitized `taskId` audit correlation. Keep Source, Tests, Release, Installed, Real E2E, and Natural Recovery gates strictly separate, and never store raw chat text, keys, private IP addresses, or private SSH aliases in code, exports, or docs.
 
 ## 5.9.2 source candidate (2026-12-12 Chicago)
 

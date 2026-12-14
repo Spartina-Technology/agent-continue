@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.10.0] - 2026-12-14
+
+### Added & Hardened
+- **Layer-3 Auto-Unblock Policy & Closed-Loop Recovery (`config.js`, `content.js`, `adapter.js`, `background.js`, `activity-export.js`)**:
+  - Added fail-closed `decisionPolicy` (`enabled: false`, `allowLocalFallback: false`, `allowContinueInvestigation: false`, `allowContinueDev: false`, `releasePolicy: 'ask'`, `blockOtherAccountSubmit: true`) and optional `taskId` correlation (`^[A-Za-z0-9._:-]{1,64}$`).
+  - Added turn-scoped decision-card observation (`DECISION_CARD_OBSERVED`) and edge-triggered activity tracking (`AGENT_ACTIVITY_OBSERVED`) using bounded content-free FNV-1a hex fingerprints and fixed enums only (zero raw chat text or option labels persisted).
+  - Enforced hard safety guards (`captcha-required`, `oauth-required`, `decision-blocked-safety`), bundled production-release protection (`blocked-release-bundled` under `releasePolicy: 'ask'`), other-account submission blocking (`blocked-other-account`), one-shot click deduplication (`decision-still-blocked`), and closed-loop verification (`decision-detected -> policy-matched -> action-executed -> decision-dismissed / agent-resumed / progress-observed` or `action-executed-but-still-blocked`) in schema 7 exports.
+- **Dual Scheduler & Agent Status Console (`popup.html`, `popup.css`, `popup.js`, `i18n-*.js`)**:
+  - Separated Scheduler state (`Running` / `Paused` / `Idle`) from Agent runtime state (`agentStatus`) with a live wait-duration banner, localized request type / policy outcome pills, attention badge states (`Waiting decision`, `Still blocked`, `Needs auth`), and Project Decision Policy settings controls.
+- **Multi-Hop SSH Resilience & `taskId` Audit Correlation (`native/desktop-commander/windows-full-mcp.mjs`, `bridge/streamable-http-server.mjs`)**:
+  - Added optional `fallbackJumpHosts` (array of up to 4 validated host/jump targets, deduplicated and skipping `jumpHost`) and `taskId` (`^[A-Za-z0-9._:-]{1,128}$`) to `ssh_exec` and `research_ssh`.
+  - Strictly triggers fallback hops ONLY on pure SSH transport/connect failures (`exitCode === 255 || timedOut === true`), never replaying non-255 remote command exits (`1..254`), while computing remaining timeout budget across hops, returning additive `routeUsed`, `attemptedRoutes`, `fallbackUsed`, and `taskId`, and recording sanitized `taskId` in `audit.jsonl`.
+- **Version 5.10.0 Parity, Diagrams & Handoff (`scripts/check_version_parity.py`, `docs/`)**:
+  - Synchronized `5.10.0` across `manifest.json`, `package*.json`, `SERVER_VERSION`, `BRIDGE_VERSION`, `Install-WindowsBridge.ps1`, `release-manager.mjs`, `connect.*`, `build-public-site.py`, hero SVGs, Draw.io architecture/transport/self-test diagrams, engineering blogs, and `docs/handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md`.
+
 ## [5.9.2] - Unreleased
 
 - Guided Windows setup starts with a single empty read-only workspace. Existing installations keep their configured scope. The local `review-install` check compares running, selected and startup evidence without switching installations.

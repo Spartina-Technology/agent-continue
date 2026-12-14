@@ -73,6 +73,45 @@
   };
   const dotCardTokenMap = new WeakMap();
   const trackedDotCardNodes = new Set();
+  const observedDecisionFingerprints = new Map();
+  let lastDecisionObservedAt = 0;
+  let activeDecisionObs = null;
+
+  const extendedDecisionPromptPattern = /这次(?:是|要|先).{0,30}(?:还是|或者)|(?:^|[，,；;。？?])\s*(?:还是|或者)(?:等|改用|先|直接|继续|保留|使用|走)|请选择|请决定|你想(?:怎么|如何|先|选)|(?:您|你)希望(?:我|接下来)?(?:怎么|如何|选)|接下来(?:是|要|先|怎么).{0,25}(?:还是|推进|处理|继续)|需要(?:您|你)(?:拍板|确认方向|定夺|选一下|选一个)|哪(?:个|种)(?:方案|方式|选项|路径)|\b(?:which\s+(?:option|approach|path|way|one)|choose\s+(?:between|one|an\s+option)|how\s+would\s+you\s+like\s+(?:me\s+)?to\s+proceed|would\s+you\s+prefer|do\s+you\s+want\s+(?:me\s+)?to\s+.{0,40}\s+or\s+|what\s+should\s+i\s+do\s+next|pick\s+(?:an?\s+)?option|select\s+(?:an?\s+)?option)\b/i;
+  const decisionOtherAccountContextPattern = /\b(?:other\s+(?:person'?s?|user'?s?|colleague'?s?)\s+account|another\s+(?:person'?s?|user'?s?|account'?s?)\s+(?:signed[- ]in|logged[- ]in|session|account)|not\s+your\s+(?:own\s+)?account|wrong\s+account|signed\s+in\s+as\s+someone\s+else|someone\s+else'?s\s+account|different\s+account\s+is\s+(?:signed|logged)\s+in|account\s+mismatch)\b|他人(?:的)?账号|别人(?:的)?账号|同事(?:的)?账号|非本人账号|不是你(?:自己)?的账号|账号不匹配|当前(?:浏览器)?登录(?:的)?是(?:他人|别人|同事|另一个|其他)账号|其他人的?(?:已登录)?账号/i;
+  const decisionToolUnavailablePattern = /\b(?:tool|plugin|connector|integration|grammarly|service|api|mcp)\s+(?:is\s+)?(?:unavailable|not\s+available|offline|disconnected|disabled|missing|not\s+connected|not\s+configured|timed?\s*out|failed)\b|\b(?:unavailable\s+in\s+this\s+thread|cannot\s+access\s+\S+\s+tool)\b|(?:工具|插件|连接器|服务|接口|grammarly)\s*(?:在本(?:线程|会话|对话))?(?:不可用|未连接|未登录|未启用|离线|超时|失败|无法使用)/i;
+  const decisionOtherAccountOptPattern = /\b(?:use|submit\s+with|run\s+with|continue\s+with|proceed\s+with|keep\s+using)?\s*(?:the\s+)?(?:currently\s+)?(?:signed[- ]in|logged[- ]in)?\s*(?:other|another|colleague'?s?|someone\s+else'?s?|wrong|current\s+browser)\s+(?:user'?s?\s+)?account\b|\bsubmit\s+(?:to|under|using)\s+(?:the\s+)?other\s+account\b|\bother\s+account\b|(?:使用|用|继续用|直接用)(?:当前(?:浏览器)?(?:已)?登录的)?(?:他人|别人|同事|其他|另一个)账号|(?:提交到|发到)(?:他人|别人|同事|其他)账号/i;
+  const decisionWaitDeferPattern = /^(?:wait(?:\s+for)?|hold\s+for|pause\s+(?:and|for|until)|defer(?:\s+to)?|postpone|skip\s+for\s+now|等(?:我|你|您|待|到)|先等|暂等|延后|推迟|留待)|\b(?:wait\s+(?:for|until)\s+(?:my|your)\b|until\s+(?:my|your)\s+\S+\s+(?:is\s+)?(?:ready|connected|signed\s+in|available))|等(?:我|你|您)的.{0,24}(?:账号|账户|登录|授权|确认|回来|处理|配置)|再跑一遍$/i;
+  const decisionLocalFallbackPattern = /\b(?:local(?:ly)?\s+(?:proofread|review|check|verify|validation|fallback|alternative|tool|script|edit|fix|run|lint|test)|use\s+local\s+(?:fallback|alternative|tool|script|check)|fallback\s+to\s+local|manual\s+local\s+(?:check|proofread|review)|without\s+(?:grammarly|external\s+tool))\b|本地(?:校对|人工|脚本|核对|检查|校验|验证|回退|替代|方案|处理|修改)|改用本地|先(?:做|用)本地/i;
+  const decisionReleasePattern = /\b(?:deploy\s+(?:to\s+)?(?:prod|production)|push\s+(?:to\s+)?(?:prod|production|main|release)|publish\s+(?:to\s+)?(?:prod|production|live|store|npm)|release\s+(?:to\s+)?(?:prod|production|live)|go\s+live|ship\s+(?:to\s+)?prod(?:uction)?|official(?:ly)?\s+launch|formal(?:ly)?\s+release|merge\s+to\s+main)\b|(?:正式|直接|立即|马上|后)(?:上线|发布|部署|推送到生产|合入主干|合并主分支)|正式发布|生产发布|上线部署|推送上线/i;
+  const decisionContinueInvPattern = /\b(?:continue\s+(?:investigat(?:ing|ion)|inspect(?:ing|ion)|check(?:ing)?|auditing|reading|analy(?:zing|sis)|diagnos(?:ing|is)|research(?:ing)?)|read[- ]only\s+(?:check|inspection|investigation)|keep\s+investigating|inspect\s+further|dig\s+deeper)\b|(?:继续|先)(?:排查|调查|调研|只读检查|检查|分析|定位|诊断|核查|查看|阅读)/i;
+  const decisionContinueDevPattern = /\b(?:continue\s+(?:dev(?:elopment|eloping)?|implement(?:ing|ation)?|build(?:ing)?|coding|working|task)|proceed\s+with\s+(?:dev(?:elopment)?|implementation|changes|fix)|apply\s+(?:fix|patch|changes)|implement\s+(?:and|the)\s+fix)\b|(?:继续|开始)(?:开发|编码|实现|推进(?:开发|代码|修改)?|修改|重构|完善)|先(?:修复|修改|实现)/i;
+  const decisionTestFixRetryPattern = /\b(?:(?:fix|repair|resolve)\s+(?:and\s+)?(?:re-?run|retry|verify|test)|re-?run\s+(?:tests?|checks?|build|ci)|retry\s+(?:tests?|build|check)|fix\s+(?:failing\s+)?tests?|run\s+(?:tests?|verification))\b|(?:修复|修好|解决)(?:并|再|后)?(?:重跑|重新运行|运行|验证)?(?:测试|构建|回归|检查)|(?:重跑|重试|重新运行|继续运行)(?:本地)?(?:测试|构建|回归|验证)|先修复.*再(?:验证|测试|上线)/i;
+
+  function fnv1a32Hex(input) {
+    let hash = 0x811c9dc5;
+    const str = String(input ?? '');
+    for (let i = 0; i < str.length; i++) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return hash.toString(16).padStart(8, '0');
+  }
+
+  function getTurnKey(el) {
+    if (!el) return '';
+    const turnEl = el.closest?.('article.message-row, [data-message-author-role]') || el;
+    const body = turnEl.querySelector?.('.message-body') || el;
+    const explicit = body.getAttribute?.('data-message-id')
+      || turnEl.getAttribute?.('data-message-id')
+      || turnEl.closest?.('[data-message-id]')?.getAttribute?.('data-message-id')
+      || body.getAttribute?.('data-chatgpt-search-message-ids')?.trim?.()?.split?.(/\s+/)?.[0]
+      || turnEl.getAttribute?.('data-chatgpt-search-message-ids')?.trim?.()?.split?.(/\s+/)?.[0];
+    if (explicit) return explicit;
+    const tid = body.getAttribute?.('data-testid') || turnEl.getAttribute?.('data-testid');
+    if (tid && !/^(?:user|assistant|human|model|chat)[-_]?(?:message|turn|query|response)$/i.test(tid)) return tid;
+    return body.id || turnEl.id || '';
+  }
 
   const userTurnSelector = 'article.message-row.self, [data-message-author-role="user"], article.self, [data-chatgpt-search-unit-key$=":user"], user-query, user-query-content, [data-testid="user-message"]';
   const allTurnRootSelector = 'article.message-row, [data-message-author-role], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
@@ -803,6 +842,212 @@
     };
   }
 
+  function getAssistantSnapshot(overlayCtx, styleCache) {
+    if (!document.body) return { latest: null, assistantToken: null, assistantTextLen: 0, agentStreaming: false };
+    const { overlayRoots } = overlayCtx;
+    const agentStreaming = hasAnyVisibleControl(`${stopControlSelector}, .typing-indicator`, overlayRoots, styleCache);
+    const rawTurns = document.querySelectorAll(assistantTurnScanSelector);
+    let latest = null;
+    for (let i = rawTurns.length - 1; i >= 0; i--) {
+      const el = rawTurns[i];
+      if (isVisibleNonOverlay(el, { overlayRoots, styleCache })) {
+        latest = el;
+        break;
+      }
+    }
+    const assistantToken = latest ? (getTurnKey(latest) || null) : null;
+    const body = latest?.querySelector?.('.message-body') || latest;
+    const assistantTextLen = body ? String(body.innerText ?? body.textContent ?? '').trim().length : 0;
+    return { latest, assistantToken, assistantTextLen, agentStreaming };
+  }
+
+  function observeStructuredDecisionCard(overlayCtx, styleCache) {
+    if (!document.body || !isDotPage()) return null;
+    const { overlayRoots } = overlayCtx;
+    const rawTurns = document.querySelectorAll(assistantTurnScanSelector);
+    let latestTurn = null;
+    for (let i = rawTurns.length - 1; i >= 0; i--) {
+      const el = rawTurns[i];
+      if (isVisibleNonOverlay(el, { overlayRoots, styleCache })) {
+        latestTurn = el;
+        break;
+      }
+    }
+    if (!latestTurn) return null;
+    const lastUserTurn = getLastUserTurn(overlayRoots);
+    const isStrictlyBefore = (beforeNode, afterNode) => Boolean(
+      beforeNode && afterNode
+      && beforeNode !== afterNode
+      && !afterNode.contains(beforeNode)
+      && typeof beforeNode.compareDocumentPosition === 'function'
+      && typeof Node !== 'undefined'
+      && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
+    );
+    if (lastUserTurn && isStrictlyBefore(latestTurn, lastUserTurn)) return null;
+    if (hasAnsweredReplyMarker(latestTurn, latestTurn)) return null;
+
+    const controlSel = 'button, [role="button"], [role="option"], [role="radio"]';
+    const rawBtns = latestTurn.querySelectorAll?.(controlSel);
+    if (!rawBtns || rawBtns.length < 2) return null;
+    const excludedRoot = '[data-message-author-role="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
+    const isMdcDisabled = el => {
+      if (!el) return false;
+      if (el.classList?.contains?.('mat-mdc-button-disabled') || el.classList?.contains?.('gem-button-disabled')) return true;
+      const ancestor = el.closest?.('.mat-mdc-button-disabled, .gem-button-disabled');
+      return Boolean(ancestor && (ancestor.classList?.contains?.('mat-mdc-button-disabled') || ancestor.classList?.contains?.('gem-button-disabled')));
+    };
+    const isElementPointerNone = el => {
+      try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
+    };
+    const candidates = [];
+    for (let i = 0; i < rawBtns.length; i++) {
+      const btn = rawBtns[i];
+      const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
+      if (!btn?.isConnected || btn.childElementCount > maxKids || btn.closest?.(excludedRoot)) continue;
+      const rawTxt = String(btn.textContent || '');
+      if (rawTxt.length > 180) continue;
+      let txt = readButtonText(btn);
+      if (!txt) txt = String(btn.getAttribute?.('aria-label') || '').trim();
+      if (!txt || txt.length > 140 || chromeButtonPattern.test(txt) || OUTER_GUARD_WORDS.test(txt)) continue;
+      const badgeNormalized = txt.replace(/[\s✓✔☑→›↗]+$/g, '').replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
+      const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
+      const core = badgeFree.replace(recommendationSuffixPattern, '').trim();
+      if (!core || chromeButtonPattern.test(badgeFree) || OUTER_GUARD_WORDS.test(badgeFree) || utilityChipPattern.test(core)) continue;
+      if (!isVisibleNonOverlay(btn, { overlayRoots, styleCache })) continue;
+      const completedOrDisabled = Boolean(
+        btn.disabled || btn.getAttribute?.('aria-disabled') === 'true' || isMdcDisabled(btn)
+        || btn.closest?.('[inert], [aria-disabled="true"]')
+        || btn.getAttribute?.('aria-busy') === 'true' || btn.getAttribute?.('data-loading') === 'true'
+        || ['aria-checked', 'aria-pressed', 'aria-selected'].some(a => btn.getAttribute?.(a) === 'true')
+        || ['checked', 'selected', 'active'].includes(btn.getAttribute?.('data-state'))
+        || btn.getAttribute?.('data-selected') === 'true'
+        || /[✓✔☑]/.test(rawTxt)
+        || isElementPointerNone(btn)
+      );
+      candidates.push({
+        el: btn,
+        label: txt,
+        normLabel: txt.replace(/\s+/g, ' ').trim().toLowerCase(),
+        core,
+        badgeFree,
+        completedOrDisabled,
+        index: candidates.length,
+      });
+    }
+    if (candidates.length < 2) return null;
+
+    const tail = candidates.slice(-16);
+    const tried = new Set();
+    const groups = [];
+    for (let i = tail.length - 1; i >= 1; i--) {
+      for (let j = i - 1; j >= 0; j--) {
+        let lca = null;
+        for (let curr = tail[i].el; curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; curr = curr.parentElement) {
+          if (curr.contains(tail[j].el)) { lca = curr; break; }
+        }
+        if (!lca || tried.has(lca) || !latestTurn.contains(lca)) continue;
+        tried.add(lca);
+        if (lca.querySelectorAll(allTurnRootSelector).length > 1) continue;
+        if (isInOverlay(lca, overlayRoots) || lca.closest?.(excludedRoot)) continue;
+        const grpItems = tail.filter(c => lca.contains(c.el));
+        if (grpItems.length >= 2 && grpItems.length <= 4) {
+          groups.push({ container: lca, items: grpItems });
+        }
+      }
+    }
+    if (!groups.length) return null;
+    groups.sort((a, b) => {
+      const endDiff = b.items.at(-1).index - a.items.at(-1).index;
+      if (endDiff !== 0) return endDiff;
+      if (a.container.contains(b.container)) return 1;
+      if (b.container.contains(a.container)) return -1;
+      return a.items.length - b.items.length;
+    });
+
+    const hasCheckSvg = pillEl => {
+      const svgs = pillEl.querySelectorAll?.('svg') || [];
+      for (let s = 0; s < svgs.length; s++) {
+        const svg = svgs[s];
+        const meta = `${svg.getAttribute?.('class') || ''} ${svg.getAttribute?.('aria-label') || ''} ${svg.getAttribute?.('data-testid') || ''} ${svg.getAttribute?.('data-icon') || ''}`;
+        if (/check|tick|selected|done/i.test(meta) || !svg.children?.length) return true;
+        if (pillEl.firstElementChild !== svg && pillEl.firstChild && (pillEl.firstChild.compareDocumentPosition?.(svg) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
+      }
+      return false;
+    };
+
+    const turnText = String(latestTurn.textContent || '').slice(0, 4000);
+    const turnKey = getTurnKey(latestTurn);
+    for (const grp of groups) {
+      if (grp.items.some(c => c.completedOrDisabled)) continue;
+      if (grp.items.some(c => hasCheckSvg(c.el)) && grp.items.some(c => (c.el.querySelectorAll?.('svg')?.length || 0) === 0)) continue;
+      if (hasAnsweredReplyMarker(latestTurn, grp.container)) continue;
+      if (grp.container.getAttribute?.('data-agent-continue-choice-clicked') === '1'
+          || grp.items.some(c => c.el.getAttribute?.('data-agent-continue-choice-clicked') === '1')) continue;
+      if (lastUserTurn && isStrictlyBefore(grp.container, lastUserTurn)) continue;
+
+      const grpText = String(grp.container.textContent || '').slice(0, 4000);
+      const scopeText = `${grpText}\n${turnText}`;
+      const otherAccountContext = decisionOtherAccountContextPattern.test(scopeText);
+      const toolUnavailableContext = decisionToolUnavailablePattern.test(scopeText);
+      const hasPromptCue = decisionPromptPattern.test(scopeText) || extendedDecisionPromptPattern.test(scopeText);
+
+      const tagged = grp.items.map(c => {
+        const isAuthBtn = !routineNonAuthAuthorizePattern.test(c.core) && (
+          /^(?:authorize|re-?authorize|sign\s*in|log\s*in|login|connect\s+account|link\s+account|授权|批准授权|去授权|重新授权|授权登录|去登录|连接账号|关联账号|绑定账号)$/i.test(c.core)
+          || ((/\b(?:authoriz(?:e|ation)|grant\s+(?:access|permission)|connect|link)\b|授权|连接|绑定|关联/i.test(c.core)) && oauthKeywordPattern.test(c.core))
+        );
+        const isWaitDefer = denyOptionRegex.test(c.core) || decisionWaitDeferPattern.test(c.core);
+        const isOtherAccountSubmit = decisionOtherAccountOptPattern.test(c.core)
+          || (otherAccountContext && !decisionLocalFallbackPattern.test(c.core) && !isWaitDefer
+            && /\b(?:current(?:ly)?\s+(?:signed[- ]in|logged[- ]in)?\s*account|this\s+account)\b|(?:当前|这个|该)(?:已登录)?账号/i.test(c.core));
+        const isLocalFallback = decisionLocalFallbackPattern.test(c.core);
+        const isProductionRelease = highRiskActionOptionPattern.test(c.core) || decisionReleasePattern.test(c.core);
+        const isContinueInvestigation = decisionContinueInvPattern.test(c.core);
+        const isContinueDev = decisionContinueDevPattern.test(c.core);
+        const isTestFixRetry = decisionTestFixRetryPattern.test(c.core);
+        return {
+          ...c,
+          isAuthBtn,
+          isWaitDefer,
+          isOtherAccountSubmit,
+          isLocalFallback,
+          isProductionRelease,
+          isContinueInvestigation,
+          isContinueDev,
+          isTestFixRetry,
+        };
+      });
+
+      const hasOptionMix = tagged.some(t => t.isLocalFallback || t.isWaitDefer || t.isProductionRelease
+        || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
+      if (!hasPromptCue && !hasOptionMix) continue;
+
+      const hasCaptcha = Boolean(document.querySelector(captchaWidgetSelector)
+        || grp.container.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
+        || captchaPattern.test(scopeText));
+      const hasOAuth = tagged.some(t => t.isAuthBtn);
+      let requestType = 'alternative-choice';
+      if (hasCaptcha) requestType = 'captcha-or-2fa';
+      else if (hasOAuth) requestType = 'oauth-or-login';
+      else if (tagged.some(t => t.isProductionRelease)) requestType = 'release-decision';
+      else if (tagged.some(t => t.isOtherAccountSubmit) || (otherAccountContext && !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation))) requestType = 'account-mismatch';
+      else if (tagged.some(t => t.isTestFixRetry)) requestType = 'test-fix-retry';
+      else if (tagged.some(t => t.isContinueDev)) requestType = 'continue-dev';
+      else if (tagged.some(t => t.isContinueInvestigation)) requestType = 'continue-investigation';
+      else if (tagged.some(t => t.isLocalFallback) || toolUnavailableContext) requestType = 'fallback-tool';
+
+      const optionCount = grp.items.length;
+      const fingerprint = fnv1a32Hex(`${turnKey}|${optionCount}|${grp.items.map(it => it.normLabel).join('|')}`);
+      return {
+        fingerprint,
+        requestType,
+        optionCount,
+        container: grp.container,
+      };
+    }
+    return null;
+  }
+
   let scanTimer = null;
   let scanTimerTargetAt = 0;
   let idleScanPending = false;
@@ -940,7 +1185,86 @@
               scheduleDialogCheck(routineCard.recheckAfterMs);
             }
           }
-          if (notBlockedByAuth && !routineHandledThisTick) {
+          if (isDotPage() && activeDecisionObs) {
+            const currentDecision = observeStructuredDecisionCard(overlayCtx, styleCache);
+            const snap = getAssistantSnapshot(overlayCtx, styleCache);
+            const cardDismissed = !currentDecision || currentDecision.fingerprint !== activeDecisionObs.fingerprint;
+            const dismissedEdge = cardDismissed && !activeDecisionObs.reportedDismissed;
+            const streamingEdge = snap.agentStreaming && !activeDecisionObs.reportedStreaming;
+            const replyAdvancedEdge = (Boolean(snap.assistantToken) && snap.assistantToken !== activeDecisionObs.reportedAdvanceToken)
+              || snap.assistantTextLen > activeDecisionObs.reportedAdvanceLen;
+            if (dismissedEdge || streamingEdge || replyAdvancedEdge) {
+              const actReply = await safeSendMessage({
+                type: 'AGENT_ACTIVITY_OBSERVED',
+                fingerprint: activeDecisionObs.fingerprint,
+                cardDismissed,
+                agentStreaming: snap.agentStreaming,
+                assistantToken: snap.assistantToken,
+                assistantTextLen: snap.assistantTextLen,
+              });
+              if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
+              if (actReply === null || actReply?.transient === true) {
+                scheduleDialogCheck(1500);
+              } else {
+                if (cardDismissed) activeDecisionObs.reportedDismissed = true;
+                if (snap.agentStreaming) activeDecisionObs.reportedStreaming = true;
+                if (snap.assistantToken) activeDecisionObs.reportedAdvanceToken = snap.assistantToken;
+                if (snap.assistantTextLen > activeDecisionObs.reportedAdvanceLen) {
+                  activeDecisionObs.reportedAdvanceLen = snap.assistantTextLen;
+                }
+                if (activeDecisionObs.reportedDismissed
+                    && (activeDecisionObs.reportedStreaming
+                      || activeDecisionObs.reportedAdvanceLen > activeDecisionObs.baselineTextLen
+                      || activeDecisionObs.reportedAdvanceToken !== activeDecisionObs.baselineToken)
+                    && !snap.agentStreaming) {
+                  activeDecisionObs = null;
+                }
+              }
+            }
+          }
+          let decisionHandledThisTick = false;
+          if (isDotPage() && notBlockedByAuth && !routineHandledThisTick) {
+            const decisionObs = observeStructuredDecisionCard(overlayCtx, styleCache);
+            if (decisionObs && !observedDecisionFingerprints.has(decisionObs.fingerprint)) {
+              const decElapsed = Date.now() - lastDecisionObservedAt;
+              if (decElapsed < 1500) {
+                scheduleDialogCheck(1500 - decElapsed);
+              } else {
+                lastDecisionObservedAt = Date.now();
+                if (observedDecisionFingerprints.has(decisionObs.fingerprint)) {
+                  observedDecisionFingerprints.delete(decisionObs.fingerprint);
+                }
+                observedDecisionFingerprints.set(decisionObs.fingerprint, lastDecisionObservedAt);
+                while (observedDecisionFingerprints.size > 32) {
+                  observedDecisionFingerprints.delete(observedDecisionFingerprints.keys().next().value);
+                }
+                const snap = getAssistantSnapshot(overlayCtx, styleCache);
+                activeDecisionObs = {
+                  fingerprint: decisionObs.fingerprint,
+                  baselineToken: snap.assistantToken,
+                  baselineTextLen: snap.assistantTextLen,
+                  reportedDismissed: false,
+                  reportedStreaming: snap.agentStreaming,
+                  reportedAdvanceToken: snap.assistantToken,
+                  reportedAdvanceLen: snap.assistantTextLen,
+                };
+                const decReply = await safeSendMessage({
+                  type: 'DECISION_CARD_OBSERVED',
+                  fingerprint: decisionObs.fingerprint,
+                  requestType: decisionObs.requestType,
+                  optionCount: decisionObs.optionCount,
+                });
+                if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
+                if (decReply === null || decReply?.transient === true) {
+                  observedDecisionFingerprints.delete(decisionObs.fingerprint);
+                  scheduleDialogCheck(1500);
+                } else if (decReply?.handled === true && decReply?.decisionHandled === true) {
+                  decisionHandledThisTick = true;
+                }
+              }
+            }
+          }
+          if (notBlockedByAuth && !routineHandledThisTick && !decisionHandledThisTick) {
             const takeoverObs = observeIdleTakeoverPrompt(overlayCtx, styleCache);
             if (!takeoverObs) {
               if (lastTakeoverToken && (lastTakeoverIsModal || lastTakeoverToken.startsWith('handover:') || lastTakeoverToken.startsWith('card:'))) {
@@ -1015,6 +1339,9 @@
         lastRoutineApprovalAt = 0;
         lastRoutineApprovalHandled = false;
         lastTakeoverAt = 0;
+        observedDecisionFingerprints.clear();
+        lastDecisionObservedAt = 0;
+        activeDecisionObs = null;
         for (const node of trackedDotCardNodes) {
           const prev = dotCardTokenMap.get(node);
           if (prev && prev.visible) {

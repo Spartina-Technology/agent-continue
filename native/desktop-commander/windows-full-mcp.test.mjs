@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -298,6 +300,9 @@ test('ssh_exec and research_ssh reject option injection and UNC identityFile pat
     { host: 'example.com', identityFile: '\\\\attacker\\share\\id_ed25519', script: 'whoami' },
     { host: 'example.com', identityFile: '//attacker/share/id_ed25519', script: 'whoami' },
     { host: 'example.com', identityFile: '-oProxyCommand=calc.exe', script: 'whoami' },
+    { host: 'example.com', fallbackJumpHosts: ['-oProxyCommand=calc.exe'], script: 'whoami' },
+    { host: 'example.com', fallbackJumpHosts: ['b1', 'b2', 'b3', 'b4', 'b5'], script: 'whoami' },
+    { host: 'example.com', taskId: 'invalid task id', script: 'whoami' },
   ]) {
     const res = await callTool('ssh_exec', badArgs);
     assert.equal(res.isError, true, `Expected rejection for ${JSON.stringify(badArgs)}`);
@@ -484,7 +489,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.9.2');
+  assert.equal(SERVER_VERSION, '5.10.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -525,7 +530,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.9.2');
+  assert.equal(discRes.serverInfo.version, '5.10.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -564,4 +569,174 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(auditEntries[2].outcome, 'ok');
   assert.equal(auditEntries[3].outcome, 'error');
   assert.equal(JSON.stringify(auditEntries[3]).includes('supersecrettoken123'), false);
+});
+
+test('ssh_exec and research_ssh validate fallbackJumpHosts & taskId pre-spawn and only fallback on transport failure (255 or timeout)', async t => {
+  const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-ssh-multihop-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const policyFile = path.join(tmp, 'bridge-policy.json');
+  const auditFile = path.join(tmp, 'ssh-audit.jsonl');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true }));
+  fs.writeFileSync(path.join(tmp, 'bridge-config.json'), JSON.stringify({ fullAccess: true }));
+
+  const invocations = [];
+  let behavior = () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' });
+
+  function mockSpawn(file, args) {
+    invocations.push({ file, args: [...args] });
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {
+      setImmediate(() => child.emit('close', null));
+    };
+    const outcome = behavior(args, invocations.length);
+    if (!outcome.hang) {
+      setImmediate(() => {
+        if (outcome.stdout) child.stdout.write(outcome.stdout);
+        if (outcome.stderr) child.stderr.write(outcome.stderr);
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', outcome.exitCode);
+      });
+    }
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+    fullAccess: true,
+    spawn: mockSpawn,
+    sshPath: 'mock-ssh',
+  });
+
+  let rpcId = 800;
+  async function callRpc(name, args) {
+    const reply = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: rpcId++,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+    return reply.result;
+  }
+
+  // 1. Schema exposes fallbackJumpHosts and taskId on both ssh_exec and research_ssh without private aliases
+  const listRes = (await runtime.handleJsonRpcMessage({ jsonrpc: '2.0', id: rpcId++, method: 'tools/list' })).result;
+  for (const name of ['ssh_exec', 'research_ssh']) {
+    const tool = listRes.tools.find(item => item.name === name);
+    assert.deepEqual(tool.inputSchema.properties.fallbackJumpHosts, {
+      type: 'array',
+      maxItems: 4,
+      items: { type: 'string', minLength: 1, maxLength: 253 },
+    });
+    assert.deepEqual(tool.inputSchema.properties.taskId, {
+      type: 'string',
+      minLength: 1,
+      maxLength: 128,
+    });
+    assert.equal(JSON.stringify(tool).includes('zye-15'), false);
+  }
+
+  // 2. Reject invalid fallbackJumpHosts and invalid taskId BEFORE spawning ssh
+  for (const badArgs of [
+    { host: 'gpu-node-1', script: 'uptime', fallbackJumpHosts: ['-oProxyCommand=calc.exe'] },
+    { host: 'gpu-node-1', script: 'uptime', fallbackJumpHosts: ['bastion-node', '-oProxyCommand=calc.exe'] },
+    { host: 'gpu-node-1', script: 'uptime', fallbackJumpHosts: ['b1', 'b2', 'b3', 'b4', 'b5'] },
+    { host: 'gpu-node-1', script: 'uptime', fallbackJumpHosts: 'bastion-node' },
+    { host: 'gpu-node-1', script: 'uptime', taskId: 'bad task with spaces' },
+    { host: 'gpu-node-1', script: 'uptime', taskId: '' },
+    { host: 'gpu-node-1', script: 'uptime', taskId: 'a'.repeat(129) },
+  ]) {
+    const res = await callRpc('ssh_exec', badArgs);
+    assert.equal(res.isError, true, `Expected rejection for ${JSON.stringify(badArgs)}`);
+  }
+  assert.equal(invocations.length, 0, 'Invalid fallbackJumpHosts or taskId must reject before spawning ssh');
+
+  // 3. exitCode === 255 on primary automatically falls back to -J bastion-node + logs sanitized taskId
+  behavior = args => {
+    if (args.includes('-J') && args[args.indexOf('-J') + 1] === 'bastion-node') {
+      return { exitCode: 0, stdout: 'recovered-via-bastion\n', stderr: '' };
+    }
+    return { exitCode: 255, stdout: '', stderr: 'ssh: connect to host gpu-node-1 port 22: Connection timed out\n' };
+  };
+  const fallbackRes = await callRpc('ssh_exec', {
+    host: 'gpu-node-1',
+    script: 'hostname',
+    fallbackJumpHosts: ['bastion-node'],
+    taskId: 'task-ssh-255',
+  });
+  assert.equal(fallbackRes.isError, false);
+  assert.equal(fallbackRes.structuredContent.exitCode, 0);
+  assert.equal(fallbackRes.structuredContent.fallbackUsed, true);
+  assert.equal(fallbackRes.structuredContent.routeUsed, 'jump:bastion-node');
+  assert.deepEqual(fallbackRes.structuredContent.attemptedRoutes, ['direct', 'jump:bastion-node']);
+  assert.equal(fallbackRes.structuredContent.taskId, 'task-ssh-255');
+  assert.equal(invocations.length, 2);
+
+  // 4. exitCode === 1 (remote command failure) NEVER retries fallback
+  invocations.length = 0;
+  behavior = () => ({ exitCode: 1, stdout: '', stderr: 'remote script failed\n' });
+  const non255Res = await callRpc('research_ssh', {
+    host: 'gpu-node-1',
+    script: 'exit 1',
+    fallbackJumpHosts: ['bastion-node'],
+    taskId: 'task-no-retry',
+  });
+  assert.equal(non255Res.isError, false);
+  assert.equal(non255Res.structuredContent.exitCode, 1);
+  assert.equal(non255Res.structuredContent.fallbackUsed, false);
+  assert.equal(non255Res.structuredContent.routeUsed, 'direct');
+  assert.deepEqual(non255Res.structuredContent.attemptedRoutes, ['direct']);
+  assert.equal(non255Res.structuredContent.taskId, 'task-no-retry');
+  assert.equal(invocations.length, 1);
+
+  // 5. Deduplication & skipping primary jumpHost
+  invocations.length = 0;
+  behavior = args => {
+    const jIdx = args.indexOf('-J');
+    const hop = jIdx >= 0 ? args[jIdx + 1] : null;
+    if (hop === 'bastion-backup') return { exitCode: 0, stdout: 'backup-ok\n', stderr: '' };
+    return { exitCode: 255, stdout: '', stderr: 'hop failed\n' };
+  };
+  const dedupRes = await callRpc('ssh_exec', {
+    host: 'gpu-node-1',
+    jumpHost: 'bastion-primary',
+    fallbackJumpHosts: ['bastion-primary', 'bastion-backup', 'bastion-backup'],
+    script: 'uptime',
+  });
+  assert.equal(dedupRes.structuredContent.fallbackUsed, true);
+  assert.equal(dedupRes.structuredContent.routeUsed, 'jump:bastion-backup');
+  assert.deepEqual(dedupRes.structuredContent.attemptedRoutes, ['jump:bastion-primary', 'jump:bastion-backup']);
+  assert.equal(Object.hasOwn(dedupRes.structuredContent, 'taskId'), false);
+  assert.equal(invocations.length, 2);
+
+  // 6. timedOut === true on primary falls back within remaining timeout budget
+  invocations.length = 0;
+  behavior = args => {
+    if (args.includes('-J')) return { exitCode: 0, stdout: 'after-timeout\n', stderr: '' };
+    return { hang: true };
+  };
+  const timeoutFallback = await callRpc('ssh_exec', {
+    host: 'gpu-node-1',
+    script: 'echo ok',
+    fallbackJumpHosts: ['bastion-node'],
+    timeoutSeconds: 2,
+    taskId: 'task-timeout-1',
+  });
+  assert.equal(timeoutFallback.structuredContent.exitCode, 0);
+  assert.equal(timeoutFallback.structuredContent.timedOut, false);
+  assert.equal(timeoutFallback.structuredContent.fallbackUsed, true);
+  assert.equal(timeoutFallback.structuredContent.routeUsed, 'jump:bastion-node');
+  assert.deepEqual(timeoutFallback.structuredContent.attemptedRoutes, ['direct', 'jump:bastion-node']);
+
+  // 7. Audit summary includes sanitized taskId
+  const auditRows = fs.readFileSync(auditFile, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  const okRow = auditRows.find(row => row.outcome === 'ok' && row.summary.includes('taskId=task-ssh-255'));
+  assert.ok(okRow, 'Expected audit summary to contain taskId=task-ssh-255');
+  assert.equal(okRow.summary, 'gpu-node-1: taskId=task-ssh-255');
 });

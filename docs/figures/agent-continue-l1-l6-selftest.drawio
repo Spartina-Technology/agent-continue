@@ -5,7 +5,7 @@
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
-        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v5.9.2 — L1–L6 Layer Matrix &amp; &lt;5s Bounded /ext/self-test Sequence" vertex="1">
+        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v5.10.0 — L1–L6 Layer Matrix &amp; &lt;5s Bounded /ext/self-test Sequence" vertex="1">
           <mxGeometry x="28" y="10" width="1120" height="30" as="geometry" />
         </mxCell>
 
@@ -14,7 +14,7 @@
           <mxGeometry x="28" y="48" width="676" height="616" as="geometry" />
         </mxCell>
 
-        <mxCell id="l1_box" parent="1" style="shape=manualInput;size=10;direction=east;fillColor=#c9daf8;strokeColor=#2563eb;strokeWidth=1.8;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;L1 · Browser &amp;amp; Extensions&lt;/b&gt;&lt;br&gt;&lt;i&gt;connect.js&lt;/i&gt; + &lt;i&gt;popup.js&lt;/i&gt; · Loopback perms · Gemini consent" vertex="1">
+        <mxCell id="l1_box" parent="1" style="shape=manualInput;size=10;direction=east;fillColor=#c9daf8;strokeColor=#2563eb;strokeWidth=1.8;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;L1 · Browser &amp;amp; Extensions&lt;/b&gt;&lt;br&gt;&lt;i&gt;connect.js&lt;/i&gt; + &lt;i&gt;popup.js&lt;/i&gt; · Dual Status · Layer-3 Auto-Unblock" vertex="1">
           <mxGeometry x="58" y="96" width="616" height="72" as="geometry" />
         </mxCell>
         <mxCell id="l2_box" parent="1" style="rounded=1;arcSize=8;fillColor=#ffffff;strokeColor=#334155;strokeWidth=1.8;cardAccent=#002fa7;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;L2 · Windows Daemon &amp;amp; Task Scheduler&lt;/b&gt;&lt;br&gt;&lt;i&gt;bridge-port.json&lt;/i&gt; (39140..39150) · startupRegistrationVerified" vertex="1">
