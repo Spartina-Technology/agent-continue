@@ -605,7 +605,7 @@ Host gpu-worker-via-jump
   const statusReadySnap = await collectContinuitySnapshot({
     nowMs: NOW,
     bridgeStatus: {
-      version: '5.11.0',
+      version: '5.11.1',
       tunnelMode: 'openai',
       security: { paused: false },
       tunnelHealth: { checkedAt: NOW - 1000, ready: true, healthy: true },
@@ -787,7 +787,7 @@ test('windows-bridge-cli prune-releases --dry-run identifies old unpinned releas
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-prune-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const releasesRoot = path.join(dir, 'releases');
-  const curId = '5.11.0-aaaaaaaaaaaa';
+  const curId = '5.11.1-aaaaaaaaaaaa';
   const prevId = '5.10.0-bbbbbbbbbbbb';
   const oldId = '5.6.0-cccccccccccc';
   const freshId = '5.9.2-dddddddddddd';
@@ -798,7 +798,7 @@ test('windows-bridge-cli prune-releases --dry-run identifies old unpinned releas
   fs.utimesSync(path.join(releasesRoot, oldId), staleTime, staleTime);
   fs.writeFileSync(path.join(dir, 'current-release.json'), JSON.stringify({
     schemaVersion: 1, releaseId: curId, relativeRoot: `releases/${curId}`,
-    manifestSha256: 'a'.repeat(64), version: '5.11.0',
+    manifestSha256: 'a'.repeat(64), version: '5.11.1',
   }), 'utf8');
   fs.writeFileSync(path.join(dir, 'previous-release.json'), JSON.stringify({
     schemaVersion: 1, releaseId: prevId, relativeRoot: `releases/${prevId}`,

@@ -43,6 +43,14 @@ export const REQUIRED_RELEASE_FILES = Object.freeze([
   'native/desktop-commander/windows-full-mcp.mjs',
 ]);
 
+export const CORE_RELEASE_ENTRYPOINT_FILES = Object.freeze([
+  'bridge/bridge-launcher.mjs',
+  'bridge/mcp-security.mjs',
+  'bridge/streamable-http-server.mjs',
+  'bridge/windows-bridge-cli.mjs',
+  'native/desktop-commander/windows-full-mcp.mjs',
+]);
+
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 function sleepSync(ms) {
@@ -283,8 +291,8 @@ export function writeJsonAtomic(filePath, value, options = {}) {
   return body;
 }
 
-export function computeReleaseId({ version = '5.11.0', filesSha256 = {}, bundleSha256 = '' } = {}) {
-  const cleanVer = String(version || '5.11.0').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
+export function computeReleaseId({ version = '5.11.1', filesSha256 = {}, bundleSha256 = '' } = {}) {
+  const cleanVer = String(version || '5.11.1').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
   let digest = '';
   if (typeof bundleSha256 === 'string' && SHA256_HEX_RE.test(bundleSha256.trim().toLowerCase())) {
     digest = bundleSha256.trim().toLowerCase();
@@ -485,7 +493,7 @@ export function stageImmutableRelease({
   installDir,
   sourceBridgeDir,
   sourceMcpPath,
-  version = '5.11.0',
+  version = '5.11.1',
   bundleSha256 = '',
   releaseId = '',
   requiredFiles = REQUIRED_RELEASE_FILES,
@@ -538,7 +546,7 @@ export function stageImmutableRelease({
     const manifestObj = {
       schemaVersion: RELEASE_SCHEMA_VERSION,
       releaseId: effectiveReleaseId,
-      version: String(version || '5.11.0'),
+      version: String(version || '5.11.1'),
       capability: RELEASE_CAPABILITY,
       ...(readOnlySupport ? {workspacePolicyVersion:1} : {}),
       bundleSha256: SHA256_HEX_RE.test(String(bundleSha256 || '').toLowerCase())
@@ -681,7 +689,10 @@ export function inspectInstalledReleases(installDir, runningId) {
     if (!entry.valid) return {state: entry.exists ? 'invalid-pointer' : 'absent'};
     try {
       const {releaseId, manifestSha256, version} = entry.pointer;
-      const verified = verifyImmutableReleaseDir(installDir,releaseId,{expectedManifestSha256:manifestSha256});
+      const verified = verifyImmutableReleaseDir(installDir, releaseId, {
+        expectedManifestSha256: manifestSha256,
+        requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+      });
       if (!verified.ok) return {state:'unverified'};
       const labels = inspectReleaseLabels(verified,version);
       return {
@@ -758,7 +769,9 @@ export async function activateImmutableRelease({
     const fallback = previousUpdated ? priorPointer : priorPreviousPointer;
     if (fallback && fallback.releaseId !== releaseId) {
       const check = verifyImmutableReleaseDir(installDir, fallback.releaseId, {
-        expectedManifestSha256: fallback.manifestSha256, platform,
+        expectedManifestSha256: fallback.manifestSha256,
+        requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+        platform,
       });
       if (!check.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${check.error}`);
     }
@@ -814,7 +827,9 @@ export async function activateImmutableRelease({
         // The grant and the prior release can change while preflight awaits startup.
         if (rollbackOnFailure && priorPointer) {
           const prior = verifyImmutableReleaseDir(installDir, priorPointer.releaseId, {
-            expectedManifestSha256: priorPointer.manifestSha256, requiredFiles, platform,
+            expectedManifestSha256: priorPointer.manifestSha256,
+            requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+            platform,
           });
           if (!prior.ok) rollbackError = `previous_release_unverified:${prior.error}`;
           else if (!supportsSavedWorkspace(installDir, prior.manifest)) {
@@ -857,7 +872,7 @@ export async function activateImmutableRelease({
 export async function rollbackImmutableRelease({
   installDir,
   failedRelease = null,
-  requiredFiles = REQUIRED_RELEASE_FILES,
+  requiredFiles = CORE_RELEASE_ENTRYPOINT_FILES,
   platform = process.platform,
   tmpDir = os.tmpdir(),
 } = {}) {
@@ -930,7 +945,7 @@ export function resolveActiveRelease({
   installDir,
   verifyIntegrity = true,
   allowLegacyFallback = true,
-  requiredFiles = REQUIRED_RELEASE_FILES,
+  requiredFiles = CORE_RELEASE_ENTRYPOINT_FILES,
   platform = process.platform,
 } = {}) {
   const pointerRead = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);

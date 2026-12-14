@@ -9,7 +9,7 @@
 <br/>
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
-[![Source version 5.11.0](https://img.shields.io/badge/Source_Version-v5.11.0-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Source version 5.11.1](https://img.shields.io/badge/Source_Version-v5.11.1-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 [![Chrome_Edge_Firefox](https://img.shields.io/badge/浏览器-Chrome_%C2%B7_Edge_%C2%B7_Firefox-002FA7?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)
 [![Channels](https://img.shields.io/badge/支持平台-ChatGPT_%C2%B7_Gemini_%C2%B7_Claude_%C2%B7_CLI-047857?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md)
@@ -40,7 +40,7 @@
 ---
 
 > [!TIP]
-> **v5.11.0 是源码候选版。** [公开下载](https://github.com/Spartina-Technology/agent-continue/releases/latest)可能是其他版本。已安装时先检查，不要重新安装或重置已有连接。
+> **v5.11.1 是源码候选版。** [公开下载](https://github.com/Spartina-Technology/agent-continue/releases/latest)可能是其他版本。已安装时先检查，不要重新安装或重置已有连接。
 >
 > 在连接页选择“验证客户端读回”，在本机 Bridge 中确认一个受限目录。用目标客户端读取一次临时文件，将返回的标记交给本机核对。ChatGPT 与 Dot 分别验证。没有该入口时，先检查当前运行版本、授权状态和工作目录。[核对步骤与限制](https://github.com/Spartina-Technology/agent-continue/blob/de70374f89cab12c6014c33f793272cd78ce9f98/bridge/README.md#workspace-read-check)
 
@@ -81,7 +81,7 @@
 ## 双产品系统架构
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v5.11.0 — 全链路系统架构与统一安全决策树" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v5.11.1 — 全链路系统架构与统一安全决策树" width="100%"/>
 </p>
 
 <p align="center">
@@ -120,7 +120,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 | 核心能力 | Product A · 商店纯净版 | Product B · 独立 Windows 守护桥 | GitHub 完整扩展版 |
 | --- | :---: | :---: | :---: |
-| **交付产物** | `agent-continue-5.11.0-cws-store.zip` / `agent-continue-5.11.0-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-5.11.0.zip` |
+| **交付产物** | `agent-continue-5.11.1-cws-store.zip` / `agent-continue-5.11.1-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-5.11.1.zip` |
 | **ChatGPT / Your Dot / 按需 Gemini & Claude 定时续发** | ✅ | — *(系统后台服务)* | ✅ |
 | **本地 PDF / DOCX / Markdown / HTML 导入** | ✅ | — | ✅ |
 | **`nativeMessaging` 权限** | ❌ 无 *(商店纯净合规)* | ❌ 无 *(不依赖浏览器)* | 可选 |
@@ -143,7 +143,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 3. **在对应客户端验证**。在目标工作区接入后，分别用 ChatGPT 和 Dot 读取新的测试文件，与本机回执逐一核对。隧道已就绪不能替代这一步。[其他客户端](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md)。
 
 ### 1. 安装定时续发扩展（Chrome / Edge / Firefox）
-- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。候选版的开发者解压安装包名称为  `agent-continue-5.11.0.zip`（Firefox 140.0+ 可直接下载预构建 `agent-continue-5.11.0-firefox.zip`，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），搭配 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`），需核对版本一致后再安装。
+- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。候选版的开发者解压安装包名称为  `agent-continue-5.11.1.zip`（Firefox 140.0+ 可直接下载预构建 `agent-continue-5.11.1-firefox.zip`，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），搭配 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`），需核对版本一致后再安装。
 - 打开任意 `chatgpt.com` 对话或 Your Dot 标签页（或点击控制台 / `connect.html` 授权访问 Google Gemini 与 Claude 后绑定已有 `/app/<id>` 或 `/chat/<id>` 会话），输入提示词或导入本地文档，绑定目标即可后台运行；随时按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd> 暂停。
 
 ### 2. 全新 Windows 电脑免 Git 一行直装（默认 OpenAI 官方托管）
@@ -264,7 +264,7 @@ python scripts/package.py --chatgpt-app-id <asdk_app_...> --output-dir <仓库�
 | 可选 `power` | 明确开启时防止系统空闲休眠 |
 | 可选 `nativeMessaging` *（仅 GitHub 完整版；商店纯净版已剥离）* | 联系单独安装的本机控制桥执行有限状态与生命周期控制 |
 
-- **版本与发布边界**：源码版本、GitHub Releases、仓库包版本（`5.11.0`）、Chrome 应用商店审核与浏览器已安装版本相互独立。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 7**。
+- **版本与发布边界**：源码版本、GitHub Releases、仓库包版本（`5.11.1`）、Chrome 应用商店审核与浏览器已安装版本相互独立。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 7**。
 - **诊断导出（`schema 7`）**：手动导出的诊断 JSON 不含提示词正文、聊天内容、本地路径、密钥或原始异常，默认仅含相对毫秒时间（仅支持页面提供默认关闭的精确时间选项）。`timing-probe` 诊断可保留 `kind`、`status`、`durationMs`、`firstMs`、`hidden`、`ok`、`allowed`。导出绝不自动上传。
 - **Windows 遥测与数据说明**：固定版本 Desktop Commander 已在加载前通过 `telemetryEnabled: false` 与 `DESKTOP_COMMANDER_DISABLE_TELEMETRY=1` 禁用上游遥测。完整数据与删除边界详见 [`PRIVACY.md`](PRIVACY.md)、[`VALIDATION.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/VALIDATION.md) 与 [`RUNTIME-ACCEPTANCE.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/RUNTIME-ACCEPTANCE.md)。
 

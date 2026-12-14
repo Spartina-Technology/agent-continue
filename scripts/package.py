@@ -97,6 +97,7 @@ BRIDGE_PACKAGE_ENTRIES = (
     ("bridge/windows-bridge-cli.mjs", "bridge/windows-bridge-cli.mjs"),
     ("bridge/README.md", "bridge/README.md"),
     ("native/desktop-commander/windows-full-mcp.mjs", "native/desktop-commander/windows-full-mcp.mjs"),
+    ("native/bootstrap/ssh-preflight.mjs", "native/bootstrap/ssh-preflight.mjs"),
 )
 
 RUNTIME_FILES = (

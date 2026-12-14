@@ -13,6 +13,7 @@ import {
   CURRENT_RELEASE_FILENAME,
   PREVIOUS_RELEASE_FILENAME,
   REQUIRED_BRIDGE_FILES,
+  REQUIRED_RELEASE_FILES,
   acquireSingleInstanceFence,
   activateImmutableRelease,
   activateSupervisedLocalRelease,
@@ -20,6 +21,7 @@ import {
   installLauncherShims,
   pruneInactiveReleases,
   readReleasePointer,
+  resolveActiveRelease,
   rollbackImmutableRelease,
   stageImmutableRelease,
   verifyImmutableReleaseDir,
@@ -76,7 +78,7 @@ test('read-only installs refuse incompatible release switches, rollback and stan
   fs.writeFileSync(old.mcpPath,fs.readFileSync(old.mcpPath,'utf8')
     .replace('export const WORKSPACE_READ_ONLY_V1 = true;', ''));
   const stage = src => stageImmutableRelease({installDir,sourceBridgeDir:src.srcBridge,sourceMcpPath:src.mcpPath,
-    version:'5.11.0'});
+    version:'5.11.1'});
   const previous = stage(old);
   const target = stage(current);
   assert.equal(previous.manifest.workspacePolicyVersion,undefined);
@@ -1463,4 +1465,97 @@ test('Windows installer handles launcher\\ Startup shortcuts and registers fresh
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('cross-version upgrade, inspection, preflight-rollback, and explicit rollback preserve pre-5.11 18-file releases', async t => {
+  const tmpRoot = makeTempDir('ac-cross-ver-18-');
+  t.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+  const installDir = path.join(tmpRoot, 'install');
+  const pre511Files = REQUIRED_RELEASE_FILES.filter(rel => rel !== 'bridge/continuity-diagnostics.mjs');
+  const src560 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-560'), 'v560', '5.6.0');
+  const src592 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-592'), 'v592', '5.9.2');
+  const src5111 = makeBridgeSourceCopy(path.join(tmpRoot, 'src-5111'), 'v5111', '5.11.1');
+
+  const r560 = stageImmutableRelease({
+    installDir,
+    sourceBridgeDir: src560.srcBridge,
+    sourceMcpPath: src560.mcpPath,
+    version: '5.6.0',
+    requiredFiles: pre511Files,
+  });
+  const r592 = stageImmutableRelease({
+    installDir,
+    sourceBridgeDir: src592.srcBridge,
+    sourceMcpPath: src592.mcpPath,
+    version: '5.9.2',
+    requiredFiles: pre511Files,
+  });
+  assert.equal(Object.hasOwn(r592.manifest.files, 'bridge/continuity-diagnostics.mjs'), false);
+  fs.writeFileSync(path.join(installDir, PREVIOUS_RELEASE_FILENAME), JSON.stringify({
+    schemaVersion: 1,
+    releaseId: r560.releaseId,
+    version: '5.6.0',
+    capability: 'immutable-release-v1',
+    bundleSha256: '',
+    relativeRoot: `releases/${r560.releaseId}`,
+    manifestSha256: r560.manifestSha256,
+    minNodeMajor: 22,
+    activatedAt: '2026-12-10T10:24:51.000Z',
+  }, null, 2));
+  fs.writeFileSync(path.join(installDir, CURRENT_RELEASE_FILENAME), JSON.stringify({
+    schemaVersion: 1,
+    releaseId: r592.releaseId,
+    version: '5.9.2',
+    capability: 'immutable-release-v1',
+    bundleSha256: '',
+    relativeRoot: `releases/${r592.releaseId}`,
+    manifestSha256: r592.manifestSha256,
+    minNodeMajor: 22,
+    activatedAt: '2026-12-12T18:47:20.000Z',
+  }, null, 2));
+
+  const initial = inspectInstalledReleases(installDir, r592.releaseId);
+  assert.equal(initial.running, 'selected');
+  assert.equal(initial.selected.state, 'files-verified');
+  assert.equal(initial.selected.labels, 'LabelsMatch');
+  assert.equal(initial.previous.state, 'files-verified');
+  assert.equal(initial.previous.labels, 'LabelsMatch');
+
+  const r5111 = stageImmutableRelease({
+    installDir,
+    sourceBridgeDir: src5111.srcBridge,
+    sourceMcpPath: src5111.mcpPath,
+    version: '5.11.1',
+  });
+  const failedPreflight = await activateImmutableRelease({
+    installDir,
+    releaseId: r5111.releaseId,
+    preflightCheck: async () => false,
+  });
+  assert.equal(failedPreflight.ok, false);
+  assert.equal(failedPreflight.rolledBack, true);
+  assert.equal(failedPreflight.activeReleaseId, r592.releaseId);
+
+  const upgraded = await activateImmutableRelease({
+    installDir,
+    releaseId: r5111.releaseId,
+  });
+  assert.equal(upgraded.ok, true);
+  assert.equal(upgraded.activeReleaseId, r5111.releaseId);
+  assert.equal(upgraded.previousReleaseId, r592.releaseId);
+
+  const rolledBack = await rollbackImmutableRelease({ installDir });
+  assert.equal(rolledBack.ok, true);
+  assert.equal(rolledBack.activeReleaseId, r592.releaseId);
+  const active592 = resolveActiveRelease({ installDir, allowLegacyFallback: false });
+  assert.equal(active592.ok, true);
+  assert.equal(active592.releaseId, r592.releaseId);
+
+  assert.equal((await activateImmutableRelease({ installDir, releaseId: r5111.releaseId })).ok, true);
+  fs.appendFileSync(path.join(r592.releaseDir, 'bridge', 'bridge-events.mjs'), '\n// tampered-592\n', 'utf8');
+  const afterTamper = inspectInstalledReleases(installDir, r5111.releaseId);
+  assert.equal(afterTamper.previous.state, 'unverified');
+  const refusedRollback = await rollbackImmutableRelease({ installDir });
+  assert.equal(refusedRollback.ok, false);
+  assert.equal(refusedRollback.error, 'previous_release_unverified:release_file_hash_mismatch');
 });

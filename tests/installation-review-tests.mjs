@@ -11,8 +11,8 @@ import { readOnlyMigrationDiff, reviewFromStatus } from '../bridge/windows-bridg
 
 const now = Date.parse('2026-12-12T21:00:00.000Z');
 const eligible = {
-  observedAt: new Date(now).toISOString(), bridge:'observed', paused:false, version:'5.11.0',
-  releases:{running:'selected', selected:{version:'5.11.0', bridge:'5.11.0', mcp:'5.11.0',
+  observedAt: new Date(now).toISOString(), bridge:'observed', paused:false, version:'5.11.1',
+  releases:{running:'selected', selected:{version:'5.11.1', bridge:'5.11.1', mcp:'5.11.1',
       declaresReadOnly:true, state:'files-verified', labels:'LabelsMatch'}},
   startupRegistered:null, profileComparison:null, workspace:{current:'read-only',startup:'read-only',requested:'matched'},
   clientReadSupported:true, nextStep:'verify-client-read',
@@ -211,7 +211,7 @@ test('no target is distinct from mismatch',()=>{
   }
 });
 test('long, unknown or inherited fields cannot reach the display',()=>{
-  for (const s of ['__proto__','constructor','toString','diagnostic-must-not-display','5.11.0\nprivate']) {
+  for (const s of ['__proto__','constructor','toString','diagnostic-must-not-display','5.11.1\nprivate']) {
     const source={...change('releases.selected.bridge',s),nextStep:s,version:s,extra:s,profileComparison:{alias:s}};
     const r=show(source,now);
     assert.equal(r.action,'not-ready');

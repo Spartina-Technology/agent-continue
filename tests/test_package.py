@@ -44,6 +44,9 @@ class WindowsBridgeArchiveTests(unittest.TestCase):
             with zipfile.ZipFile(archive) as bundle:
                 name = "bridge/tunnel-supervisor.mjs"
                 self.assertEqual(bundle.read(name), package.shipped_bytes(name, (ROOT / name).read_bytes()))
+                preflight = "native/bootstrap/ssh-preflight.mjs"
+                self.assertIn(preflight, bundle.namelist())
+                self.assertEqual(bundle.read(preflight), package.shipped_bytes(preflight, (ROOT / preflight).read_bytes()))
                 bundle.extractall(extracted)
             # Resolve imports from the extracted payload, never from the checkout.
             subprocess.run(

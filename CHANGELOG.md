@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.11.1] - 2026-12-14
+
+### Fixed
+- **Cross-Version Pre-5.11 Release Verification & Standalone Bridge SSH Preflight (`bridge/release-manager.mjs`, `scripts/check-installed-bridge-labels.mjs`, `scripts/package.py`)**:
+  - Exported `CORE_RELEASE_ENTRYPOINT_FILES` and scoped `inspectInstalledReleases()`, `activateImmutableRelease()` fallback/rollback verification, `rollbackImmutableRelease()`, `resolveActiveRelease()`, and `scripts/check-installed-bridge-labels.mjs` to validate already-installed/prior releases against core entrypoints plus every file signed in that release's own `release-manifest.json`, preserving upgrades and rollbacks from 18-file pre-5.11 releases (such as `5.9.2` / `5.6.0` lacking `bridge/continuity-diagnostics.mjs`) while keeping strict `REQUIRED_RELEASE_FILES` checks for staging/activating new candidates and rejecting tampered prior files.
+  - Bundled `native/bootstrap/ssh-preflight.mjs` inside `BRIDGE_PACKAGE_ENTRIES` (`agent-continue-windows-bridge.zip`) so `windows-bridge-cli.mjs continuity-status` evaluates live SSH/split-routing health directly from extracted standalone Bridge archives (`scripts/check_version_parity.py --expected 5.11.1`).
+
 ## [5.11.0] - 2026-12-14
 
 ### Added & Hardened

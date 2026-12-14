@@ -2,7 +2,11 @@
 
 Start here: [2026-12-14 v5.11.0 Cross-Device & Task Continuity handoff (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) (previous: [2026-12-14 v5.10.0 Auto-Unblock handoff](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)).
 
-## 5.11.0 source candidate (2026-12-14)
+## 5.11.1 source candidate (2026-12-14)
+
+Patch release `5.11.1` preserves cross-version inspection, upgrade fallback, and rollback across intact 18-file pre-5.11 releases (`CORE_RELEASE_ENTRYPOINT_FILES`) and bundles `native/bootstrap/ssh-preflight.mjs` inside `agent-continue-windows-bridge.zip` for standalone `continuity-status` diagnostics, building on the [v5.11.0 Cross-Device & Task Continuity checklist (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md).
+
+## 5.11.0 milestone (2026-12-14)
 
 Start with the [v5.11.0 Cross-Device & Task Continuity checklist (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md),
 [Forge Interface Contract](FORGE-INTERFACE.md), [validation record](../VALIDATION.md), and [Windows Bridge guide](../bridge/README.md).

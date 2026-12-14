@@ -152,14 +152,14 @@ test('read preflight on a live loopback Bridge is advisory and never creates or 
   const settings = {fullAccess:false, workspaceRoots:[workspace], workspaceReadOnly:true};
   const config = path.join(dataDir,'bridge-config.json');
   persistStartupConfig(config,settings);
-  const releaseId = '5.11.0-0123456789ab';
+  const releaseId = '5.11.1-0123456789ab';
   fs.writeFileSync(path.join(dataDir,'current-release.json'),JSON.stringify({schemaVersion:1,releaseId,
-    relativeRoot:'releases/'+releaseId,version:'5.11.0',manifestSha256:'0'.repeat(64)}));
+    relativeRoot:'releases/'+releaseId,version:'5.11.1',manifestSha256:'0'.repeat(64)}));
   fs.writeFileSync(path.join(dataDir,'test.yaml'),JSON.stringify({config_version:1,
     control_plane:{tunnel_id:'test-tunnel',api_key:'env:LOCAL_TEST_ONLY'}}));
   let hold = null, managedChecks = 0, comparisons = 0, agreement = null;
   const bridge = createStreamableHttpBridge({...settings, dataDir, port:0, profileDir:dataDir, openaiProfile:'test',
-    tunnelMode:'openai',version:'5.11.0',releaseId,
+    tunnelMode:'openai',version:'5.11.1',releaseId,
     getTunnelHealth:()=>({profile:'test',ready:true,healthy:true,reachable:true,checkedAt:Date.now()}),
     getStartupRegistrationVerified:()=>false,
     getClientReadPreflight:status=>clientReadPreflightCode(status,dataDir,hold),
@@ -243,7 +243,7 @@ test('a single matching workspace and current managed release are required for a
   const root = fs.mkdtempSync(path.join(dir,'work-'));
   const scope = {fullAccess:false,workspaceRoots:[root]};
   const cfg = path.join(dir,'bridge-config.json');
-  const releaseId = '5.11.0-0123456789ab';
+  const releaseId = '5.11.1-0123456789ab';
   const status = {tunnelMode:'openai', runningReleaseId:releaseId,security:{...scope,paused:false},
     officialProfile:{valid:true,alias:'test',tunnelId:'fixture'},
     tunnelHealth:{profile:'test',checkedAt:Date.now(),ready:true,healthy:true,reachable:true}};
@@ -260,7 +260,7 @@ test('a single matching workspace and current managed release are required for a
     assert.equal(clientReadNextStep({...current,clientReadPreflight:{...preflight,...p}},null,'matched',releaseId).code,code);
   }
   assert.equal(clientReadNextStep(current,'profile_changed','matched',null).code,'review-profile');
-  assert.equal(clientReadNextStep(current,null,'matched','5.11.0-ffffffffffff').code,'review-upgrade');
+  assert.equal(clientReadNextStep(current,null,'matched','5.11.1-ffffffffffff').code,'review-upgrade');
   assert.equal(clientReadNextStep(current,null,'mismatch',releaseId).code,'review-workspace');
   assert.equal(clientReadNextStep(current,null,'matched',releaseId).code,'verify-client-read');
   for (const change of [{oneClickConflict:true},{oneClick:{tunnelId:'other'}},
@@ -274,9 +274,9 @@ test('a single matching workspace and current managed release are required for a
   persistStartupConfig(cfg, scope);
   assert.equal(check().code,'review-upgrade');
   fs.writeFileSync(path.join(dir,'current-release.json'), JSON.stringify({schemaVersion:1,releaseId,
-    relativeRoot:'releases/'+releaseId, version:'5.11.0', manifestSha256:'0'.repeat(64)}));
+    relativeRoot:'releases/'+releaseId, version:'5.11.1', manifestSha256:'0'.repeat(64)}));
   assert.equal(check().root,root);
-  const otherBuild = {runningReleaseId:'5.11.0-ffffffffffff'};
+  const otherBuild = {runningReleaseId:'5.11.1-ffffffffffff'};
   const compare = (diff,code) => {
     assert.equal(clientReadPreflightCode({...status,...diff},dir,null),code);
     assert.equal(check(diff).code ?? 'verify-client-read',code);
@@ -1038,7 +1038,7 @@ test('legacy status distinguishes selected and observed releases without changin
   const read = changes => withLegacyRelease(status, '.', 39140, async () => ({ ...identity, ...changes }));
   const observed = await read({});
   assert.deepEqual(observed, { ...status, runningReleaseId: identity.releaseId });
-  assert.equal(bridgeRuntimeSnapshot(observed, 100, '5.11.0-abcdef123456').releaseMatches, false);
+  assert.equal(bridgeRuntimeSnapshot(observed, 100, '5.11.1-abcdef123456').releaseMatches, false);
   for (const changes of [{ state: 'Unknown' }, { pid: 43 }, { port: 39141 }]) assert.equal(await read(changes), status);
   for (const item of [observed, { ...status, security: { paused: true } }, { ...status, tunnelMode: 'local' }]) {
     assert.equal(await withLegacyRelease(item, '.', 39140, assert.fail), item);
@@ -1478,10 +1478,10 @@ test('an overdue poll overrides stale healthy flags without denying HTTP reachab
 });
 
 test('same-version rebuilds compare by release identity, not version or missing data', () => {
-  const id = '5.11.0-aaaaaaaaaaaa';
+  const id = '5.11.1-aaaaaaaaaaaa';
   const snapshot = other => bridgeRuntimeSnapshot({ runningReleaseId: id }, 100, other);
   assert.equal(snapshot(id).releaseMatches, true);
-  assert.equal(snapshot('5.11.0-bbbbbbbbbbbb').releaseMatches, false);
+  assert.equal(snapshot('5.11.1-bbbbbbbbbbbb').releaseMatches, false);
   assert.equal(snapshot('private/path').selectedReleaseId, null);
   assert.equal(snapshot(null).releaseMatches, null);
   assert.equal(bridgeRuntimeSnapshot({}, 100, id).releaseMatches, null);
