@@ -1329,10 +1329,10 @@ async function pauseLocked(job, message, event = 'paused', diagnostic = null, in
     || pending.dispatched === true || pending.commitUncertain === true);
   let submissionFenceUntil = null;
   const pausedRunId = token();
+  const pauseNow = Date.now();
   const makePaused = () => {
     receipt = job.enabled && job.phase === 'sending' && !ambiguousRecovery()
       ? pendingForRun.find(pending => pending.confirmedReceipt && !pending.receiptAccounted) : null;
-    const pauseNow = Date.now();
     const pausedAgentState = diagnostic?.code === 'oauth-required' || diagnostic?.code === 'captcha-required' ? 'waiting-auth'
       : diagnostic?.code === 'decision-blocked-safety' ? 'waiting-decision'
       : ['limit-reached', 'queue-complete', 'marker-reached'].includes(event) ? 'completed'

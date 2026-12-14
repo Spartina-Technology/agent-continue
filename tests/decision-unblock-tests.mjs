@@ -786,3 +786,42 @@ test('activity-export sanitizes Layer-3 events/fields and strips raw labels and 
   assert.equal(exported.logs[2].event, 'action-executed-but-still-blocked');
   assert.equal(exported.logs[2].diagnostic.policyOutcome, 'still-blocked');
 });
+
+test('background pauseLocked converges in bounded writes when storage.set takes >= 5ms', async () => {
+  const h = await createBackgroundHarness();
+  const startReply = await h.message({
+    type: 'START',
+    tabId: 17,
+    targetUrl: dotUrl,
+    config: { intervalMinutes: 20, prompt: 'Continue.' },
+  });
+  assert.equal(startReply.ok, true);
+
+  const sendReply = await h.message({ type: 'SEND_NOW' });
+  assert.equal(sendReply.ok, true);
+  assert.equal(sendReply.job.agentStatus.state, 'working');
+
+  const originalSessionSet = h.chrome.storage.session.set.bind(h.chrome.storage.session);
+  let sessionSetCalls = 0;
+  h.chrome.storage.session.set = async value => {
+    sessionSetCalls += 1;
+    await new Promise(resolve => setTimeout(resolve, 8));
+    return originalSessionSet(value);
+  };
+
+  let timer;
+  const startedAt = Date.now();
+  const pauseRes = await Promise.race([
+    h.message({ type: 'PAUSE' }),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('PAUSE hung due to non-converging persistPaused loop')), 2000);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(pauseRes.ok, true);
+  assert.equal(pauseRes.job.enabled, false);
+  assert.equal(pauseRes.job.agentStatus.state, 'idle');
+  assert.ok(sessionSetCalls >= 1 && sessionSetCalls <= 2, `Expected <= 2 session.set writes on PAUSE, got ${sessionSetCalls}`);
+  assert.ok(elapsedMs < 1000, `Expected PAUSE to finish in < 1000ms, took ${elapsedMs}ms`);
+});
