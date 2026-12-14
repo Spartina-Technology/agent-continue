@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.11.0] - 2026-12-14
+
+### Added & Hardened
+- **Universal `taskId` Receipts, Bounded Audit Rotation & Scoped Reversible Delivery (`bridge/mcp-security.mjs`, `native/desktop-commander/windows-full-mcp.mjs`, `bridge/streamable-http-server.mjs`, `scripts/hosted-reversible-delivery-acceptance.mjs`)**:
+  - Added optional sanitized `taskId` (`^[A-Za-z0-9._:-]{1,128}$`) input schema & pre-dispatch validation across **all 26 MCP tools**, non-blind task re-query support in `windows_status`, `GET /ext/logs?taskId=...`, `GET /api/logs?taskId=...`, and `windows-bridge-cli.mjs task-status`, plus bounded 4 MiB `.previous.jsonl` `audit.jsonl` rotation (preserving exact 6-key `readReceipt` compatibility when `taskId` is omitted).
+  - Added atomic `write_file` `mode: 'create_only'` (`wx` flag) with fail-closed `idempotencyKey` deduplication (`EEXIST_IDEMPOTENT`) and `sha256` output, paired with `scripts/hosted-reversible-delivery-acceptance.mjs` (independent readback + hash/inode-guarded cleanup that preserves user-modified files and verifies lost-reply recovery without blind resends).
+- **Jump-Aware SSH Preflight, Three-State Continuity & Release Hygiene (`native/bootstrap/ssh-preflight.mjs`, `bridge/continuity-diagnostics.mjs`, `bridge/windows-bridge-cli.mjs`, `bridge/release-manager.mjs`)**:
+  - Exported `resolveJumpRoutes()` in `ssh-preflight.mjs` to classify `ProxyJump` chains (`jump-hop-reachable`, `jump-hop-unreachable`, `jump-hop-unconfigured`) and surface jump-fallback availability on direct-timeout private targets without altering `local-only` or existing blockers.
+  - Added `bridge/continuity-diagnostics.mjs` (`CONTINUITY_STATES`: `ready`, `expected-offline`, `unobserved`, `real-fault`), `validateColabTaskReceipt()`, `verifyStreamingEndpointCompletion()`, `readEasyConnectReconcileReceipt()`, and `collectContinuitySnapshot()`, wired into `windows-bridge-cli.mjs continuity-status` alongside `prune-releases --dry-run` / fenced cleanup and `REQUIRED_BRIDGE_FILES` parity.
+- **Multi-Host Support Matrix, Forge Interface Contract & Diagrams (`config.js`, `docs/FORGE-INTERFACE.md`, `docs/ASSISTANTS.md`, `docs/figures/*.drawio`)**:
+  - Exported deep-frozen `HOST_SUPPORT_MATRIX` & `getHostSupportScope()` separating ChatGPT / Your Dot / Gemini / Claude / CLI capabilities and added independent per-host regression tests, `docs/FORGE-INTERFACE.md`, `docs/handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md`, updated Kunling v2 Draw.io SVGs, and full `5.11.0` parity (`scripts/check_version_parity.py --expected 5.11.0`).
+
 ## [5.10.0] - 2026-12-14
 
 ### Added & Hardened

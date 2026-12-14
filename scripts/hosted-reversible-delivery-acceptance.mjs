@@ -411,6 +411,7 @@ export function revertReversibleDelivery(delivery, options = {}) {
     try { fs.rmdirSync(delivery.runDir); } catch { /* keep non-empty directory */ }
   }
 
+  const hasExpectedInode = Boolean(expectedInode && typeof expectedInode === 'object');
   const artifactRemaining = pathExistsSync(artifactPath);
   const runDirRemaining = delivery?.runDir ? pathExistsSync(delivery.runDir) : false;
   const zeroResidue = !artifactRemaining && !runDirRemaining;
@@ -422,7 +423,7 @@ export function revertReversibleDelivery(delivery, options = {}) {
     reason: 'reverted_cleanly',
     artifactPath,
     verifiedSha256: expectedSha256,
-    inodeMatched: true,
+    inodeMatched: hasExpectedInode ? true : null,
     zeroResidue,
   };
 }

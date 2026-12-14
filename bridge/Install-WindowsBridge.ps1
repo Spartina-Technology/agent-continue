@@ -880,7 +880,7 @@ function Publish-BridgeImmutableRelease {
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '5.10.0',
+    [string]$Version = '5.11.0',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
     [scriptblock]$ObserveDaemon = $null,
@@ -1223,6 +1223,7 @@ Write-BridgeInstallLog "Resolved Node.js executable: $nodeExe"
 $bridgeFiles = @(
   'bridge-events.mjs',
   'bridge-launcher.mjs',
+  'continuity-diagnostics.mjs',
   'extension-pairing.mjs',
   'mcp-security.mjs',
   'mcp-stdio-launcher.mjs',
@@ -1247,7 +1248,7 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '5.10.0' -ObserveDaemon {
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '5.11.0' -ObserveDaemon {
   Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 }
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."

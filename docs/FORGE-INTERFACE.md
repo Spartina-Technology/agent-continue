@@ -28,7 +28,7 @@ Agent Continue and an external orchestrator exchange **only** explicit `taskId` 
   ```text
   ^[A-Za-z0-9._:-]{1,128}$
   ```
-  Accepted as optional `taskId` on **all 26 MCP tools** (while preserving `additionalProperties: false`) and as optional `idempotencyKey` (`TASK_ID_RE`) on `write_file`. Invalid values fail validation immediately before tool execution (`Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).`).
+  Accepted as optional `taskId` on **all 26 MCP tools** and as optional `idempotencyKey` (`TASK_ID_RE`) on `write_file` (tool schemas advertise `additionalProperties: false`, while runtime stays backwards-compatible with benign extra keys and explicitly rejects malformed `taskId` and cross-tool `idempotencyKey`). Invalid values fail validation immediately before tool execution (`Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).`).
 - **Browser Extension Scheduler (`config.js`, `background.js`, `activity-export.js`):**
   ```text
   ^[A-Za-z0-9._:-]{1,64}$
@@ -100,10 +100,10 @@ When an orchestrator receives a transport timeout, dropped HTTP/SSE response, `o
 
 | Interface | Transport & Auth | Request Form | Returned Fields |
 | :--- | :--- | :--- | :--- |
-| **MCP Tool** | Streamable HTTP (`/mcp`) or OpenAI Tunnel `stdio` | `windows_status({ taskId: "<id>", includeTaskReceipts: true, receiptLimit: 20 })` | `taskReceipts[]`, `taskReceiptCount`, `receiptQuery: { taskId, matched }` |
-| **Extension Log API** | Loopback `127.0.0.1:39140..39150` + `X-Agent-Continue-Ext-Token` (`403` on proxy headers) | `GET /ext/logs?taskId=<id>&limit=50` | Filtered unified HTTP + stdio `audit[]` receipts + `taskIdFilter` |
-| **Operator Local API** | Loopback `127.0.0.1:39140..39150` + `X-Bridge-Local-Token` (`403` on proxy headers) | `GET /api/logs?taskId=<id>&limit=50` | Filtered unified HTTP + stdio `audit[]` receipts + `taskIdFilter` |
-| **Windows Bridge CLI** | Local Windows host shell | `node bridge/windows-bridge-cli.mjs task-status --task-id <id>` | Non-secret JSON summary matching `taskId` from local receipts / `/api/logs?taskId=...` |
+| **MCP Tool (`fullAccess: true` only)** | Streamable HTTP (`/mcp`) or OpenAI Tunnel `stdio` (requires `fullAccess: true`; intentionally excluded in scoped `fullAccess: false` workspaces) | `windows_status({ taskId: "<id>", includeTaskReceipts: true, receiptLimit: 20 })` | `taskReceipts[]`, `taskReceiptCount`, `receiptQuery: { taskId, matched }` |
+| **Extension Log API** | Loopback `127.0.0.1:39140..39150` + `X-Agent-Continue-Ext-Token` (`403` on proxy headers; works in both `fullAccess` and scoped workspaces) | `GET /ext/logs?taskId=<id>&limit=50` | Filtered unified HTTP + stdio `audit[]` receipts + `taskIdFilter` |
+| **Operator Local API** | Loopback `127.0.0.1:39140..39150` + `X-Bridge-Local-Token` (`403` on proxy headers; works in both `fullAccess` and scoped workspaces) | `GET /api/logs?taskId=<id>&limit=50` | Filtered unified HTTP + stdio `audit[]` receipts + `taskIdFilter` |
+| **Windows Bridge CLI** | Local Windows host shell | `node bridge/windows-bridge-cli.mjs task-status --task-id <id>` | Non-secret JSON summary matching `taskId` directly from local `audit.jsonl` / `audit.previous.jsonl` |
 
 - **Decision after Re-Query:**
   - Receipt found with `outcome: 'ok'` (and matching `artifactSha256` for `create_only`): treat as committed; proceed directly to independent readback or next step without re-sending.
@@ -116,16 +116,16 @@ When an orchestrator receives a transport timeout, dropped HTTP/SSE response, `o
 
 External orchestrators targeting browser assistants must respect `HOST_SUPPORT_MATRIX` and `getHostSupportScope(kind)` exported from [`config.js`](../config.js):
 
-| `kind` | `scheduledSend` | `autoAllow` | `takeoverDelegation` | `decisionPolicy` | `optionalHostPermission` | `mcpTransport` | `taskIdCorrelation` |
-| :--- | :---: | :---: | :---: | :--- | :---: | :--- | :---: |
-| `'chatgpt'` | `true` | `true` | `false` | `'supported'` | `false` | `openai-official-tunnel-or-public-https-oauth` | `true` |
-| `'dot'` | `true` | `true` | `true` | `'supported'` | `false` | `openai-official-tunnel-or-public-https-oauth` | `true` |
-| `'gemini'` | `true` | `true` | `false` | `'unverified-manual-only'` | `true` | `public-https-oauth21-pkce` | `true` |
-| `'claude'` | `true` | `true` | `false` | `'unverified-manual-only'` | `true` | `public-https-oauth21-pkce` | `true` |
-| `'cli-mcp'` | `false` | `false` | `false` | `'not-applicable'` | `false` | `loopback-or-public-https-bearer` | `true` |
+| `kind` | `scheduledSend` | `autoAllow` | `takeoverDelegation` | `decisionPolicy` | `decisionPolicyDomUnblock` | `optionalHostPermission` | `mcpTransport` | `taskIdCorrelation` |
+| :--- | :---: | :---: | :---: | :--- | :---: | :---: | :--- | :---: |
+| `'chatgpt'` | `true` | `true` | `false` | `'supported'` | `false` | `false` | `openai-official-tunnel-or-public-https-oauth` | `true` |
+| `'dot'` | `true` | `true` | `true` | `'supported'` | `true` | `false` | `openai-official-tunnel-or-public-https-oauth` | `true` |
+| `'gemini'` | `true` | `true` | `false` | `'unverified-manual-only'` | `false` | `true` | `public-https-oauth21-pkce` | `true` |
+| `'claude'` | `true` | `true` | `false` | `'unverified-manual-only'` | `false` | `true` | `public-https-oauth21-pkce` | `true` |
+| `'cli-mcp'` | `false` | `false` | `false` | `'not-applicable'` | `false` | `false` | `loopback-or-public-https-bearer` | `true` |
 
 - **Dot Takeover Isolation:** `takeoverDelegation` is strictly `true` **only** for `'dot'` (`https://chatgpt.com/dots/*`). `chatgpt` (`/c/...`), `gemini`, and `claude` fail closed on takeover / OAuth handover prompts (`oauth-required`).
-- **Decision Policy Honesty:** Layer-3 structured decision card automation (`decisionPolicy`) is `'supported'` on `chatgpt`/`dot` (with active DOM card handlers targeting `dot`), `'unverified-manual-only'` on `gemini` and `claude` (human selection required), and `'not-applicable'` for `cli-mcp`.
+- **Decision Policy Honesty:** Layer-3 structured decision card schema (`decisionPolicy`) is `'supported'` on `chatgpt`/`dot` while DOM auto-unblock (`decisionPolicyDomUnblock`) is `true` **only** for `'dot'`, `'unverified-manual-only'` on `gemini` and `claude` (human selection required), and `'not-applicable'` for `cli-mcp`.
 - **Optional Host Gate:** `gemini` and `claude` require explicit user grant via `chrome.permissions.request`; revocation fails closed immediately across scheduling, discovery, and content scripts.
 
 ---
@@ -144,14 +144,14 @@ External orchestrators targeting browser assistants must respect `HOST_SUPPORT_M
 | :--- | :--- | :--- |
 | **`ready`** | Fresh verified healthy operation | Observation age `<= 35,000 ms`, active Bridge/tunnel or split-route verified, clean streaming completion (`[DONE]` or clean EOF), or Colab receipt within budget and released |
 | **`expected-offline`** | Intentional pause, hold, or quiet hours (NOT a fault) | Operator Kill Switch (`paused: true`), `profile_changed` safety hold, scheduler quiet hours, or intentionally disconnected VPN (`Offline` reconcile state) with no route hijack or file corruption |
-| **`unobserved`** | Missing, stale, or never-tested signal (NOT proven down or faulty) | Observation absent or `> 35,000 ms` old, optional endpoint / URL omitted, missing EasyConnect reconcile receipt file, or subsystem never exercised |
+| **`unobserved`** | Missing, stale, or never-tested signal (NOT proven down or faulty) | Bridge/`installation` observation absent or `> 35,000 ms` old (or `reconcile` older than opt-in `reconcileMaxAgeMs`), optional endpoint / URL omitted, missing EasyConnect reconcile receipt file, or subsystem never exercised |
 | **`real-fault`** | Verified failure or invariant violation | `bridge-port.json` points to live PID yet daemon unreachable; `defaultRouteUsesEasyConnect === true` (`0.0.0.0/0` hijack); corrupt policy/release pointer; tunnel/relay error; truncated stream; or Colab budget overrun / unreleased leak |
 
 `collectContinuitySnapshot(options)` combines installation review, `sshPreflight` (including `splitRouting` and `jumpRoutes`), `reconcileReceipt`, optional `colabReceipt`, and optional `endpointProbe` into a sanitized JSON report with per-subsystem `continuityState` and `overallState` — never collapsing `expected-offline` or `unobserved` into `real-fault`.
 
 ### 6.2 Jump-Aware SSH Preflight (`native/bootstrap/ssh-preflight.mjs`)
 
-- `resolveJumpRoutes(hosts, probes)` parses `ProxyJump` chains (comma-separated hops, stripping `user@` and `:port`), walks aliases cycle-safely (`visited` Set, max depth `8`), and classifies each jump-configured host as `'jump-hop-reachable' | 'jump-hop-unreachable' | 'jump-hop-unconfigured'`.
+- `resolveJumpRoutes(hosts, probes)` parses the initial hop from comma-separated `ProxyJump` lists (stripping `user@` and `:port`), walks alias `ProxyJump` chains cycle-safely (`visited` Set, max depth `8`), and classifies each jump-configured host as `'jump-hop-reachable' | 'jump-hop-unreachable' | 'jump-hop-unconfigured'`.
 - On non-`localOnly` `runSshPreflight()`, reports attach `jumpRoutes` plus additive summary fields (`reachableDirectCount`, `reachableJumpCount`, `jumpFallbackAvailable`). Direct TCP unreachability to a private node (e.g., `gpu-node-1`) is paired with an actionable jump-route note whenever `bastion-node` is `'jump-hop-reachable'`.
 - `ssh_exec` / `research_ssh` accept up to `4` validated `fallbackJumpHosts` and switch hops **only** on SSH transport failures (`exitCode === 255 || timedOut === true`), never on remote command exit codes `1..254`.
 
@@ -188,7 +188,7 @@ External orchestrators launching bounded GPU or Colab workloads correlate receip
 | `'completed-within-budget'` | `'ready'` | `true` | Valid `taskId`, `budgetUnitsMax > 0`, `idleTimeoutMinutes > 0`, `endedAt` present & valid, `releaseConfirmed === true`, `budgetUnitsUsed <= budgetUnitsMax`, `!overrunDetected` |
 | `'running-within-budget'` | `'ready'` | `true` | Valid running receipt (`endedAt` null/absent), `budgetUnitsUsed <= budgetUnitsMax`, `!overrunDetected` |
 | `'budget-exceeded'` | `'real-fault'` | `false` | `overrunDetected === true` or `budgetUnitsUsed > budgetUnitsMax` |
-| `'unreleased-leak'` | `'real-fault'` | `false` | `endedAt` present while `releaseConfirmed !== true` |
+| `'unreleased-leak'` | `'real-fault'` | `false` | `endedAt` present while `releaseConfirmed !== true`, OR active session sets `idleTimeoutExceeded` / `unreleasedLeak` / `leakDetected` / `nowMs - lastActivityAt > idleTimeoutMinutes * 60000` |
 | `'unobserved'` | `'unobserved'` | `false` | Missing receipt, invalid `taskId`, invalid timestamps, or non-positive limits (`budgetUnitsMax <= 0` or `idleTimeoutMinutes <= 0`) |
 
 ---

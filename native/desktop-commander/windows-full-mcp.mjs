@@ -9,14 +9,17 @@ import { fileURLToPath } from 'node:url';
 import {
   COMPUTER_USE_TOOLS,
   TASK_ID_RE,
+  acquireIdempotencyLock,
   annotateToolDefinition,
   createSecurityGuard,
+  isSensitivePath,
   readAuditReceipts,
+  releaseIdempotencyLock,
   sanitizeAuditString,
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.10.0';
+export const SERVER_VERSION = '5.11.0';
 export const COMPUTER_USE_TOOL_NAMES = Object.freeze([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -1021,6 +1024,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
   const homedir = options.homedir ?? os.homedir();
   const activeEphemeralPids = new Set();
   const sessions = new Map();
+  const inFlightCreateKeys = new Set();
+  const committedCreateKeys = new Set();
+  const pendingIdemLocks = new Map();
 
   const enforceSecurity = options.enforceSecurity === true || Boolean(options.managedConfig);
   const { policyFilePath: resolvedPolicyFilePath, auditLogPath: resolvedAuditLogPath } = resolveStdioSecurityPaths(options, baseEnv);
@@ -1039,6 +1045,18 @@ export function createWindowsFullMcpRuntime(options = {}) {
         ...(typeof options.computerUseEnabled === 'boolean' ? { computerUseEnabled: options.computerUseEnabled } : {}),
       })
     : null);
+
+  function shouldProtectSensitivePaths() {
+    return security ? security.getState().protectSensitivePaths : options.protectSensitivePaths !== false;
+  }
+
+  function releasePendingIdempotencyLock(key) {
+    if (typeof key !== 'string' || !key) return;
+    const handle = pendingIdemLocks.get(key);
+    if (!handle) return;
+    pendingIdemLocks.delete(key);
+    releaseIdempotencyLock(handle);
+  }
 
   function readRuntimePolicy() {
     if (!resolvedPolicyFilePath) {
@@ -1598,7 +1616,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return { path: file, encoding: 'utf8', bytesRead: rawBuffer.length, totalBytes: st.size, truncated, content: text };
   }
 
-  async function writeFileTool(args) {
+  async function writeFileTool(args, { deferLock = false } = {}) {
     const file = expandHomePath(args?.path, homedir);
     if (typeof args?.content !== 'string') throw new Error('content must be a string.');
     const encoding = args?.encoding ?? 'utf8';
@@ -1611,46 +1629,77 @@ export function createWindowsFullMcpRuntime(options = {}) {
         (typeof args.idempotencyKey !== 'string' || !TASK_ID_RE.test(args.idempotencyKey))) {
       throw new Error('Invalid idempotencyKey (must match ^[A-Za-z0-9._:-]{1,128}$).');
     }
-    if (mode === 'create_only' && args?.idempotencyKey && resolvedAuditLogPath) {
-      const existingReceipts = readAuditReceipts({
-        auditLogPath: resolvedAuditLogPath,
-        idempotencyKey: args.idempotencyKey,
-        limit: 200,
-      });
-      if (existingReceipts.some(row => row.outcome === 'ok')) {
+    const createOnlyKey = mode === 'create_only' && args?.idempotencyKey ? args.idempotencyKey : '';
+    if (createOnlyKey) {
+      if (inFlightCreateKeys.has(createOnlyKey) || committedCreateKeys.has(createOnlyKey)) {
         throw new Error('EEXIST_IDEMPOTENT: create_only idempotencyKey already committed; inspect task receipts instead of rewriting.');
       }
-    }
-    if (args?.createDirs !== false) {
-      await fsp.mkdir(path.dirname(file), { recursive: true });
+      if (resolvedAuditLogPath) {
+        const existingReceipts = readAuditReceipts({
+          auditLogPath: resolvedAuditLogPath,
+          idempotencyKey: createOnlyKey,
+          toolName: 'write_file',
+          outcome: 'ok',
+          limit: 1,
+        });
+        if (existingReceipts.length > 0) {
+          throw new Error('EEXIST_IDEMPOTENT: create_only idempotencyKey already committed; inspect task receipts instead of rewriting.');
+        }
+      }
+      inFlightCreateKeys.add(createOnlyKey);
     }
     const bytes = encoding === 'base64' ? Buffer.from(args.content, 'base64') : Buffer.from(args.content, 'utf8');
-    if (mode === 'create_only') {
-      const handle = await fsp.open(file, 'wx', 0o600);
-      try {
-        let written = 0;
-        while (written < bytes.length) {
-          const res = await handle.write(bytes, written, bytes.length - written, written);
-          if (res.bytesWritten === 0) throw new Error('Short write while creating file.');
-          written += res.bytesWritten;
-        }
-        await handle.sync();
-      } catch (err) {
-        await handle.close().catch(() => {});
-        await fsp.unlink(file).catch(() => {});
-        throw err;
+    let idemLockHandle = null;
+    try {
+      if (createOnlyKey && resolvedAuditLogPath) {
+        idemLockHandle = acquireIdempotencyLock(resolvedAuditLogPath, createOnlyKey);
       }
-      await handle.close();
-      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-      return {
-        path: file,
-        bytesWritten: bytes.length,
-        mode: 'create_only',
-        created: true,
-        sha256,
-        ...(args?.taskId ? { taskId: args.taskId } : {}),
-        ...(args?.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
-      };
+      if (args?.createDirs !== false) {
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+      }
+      if (mode === 'create_only') {
+        const handle = await fsp.open(file, 'wx', 0o600);
+        try {
+          let written = 0;
+          while (written < bytes.length) {
+            const res = await handle.write(bytes, written, bytes.length - written, written);
+            if (res.bytesWritten === 0) throw new Error('Short write while creating file.');
+            written += res.bytesWritten;
+          }
+          await handle.sync();
+        } catch (err) {
+          await handle.close().catch(() => {});
+          await fsp.unlink(file).catch(() => {});
+          throw err;
+        }
+        await handle.close();
+        const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+        if (createOnlyKey) {
+          inFlightCreateKeys.delete(createOnlyKey);
+          committedCreateKeys.add(createOnlyKey);
+          if (idemLockHandle) {
+            if (deferLock || options.deferIdempotencyLockRelease === true) {
+              pendingIdemLocks.set(createOnlyKey, idemLockHandle);
+              idemLockHandle = null;
+            } else {
+              releaseIdempotencyLock(idemLockHandle);
+              idemLockHandle = null;
+            }
+          }
+        }
+        return {
+          path: file,
+          bytesWritten: bytes.length,
+          mode: 'create_only',
+          created: true,
+          sha256,
+          ...(args?.taskId ? { taskId: args.taskId } : {}),
+          ...(args?.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
+        };
+      }
+    } finally {
+      if (createOnlyKey) inFlightCreateKeys.delete(createOnlyKey);
+      if (idemLockHandle) releaseIdempotencyLock(idemLockHandle);
     }
     if (mode === 'append') {
       await fsp.appendFile(file, bytes);
@@ -1739,9 +1788,40 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return { path: rootDir, count: entries.length, truncated, entries };
   }
 
+  async function assertNoSensitiveTreeContent(dirPath, depth = 0) {
+    if (depth > 8 || !shouldProtectSensitivePaths()) return;
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dirPath, entry.name);
+      if (isSensitivePath(full, {
+        protectSensitivePaths: true,
+        auditLogPath: resolvedAuditLogPath,
+        includeContainerDirs: entry.isDirectory(),
+        platform,
+      })) {
+        throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (source).');
+      }
+      if (entry.isDirectory()) {
+        await assertNoSensitiveTreeContent(full, depth + 1);
+      }
+    }
+  }
+
   async function moveFileTool(args) {
     const src = expandHomePath(args?.source, homedir);
     const dst = expandHomePath(args?.destination, homedir);
+    const protect = shouldProtectSensitivePaths();
+    if (isSensitivePath(src, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: true, platform })) {
+      throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (source).');
+    }
+    if (isSensitivePath(dst, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: true, platform })) {
+      throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (destination).');
+    }
+    const srcStat = await fsp.lstat(src).catch(() => null);
+    if (srcStat && !srcStat.isSymbolicLink() && srcStat.isDirectory()) {
+      await assertNoSensitiveTreeContent(src, 0);
+    }
     const overwrite = args?.overwrite === true;
     const dstExists = await fsp.lstat(dst).then(() => true).catch(() => false);
     if (dstExists && !overwrite) {
@@ -1790,6 +1870,10 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   async function searchFilesTool(args) {
     const rootDir = expandHomePath(args?.path, homedir);
+    const protect = shouldProtectSensitivePaths();
+    if (isSensitivePath(rootDir, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: true, platform })) {
+      throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (path).');
+    }
     if (typeof args?.pattern !== 'string' || !args.pattern.length || args.pattern.length > 256) {
       throw new Error('pattern must be a 1..256 character string.');
     }
@@ -1816,6 +1900,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
         if (matches.length >= maxResults || Date.now() > deadline) { truncated = true; return; }
         if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
+        if (isSensitivePath(full, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: entry.isDirectory(), platform })) {
+          continue;
+        }
         if (entry.isDirectory()) {
           if (depth < maxDepth && !['.git', 'node_modules'].includes(entry.name)) {
             await walk(full, depth + 1);
@@ -2467,6 +2554,14 @@ export function createWindowsFullMcpRuntime(options = {}) {
   }
 
   async function callTool(name, args = {}) {
+    return executeTool(name, args, { deferLock: options.deferIdempotencyLockRelease === true });
+  }
+
+  async function executeTool(name, args = {}, { deferLock = false } = {}) {
+    if (args && typeof args === 'object' && !Array.isArray(args) &&
+        name !== 'write_file' && args.idempotencyKey !== undefined) {
+      throw new Error('idempotencyKey is only supported on write_file.');
+    }
     if (args && typeof args === 'object' && !Array.isArray(args) && args.taskId !== undefined) {
       if (typeof args.taskId !== 'string' || !TASK_ID_RE.test(args.taskId)) {
         throw new Error('Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).');
@@ -2495,7 +2590,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       case 'read_file':
         return readFileTool(args);
       case 'write_file':
-        return writeFileTool(args);
+        return writeFileTool(args, { deferLock });
       case 'edit_file':
         return editFileTool(args);
       case 'create_directory':
@@ -2611,7 +2706,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
             reason: decision.code,
             durationMs: 0,
             taskId: rawArgs?.taskId,
-            idempotencyKey: rawArgs?.idempotencyKey,
+            idempotencyKey: toolName === 'write_file' ? rawArgs?.idempotencyKey : undefined,
           });
           const blockedPayload = { ok: false, error: sanitizeAuditString(decision.message, 320) || 'Tool call blocked by security policy.' };
           return {
@@ -2653,7 +2748,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       }
       const startedAt = Date.now();
       try {
-        const payload = await callTool(toolName, rawArgs);
+        const payload = await executeTool(toolName, rawArgs, { deferLock: true });
         if (enforceSecurity && security) {
           security.recordAudit({
             principal: stdioPrincipal,
@@ -2662,10 +2757,13 @@ export function createWindowsFullMcpRuntime(options = {}) {
             outcome: 'ok',
             durationMs: Math.max(0, Date.now() - startedAt),
             taskId: rawArgs?.taskId,
-            idempotencyKey: rawArgs?.idempotencyKey,
+            idempotencyKey: toolName === 'write_file' ? rawArgs?.idempotencyKey : undefined,
             artifactSha256: payload?.sha256 ?? payload?.structuredContent?.sha256,
             routeUsed: payload?.routeUsed ?? payload?.structuredContent?.routeUsed,
           });
+        }
+        if (options.deferIdempotencyLockRelease !== true && toolName === 'write_file' && rawArgs?.idempotencyKey) {
+          releasePendingIdempotencyLock(rawArgs.idempotencyKey);
         }
         if (payload && typeof payload === 'object' && Array.isArray(payload.__mcpContent)) {
           return {
@@ -2698,8 +2796,11 @@ export function createWindowsFullMcpRuntime(options = {}) {
             reason: errorMessage,
             durationMs: Math.max(0, Date.now() - startedAt),
             taskId: rawArgs?.taskId,
-            idempotencyKey: rawArgs?.idempotencyKey,
+            idempotencyKey: toolName === 'write_file' ? rawArgs?.idempotencyKey : undefined,
           });
+        }
+        if (options.deferIdempotencyLockRelease !== true && toolName === 'write_file' && rawArgs?.idempotencyKey) {
+          releasePendingIdempotencyLock(rawArgs.idempotencyKey);
         }
         const errorPayload = { ok: false, error: errorMessage };
         return {
@@ -2738,7 +2839,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return false;
   }
 
-  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren, hasRunningChildren };
+  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren, hasRunningChildren, releasePendingIdempotencyLock };
 }
 
 export function encodeStdioFrame(responseObj, framing = 'ndjson') {

@@ -63,7 +63,7 @@
         <mxCell id="w_task" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn &amp;amp; Split-Route&lt;/b&gt;&lt;br&gt;&lt;i&gt;RestartCount=999&lt;/i&gt; (hidden &lt;i&gt;pwsh&lt;/i&gt;)&lt;br&gt;&lt;i&gt;reconcileReceipt&lt;/i&gt; + DNS check" vertex="1">
           <mxGeometry x="360" y="520" width="246" height="102" as="geometry" />
         </mxCell>
-        <mxCell id="w_update" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Non-Blind Re-Query &amp;amp; Scope&lt;/b&gt;&lt;br&gt;&lt;i&gt;windows_status({taskId})&lt;/i&gt;&lt;br&gt;&lt;i&gt;/ext/logs?taskId&lt;/i&gt; · &lt;i&gt;review-install&lt;/i&gt;" vertex="1">
+        <mxCell id="w_update" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Non-Blind Re-Query &amp;amp; Scope&lt;/b&gt;&lt;br&gt;&lt;i&gt;/ext/logs?taskId&lt;/i&gt; · &lt;i&gt;/api/logs&lt;/i&gt;&lt;br&gt;&lt;i&gt;windows_status(full)&lt;/i&gt; · &lt;i&gt;review-install&lt;/i&gt;" vertex="1">
           <mxGeometry x="648" y="520" width="234" height="102" as="geometry" />
         </mxCell>
 
@@ -127,7 +127,7 @@
         <mxCell id="rz_heal" parent="1" style="shape=note;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.6;fontSize=9.8;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn / Pause&lt;/b&gt;&lt;br&gt;&lt;i&gt;expected-offline&lt;/i&gt; vs &lt;i&gt;fault&lt;/i&gt;" vertex="1">
           <mxGeometry x="1244" y="172" width="152" height="58" as="geometry" />
         </mxCell>
-        <mxCell id="rz_d2" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Fresh + Split + Jump?&lt;/b&gt;&lt;br&gt;≤35s · no 0/0 hijack" vertex="1">
+        <mxCell id="rz_d2" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Fresh + Split + Jump?&lt;/b&gt;&lt;br&gt;obs ≤35s · no 0/0 hijack" vertex="1">
           <mxGeometry x="942" y="280" width="218" height="90" as="geometry" />
         </mxCell>
         <mxCell id="rz_fb" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.6;dashed=1;dashPattern=6 4;fontSize=10;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;3-State Triage&lt;/b&gt;&lt;br&gt;&lt;i&gt;unobserved&lt;/i&gt; vs &lt;i&gt;real-fault&lt;/i&gt;" vertex="1">

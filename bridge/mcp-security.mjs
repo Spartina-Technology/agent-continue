@@ -9,6 +9,10 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const MAX_AUDIT_READ_FILE_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_AUDIT_FILE_BYTES = 4 * 1024 * 1024;
 const MIN_AUDIT_FILE_BYTES = 4096;
+const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+const AUDIT_LOCK_RETRY_MAX = 60;
+const AUDIT_LOCK_SLEEP_MS = 5;
+const AUDIT_LOCK_STALE_MS = 10000;
 
 export const COMPUTER_USE_TOOLS = new Set([
   'desktop_screenshot',
@@ -72,14 +76,47 @@ const SENSITIVE_PATH_PATTERNS = [
   /(?:^|[\\/])\.git-credentials$/i,
   /(?:^|[\\/])google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
   /(?:^|[\\/])microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
-  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets[\\/].+)$/i,
+  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
+];
+
+const SENSITIVE_CONTAINER_DIR_PATTERNS = [
+  /(?:^|[\\/])agentcontinuebridge(?:[\\/]secrets)?$/i,
+  /(?:^|[\\/])\.ssh$/i,
+  /(?:^|[\\/])\.aws$/i,
+  /(?:^|[\\/])\.azure$/i,
+  /(?:^|[\\/])(?:google[\\/]chrome|microsoft[\\/]edge)[\\/]user data$/i,
 ];
 
 const SENSITIVE_SHELL_PATTERNS = [
-  /agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets[\\/])/i,
+  /agentcontinuebridge[\\/](?:oauth-state\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
+  /audit(?:[.*_?]+)?\.(?:previous\.)?jsonl(?:\.lock)?/i,
   /google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
   /microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
 ];
+
+export function isSensitivePath(targetPath, {
+  protectSensitivePaths = true,
+  auditLogPath = null,
+  includeContainerDirs = false,
+  platform = process.platform,
+} = {}) {
+  if (!protectSensitivePaths || typeof targetPath !== 'string' || !targetPath.trim()) return false;
+  const normalized = normalizeForComparison(targetPath, platform);
+  if (SENSITIVE_PATH_PATTERNS.some(pattern => pattern.test(normalized))) return true;
+  if (includeContainerDirs && SENSITIVE_CONTAINER_DIR_PATTERNS.some(pattern => pattern.test(normalized))) {
+    return true;
+  }
+  if (typeof auditLogPath === 'string' && auditLogPath.trim()) {
+    const normAudit = normalizeForComparison(auditLogPath, platform);
+    const prevAudit = normalizeForComparison(derivePreviousAuditLogPath(auditLogPath), platform);
+    const lockAudit = `${normAudit}.lock`;
+    if (normalized === normAudit || normalized === prevAudit || normalized === lockAudit ||
+        normalized.startsWith(`${normAudit}.idem-`)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function expandUserPath(rawPath, homedir) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
@@ -166,6 +203,90 @@ function derivePreviousAuditLogPath(auditLogPath) {
   return `${trimmed.replace(/\.jsonl$/i, '')}.previous.jsonl`;
 }
 
+function withAuditFileLock(auditLogPath, fn) {
+  if (typeof auditLogPath !== 'string' || !auditLogPath.trim()) return fn();
+  const lockPath = `${auditLogPath.trim()}.lock`;
+  let lockAcquired = false;
+  for (let attempt = 0; attempt < AUDIT_LOCK_RETRY_MAX; attempt++) {
+    let fd = null;
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+      try { fs.writeSync(fd, `${process.pid}\n`); } catch { /* ignore */ }
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      fd = null;
+      lockAcquired = true;
+      break;
+    } catch (err) {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+      }
+      if (err?.code !== 'EEXIST') break;
+      try {
+        const st = fs.lstatSync(lockPath);
+        if (Date.now() - st.mtimeMs > AUDIT_LOCK_STALE_MS) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch { /* ignore */ }
+      Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, AUDIT_LOCK_SLEEP_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (lockAcquired) {
+      try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
+    }
+  }
+}
+
+export function acquireIdempotencyLock(auditLogPath, idempotencyKey) {
+  if (typeof auditLogPath !== 'string' || !auditLogPath.trim() ||
+      typeof idempotencyKey !== 'string' || !TASK_ID_RE.test(idempotencyKey)) {
+    return null;
+  }
+  const digest = crypto.createHash('sha256').update(idempotencyKey, 'utf8').digest('hex').slice(0, 24);
+  const lockPath = `${auditLogPath.trim()}.idem-${digest}.lock`;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd = null;
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+      try { fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n'); } catch { /* ignore */ }
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      fd = null;
+      return { lockPath };
+    } catch (err) {
+      if (fd !== null) {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+      }
+      if (err?.code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        const st = fs.lstatSync(lockPath);
+        stale = (Date.now() - st.mtimeMs) > AUDIT_LOCK_STALE_MS &&
+          readAuditReceipts({
+            auditLogPath,
+            idempotencyKey,
+            toolName: 'write_file',
+            outcome: 'ok',
+            limit: 1,
+          }).length === 0;
+      } catch { stale = false; }
+      if (stale && attempt === 0) {
+        try { fs.unlinkSync(lockPath); continue; } catch { /* ignore */ }
+      }
+      throw new Error('EEXIST_IDEMPOTENT: create_only idempotencyKey already in progress or committed; inspect task receipts instead of rewriting.');
+    }
+  }
+  return null;
+}
+
+export function releaseIdempotencyLock(lockHandle) {
+  if (!lockHandle || typeof lockHandle.lockPath !== 'string' || !lockHandle.lockPath) return;
+  try { fs.unlinkSync(lockHandle.lockPath); } catch { /* ignore */ }
+}
+
 function rotateAuditLogIfNeeded(auditLogPath, maxAuditFileBytes) {
   if (typeof auditLogPath !== 'string' || !auditLogPath.trim()) return true;
   let st = null;
@@ -196,10 +317,13 @@ function rotateAuditLogIfNeeded(auditLogPath, maxAuditFileBytes) {
     }
     try {
       fs.renameSync(auditLogPath, prevPath);
-    } catch {
-      if (prevSt) {
-        fs.unlinkSync(prevPath);
-        fs.renameSync(auditLogPath, prevPath);
+    } catch (renameErr) {
+      if (prevSt && ['EEXIST', 'EPERM', 'EACCES'].includes(renameErr?.code)) {
+        const freshSt = fs.lstatSync(auditLogPath);
+        if (!freshSt.isSymbolicLink() && freshSt.isFile() && freshSt.size >= maxAuditFileBytes) {
+          fs.unlinkSync(prevPath);
+          fs.renameSync(auditLogPath, prevPath);
+        }
       }
     }
   } catch { /* Never break tool execution on non-fatal audit log rotation error */ }
@@ -259,6 +383,7 @@ export function readAuditReceipts({
   taskId = '',
   idempotencyKey = '',
   toolName = '',
+  outcome = '',
   limit = 50,
 } = {}) {
   const currentPath = typeof auditLogPath === 'string' && auditLogPath.trim() ? auditLogPath.trim() : '';
@@ -270,6 +395,7 @@ export function readAuditReceipts({
   const wantTaskId = typeof taskId === 'string' && taskId ? taskId : '';
   const wantIdem = typeof idempotencyKey === 'string' && idempotencyKey ? idempotencyKey : '';
   const wantTool = typeof toolName === 'string' && toolName ? toolName : '';
+  const wantOutcome = typeof outcome === 'string' && outcome ? outcome : '';
   if (wantTaskId && !TASK_ID_RE.test(wantTaskId)) return [];
   if (wantIdem && !TASK_ID_RE.test(wantIdem)) return [];
 
@@ -288,6 +414,7 @@ export function readAuditReceipts({
       if (wantTaskId && row.taskId !== wantTaskId) continue;
       if (wantIdem && row.idempotencyKey !== wantIdem) continue;
       if (wantTool && row.tool !== wantTool) continue;
+      if (wantOutcome && row.outcome !== wantOutcome) continue;
       matched.push(row);
     }
   }
@@ -401,9 +528,13 @@ export function createSecurityGuard(options = {}) {
   let totalCalls = 0;
   let blockedCalls = 0;
 
-  function checkSensitivePath(resolvedPath) {
-    if (!protectSensitivePaths) return false;
-    return SENSITIVE_PATH_PATTERNS.some(pattern => pattern.test(resolvedPath));
+  function checkSensitivePath(resolvedPath, { includeContainerDirs = false } = {}) {
+    return isSensitivePath(resolvedPath, {
+      protectSensitivePaths,
+      auditLogPath,
+      includeContainerDirs,
+      platform,
+    });
   }
 
   function evaluateToolCall({ toolName, args = {}, principal = 'unknown' } = {}) {
@@ -419,12 +550,13 @@ export function createSecurityGuard(options = {}) {
     }
 
     const pathFields = FILESYSTEM_PATH_ARGS.get(toolName);
+    const includeContainerDirs = toolName === 'move_file' || toolName === 'search_files';
     if (pathFields) {
       for (const field of pathFields) {
         const raw = args?.[field];
         if (typeof raw !== 'string' || !raw.trim()) continue;
         const resolved = expandUserPath(raw, homedir);
-        if (checkSensitivePath(resolved)) {
+        if (checkSensitivePath(resolved, { includeContainerDirs })) {
           return {
             allowed: false,
             code: 'sensitive_path_blocked',
@@ -441,10 +573,12 @@ export function createSecurityGuard(options = {}) {
       }
     }
 
-    if (protectSensitivePaths && (toolName === 'windows_powershell' || toolName === 'start_process')) {
+    if (protectSensitivePaths && (toolName === 'windows_powershell' || toolName === 'start_process' || toolName === 'interact_with_process')) {
       const inspected = toolName === 'windows_powershell'
         ? String(args?.script ?? '')
-        : `${String(args?.command ?? '')} ${Array.isArray(args?.args) ? args.args.join(' ') : ''}`;
+        : toolName === 'interact_with_process'
+          ? String(args?.input ?? '')
+          : `${String(args?.command ?? '')} ${Array.isArray(args?.args) ? args.args.join(' ') : ''}`;
       if (SENSITIVE_SHELL_PATTERNS.some(pattern => pattern.test(inspected))) {
         return {
           allowed: false,
@@ -523,9 +657,11 @@ export function createSecurityGuard(options = {}) {
     if (auditLogPath) {
       try {
         fs.mkdirSync(path.dirname(auditLogPath), { recursive: true });
-        if (rotateAuditLogIfNeeded(auditLogPath, maxAuditFileBytes)) {
-          fs.appendFileSync(auditLogPath, JSON.stringify(entry) + '\n', { encoding: 'utf8', mode: 0o600 });
-        }
+        withAuditFileLock(auditLogPath, () => {
+          if (rotateAuditLogIfNeeded(auditLogPath, maxAuditFileBytes)) {
+            fs.appendFileSync(auditLogPath, JSON.stringify(entry) + '\n', { encoding: 'utf8', mode: 0o600 });
+          }
+        });
       } catch { /* Never break tool execution on non-fatal audit log write error */ }
     }
     return entry;

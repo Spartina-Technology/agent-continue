@@ -76,7 +76,7 @@ test('read-only installs refuse incompatible release switches, rollback and stan
   fs.writeFileSync(old.mcpPath,fs.readFileSync(old.mcpPath,'utf8')
     .replace('export const WORKSPACE_READ_ONLY_V1 = true;', ''));
   const stage = src => stageImmutableRelease({installDir,sourceBridgeDir:src.srcBridge,sourceMcpPath:src.mcpPath,
-    version:'5.10.0'});
+    version:'5.11.0'});
   const previous = stage(old);
   const target = stage(current);
   assert.equal(previous.manifest.workspacePolicyVersion,undefined);

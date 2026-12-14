@@ -2997,7 +2997,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '5.10.0-aaaaaaaaaaaa',
+    releaseId: '5.11.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3026,17 +3026,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '5.10.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '5.11.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.10.0');
-    assert.equal(extStatus.version, '5.10.0');
+    assert.equal(apiStatus.version, '5.11.0');
+    assert.equal(extStatus.version, '5.11.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.10.0');
+    assert.equal(extStatus.layers.L2_device.version, '5.11.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3084,9 +3084,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.10.0 markup
+    // /ui non-false-green guard and V5.11.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.10.0'));
+    assert.ok(uiHtml.includes('V5.11.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));

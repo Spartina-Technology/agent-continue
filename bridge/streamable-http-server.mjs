@@ -30,7 +30,7 @@ import { createOAuth21Server } from './oauth-server.mjs';
 import { createExtensionPairing, writePairCodeFile } from './extension-pairing.mjs';
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
 
-const BRIDGE_VERSION = '5.10.0';
+const BRIDGE_VERSION = '5.11.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -298,6 +298,9 @@ export function createStreamableHttpBridge(options = {}) {
   }});
 
   const mcpRuntime = createWindowsFullMcpRuntime({
+    auditLogPath: path.join(dataDir, 'audit.jsonl'),
+    protectSensitivePaths: options.protectSensitivePaths === undefined ? true : options.protectSensitivePaths,
+    deferIdempotencyLockRelease: true,
     ...(options.mcpRuntimeOptions || {}),
     policyFilePath,
     enforceSecurity: false,
@@ -1504,7 +1507,9 @@ export function createStreamableHttpBridge(options = {}) {
       const toolName = msg.params?.name;
       const toolArgs = msg.params?.arguments ?? {};
       const taskId = typeof toolArgs?.taskId === 'string' && TASK_ID_RE.test(toolArgs.taskId) ? toolArgs.taskId : undefined;
-      const idempotencyKey = typeof toolArgs?.idempotencyKey === 'string' && TASK_ID_RE.test(toolArgs.idempotencyKey)
+      const idempotencyKey = toolName === 'write_file' &&
+          typeof toolArgs?.idempotencyKey === 'string' &&
+          TASK_ID_RE.test(toolArgs.idempotencyKey)
         ? toolArgs.idempotencyKey
         : undefined;
       const decision = security.evaluateToolCall({ toolName, args: toolArgs, principal });
@@ -1535,23 +1540,29 @@ export function createStreamableHttpBridge(options = {}) {
         };
       }
       const started = now();
-      const reply = await mcpRuntime.handleParsedPayload(msg);
-      const durationMs = Math.max(0, now() - started);
-      const failed = Boolean(reply?.error || reply?.result?.isError);
-      const structured = reply?.result?.structuredContent;
-      security.recordAudit({
-        principal,
-        toolName,
-        args: formatSshAuditArgs(toolName, toolArgs),
-        outcome: failed ? 'error' : 'ok',
-        reason: reply?.error?.message || (failed && typeof structured?.error === 'string' ? structured.error : '') || '',
-        durationMs,
-        ...(taskId ? { taskId } : {}),
-        ...(idempotencyKey ? { idempotencyKey } : {}),
-        ...(typeof structured?.sha256 === 'string' ? { artifactSha256: structured.sha256 } : {}),
-        ...(typeof structured?.routeUsed === 'string' ? { routeUsed: structured.routeUsed } : {}),
-      });
-      return reply;
+      try {
+        const reply = await mcpRuntime.handleParsedPayload(msg);
+        const durationMs = Math.max(0, now() - started);
+        const failed = Boolean(reply?.error || reply?.result?.isError);
+        const structured = reply?.result?.structuredContent;
+        security.recordAudit({
+          principal,
+          toolName,
+          args: formatSshAuditArgs(toolName, toolArgs),
+          outcome: failed ? 'error' : 'ok',
+          reason: reply?.error?.message || (failed && typeof structured?.error === 'string' ? structured.error : '') || '',
+          durationMs,
+          ...(taskId ? { taskId } : {}),
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(typeof structured?.sha256 === 'string' ? { artifactSha256: structured.sha256 } : {}),
+          ...(typeof structured?.routeUsed === 'string' ? { routeUsed: structured.routeUsed } : {}),
+        });
+        return reply;
+      } finally {
+        if (toolName === 'write_file' && idempotencyKey) {
+          mcpRuntime.releasePendingIdempotencyLock?.(idempotencyKey);
+        }
+      }
     }
 
     const reply = await mcpRuntime.handleParsedPayload(msg);
@@ -2404,7 +2415,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.10.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.11.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2441,7 +2452,7 @@ export function createStreamableHttpBridge(options = {}) {
             <h2 data-i18n="heroTitle">Local Bridge Console &amp; Kill Switch</h2>
             <p class="hero-desc" data-i18n="heroDesc">Local operator panel on 127.0.0.1: pause all remote MCP calls immediately, manage OAuth 2.1 Operator PIN &amp; sessions, generate browser pairing codes, or run bridge doctor checks.</p>
           </div>
-          <span class="hero-tag">WINDOWS · V5.10.0</span>
+          <span class="hero-tag">WINDOWS · V5.11.0</span>
         </div>
 
         <div class="meta-strip">
@@ -2688,7 +2699,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.10.0',
+        eyebrow: '本地控制台 · V5.11.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -2763,7 +2774,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.10.0',
+        eyebrow: 'LOCAL CONSOLE · V5.11.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3266,7 +3277,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.10.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.11.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',

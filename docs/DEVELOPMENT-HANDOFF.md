@@ -1,12 +1,16 @@
 # Agent Continue Development Handoff
 
-Start here: [2026-12-14 v5.10.0 Auto-Unblock handoff (Chinese)](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md) (previous: [2026-12-13 operations handoff](handoffs/2026-12-13-OPERATIONS.zh-CN.md)).
+Start here: [2026-12-14 v5.11.0 Cross-Device & Task Continuity handoff (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) (previous: [2026-12-14 v5.10.0 Auto-Unblock handoff](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)).
+
+## 5.11.0 source candidate (2026-12-14)
+
+Start with the [v5.11.0 Cross-Device & Task Continuity checklist (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md),
+[Forge Interface Contract](FORGE-INTERFACE.md), [validation record](../VALIDATION.md), and [Windows Bridge guide](../bridge/README.md).
+Candidate `5.11.0` adds universal `taskId` receipts across all 26 MCP tools, bounded 4 MiB `.previous.jsonl` `audit.jsonl` rotation (preserving strict 6-key `readReceipt` compatibility), `write_file` `mode: 'create_only'` (`wx`) + `idempotencyKey` + `sha256` reversible delivery with hash/inode-guarded cleanup, `windows_status` / `/ext/logs` / `/api/logs` / `windows-bridge-cli.mjs task-status` re-queryability, jump-aware `ssh-preflight`, three-state continuity (`ready` / `expected-offline` / `unobserved` / `real-fault`) + Colab receipt validation in `bridge/continuity-diagnostics.mjs`, `prune-releases --dry-run` / fenced cleanup, and `HOST_SUPPORT_MATRIX`. Keep Source, Tests, Release, Installed, Real E2E, and Natural Recovery gates strictly separate, and never store raw chat text, keys, private IP addresses, or private SSH aliases in code, exports, or docs.
 
 ## 5.10.0 source candidate (2026-12-14)
 
-Start with the [v5.10.0 Auto-Unblock checklist (Chinese)](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md),
-[validation record](../VALIDATION.md), and [Windows Bridge guide](../bridge/README.md).
-Candidate `5.10.0` adds opt-in fail-closed Layer-3 Auto-Unblock (`decisionPolicy` + one-shot click guard + closed-loop recovery verification), Dual Scheduler/Agent status separation (`agentStatus`), and transport-only multi-hop SSH `fallbackJumpHosts` (`exitCode === 255 || timedOut === true` only, never `1..254`) with sanitized `taskId` audit correlation. Keep Source, Tests, Release, Installed, Real E2E, and Natural Recovery gates strictly separate, and never store raw chat text, keys, private IP addresses, or private SSH aliases in code, exports, or docs.
+[v5.10.0 Auto-Unblock checklist (Chinese)](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md) — opt-in fail-closed Layer-3 Auto-Unblock (`decisionPolicy` + one-shot click guard + closed-loop recovery verification), Dual Scheduler/Agent status separation (`agentStatus`), and transport-only multi-hop SSH `fallbackJumpHosts` (`exitCode === 255 || timedOut === true` only, never `1..254`).
 
 ## 5.9.2 source candidate (2026-12-12 Chicago)
 

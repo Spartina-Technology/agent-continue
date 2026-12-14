@@ -1,25 +1,25 @@
-# Agent Continue Documentation Index (`v5.10.0`)
+# Agent Continue Documentation Index (`v5.11.0`)
 
-**Maintainers:** [5.10.0 Auto-Unblock candidate handoff (中文)](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md) · [English overview](DEVELOPMENT-HANDOFF.md) · [Validation](../VALIDATION.md). This is the source candidate, not a release or an installed-runtime receipt.
+**Maintainers:** [5.11.0 Cross-Device & Task Continuity handoff (中文)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) · [English overview](DEVELOPMENT-HANDOFF.md) · [Validation](../VALIDATION.md). This is the source candidate, not a release or an installed-runtime receipt.
 
 This index separates **current user & operator guides** from **historical engineering design archives**. Start with `README.md` if you are brand new, `TROUBLESHOOTING.md` if a layer fails after a reboot, or `ENGINEERING-BLOG.md` to trace the architecture visually.
 
 ---
 
-## 1. Active `v5.10.0` User & Operator Guides
+## 1. Active `v5.11.0` User & Operator Guides
 
 | Guide | Purpose |
 | :--- | :--- |
 | [`../README.md`](../README.md) · [`../README.zh-CN.md`](../README.zh-CN.md) | Dual-product overview (Browser Scheduler + Windows MCP Bridge), `18 Core + 8 CU = 26 Tools`, quick start, and local agent install prompt |
 | [`../LOAD-UNPACKED.md`](../LOAD-UNPACKED.md) | Installing unpacked Chrome / Edge builds and Firefox 140.0+ (`switch-manifest.mjs`) |
-| [`ASSISTANTS.md`](ASSISTANTS.md) | Connecting **ChatGPT / Your Dot**, **Google Gemini**, **Anthropic Claude**, and CLI/IDE hosts (`mcpServers`), plus Workers/Funnel tradeoffs & `198.18.0.0/15` diagnostics |
+| [`ASSISTANTS.md`](ASSISTANTS.md) · [`FORGE-INTERFACE.md`](FORGE-INTERFACE.md) | Connecting **ChatGPT / Your Dot**, **Google Gemini**, **Anthropic Claude**, CLI/IDE hosts (`mcpServers`), universal `taskId` receipts, `create_only` reversible delivery, and continuity diagnostics |
 | [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | 6-layer (`L1`–`L6`) fault isolation, `/ext/self-test`, `401/403/404/409/423/429/1033` repair matrix, Fake-IP & VPN split-tunnel guidance |
 | [`../bridge/README.md`](../bridge/README.md) | Standalone Windows Bridge setup, Streamable HTTP + OAuth 2.1, and `windows-bridge-cli.mjs` commands |
 | [`../skills/agent-continue-local-ops/SKILL.md`](../skills/agent-continue-local-ops/SKILL.md) | Reusable Agent Skill for operating cleanly inside user-approved Windows + SSH bridge boundaries |
 | [`ENGINEERING-BLOG.md`](ENGINEERING-BLOG.md) · [`ENGINEERING-BLOG.zh-CN.md`](ENGINEERING-BLOG.zh-CN.md) | Beginner-accessible 5-stage architectural tutorial + editable Draw.io [architecture](figures/agent-continue-architecture.drawio), [transport recovery](figures/agent-continue-transport-recovery.drawio), and [L1–L6 self-test](figures/agent-continue-l1-l6-selftest.drawio) diagrams |
 | [`../PRIVACY.md`](../PRIVACY.md) · [`../SECURITY.md`](../SECURITY.md) | Data handling, `schema 7` disclosures, `mcp-security.mjs` path/shell guards, Kill Switch, and vulnerability reporting |
 | [`STORE-LISTING.en.md`](STORE-LISTING.en.md) · [`CWS-PURE-LISTING.en.md`](CWS-PURE-LISTING.en.md) | Chrome Web Store review copy & single-purpose permission justifications |
-| [`COMPOSER-PRIORITY.md`](COMPOSER-PRIORITY.md) · [`FILE_FORMATS.md`](FILE_FORMATS.md) · [`ROADMAP.md`](ROADMAP.md) | Prepared-text submission rules, offline PDF.js/DOCX limits, and current `v5.10.0` capabilities |
+| [`COMPOSER-PRIORITY.md`](COMPOSER-PRIORITY.md) · [`FILE_FORMATS.md`](FILE_FORMATS.md) · [`ROADMAP.md`](ROADMAP.md) | Prepared-text submission rules, offline PDF.js/DOCX limits, and current `v5.11.0` capabilities |
 
 ---
 

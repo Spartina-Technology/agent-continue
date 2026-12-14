@@ -5,7 +5,7 @@
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
-        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v5.10.0 — L1–L6 Layer Matrix &amp; &lt;5s Bounded /ext/self-test Sequence" vertex="1">
+        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v5.11.0 — L1–L6 Layer Matrix &amp; &lt;5s Bounded /ext/self-test Sequence" vertex="1">
           <mxGeometry x="28" y="10" width="1120" height="30" as="geometry" />
         </mxCell>
 
@@ -29,7 +29,7 @@
         <mxCell id="l5_box" parent="1" style="chunkStack=1;stackCount=3;backFill=#ffffff;frontCount=1;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=11.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;L5 · 26-Tool Streamable HTTP + Stdio&lt;/b&gt;&lt;br&gt;18 Core + 8 Toggleable Computer Use · 2h TTL · lastSelfTest" vertex="1">
           <mxGeometry x="58" y="472" width="616" height="76" as="geometry" />
         </mxCell>
-        <mxCell id="l6_box" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.8;fontSize=11.5;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;L6 · Kill Switch &amp;amp; Revocation Gate&lt;/b&gt;&lt;br&gt;423 BRIDGE_PAUSED · redacted audit.jsonl · tray + /ui sync" vertex="1">
+        <mxCell id="l6_box" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.8;fontSize=11.5;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;L6 · Kill Switch &amp;amp; Revocation Gate&lt;/b&gt;&lt;br&gt;423 bridge_paused · redacted audit.jsonl · tray + /ui sync" vertex="1">
           <mxGeometry x="58" y="566" width="616" height="74" as="geometry" />
         </mxCell>
 
@@ -73,7 +73,7 @@
         <mxCell id="p_s4" parent="1" style="shape=process;size=12;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;revokedTokenRejected&lt;/b&gt; · revoked Bearer → &lt;b&gt;401&lt;/b&gt;" vertex="1">
           <mxGeometry x="800" y="424" width="400" height="48" as="geometry" />
         </mxCell>
-        <mxCell id="p_s5" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.8;fontSize=11;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;pauseGateVerified (try/finally)&lt;/b&gt;&lt;br&gt;Verify &lt;b&gt;423 BRIDGE_PAUSED&lt;/b&gt; + restore prior &lt;i&gt;paused&lt;/i&gt; flag" vertex="1">
+        <mxCell id="p_s5" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.8;fontSize=11;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;pauseGateVerified (try/finally)&lt;/b&gt;&lt;br&gt;Verify &lt;b&gt;423 bridge_paused&lt;/b&gt; + restore prior &lt;i&gt;paused&lt;/i&gt; flag" vertex="1">
           <mxGeometry x="774" y="504" width="452" height="60" as="geometry" />
         </mxCell>
         <mxCell id="p_out" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Receipt: { ok, totalLatencyMs, failingLayer, checks, layers }&lt;/b&gt;" vertex="1">

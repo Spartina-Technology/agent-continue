@@ -23,13 +23,13 @@ Host *
   ServerAliveInterval 60
 
 Host bastion-gw
-  HostName 10.1.2.3
+  HostName 192.0.2.10
   Port 2222
   User alice
   IdentityFile ~/.ssh/id_ed25519
 
 Host gpu-worker # comment
-  HostName 192.168.51.18
+  HostName 198.51.100.18
   User bob
   ProxyJump bastion-gw
 `;
@@ -37,7 +37,7 @@ Host gpu-worker # comment
   assert.equal(hosts.length, 2);
   assert.deepEqual(hosts[0], {
     alias: 'bastion-gw',
-    hostName: '10.1.2.3',
+    hostName: '192.0.2.10',
     port: 2222,
     user: 'alice',
     hasIdentityFile: true,
@@ -47,7 +47,7 @@ Host gpu-worker # comment
   });
   assert.deepEqual(hosts[1], {
     alias: 'gpu-worker',
-    hostName: '192.168.51.18',
+    hostName: '198.51.100.18',
     port: 22,
     user: 'bob',
     hasIdentityFile: false,
@@ -133,12 +133,12 @@ test('runSshPreflight skips ProxyJump targets from direct TCP probes and reports
   const sshCfg = path.join(tempDir, 'config');
   fs.writeFileSync(sshCfg, `
 Host bastion
-  HostName 10.33.112.141
-  User zye
+  HostName 192.0.2.141
+  User operator
   IdentityFile ~/.ssh/id_ed25519
 
 Host cluster-node
-  HostName 192.168.51.18
+  HostName 198.51.100.18
   ProxyJump bastion
 `);
   const probed = [];
@@ -159,7 +159,7 @@ Host cluster-node
         return { host, port, reachable: false, latencyMs: 800, reason: 'timeout' };
       },
     });
-    assert.deepEqual(probed, ['10.33.112.141:22']);
+    assert.deepEqual(probed, ['192.0.2.141:22']);
     assert.equal(report.skippedHosts.length, 1);
     assert.equal(report.skippedHosts[0].reason, 'uses-proxy-jump');
     assert.equal(report.summary.readyForDirectSsh, false);

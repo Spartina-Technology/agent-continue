@@ -31,8 +31,18 @@ import {
   projectInstallationReview,
   readSanitizedLogTail,
 } from './bridge-events.mjs';
-import { sanitizeAuditString } from './mcp-security.mjs';
-import { acquireSingleInstanceFence, CURRENT_RELEASE_FILENAME, inspectInstalledReleases, readReleasePointer } from './release-manager.mjs';
+import { readAuditReceipts, sanitizeAuditString, TASK_ID_RE } from './mcp-security.mjs';
+import {
+  acquireSingleInstanceFence,
+  CURRENT_RELEASE_FILENAME,
+  inspectInstalledReleases,
+  PREVIOUS_RELEASE_FILENAME,
+  pruneInactiveReleases,
+  readReleasePointer,
+  RELEASE_ID_RE,
+  RELEASES_DIRNAME,
+} from './release-manager.mjs';
+import { collectContinuitySnapshot } from './continuity-diagnostics.mjs';
 
 function defaultDataDir() {
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
@@ -127,6 +137,14 @@ export function parseBridgeCliArgs(argv) {
     paused: false,
     limit: 50,
     json: false,
+    taskId: '',
+    idempotencyKey: '',
+    dryRun: false,
+    minAgeHours: 24,
+    sshConfigPath: '',
+    colabReceiptPath: '',
+    reconcileLogPath: '',
+    endpointUrl: '',
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -167,6 +185,28 @@ export function parseBridgeCliArgs(argv) {
     else if (flag === '--paused') opts.paused = true;
     else if (flag === '--limit') opts.limit = Math.max(1, Math.min(300, Number(args[++i]) || 50));
     else if (flag === '--json') opts.json = true;
+    else if (flag === '--task-id' || flag.startsWith('--task-id=')) {
+      opts.taskId = flag === '--task-id' ? String(args[++i] || '') : flag.slice('--task-id='.length);
+    }
+    else if (flag === '--idempotency-key' || flag.startsWith('--idempotency-key=')) {
+      opts.idempotencyKey = flag === '--idempotency-key' ? String(args[++i] || '') : flag.slice('--idempotency-key='.length);
+    }
+    else if (flag === '--dry-run') opts.dryRun = true;
+    else if (flag === '--min-age-hours' || flag.startsWith('--min-age-hours=')) {
+      opts.minAgeHours = Number(flag === '--min-age-hours' ? args[++i] : flag.slice('--min-age-hours='.length));
+    }
+    else if (flag === '--ssh-config' || flag.startsWith('--ssh-config=')) {
+      opts.sshConfigPath = flag === '--ssh-config' ? String(args[++i] || '') : flag.slice('--ssh-config='.length);
+    }
+    else if (flag === '--colab-receipt' || flag.startsWith('--colab-receipt=')) {
+      opts.colabReceiptPath = flag === '--colab-receipt' ? String(args[++i] || '') : flag.slice('--colab-receipt='.length);
+    }
+    else if (flag === '--reconcile-log' || flag.startsWith('--reconcile-log=')) {
+      opts.reconcileLogPath = flag === '--reconcile-log' ? String(args[++i] || '') : flag.slice('--reconcile-log='.length);
+    }
+    else if (flag === '--endpoint-url' || flag.startsWith('--endpoint-url=')) {
+      opts.endpointUrl = flag === '--endpoint-url' ? String(args[++i] || '') : flag.slice('--endpoint-url='.length);
+    }
     else if (command === 'review-install' && flag === '--summary') {
       opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
       if (['zh','en'].includes(args[i+1])) i++;
@@ -782,6 +822,136 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       }, null, 2));
       return;
     }
+  }
+
+  if (opts.command === 'task-status') {
+    if (!opts.taskId || !TASK_ID_RE.test(opts.taskId)) {
+      console.log(JSON.stringify({
+        ok: false,
+        command: 'task-status',
+        error: 'invalid_task_id',
+        message: 'Provide a valid --task-id matching ^[A-Za-z0-9._:-]{1,128}$.',
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    if (opts.idempotencyKey && !TASK_ID_RE.test(opts.idempotencyKey)) {
+      console.log(JSON.stringify({
+        ok: false,
+        command: 'task-status',
+        error: 'invalid_idempotency_key',
+        message: 'Provide a valid --idempotency-key matching ^[A-Za-z0-9._:-]{1,128}$.',
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    const idempotencyKey = opts.idempotencyKey || '';
+    const limit = Math.max(1, Math.min(200, Number(opts.limit) || 50));
+    const receipts = readAuditReceipts({
+      auditLogPath: path.join(opts.dataDir, 'audit.jsonl'),
+      taskId: opts.taskId,
+      idempotencyKey,
+      limit,
+    });
+    console.log(JSON.stringify({
+      ok: true,
+      command: 'task-status',
+      taskId: opts.taskId,
+      found: receipts.length > 0,
+      count: receipts.length,
+      latestOutcome: receipts[0]?.outcome ?? null,
+      latestArtifactSha256: receipts.find(r => r.artifactSha256)?.artifactSha256 ?? null,
+      latestRouteUsed: receipts.find(r => r.routeUsed)?.routeUsed ?? null,
+      receipts,
+    }, null, 2));
+    return;
+  }
+
+  if (opts.command === 'continuity-status') {
+    const installationReview = await reviewInstallation(opts, controlPort);
+    let sshPreflight = null;
+    try {
+      const preflightFn = typeof runtimeOpts.runSshPreflight === 'function'
+        ? runtimeOpts.runSshPreflight
+        : (await import('../native/bootstrap/ssh-preflight.mjs')).runSshPreflight;
+      sshPreflight = await preflightFn({
+        checkSplitRouting: true,
+        ...(opts.sshConfigPath ? { sshConfigPath: path.resolve(opts.sshConfigPath) } : {}),
+      });
+    } catch {
+      // Optional when invoked from an extracted standalone Bridge release archive.
+      sshPreflight = null;
+    }
+    const rawReconcilePath = opts.reconcileLogPath || process.env.AC_EASYCONNECT_RECONCILE_LOG || '';
+    const reconcileFilePath = rawReconcilePath ? path.resolve(rawReconcilePath) : null;
+    let colabReceipt;
+    let colabReceiptError = null;
+    if (opts.colabReceiptPath) {
+      const resolvedColab = path.resolve(opts.colabReceiptPath);
+      try {
+        const st = fs.lstatSync(resolvedColab);
+        if (st.isSymbolicLink() || !st.isFile() || st.size > 65536) {
+          colabReceiptError = 'colab_receipt_invalid_file';
+        } else {
+          const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+          const fd = fs.openSync(resolvedColab, flags);
+          try {
+            const buf = Buffer.alloc(st.size);
+            let readBytes = 0;
+            while (readBytes < st.size) {
+              const n = fs.readSync(fd, buf, readBytes, st.size - readBytes, readBytes);
+              if (n <= 0) break;
+              readBytes += n;
+            }
+            colabReceipt = JSON.parse(buf.subarray(0, readBytes).toString('utf8'));
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          colabReceiptError = err instanceof SyntaxError ? 'colab_receipt_corrupt_json' : 'colab_receipt_unreadable';
+        }
+      }
+    }
+    const snapshot = await collectContinuitySnapshot({
+      installationReview,
+      daemonReachable: installationReview.bridge === 'observed',
+      dataDir: opts.dataDir,
+      sshPreflight,
+      ...(reconcileFilePath ? { reconcileFilePath } : {}),
+      ...(colabReceipt !== undefined ? { colabReceipt } : {}),
+      ...(colabReceiptError ? { colabReceiptError } : {}),
+      ...(opts.endpointUrl ? { endpointUrl: opts.endpointUrl } : {}),
+      ...(typeof runtimeOpts.fetchImpl === 'function' ? { fetchImpl: runtimeOpts.fetchImpl } : {}),
+    });
+    if (snapshot.overallState === 'real-fault') {
+      process.exitCode = 1;
+    }
+    console.log(JSON.stringify({
+      ok: snapshot.overallState !== 'real-fault',
+      command: 'continuity-status',
+      ...snapshot,
+    }, null, 2));
+    return;
+  }
+
+  if (opts.command === 'prune-releases') {
+    const minAgeHours = Number.isFinite(opts.minAgeHours) && opts.minAgeHours >= 0 ? opts.minAgeHours : 24;
+    const minAgeMs = minAgeHours * 60 * 60 * 1000;
+    const result = await pruneInactiveReleases({
+      installDir: opts.dataDir,
+      minAgeMs,
+      dryRun: Boolean(opts.dryRun),
+    });
+    if (!result.ok && (!result.skipped || result.reason === 'invalid_pointer')) process.exitCode = 1;
+    console.log(JSON.stringify({
+      ...result,
+      command: 'prune-releases',
+      dryRun: Boolean(opts.dryRun),
+      minAgeHours,
+    }, null, 2));
+    return;
   }
 
   if (opts.command !== 'start') {

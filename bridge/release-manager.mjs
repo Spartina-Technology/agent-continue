@@ -20,6 +20,7 @@ export const MAX_MANIFEST_BYTES = 65536;
 export const REQUIRED_BRIDGE_FILES = Object.freeze([
   'bridge-events.mjs',
   'bridge-launcher.mjs',
+  'continuity-diagnostics.mjs',
   'extension-pairing.mjs',
   'mcp-security.mjs',
   'mcp-stdio-launcher.mjs',
@@ -282,8 +283,8 @@ export function writeJsonAtomic(filePath, value, options = {}) {
   return body;
 }
 
-export function computeReleaseId({ version = '5.10.0', filesSha256 = {}, bundleSha256 = '' } = {}) {
-  const cleanVer = String(version || '5.10.0').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
+export function computeReleaseId({ version = '5.11.0', filesSha256 = {}, bundleSha256 = '' } = {}) {
+  const cleanVer = String(version || '5.11.0').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
   let digest = '';
   if (typeof bundleSha256 === 'string' && SHA256_HEX_RE.test(bundleSha256.trim().toLowerCase())) {
     digest = bundleSha256.trim().toLowerCase();
@@ -484,7 +485,7 @@ export function stageImmutableRelease({
   installDir,
   sourceBridgeDir,
   sourceMcpPath,
-  version = '5.10.0',
+  version = '5.11.0',
   bundleSha256 = '',
   releaseId = '',
   requiredFiles = REQUIRED_RELEASE_FILES,
@@ -537,7 +538,7 @@ export function stageImmutableRelease({
     const manifestObj = {
       schemaVersion: RELEASE_SCHEMA_VERSION,
       releaseId: effectiveReleaseId,
-      version: String(version || '5.10.0'),
+      version: String(version || '5.11.0'),
       capability: RELEASE_CAPABILITY,
       ...(readOnlySupport ? {workspacePolicyVersion:1} : {}),
       bundleSha256: SHA256_HEX_RE.test(String(bundleSha256 || '').toLowerCase())
@@ -1007,6 +1008,17 @@ export function resolveActiveRelease({
   };
 }
 
+function isLivePid(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
 export async function pruneInactiveReleases({
   installDir,
   keepReleaseIds = [],
@@ -1014,46 +1026,100 @@ export async function pruneInactiveReleases({
   nowMs = Date.now(),
   platform = process.platform,
   tmpDir = os.tmpdir(),
+  dryRun = false,
 } = {}) {
-  const fence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'install', platform, tmpDir });
-  if (!fence.acquired) {
-    return { ok: false, skipped: true, reason: 'upgrade_in_progress', removed: [] };
+  let fence = null;
+  let daemonFence = null;
+  if (!dryRun) {
+    fence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'install', platform, tmpDir });
+    if (!fence.acquired) {
+      return { ok: false, skipped: true, reason: 'upgrade_in_progress', removed: [] };
+    }
   }
-  let daemonFence;
   try {
-    // A live daemon may predate both pointers. Hold its fence throughout collection.
-    daemonFence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'daemon', platform, tmpDir });
-    if (!daemonFence.acquired) {
-      return { ok: false, skipped: true, reason: 'daemon_in_use', removed: [] };
+    if (!dryRun) {
+      // A live daemon may predate both pointers. Hold its fence throughout collection.
+      daemonFence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'daemon', platform, tmpDir });
+      if (!daemonFence.acquired) {
+        return { ok: false, skipped: true, reason: 'daemon_in_use', removed: [] };
+      }
     }
     const pinned = new Set((keepReleaseIds || []).filter(id => typeof id === 'string' && RELEASE_ID_RE.test(id)));
     for (const file of [CURRENT_RELEASE_FILENAME, PREVIOUS_RELEASE_FILENAME]) {
       const read = readReleasePointer(installDir, file);
       if (read.exists && !read.valid) {
-        return { ok: false, skipped: true, reason: 'invalid_pointer', removed: [] };
+        return {
+          ok: false,
+          skipped: true,
+          reason: 'invalid_pointer',
+          removed: [],
+          ...(dryRun ? { dryRun: true, totalReleases: 0, pinned: [], candidateCount: 0, candidates: [], tooYoung: [] } : {}),
+        };
       }
       if (read.valid && read.pointer?.releaseId) pinned.add(read.pointer.releaseId);
     }
+    try {
+      const portFile = path.join(installDir, 'bridge-port.json');
+      if (isRegularNonSymlinkFile(portFile, MAX_POINTER_BYTES)) {
+        const rawPort = JSON.parse(fs.readFileSync(portFile, 'utf8'));
+        if (isLivePid(rawPort?.pid) && typeof rawPort?.releaseId === 'string' && RELEASE_ID_RE.test(rawPort.releaseId)) {
+          pinned.add(rawPort.releaseId);
+        }
+      }
+    } catch { /* ignore */ }
     const releasesRoot = path.join(installDir, RELEASES_DIRNAME);
-    if (!isRegularNonSymlinkDir(releasesRoot)) return { ok: true, removed: [] };
+    if (!isRegularNonSymlinkDir(releasesRoot)) {
+      return dryRun
+        ? { ok: true, dryRun: true, totalReleases: 0, pinned: [], candidateCount: 0, candidates: [], tooYoung: [], removed: [] }
+        : { ok: true, removed: [] };
+    }
     const removed = [];
+    const pinnedFound = [];
+    const candidates = [];
+    const tooYoung = [];
+    let totalReleases = 0;
     for (const entry of fs.readdirSync(releasesRoot, { withFileTypes: true })) {
       if (entry.name === STAGING_DIRNAME || entry.isSymbolicLink() || !entry.isDirectory()) continue;
-      if (!RELEASE_ID_RE.test(entry.name) || pinned.has(entry.name)) continue;
+      if (!RELEASE_ID_RE.test(entry.name)) continue;
+      totalReleases += 1;
+      if (pinned.has(entry.name)) {
+        pinnedFound.push(entry.name);
+        continue;
+      }
       const fullPath = path.join(releasesRoot, entry.name);
       try {
         const st = fs.lstatSync(fullPath);
-        if (nowMs - st.mtimeMs < minAgeMs) continue;
-        fs.rmSync(fullPath, { recursive: true, force: true });
-        removed.push(entry.name);
+        if (st.isSymbolicLink() || !st.isDirectory()) continue;
+        if (nowMs - st.mtimeMs < minAgeMs) {
+          tooYoung.push(entry.name);
+          continue;
+        }
+        if (dryRun) {
+          candidates.push(entry.name);
+        } else {
+          fs.rmSync(fullPath, { recursive: true, force: true });
+          removed.push(entry.name);
+        }
       } catch { /* ignore locked/in-use directory */ }
+    }
+    if (dryRun) {
+      return {
+        ok: true,
+        dryRun: true,
+        totalReleases,
+        pinned: pinnedFound.sort(),
+        candidateCount: candidates.length,
+        candidates: candidates.sort(),
+        tooYoung: tooYoung.sort(),
+        removed: [],
+      };
     }
     return { ok: true, removed };
   } finally {
     try {
       if (daemonFence?.acquired) await daemonFence.release();
     } finally {
-      await fence.release();
+      if (fence?.acquired) await fence.release();
     }
   }
 }

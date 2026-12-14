@@ -90,14 +90,24 @@ export function parseSshConfig(text) {
     }
     if (ignoreBlock || !active) continue;
     const value = values.join(' ');
-    if (keyword === 'hostname') active.hostName = values[0];
-    else if (keyword === 'port') {
+    if (keyword === 'hostname' && active.hostName === null) active.hostName = values[0];
+    else if (keyword === 'port' && !active.portSet) {
       const parsed = Number(values[0]);
-      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) active.port = parsed;
-    } else if (keyword === 'user') active.user = values[0];
-    else if (keyword === 'identityfile') active.hasIdentityFile = Boolean(value);
-    else if (keyword === 'proxyjump') active.proxyJump = value.toLowerCase() === 'none' ? null : value;
-    else if (keyword === 'proxycommand') active.hasProxyCommand = value.toLowerCase() !== 'none';
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+        active.port = parsed;
+        active.portSet = true;
+      }
+    } else if (keyword === 'user' && active.user === null) active.user = values[0];
+    else if (keyword === 'identityfile' && !active.identitySet) {
+      active.hasIdentityFile = Boolean(value) && value.toLowerCase() !== 'none';
+      active.identitySet = true;
+    } else if (keyword === 'proxyjump' && !active.proxyJumpSet) {
+      active.proxyJump = value.toLowerCase() === 'none' ? null : value;
+      active.proxyJumpSet = true;
+    } else if (keyword === 'proxycommand' && !active.proxyCommandSet) {
+      active.hasProxyCommand = value.toLowerCase() !== 'none';
+      active.proxyCommandSet = true;
+    }
   }
 
   const hosts = [];
@@ -441,20 +451,8 @@ export function resolveJumpRoutes(hosts, probes) {
         break;
       }
 
-      if (hopEntry.hasProxyCommand && !hopEntry.hasProxyJump) {
-        const bastionHost = hopEntry.hostName || hopEntry.alias;
-        const bastionPort = parsed.port ?? hopEntry.port ?? 22;
-        const probe = probeMap.get(`${String(bastionHost).toLowerCase()}:${bastionPort}`);
-        if (probe) {
-          resolved = {
-            bastionAlias: hopEntry.alias,
-            bastionHost,
-            bastionPort,
-            probe,
-          };
-        } else {
-          failureReason = 'bastion_uses_proxy_command';
-        }
+      if (hopEntry.hasProxyCommand) {
+        failureReason = 'bastion_uses_proxy_command';
         break;
       }
 
@@ -647,6 +645,20 @@ export async function runSshPreflight(options = {}) {
       if (seenEndpoints.has(key)) continue;
       seenEndpoints.add(key);
       directEndpoints.push({ alias: item.alias, host: item.hostName, port: item.port });
+    }
+    const hostByAlias = new Map(hosts.map(h => [h.alias.toLowerCase(), h]));
+    for (const item of hosts) {
+      if (!item.hasProxyJump || !item.proxyJump) continue;
+      const firstHop = parseProxyJumpFirstHop(item.proxyJump);
+      if (!firstHop || !firstHop.port) continue;
+      const hopEntry = hostByAlias.get(firstHop.host.toLowerCase());
+      if (!hopEntry || hopEntry.hasProxyCommand || hopEntry.hasProxyJump) continue;
+      const jumpHost = hopEntry.hostName || hopEntry.alias;
+      const jumpKey = `${jumpHost}:${firstHop.port}`;
+      if (!seenEndpoints.has(jumpKey)) {
+        seenEndpoints.add(jumpKey);
+        directEndpoints.push({ alias: hopEntry.alias, host: jumpHost, port: firstHop.port });
+      }
     }
   }
 

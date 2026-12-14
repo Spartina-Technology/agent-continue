@@ -159,9 +159,13 @@ const contexts = [
 for (const [name, context, contains] of contexts) {
   test(`${name} has no missing relative file links in the ${context}`, () => {
     const text = read(name);
-    for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    const matches = [
+      ...text.matchAll(/\]\(([^)\s]+)\)/g),
+      ...text.matchAll(/\b(?:src|href)=["']([^"'\s>]+)["']/gi),
+    ];
+    for (const match of matches) {
       const destination = match[1];
-      if (/^(?:[a-z][a-z0-9+.-]*:|#)/i.test(destination)) continue;
+      if (/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(destination)) continue;
       const target = path.posix.normalize(path.posix.join(path.posix.dirname(name), destination.split(/[?#]/)[0]));
       const line = text.slice(0, match.index).split('\n').length;
       assert.ok(contains(target), `${name}:${line}: ${target} is absent from the ${context}; use a public repository URL`);

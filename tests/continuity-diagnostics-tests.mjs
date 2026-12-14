@@ -14,6 +14,7 @@ import {
   collectContinuitySnapshot,
 } from '../bridge/continuity-diagnostics.mjs';
 import { runSshPreflight } from '../native/bootstrap/ssh-preflight.mjs';
+import { runBridgeCli } from '../bridge/windows-bridge-cli.mjs';
 
 const NOW = Date.parse('2026-12-14T08:00:00.000Z');
 const SYNTHETIC_PRIVATE_IP_A = '10.99.88.77';
@@ -604,7 +605,7 @@ Host gpu-worker-via-jump
   const statusReadySnap = await collectContinuitySnapshot({
     nowMs: NOW,
     bridgeStatus: {
-      version: '5.10.0',
+      version: '5.11.0',
       tunnelMode: 'openai',
       security: { paused: false },
       tunnelHealth: { checkedAt: NOW - 1000, ready: true, healthy: true },
@@ -681,4 +682,222 @@ Host gpu-worker-via-jump
   });
   assert.equal(noFallbackSshSnap.overallState, 'real-fault');
   assert.equal(noFallbackSshSnap.subsystems.ssh.continuityState, 'real-fault');
+});
+
+async function captureCliJson(argv, runtimeOpts = {}) {
+  const originalLog = console.log;
+  const prevExitCode = process.exitCode;
+  const lines = [];
+  process.exitCode = 0;
+  console.log = (...args) => lines.push(args.map(a => String(a)).join(' '));
+  let exitCode = 0;
+  try {
+    await runBridgeCli(argv, runtimeOpts);
+    exitCode = process.exitCode ?? 0;
+  } finally {
+    console.log = originalLog;
+    process.exitCode = prevExitCode;
+  }
+  return { exitCode, json: JSON.parse(lines.join('\n')) };
+}
+
+test('windows-bridge-cli task-status queries audit.jsonl and audit.previous.jsonl cleanly', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-task-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const auditFile = path.join(dir, 'audit.jsonl');
+  const prevFile = path.join(dir, 'audit.previous.jsonl');
+  fs.writeFileSync(prevFile, JSON.stringify({
+    at: '2026-12-14T07:50:00.000Z',
+    principal: 'openai-tunnel-stdio:openai-official-tunnel',
+    tool: 'write_file',
+    outcome: 'ok',
+    durationMs: 12,
+    summary: 'work/out.txt',
+    taskId: 'forge.task-99',
+    artifactSha256: 'a'.repeat(64),
+  }) + '\n', 'utf8');
+  fs.writeFileSync(auditFile, JSON.stringify({
+    at: '2026-12-14T07:55:00.000Z',
+    principal: 'oauth:client-1',
+    tool: 'ssh_exec',
+    outcome: 'ok',
+    durationMs: 42,
+    summary: 'bastion-node: hostname',
+    taskId: 'forge.task-99',
+    routeUsed: 'jump:bastion-node',
+  }) + '\n', 'utf8');
+
+  const res = await captureCliJson(['task-status', '--data-dir', dir, '--task-id', 'forge.task-99']);
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.found, true);
+  assert.equal(res.json.count, 2);
+  assert.equal(res.json.latestOutcome, 'ok');
+  assert.equal(res.json.latestArtifactSha256, 'a'.repeat(64));
+  assert.equal(res.json.latestRouteUsed, 'jump:bastion-node');
+
+  const bad = await captureCliJson(['task-status', '--data-dir', dir, '--task-id', 'bad task id!']);
+  assert.equal(bad.exitCode, 1);
+  assert.equal(bad.json.ok, false);
+  assert.equal(bad.json.error, 'invalid_task_id');
+});
+
+test('windows-bridge-cli continuity-status distinguishes unobserved/expected-offline (exit 0) from real-fault (exit 1)', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-cont-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const reconcileFile = path.join(dir, 'reconcile.jsonl');
+  fs.writeFileSync(reconcileFile, JSON.stringify({
+    Apply: true,
+    At: new Date().toISOString(),
+    Result: { State: 'Offline', CampusDnsVerified: false, RolledBack: false },
+  }) + '\n', 'utf8');
+  const mockPreflight = async () => ({
+    mode: 'standard',
+    probes: [],
+    jumpRoutes: [],
+    summary: { readyForDirectSsh: false, reachableDirectCount: 0, reachableJumpCount: 0, jumpFallbackAvailable: false, blockers: ['no_ssh_targets_configured'], warnings: [], recommendations: [] },
+  });
+
+  const expectedOffline = await captureCliJson(
+    ['continuity-status', '--data-dir', dir, '--reconcile-log', reconcileFile],
+    { runSshPreflight: mockPreflight },
+  );
+  assert.equal(expectedOffline.exitCode, 0);
+  assert.equal(expectedOffline.json.overallState, 'expected-offline');
+
+  const badColab = path.join(dir, 'colab.json');
+  fs.writeFileSync(badColab, JSON.stringify({
+    taskId: 'colab-fault-1',
+    budgetUnitsMax: 10,
+    budgetUnitsUsed: 15,
+    idleTimeoutMinutes: 10,
+    startedAt: '2026-12-14T07:00:00.000Z',
+    overrunDetected: true,
+  }), 'utf8');
+  const fault = await captureCliJson(
+    ['continuity-status', '--data-dir', dir, '--reconcile-log', reconcileFile, '--colab-receipt', badColab],
+    { runSshPreflight: mockPreflight },
+  );
+  assert.equal(fault.exitCode, 1);
+  assert.equal(fault.json.overallState, 'real-fault');
+  assert.equal(fault.json.subsystems.colab.state, 'budget-exceeded');
+});
+
+test('windows-bridge-cli prune-releases --dry-run identifies old unpinned releases without deleting files', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cli-prune-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const releasesRoot = path.join(dir, 'releases');
+  const curId = '5.11.0-aaaaaaaaaaaa';
+  const prevId = '5.10.0-bbbbbbbbbbbb';
+  const oldId = '5.6.0-cccccccccccc';
+  const freshId = '5.9.2-dddddddddddd';
+  for (const id of [curId, prevId, oldId, freshId]) {
+    fs.mkdirSync(path.join(releasesRoot, id), { recursive: true });
+  }
+  const staleTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  fs.utimesSync(path.join(releasesRoot, oldId), staleTime, staleTime);
+  fs.writeFileSync(path.join(dir, 'current-release.json'), JSON.stringify({
+    schemaVersion: 1, releaseId: curId, relativeRoot: `releases/${curId}`,
+    manifestSha256: 'a'.repeat(64), version: '5.11.0',
+  }), 'utf8');
+  fs.writeFileSync(path.join(dir, 'previous-release.json'), JSON.stringify({
+    schemaVersion: 1, releaseId: prevId, relativeRoot: `releases/${prevId}`,
+    manifestSha256: 'b'.repeat(64), version: '5.10.0',
+  }), 'utf8');
+
+  const res = await captureCliJson(['prune-releases', '--dry-run', '--data-dir', dir, '--min-age-hours', '24']);
+  assert.equal(res.exitCode, 0);
+  assert.equal(res.json.ok, true);
+  assert.equal(res.json.dryRun, true);
+  assert.deepEqual(res.json.pinned, [prevId, curId].sort());
+  assert.deepEqual(res.json.candidates, [oldId]);
+  assert.deepEqual(res.json.tooYoung, [freshId]);
+  assert.equal(fs.existsSync(path.join(releasesRoot, oldId)), true);
+});
+
+test('cold-review fixes: /data/ redaction, stream line cap, CLI invalid idempotency/colab/live-pid/invalid-pointer exit codes', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cont-coldfix-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1. POSIX /data/ path redaction in sanitize/reconcile/colab outputs
+  const colabWithData = validateColabTaskReceipt({
+    taskId: 'data-redact-1',
+    budgetUnitsMax: 10,
+    budgetUnitsUsed: 1,
+    idleTimeoutMinutes: 5,
+    startedAt: '2026-12-14T07:00:00.000Z',
+    note: 'see /data/private-lab/private/file.txt',
+  });
+  assert.equal(colabWithData.continuityState, 'ready');
+  const diagSnap = await collectContinuitySnapshot({
+    nowMs: NOW,
+    installationReview: {
+      observedAt: new Date(NOW - 1000).toISOString(),
+      bridge: 'observed',
+      tunnelError: 'failed reading /data/private-lab/run/log.txt at 10.22.33.44',
+    },
+  });
+  assert.equal(diagSnap.subsystems.installation.continuityState, 'real-fault');
+  assert.doesNotMatch(JSON.stringify(diagSnap), /\/data\/private-lab|10\.22\.33\.44/);
+
+  // 2. Unbounded single-line stream protection (stream_line_too_long)
+  const hugeLineRes = await verifyStreamingEndpointCompletion({
+    url: 'https://example.invalid/stream',
+    timeoutMs: 2000,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/event-stream' }),
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: ' + 'x'.repeat(300 * 1024)));
+          controller.close();
+        },
+      }),
+    }),
+  });
+  assert.equal(hugeLineRes.ok, false);
+  assert.equal(hugeLineRes.continuityState, 'real-fault');
+  assert.equal(hugeLineRes.reason, 'stream_line_too_long');
+
+  // 3. task-status rejects malformed --idempotency-key with exitCode 1
+  const badIdem = await captureCliJson(['task-status', '--data-dir', dir, '--task-id', 'valid-task', '--idempotency-key', 'bad key!']);
+  assert.equal(badIdem.exitCode, 1);
+  assert.equal(badIdem.json.ok, false);
+  assert.equal(badIdem.json.error, 'invalid_idempotency_key');
+
+  // 4. continuity-status triggers real-fault exitCode 1 when bridge-port.json has live PID and daemon is unreachable
+  fs.writeFileSync(path.join(dir, 'bridge-port.json'), JSON.stringify({ port: 39199, pid: process.pid }), 'utf8');
+  const mockPreflight = async () => ({
+    mode: 'standard',
+    probes: [],
+    jumpRoutes: [],
+    summary: { readyForDirectSsh: false, reachableDirectCount: 0, reachableJumpCount: 0, jumpFallbackAvailable: false, blockers: [], warnings: [], recommendations: [] },
+  });
+  const livePidDead = await captureCliJson(
+    ['continuity-status', '--data-dir', dir, '--port', '39199'],
+    { runSshPreflight: mockPreflight },
+  );
+  assert.equal(livePidDead.exitCode, 1);
+  assert.equal(livePidDead.json.overallState, 'real-fault');
+  assert.equal(livePidDead.json.subsystems.installation.reason, 'port_file_live_pid_daemon_unreachable');
+  fs.unlinkSync(path.join(dir, 'bridge-port.json'));
+
+  // 5. continuity-status rejects corrupt --colab-receipt with real-fault exitCode 1
+  const corruptColab = path.join(dir, 'bad-colab.json');
+  fs.writeFileSync(corruptColab, '{broken-json', 'utf8');
+  const colabFault = await captureCliJson(
+    ['continuity-status', '--data-dir', dir, '--colab-receipt', corruptColab],
+    { runSshPreflight: mockPreflight },
+  );
+  assert.equal(colabFault.exitCode, 1);
+  assert.equal(colabFault.json.overallState, 'real-fault');
+  assert.equal(colabFault.json.subsystems.colab.continuityState, 'real-fault');
+
+  // 6. prune-releases --dry-run rejects invalid_pointer with exitCode 1
+  fs.writeFileSync(path.join(dir, 'current-release.json'), '{bad', 'utf8');
+  const badPrune = await captureCliJson(['prune-releases', '--dry-run', '--data-dir', dir]);
+  assert.equal(badPrune.exitCode, 1);
+  assert.equal(badPrune.json.ok, false);
+  assert.equal(badPrune.json.reason, 'invalid_pointer');
 });

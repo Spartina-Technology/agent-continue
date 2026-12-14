@@ -818,9 +818,14 @@ test('config.js exports deep-frozen HOST_SUPPORT_MATRIX and getHostSupportScope 
 
   assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicy, 'supported');
   assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicy, 'supported');
+  assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicyDomUnblock, false);
+  assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicyDomUnblock, true);
   assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicy, 'unverified-manual-only');
+  assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicyDomUnblock, false);
   assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicy, 'unverified-manual-only');
+  assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicyDomUnblock, false);
   assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].decisionPolicy, 'not-applicable');
+  assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].decisionPolicyDomUnblock, false);
 
   assert.equal(HOST_SUPPORT_MATRIX.gemini.optionalHostPermission, true);
   assert.equal(HOST_SUPPORT_MATRIX.claude.optionalHostPermission, true);

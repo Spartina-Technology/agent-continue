@@ -83,6 +83,7 @@ BRIDGE_PACKAGE_ENTRIES = (
     ("bridge/Run-HiddenBridge.vbs", "bridge/Run-HiddenBridge.vbs"),
     ("bridge/bridge-events.mjs", "bridge/bridge-events.mjs"),
     ("bridge/bridge-launcher.mjs", "bridge/bridge-launcher.mjs"),
+    ("bridge/continuity-diagnostics.mjs", "bridge/continuity-diagnostics.mjs"),
     ("bridge/extension-pairing.mjs", "bridge/extension-pairing.mjs"),
     ("bridge/mcp-security.mjs", "bridge/mcp-security.mjs"),
     ("bridge/mcp-stdio-launcher.mjs", "bridge/mcp-stdio-launcher.mjs"),

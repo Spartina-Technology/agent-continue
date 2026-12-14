@@ -35,6 +35,7 @@ native/desktop-commander/official-startup-maintenance.mjs text eol=lf
 # Bridge release IDs are computed from the exact bytes of these files.
 bridge/bridge-events.mjs text eol=lf
 bridge/bridge-launcher.mjs text eol=lf
+bridge/continuity-diagnostics.mjs text eol=lf
 bridge/extension-pairing.mjs text eol=lf
 bridge/mcp-stdio-launcher.mjs text eol=lf
 bridge/oauth-server.mjs text eol=lf

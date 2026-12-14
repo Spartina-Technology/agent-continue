@@ -756,3 +756,133 @@ test('mcp-security validates artifactSha256 without redacting it and sanitizes r
   assert.equal(Object.hasOwn(cleanEntry, 'artifactSha256'), false);
   assert.equal(Object.hasOwn(cleanEntry, 'routeUsed'), false);
 });
+
+test('cold-review fixes: >200 retries keep EEXIST_IDEMPOTENT, additionalProperties reject extras, concurrent create_only locks, sensitive search/move/interact block, and inodeMatched: null', async t => {
+  const dir = makeTempDir('ac-rev-coldfix-');
+  const secretsRoot = path.join(dir, 'AgentContinueBridge');
+  const work = path.join(dir, 'work');
+  fs.mkdirSync(path.join(secretsRoot, 'secrets'), { recursive: true });
+  fs.mkdirSync(work, { recursive: true });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const auditLogPath = path.join(secretsRoot, 'audit.jsonl');
+  const prevAuditLogPath = path.join(secretsRoot, 'audit.previous.jsonl');
+  fs.writeFileSync(path.join(secretsRoot, 'bearer-token.txt'), 'secret-token-value\n', 'utf8');
+  fs.writeFileSync(path.join(secretsRoot, 'secrets', 'secret.txt'), 'nested-secret\n', 'utf8');
+  fs.writeFileSync(prevAuditLogPath, JSON.stringify({ at: '2026-12-14T00:00:00Z', tool: 'echo', outcome: 'ok', principal: 't', summary: 'x', durationMs: 1 }) + '\n');
+
+  const guard = createSecurityGuard({ auditLogPath, homedir: dir, fullAccess: true });
+
+  // 1. Cross-tool & extra-property enforcement (additionalProperties: false)
+  const runtime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: true,
+    homedir: dir,
+    auditLogPath,
+    policyFilePath: path.join(secretsRoot, 'bridge-policy.json'),
+  });
+  const extraEchoRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'echo', arguments: { message: 'hi', idempotencyKey: 'cross-tool-key' } },
+  });
+  assert.ok(extraEchoRes.error || extraEchoRes.result?.isError);
+
+  // 2. Commit once via write_file(create_only), append 205 error rows with same idempotencyKey -> 206th still EEXIST_IDEMPOTENT
+  const targetA = path.join(work, 'first.txt');
+  const targetB = path.join(work, 'second.txt');
+  const firstRes = await runtime.callTool('write_file', {
+    path: targetA,
+    content: 'hello-1\n',
+    mode: 'create_only',
+    taskId: 't-retry-200',
+    idempotencyKey: 'idem-evict-guard',
+  });
+  assert.equal(firstRes.created, true);
+  guard.recordAudit({
+    principal: 't',
+    toolName: 'write_file',
+    args: { path: targetA },
+    outcome: 'ok',
+    durationMs: 1,
+    taskId: 't-retry-200',
+    idempotencyKey: 'idem-evict-guard',
+    artifactSha256: firstRes.sha256,
+  });
+  for (let i = 0; i < 205; i++) {
+    guard.recordAudit({
+      principal: 't',
+      toolName: 'write_file',
+      args: { path: targetB },
+      outcome: 'error',
+      reason: 'EEXIST_IDEMPOTENT',
+      durationMs: 1,
+      taskId: 't-retry-200',
+      idempotencyKey: 'idem-evict-guard',
+    });
+  }
+  await assert.rejects(
+    runtime.callTool('write_file', {
+      path: targetB,
+      content: 'hello-2\n',
+      mode: 'create_only',
+      taskId: 't-retry-200',
+      idempotencyKey: 'idem-evict-guard',
+    }),
+    /EEXIST_IDEMPOTENT/,
+  );
+  assert.equal(fs.existsSync(targetB), false);
+
+  // 3. Concurrent multi-path create_only with same idempotencyKey -> strictly 1 succeeds, 0 leftover locks
+  const concA = path.join(work, 'conc-a.txt');
+  const concB = path.join(work, 'conc-b.txt');
+  const [rA, rB] = await Promise.allSettled([
+    runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'write_file', arguments: { path: concA, content: 'c1', mode: 'create_only', idempotencyKey: 'idem-conc-1' } },
+    }),
+    runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'write_file', arguments: { path: concB, content: 'c2', mode: 'create_only', idempotencyKey: 'idem-conc-1' } },
+    }),
+  ]);
+  const createdCount = [rA, rB].filter(r => r.status === 'fulfilled' && r.value?.result?.isError === false).length;
+  assert.equal(createdCount, 1);
+  assert.equal(fs.readdirSync(secretsRoot).some(name => name.includes('.idem-')), false);
+
+  // 4. search_files / move_file / interact_with_process sensitive protections in full-access mode
+  await assert.rejects(
+    runtime.callTool('search_files', { path: secretsRoot, pattern: 'secret' }),
+    /sensitive credential\/key path/i,
+  );
+  const parentSearch = await runtime.callTool('search_files', { path: dir, pattern: 'secret-token-value|nested-secret', isRegex: true });
+  assert.equal(parentSearch.matches.length, 0);
+
+  await assert.rejects(
+    runtime.callTool('move_file', { source: secretsRoot, destination: path.join(dir, 'leaked-copy'), copy: true }),
+    /sensitive credential\/key path/i,
+  );
+  const interactBlock = guard.evaluateToolCall({
+    toolName: 'interact_with_process',
+    args: { sessionId: 's1', input: 'cat audit.previous.jsonl' },
+  });
+  assert.equal(interactBlock.allowed, false);
+  assert.equal(interactBlock.code, 'sensitive_shell_blocked');
+
+  // 5. revertReversibleDelivery without inodeSnapshot returns inodeMatched: null (not true)
+  const plainFile = path.join(work, 'no-inode.txt');
+  const body = 'plain-reversible\n';
+  fs.writeFileSync(plainFile, body, 'utf8');
+  const reverted = revertReversibleDelivery({
+    artifactPath: plainFile,
+    expectedSha256: createHash('sha256').update(body, 'utf8').digest('hex'),
+  });
+  assert.equal(reverted.ok, true);
+  assert.equal(reverted.reverted, true);
+  assert.equal(reverted.inodeMatched, null);
+});

@@ -13,13 +13,15 @@ export const DEFAULT_OBSERVATION_MAX_AGE_MS = 35000;
 
 const MAX_RECONCILE_TAIL_BYTES = 65536;
 const MAX_JSON_PROBE_BYTES = 2 * 1024 * 1024;
+const MAX_STREAM_LINE_BUFFER_BYTES = 256 * 1024;
+const MAX_STREAM_PROBE_BYTES = 16 * 1024 * 1024;
 const VALID_TASK_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const VALID_SEMVER_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 
 const PRIVATE_IPV4_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|0\.0\.0\.0)\b/g;
 const PRIVATE_IPV6_RE = /\b(?:fe80:[0-9a-f:]+|f[cd][0-9a-f]{2}:[0-9a-f:]+)\b|(?:^|[\s[\("'])::1(?:$|[\s\]\)"':,])/gi;
 const WINDOWS_PATH_RE = /\b[A-Za-z]:\\(?:[^\s"',;}{)(]+)?|\\\\[^\s"',;}{)(]+/g;
-const POSIX_HOME_PATH_RE = /(?:^|[\s"'=(])(\/(?:Users|home|tmp|var|etc|opt|mnt)\/[^\s"',;}{)(]+)/g;
+const POSIX_HOME_PATH_RE = /(?:^|[\s"'=(])(\/(?:Users|home|data|tmp|var|etc|opt|mnt)\/[^\s"',;}{)(]+)/g;
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -500,6 +502,16 @@ export async function verifyStreamingEndpointCompletion(options = {}) {
     const expectedLength = (!contentEncoding && typeof rawContentLen === 'string' && /^\d+$/.test(rawContentLen.trim()))
       ? Number(rawContentLen.trim())
       : null;
+    if (expectedLength !== null && expectedLength > MAX_STREAM_PROBE_BYTES) {
+      await res.body?.cancel?.().catch(() => {});
+      return {
+        ...baseResult,
+        continuityState: 'real-fault',
+        reason: 'stream_probe_limit_exceeded',
+        httpStatus: res.status ?? 200,
+        durationMs: Date.now() - startedAt,
+      };
+    }
     const isSse = contentType.includes('text/event-stream');
     const isJson = contentType.includes('application/json');
     const requireDoneMarker = typeof options.requireDoneMarker === 'boolean'
@@ -510,6 +522,7 @@ export async function verifyStreamingEndpointCompletion(options = {}) {
     let lineBuffer = '';
     const jsonChunks = [];
     let jsonBytes = 0;
+    let streamAbortReason = null;
 
     const processChunk = rawChunk => {
       const buf = rawChunk instanceof Uint8Array
@@ -517,6 +530,10 @@ export async function verifyStreamingEndpointCompletion(options = {}) {
         : Buffer.from(typeof rawChunk === 'string' ? rawChunk : String(rawChunk ?? ''), 'utf8');
       chunks += 1;
       bytes += buf.byteLength;
+      if (bytes > MAX_STREAM_PROBE_BYTES) {
+        streamAbortReason = 'stream_probe_limit_exceeded';
+        return;
+      }
       const text = decoder.decode(buf, { stream: true });
       if (isJson && jsonBytes < MAX_JSON_PROBE_BYTES) {
         jsonChunks.push(text);
@@ -525,6 +542,11 @@ export async function verifyStreamingEndpointCompletion(options = {}) {
       lineBuffer += text;
       const lines = lineBuffer.split(/\r?\n/);
       lineBuffer = lines.pop() ?? '';
+      if (lineBuffer.length > MAX_STREAM_LINE_BUFFER_BYTES ||
+          lines.some(line => line.length > MAX_STREAM_LINE_BUFFER_BYTES)) {
+        streamAbortReason = 'stream_line_too_long';
+        return;
+      }
       for (const line of lines) scanLine(line);
     };
 
@@ -540,7 +562,7 @@ export async function verifyStreamingEndpointCompletion(options = {}) {
           if (value !== undefined) {
             processChunk(value);
           }
-          if (doneMarkerSeen) {
+          if (streamAbortReason || doneMarkerSeen) {
             await reader.cancel().catch(() => {});
             break;
           }
@@ -554,21 +576,55 @@ export async function verifyStreamingEndpointCompletion(options = {}) {
     } else if (res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
       for await (const chunk of res.body) {
         processChunk(chunk);
-        if (doneMarkerSeen) break;
+        if (streamAbortReason || doneMarkerSeen) break;
       }
-      if (!doneMarkerSeen) cleanEof = true;
+      if (!doneMarkerSeen && !streamAbortReason) cleanEof = true;
     } else if (typeof res.text === 'function') {
       const bodyText = await res.text();
-      if (bodyText) processChunk(bodyText);
-      cleanEof = true;
+      if (bodyText) {
+        if (Buffer.byteLength(bodyText, 'utf8') > MAX_STREAM_PROBE_BYTES) {
+          bytes = Buffer.byteLength(bodyText, 'utf8');
+          streamAbortReason = 'stream_probe_limit_exceeded';
+        } else {
+          processChunk(bodyText);
+        }
+      }
+      if (!streamAbortReason) cleanEof = true;
     } else {
       cleanEof = true;
+    }
+
+    if (streamAbortReason) {
+      return {
+        ok: false,
+        continuityState: 'real-fault',
+        reason: streamAbortReason,
+        httpStatus: res.status ?? 200,
+        doneMarkerSeen,
+        cleanEof: false,
+        chunks,
+        bytes,
+        durationMs: Date.now() - startedAt,
+      };
     }
 
     const tail = decoder.decode();
     if (tail) {
       if (isJson && jsonBytes < MAX_JSON_PROBE_BYTES) jsonChunks.push(tail);
       lineBuffer += tail;
+    }
+    if (lineBuffer.length > MAX_STREAM_LINE_BUFFER_BYTES) {
+      return {
+        ok: false,
+        continuityState: 'real-fault',
+        reason: 'stream_line_too_long',
+        httpStatus: res.status ?? 200,
+        doneMarkerSeen,
+        cleanEof: false,
+        chunks,
+        bytes,
+        durationMs: Date.now() - startedAt,
+      };
     }
     if (lineBuffer) {
       for (const line of lineBuffer.split(/\r?\n/)) scanLine(line);
@@ -799,6 +855,7 @@ export function readEasyConnectReconcileReceipt({
   const lines = rawText.split(/\r?\n/);
   let parsedEntry = null;
   let nonBlankCount = 0;
+  let trailingCorruptLines = 0;
 
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i].trim();
@@ -808,16 +865,23 @@ export function readEasyConnectReconcileReceipt({
     try {
       row = JSON.parse(line);
     } catch {
+      trailingCorruptLines += 1;
       continue;
     }
-    if (!isPlainObject(row)) continue;
+    if (!isPlainObject(row)) {
+      trailingCorruptLines += 1;
+      continue;
+    }
 
     // Support both flat JSONL lines ({ State, CampusDnsVerified, RolledBack, Timestamp })
     // and nested WKU-EasyConnect-Routing lines ({ Apply, At, StartedAt, Result: { State, ... } }).
     const resultNode = safeOwn(row, 'Result');
     const source = isPlainObject(resultNode) ? resultNode : row;
     const rawState = safeOwn(source, 'State') ?? safeOwn(source, 'state') ?? safeOwn(row, 'State') ?? safeOwn(row, 'state');
-    if (typeof rawState !== 'string' || !rawState.trim()) continue;
+    if (typeof rawState !== 'string' || !rawState.trim()) {
+      trailingCorruptLines += 1;
+      continue;
+    }
 
     const rawCampusDns = safeOwn(source, 'CampusDnsVerified') ?? safeOwn(source, 'campusDnsVerified') ??
       safeOwn(row, 'CampusDnsVerified') ?? safeOwn(row, 'campusDnsVerified');
@@ -843,12 +907,15 @@ export function readEasyConnectReconcileReceipt({
       : empty('real-fault', 'receipt_corrupt_jsonl', true);
   }
 
-  return classifyReconcileFields({
+  const classified = classifyReconcileFields({
     ...parsedEntry,
     maxAgeMs,
     nowMs,
     exists: true,
   });
+  return trailingCorruptLines > 0
+    ? { ...classified, trailingCorruptLines }
+    : classified;
 }
 
 function inspectDataDirSafety(dataDir) {
@@ -923,9 +990,12 @@ function summarizeInstallationSubsystem(options, nowMs, maxAgeMs) {
   const portFileLivePid = options.portFileLivePid === true ||
     safeOwn(options.portFile, 'livePid') === true ||
     dirSafety.portFileLivePid;
+  const reviewBridgeState = review ? safeOwn(review, 'bridge') : undefined;
   const daemonReachable = options.daemonReachable !== undefined
     ? options.daemonReachable
-    : safeOwn(options.portFile, 'reachable');
+    : (safeOwn(options.portFile, 'reachable') !== undefined
+      ? safeOwn(options.portFile, 'reachable')
+      : (reviewBridgeState === 'observed' ? true : (reviewBridgeState === 'unobserved' ? false : undefined)));
   const quietHours = options.quietHours === true;
 
   const statusHealth = bridgeStatus && isPlainObject(safeOwn(bridgeStatus, 'tunnelHealth'))
@@ -1325,24 +1395,42 @@ export async function collectContinuitySnapshot(options = {}) {
     vpnExpectedOffline: options.vpnExpectedOffline === true || options.vpnIntentionallyDisconnected === true,
   });
 
-  const colabConfigured = isPlainObject(options.colabReceipt);
-  const colabValidation = colabConfigured
+  const colabErrorReason = typeof options.colabReceiptError === 'string' && options.colabReceiptError.trim()
+    ? sanitizeText(options.colabReceiptError.trim(), 64)
+    : '';
+  const colabConfigured = Boolean(colabErrorReason) || isPlainObject(options.colabReceipt);
+  const colabValidation = colabConfigured && !colabErrorReason
     ? validateColabTaskReceipt(options.colabReceipt, { nowMs })
     : validateColabTaskReceipt(null);
-  const colab = {
-    configured: colabConfigured,
-    continuityState: colabValidation.continuityState,
-    state: colabValidation.state,
-    ok: colabValidation.ok,
-    issues: colabValidation.issues,
-    taskId: colabValidation.taskId,
-    budgetUnitsUsed: colabValidation.budgetUnitsUsed,
-    budgetUnitsMax: colabValidation.budgetUnitsMax,
-    budgetRemainingUnits: colabValidation.budgetRemainingUnits,
-    idleTimeoutMinutes: colabValidation.idleTimeoutMinutes,
-    releaseConfirmed: colabValidation.releaseConfirmed,
-    overrunDetected: colabValidation.overrunDetected,
-  };
+  const colab = colabErrorReason
+    ? {
+        configured: true,
+        continuityState: 'real-fault',
+        state: 'unobserved',
+        ok: false,
+        issues: [colabErrorReason],
+        taskId: null,
+        budgetUnitsUsed: null,
+        budgetUnitsMax: null,
+        budgetRemainingUnits: null,
+        idleTimeoutMinutes: null,
+        releaseConfirmed: null,
+        overrunDetected: null,
+      }
+    : {
+        configured: colabConfigured,
+        continuityState: colabValidation.continuityState,
+        state: colabValidation.state,
+        ok: colabValidation.ok,
+        issues: colabValidation.issues,
+        taskId: colabValidation.taskId,
+        budgetUnitsUsed: colabValidation.budgetUnitsUsed,
+        budgetUnitsMax: colabValidation.budgetUnitsMax,
+        budgetRemainingUnits: colabValidation.budgetRemainingUnits,
+        idleTimeoutMinutes: colabValidation.idleTimeoutMinutes,
+        releaseConfirmed: colabValidation.releaseConfirmed,
+        overrunDetected: colabValidation.overrunDetected,
+      };
 
   let endpointRaw;
   let endpointConfigured = false;

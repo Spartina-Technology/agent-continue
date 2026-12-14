@@ -94,10 +94,10 @@ test('Bridge identity and read-only support survive Windows Git checkout convers
 
 test('stdio refuses incompatible rollback before loading the old server', () => {
   const old = 'e6bc9a359f2ce6bfd93f212003904f6b287080df170f6d26db7834f6082bd60d';
-  for (const [id, digest] of [['5.6.0-aaaaaaaaaaaa', 'b'.repeat(64)], ['', old], ['5.10.0-aaaaaaaaaaaa', old]]) {
+  for (const [id, digest] of [['5.6.0-aaaaaaaaaaaa', 'b'.repeat(64)], ['', old], ['5.11.0-aaaaaaaaaaaa', old]]) {
     assert.throws(() => assertMcpScopeCompatibility(id, digest), /workspace_upgrade_required/);
   }
-  assert.doesNotThrow(() => assertMcpScopeCompatibility('5.10.0-aaaaaaaaaaaa', 'b'.repeat(64)));
+  assert.doesNotThrow(() => assertMcpScopeCompatibility('5.11.0-aaaaaaaaaaaa', 'b'.repeat(64)));
 });
 
 test('legacy rollback keeps explicit and persisted workspace restrictions', t => {
@@ -112,7 +112,7 @@ test('legacy rollback keeps explicit and persisted workspace restrictions', t =>
   assert.throws(() => args('--full-access'), /scope_conflict/);
   fs.writeFileSync(file, '{');
   assert.throws(() => args(), /scope_unreadable/);
-  assert.deepEqual(legacyStartArgs(['start'], '5.10.0-aaaaaaaaaaaa', root), ['start']);
+  assert.deepEqual(legacyStartArgs(['start'], '5.11.0-aaaaaaaaaaaa', root), ['start']);
 });
 
 const hash = text => createHash('sha256').update(text).digest('hex');
