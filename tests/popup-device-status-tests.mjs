@@ -193,7 +193,7 @@ function popupBridgeFixture(acBridgeHealth) {
       const index = requests.length;
       responses.push(response);
       await refresh();
-      assert.deepEqual(requests[index], ['GET', '/ext/logs']);
+      assert.deepEqual(requests[index], ['POST', '/ext/logs']);
     },
     assertNotReady() {
       assert.ok(nodes.bridgeSummaryState.textContent.trim(), 'expected a rendered status');

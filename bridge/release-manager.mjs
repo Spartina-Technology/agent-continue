@@ -291,8 +291,8 @@ export function writeJsonAtomic(filePath, value, options = {}) {
   return body;
 }
 
-export function computeReleaseId({ version = '5.11.1', filesSha256 = {}, bundleSha256 = '' } = {}) {
-  const cleanVer = String(version || '5.11.1').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
+export function computeReleaseId({ version = '5.12.0', filesSha256 = {}, bundleSha256 = '' } = {}) {
+  const cleanVer = String(version || '5.12.0').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
   let digest = '';
   if (typeof bundleSha256 === 'string' && SHA256_HEX_RE.test(bundleSha256.trim().toLowerCase())) {
     digest = bundleSha256.trim().toLowerCase();
@@ -493,7 +493,7 @@ export function stageImmutableRelease({
   installDir,
   sourceBridgeDir,
   sourceMcpPath,
-  version = '5.11.1',
+  version = '5.12.0',
   bundleSha256 = '',
   releaseId = '',
   requiredFiles = REQUIRED_RELEASE_FILES,
@@ -546,7 +546,7 @@ export function stageImmutableRelease({
     const manifestObj = {
       schemaVersion: RELEASE_SCHEMA_VERSION,
       releaseId: effectiveReleaseId,
-      version: String(version || '5.11.1'),
+      version: String(version || '5.12.0'),
       capability: RELEASE_CAPABILITY,
       ...(readOnlySupport ? {workspacePolicyVersion:1} : {}),
       bundleSha256: SHA256_HEX_RE.test(String(bundleSha256 || '').toLowerCase())

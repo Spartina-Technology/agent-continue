@@ -30,7 +30,7 @@ import { createOAuth21Server } from './oauth-server.mjs';
 import { createExtensionPairing, writePairCodeFile } from './extension-pairing.mjs';
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
 
-const BRIDGE_VERSION = '5.11.1';
+const BRIDGE_VERSION = '5.12.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -53,6 +53,13 @@ function isStrictlyLocalRequest(req) {
     if (req.headers[h] !== undefined) return false;
   }
   return true;
+}
+
+function isPrivilegedExtensionGet(req, reqOrigin) {
+  return req.method === 'GET'
+    && !reqOrigin
+    && req.headers['sec-fetch-site'] === 'none'
+    && req.headers['sec-fetch-mode'] === 'cors';
 }
 
 function readBody(req, maxBytes = MAX_BODY_BYTES) {
@@ -441,6 +448,13 @@ export function createStreamableHttpBridge(options = {}) {
   }
 
   function buildExtCorsHeaders(origin) {
+    if (!origin) {
+      return {
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, X-Agent-Continue-Ext-Token',
+        'Vary': 'Origin',
+      };
+    }
     return {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
@@ -1150,6 +1164,9 @@ export function createStreamableHttpBridge(options = {}) {
         return sendJson(res, 423, sanitizeOneClickForPayload(result) || { ok: false, paused: true, error: 'bridge_paused' }, extraHeaders);
       }
       lastOneClick = result;
+      if (result?.ok && typeof options.onProfilesChanged === 'function') {
+        try { await options.onProfilesChanged(result); } catch { /* ignore */ }
+      }
       eventLog.record({
         level: result?.ok ? 'info' : 'warn',
         category: 'heal',
@@ -2415,7 +2432,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.11.1</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.12.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2452,7 +2469,7 @@ export function createStreamableHttpBridge(options = {}) {
             <h2 data-i18n="heroTitle">Local Bridge Console &amp; Kill Switch</h2>
             <p class="hero-desc" data-i18n="heroDesc">Local operator panel on 127.0.0.1: pause all remote MCP calls immediately, manage OAuth 2.1 Operator PIN &amp; sessions, generate browser pairing codes, or run bridge doctor checks.</p>
           </div>
-          <span class="hero-tag">WINDOWS · V5.11.1</span>
+          <span class="hero-tag">WINDOWS · V5.12.0</span>
         </div>
 
         <div class="meta-strip">
@@ -2470,6 +2487,7 @@ export function createStreamableHttpBridge(options = {}) {
         </div>
         <div class="cta-row" style="margin-top:8px">
           <button id="selfTestBtn" type="button" data-i18n="selfTestBtn">Test Bridge</button>
+          <button id="genBatchPairBtn" type="button" data-i18n="genBatchPairBtn">Batch Pair 9 Browsers (5 min)</button>
           <button id="readToggle" type="button" aria-controls="clientReadPanel" aria-expanded="false" data-i18n="readToggle">Verify client</button>
           ${typeof options.getInstallationReview === 'function' ? '<a href="/ui?view=review#connection-review" data-i18n="reviewLink">Review installation</a>' : ''}
           <a id="checkChatPlugin" href="https://chatgpt.com/settings/plugins-settings" target="_blank" rel="noopener noreferrer" hidden></a>
@@ -2699,7 +2717,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.11.1',
+        eyebrow: '本地控制台 · V5.12.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -2728,6 +2746,7 @@ export function createStreamableHttpBridge(options = {}) {
         oneClickBtn: '健康自检与自愈',
         oneClickBusy: '正在检测环境、运行官方 doctor 并修复隧道…',
         genPairBtn: '浏览器配对码 (3 分钟)',
+        genBatchPairBtn: '批量配对 9 浏览器 (5 分钟)',
         pairCodeTitle: '一次性浏览器配对码（3 分钟内有效）：',
         copyPairCodeBtn: '复制配对码',
         pauseBtn: '急停暂停', resumeBtn: '恢复远程访问',
@@ -2774,7 +2793,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.11.1',
+        eyebrow: 'LOCAL CONSOLE · V5.12.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -2803,6 +2822,7 @@ export function createStreamableHttpBridge(options = {}) {
         oneClickBtn: 'Health Check & Heal',
         oneClickBusy: 'Checking environment, running official doctor and auto-heal...',
         genPairBtn: 'Pair Browser (3 min)',
+        genBatchPairBtn: 'Batch Pair 9 Browsers (5 min)',
         pairCodeTitle: 'One-time browser pair code (expires in 3 min):',
         copyPairCodeBtn: 'Copy Pair Code',
         pauseBtn: 'Pause (Kill Switch)', resumeBtn: 'Resume Access',
@@ -3277,7 +3297,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.11.1'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.12.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -3467,6 +3487,18 @@ export function createStreamableHttpBridge(options = {}) {
         document.getElementById('pairCodeVal').textContent = String(out.pairCode || '');
         document.getElementById('pairCodeBox').hidden = false;
         setFeedback(lang === 'zh' ? '已生成 3 分钟有效的一次性浏览器配对码。' : 'Generated one-time browser pairing code (valid 3 min).');
+      } catch (err) {
+        setFeedback('Pairing error: ' + err.message);
+      }
+    });
+    document.getElementById('genBatchPairBtn').addEventListener('click', async () => {
+      try {
+        const out = await api('POST', '/api/open-pairing', { maxUses: 12, ttlSec: 300 });
+        document.getElementById('pairCodeVal').textContent = String(out.pairCode || '');
+        document.getElementById('pairCodeBox').hidden = false;
+        setFeedback(lang === 'zh'
+          ? '已生成 5 分钟内最多 12 次使用的批量配对码（可用于 Edge / Chrome / Firefox 多浏览器依次配对）。'
+          : 'Generated multi-browser batch pairing code (up to 12 uses, valid 5 min).');
       } catch (err) {
         setFeedback('Pairing error: ' + err.message);
       }
@@ -3926,10 +3958,12 @@ export function createStreamableHttpBridge(options = {}) {
         }
         const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
         const isPairingBootstrap = pathname === '/ext/hello' || pathname === '/ext/pair';
+        const isPrivilegedReadGet = isPrivilegedExtensionGet(req, reqOrigin)
+          && (pathname === '/ext/hello' || pathname === '/ext/status' || pathname === '/ext/logs');
         const originAllowed = isPairingBootstrap
           ? extPairing.isAllowedPairingOrigin(reqOrigin)
           : extPairing.isAllowedOrigin(reqOrigin);
-        if (!originAllowed) {
+        if (!originAllowed && !isPrivilegedReadGet) {
           return sendJson(res, 403, { ok: false, error: 'extension_origin_not_allowed' });
         }
         const extCors = buildExtCorsHeaders(reqOrigin);
@@ -3938,7 +3972,7 @@ export function createStreamableHttpBridge(options = {}) {
           res.end();
           return;
         }
-        if (req.method === 'GET' && pathname === '/ext/hello') {
+        if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/hello') {
           const hello = extPairing.getHelloState();
           return sendJson(res, 200, {
             bridge: true,
@@ -3965,13 +3999,16 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 200, { ok: true, token: result.token }, extCors);
         }
         const extToken = req.headers['x-agent-continue-ext-token'];
-        if (!extPairing.verifyToken(extToken, reqOrigin)) {
+        const tokenOk = isPrivilegedReadGet
+          ? extPairing.verifyTokenPrivilegedGet(extToken)
+          : extPairing.verifyToken(extToken, reqOrigin);
+        if (!tokenOk) {
           return sendJson(res, 403, { ok: false, error: 'invalid_extension_token' }, extCors);
         }
-        if (req.method === 'GET' && pathname === '/ext/status') {
+        if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/status') {
           return sendJson(res, 200, buildStatusPayload({ includePreflight: true }), extCors);
         }
-        if (req.method === 'GET' && pathname === '/ext/logs') {
+        if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/logs') {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
             level: url.searchParams.get('level') || '',
             category: url.searchParams.get('category') || '',
@@ -4209,15 +4246,28 @@ export function createStreamableHttpBridge(options = {}) {
           }));
         }
         if (req.method === 'POST' && pathname === '/api/open-pairing') {
+          let reqPayload = {};
+          try {
+            const raw = await readBody(req, 4096);
+            if (raw && raw.trim()) reqPayload = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' });
+          }
+          const maxUses = Number.isFinite(Number(reqPayload?.maxUses))
+            ? Math.max(1, Math.min(16, Math.round(Number(reqPayload.maxUses))))
+            : 1;
+          const ttlSec = Number.isFinite(Number(reqPayload?.ttlSec))
+            ? Math.max(30, Math.min(600, Math.round(Number(reqPayload.ttlSec))))
+            : 180;
           const pairCode = crypto.randomBytes(24).toString('base64url');
-          writePairCodeFile(dataDir, pairCode, { nowMs: now(), ttlMs: 180_000 });
+          writePairCodeFile(dataDir, pairCode, { nowMs: now(), ttlMs: ttlSec * 1000, maxUses });
           eventLog.record({
             level: 'info',
             category: 'pairing',
             code: 'pairing_opened',
-            message: 'Generated temporary 180s browser pairing code via local operator console.',
+            message: `Generated temporary ${ttlSec}s browser pairing code (${maxUses} uses) via local operator console.`,
           });
-          return sendJson(res, 200, { ok: true, pairCode, expiresInSec: 180 });
+          return sendJson(res, 200, { ok: true, pairCode, expiresInSec: ttlSec, maxUses });
         }
         if (req.method === 'POST' && pathname === '/api/one-click') {
           let reqPayload = {};

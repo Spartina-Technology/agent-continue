@@ -996,7 +996,7 @@ async function hasBridgeOriginAccess() {
 async function fetchExtStatusWithRetry(bridgeOrigin, token, timeoutMs) {
   const url = `${bridgeOrigin}/ext/status`;
   const doFetch = () => fetch(url, {
-    method: 'GET',
+    method: 'POST',
     headers: { 'X-Agent-Continue-Ext-Token': token },
     signal: AbortSignal.timeout(timeoutMs),
   });

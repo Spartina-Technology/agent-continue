@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -120,7 +121,7 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
     assert.equal(helloClosed.headers.get('access-control-allow-origin'), devOrigin);
     assert.deepEqual(await helloClosed.json(), {
       bridge: true,
-      version: '5.11.1',
+      version: '5.12.0',
       paired: false,
       pairingOpen: false,
       port,
@@ -778,7 +779,7 @@ test('v5.0.0 Bridge hardening: bridge-events ring buffer & redaction, /ui Origin
       headers: { Origin: devOrigin, 'X-Agent-Continue-Ext-Token': extToken },
     })).json();
     assert.equal(extLogs.ok, true);
-    assert.equal(extLogs.version, '5.11.1');
+    assert.equal(extLogs.version, '5.12.0');
     assert.equal(extLogs.tunnelHealth.ready, true);
     assert.equal(extLogs.fleet.totalProfiles, 2);
     assert.ok(Array.isArray(extLogs.events) && extLogs.events.length <= 10);
@@ -796,7 +797,7 @@ test('v5.0.0 Bridge hardening: bridge-events ring buffer & redaction, /ui Origin
       headers: { Origin: base, 'X-Bridge-Local-Token': localToken },
     })).json();
     assert.equal(apiLogs.ok, true);
-    assert.equal(apiLogs.version, '5.11.1');
+    assert.equal(apiLogs.version, '5.12.0');
     assert.ok(Array.isArray(apiLogs.daemonLog) && apiLogs.daemonLog.length >= 1);
 
     // 6. Pause triggers onPauseChanged(true) & Kill Switch enforces HTTP 423 on one-click, repair, and public-endpoint
@@ -938,7 +939,7 @@ test('v5.4.0 bridge falls back past occupied port, discovers live port via bridg
     const helloA = await fetch(`${fallbackBase}/ext/hello`, { headers: { Origin: unpackedA } });
     assert.equal(helloA.status, 200);
     const helloBody = await helloA.json();
-    assert.equal(helloBody.version, '5.11.1');
+    assert.equal(helloBody.version, '5.12.0');
     assert.equal(helloBody.port, started.port);
 
     const { pairCode } = await (await fetch(`${fallbackBase}/api/open-pairing`, {
@@ -1056,6 +1057,137 @@ test('v5.4.0 bridge falls back past occupied port, discovers live port via bridg
   } finally {
     await bridge.stop();
     await new Promise(resolve => dummyServer.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  }
+});
+
+test('v5.12.0: POST /ext/* reads, privileged-GET legacy CWS compat, multi-use batch pairing, and 32-origin retention', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-ext-v5120-data-'));
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-ext-v5120-prof-'));
+  const bridge = createStreamableHttpBridge({
+    dataDir,
+    profileDir,
+    port: 0,
+    tunnelMode: 'local',
+    fullAccess: true,
+  });
+
+  try {
+    const { port, localControlToken } = await bridge.start();
+    const base = `http://127.0.0.1:${port}`;
+    const localHeaders = { Origin: base, 'X-Bridge-Local-Token': localControlToken };
+
+    // 1. Multi-use batch pairing (maxUses: 3) succeeds 3 times across distinct origins, then rejects 4th and removes file
+    const batchRes = await fetch(`${base}/api/open-pairing`, {
+      method: 'POST',
+      headers: { ...localHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maxUses: 3, ttlSec: 300 }),
+    });
+    assert.equal(batchRes.status, 200);
+    const batchJson = await batchRes.json();
+    assert.equal(batchJson.maxUses, 3);
+    assert.equal(batchJson.expiresInSec, 300);
+
+    const mkOrigin = idx => {
+      const a = String.fromCharCode(97 + idx);
+      return `chrome-extension://${a.repeat(32)}`;
+    };
+    const tokens = [];
+    for (let i = 0; i < 3; i++) {
+      const origin = mkOrigin(i);
+      const pr = await fetch(`${base}/ext/pair`, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pairCode: batchJson.pairCode }),
+      });
+      assert.equal(pr.status, 200);
+      tokens.push({ origin, token: (await pr.json()).token });
+    }
+    const fourthPair = await fetch(`${base}/ext/pair`, {
+      method: 'POST',
+      headers: { Origin: mkOrigin(3), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pairCode: batchJson.pairCode }),
+    });
+    assert.equal(fourthPair.status, 403);
+    assert.equal(fs.existsSync(path.join(dataDir, 'extension-pairing.json')), false);
+
+    // 2. Pair 9 more origins (total 12) and ensure first origin token is still retained & valid
+    for (let batchStart = 3; batchStart < 12; batchStart += 3) {
+      const b2 = await (await fetch(`${base}/api/open-pairing`, {
+        method: 'POST',
+        headers: { ...localHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxUses: 3, ttlSec: 300 }),
+      })).json();
+      for (let j = 0; j < 3; j++) {
+        const origin = mkOrigin(batchStart + j);
+        const pr = await (await fetch(`${base}/ext/pair`, {
+          method: 'POST',
+          headers: { Origin: origin, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pairCode: b2.pairCode }),
+        })).json();
+        assert.equal(pr.ok, true);
+        tokens.push({ origin, token: pr.token });
+      }
+    }
+    assert.equal(tokens.length, 12);
+
+    // 3. POST /ext/hello, POST /ext/status, POST /ext/logs work with authentic Origin (even on oldest token #0)
+    for (const ep of ['/ext/hello', '/ext/status', '/ext/logs']) {
+      const postRes = await fetch(`${base}${ep}`, {
+        method: 'POST',
+        headers: { Origin: tokens[0].origin, 'X-Agent-Continue-Ext-Token': tokens[0].token },
+      });
+      assert.equal(postRes.status, 200, `POST ${ep} must succeed`);
+      assert.equal(postRes.headers.get('access-control-allow-origin'), tokens[0].origin);
+    }
+
+    // 4. Legacy v5.11.1 CWS compat: Chromium host_permissions GET omits Origin (Sec-Fetch-Site: none, Sec-Fetch-Mode: cors)
+    for (const ep of ['/ext/hello', '/ext/status', '/ext/logs']) {
+      const privGet = await fetch(`${base}${ep}`, {
+        method: 'GET',
+        headers: {
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-Mode': 'cors',
+          'X-Agent-Continue-Ext-Token': tokens[0].token,
+        },
+      });
+      assert.equal(privGet.status, 200, `Privileged GET ${ep} must succeed without Origin`);
+      assert.equal(privGet.headers.get('access-control-allow-origin'), null, 'Privileged GET must never reflect ACAO');
+    }
+
+    // Invalid token on privileged GET still 403; navigation/cross-site/no-sec-fetch GET still 403; /ext/pair without Origin still 403
+    // Use node:http directly so Fetch's forbidden-header sanitization doesn't overwrite test Sec-Fetch-* headers.
+    const rawHttpGet = (pathAndQuery, headers = {}, method = 'GET', bodyStr = null) => new Promise((resolve, reject) => {
+      const req = http.request(`${base}${pathAndQuery}`, { method, headers }, res => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+      req.on('error', reject);
+      if (bodyStr !== null) req.write(bodyStr);
+      req.end();
+    });
+    assert.equal((await rawHttpGet('/ext/status', {
+      'Sec-Fetch-Site': 'none',
+      'Sec-Fetch-Mode': 'cors',
+      'X-Agent-Continue-Ext-Token': 'bad-token-1234567890',
+    })).status, 403);
+    assert.equal((await rawHttpGet('/ext/hello', {
+      'Sec-Fetch-Site': 'none',
+      'Sec-Fetch-Mode': 'navigate',
+    })).status, 403);
+    assert.equal((await rawHttpGet('/ext/hello', {
+      'Sec-Fetch-Site': 'cross-site',
+      'Sec-Fetch-Mode': 'cors',
+    })).status, 403);
+    assert.equal((await rawHttpGet('/ext/pair', {
+      'Sec-Fetch-Site': 'none',
+      'Sec-Fetch-Mode': 'cors',
+      'Content-Type': 'application/json',
+    }, 'POST', JSON.stringify({ pairCode: 'some-pair-code-value' }))).status, 403);
+  } finally {
+    await bridge.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(profileDir, { recursive: true, force: true });
   }

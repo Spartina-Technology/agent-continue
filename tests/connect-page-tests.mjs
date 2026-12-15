@@ -1183,10 +1183,14 @@ test('connect.html checks an existing Bridge first, requires explicit pairing an
     const expectedOrigin = `chrome-extension://${extId}`;
 
     const posts = [];
+    const readPosts = [];
     await context.route(/^https?:\/\//, async route => {
       const req = route.request();
       const pathname = new URL(req.url()).pathname;
-      if (req.method() === 'POST') posts.push(pathname);
+      if (req.method() === 'POST') {
+        if (pathname === '/ext/hello' || pathname === '/ext/status' || pathname === '/ext/logs') readPosts.push(pathname);
+        else posts.push(pathname);
+      }
       if (!req.url().startsWith(`${BRIDGE_ORIGIN}/ext/`)) return route.abort();
       const corsHeaders = {
         'Access-Control-Allow-Origin': expectedOrigin,
@@ -1289,6 +1293,7 @@ test('connect.html checks an existing Bridge first, requires explicit pairing an
     await firstAction.click();
     await page.waitForSelector('#manualPairCodeInput:focus', { timeout: 5000 });
     assert.deepEqual(posts, []);
+    assert.ok(readPosts.includes('/ext/hello'));
     assert.deepEqual(downloads, []);
     assert.equal(await page.evaluate(() => navigator.clipboard.attempts), 0);
     assert.deepEqual(await page.evaluate(() => chrome.storage.local.get(['acPairCode', 'acPairCreatedAt', 'acExtToken'])), {});
@@ -1303,6 +1308,7 @@ test('connect.html checks an existing Bridge first, requires explicit pairing an
     await page.click('#submitManualPairBtn');
     await page.waitForFunction(() => document.getElementById('cardStep1')?.classList.contains('is-done'), null, { timeout: 5000 });
     assert.deepEqual(posts, ['/ext/pair']);
+    assert.ok(readPosts.includes('/ext/status'));
     assert.equal(await page.locator('#existingBridgeRepairBox').isHidden(), true);
     const savedHealth = await page.evaluate(() => chrome.storage.local.get(['acBridgeHealth']));
     assert.equal(savedHealth.acBridgeHealth?.state, 'ok');

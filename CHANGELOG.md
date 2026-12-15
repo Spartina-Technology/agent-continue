@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.12.0] - 2026-12-15
+
+### Fixed & Added
+- **Chromium MV3 `host_permissions` Loopback `Origin` Fix & Legacy CWS Compatibility (`bridge-origin.mjs`, `connect.js`, `background.js`, `popup.js`, `bridge/streamable-http-server.mjs`, `bridge/extension-pairing.mjs`)**:
+  - Switched extension loopback discovery and read endpoints (`/ext/hello`, `/ext/status`, `/ext/logs`) from `GET` to `POST` (with single `GET` fallback on `404`/`405` in `discoverBridgeOrigin()`) because Chromium MV3 omits `Origin` on privileged `GET` requests once `optional_host_permissions` (`127.0.0.1`) is granted, while retaining authentic `chrome-extension://` `Origin` headers on `POST`.
+  - Added gated backwards-compatibility on the local Bridge (`isPrivilegedExtensionGet` + `verifyTokenPrivilegedGet`) for strictly local `GET` read probes carrying `Sec-Fetch-Site: none` and `Sec-Fetch-Mode: cors` (omitting `Access-Control-Allow-Origin` and still failing closed on `/ext/pair` and invalid tokens) so previously uploaded `v5.11.1` CWS builds also connect immediately; narrowed `connect.js` 403 token clearing to invalid/revoked extension tokens.
+- **9-Browser Multi-Account Orchestration & Batch Pairing (`bridge/extension-pairing.mjs`, `bridge/streamable-http-server.mjs`, `bridge/tunnel-supervisor.mjs`, `bridge/windows-bridge-cli.mjs`, `connect.html`, `connect.js`)**:
+  - Raised extension token retention from `20` to `32` (`slice(-31)`), added bounded multi-use operator pairing codes (`POST /api/open-pairing` with clamped `maxUses: 1..16`, `ttlSec: 30..600`, plus `/ui` batch pair button and `browser-fleet --open-batch-pair`), added `inspectBrowserFleet` / `windows-bridge-cli.mjs browser-fleet` for Chrome / Edge / Firefox channel inventory, added an optional multi-account `profile` selector in `connect.html` Step 2 (`dot-2`..`dot-9`), and wired `syncProfiles()` so newly configured tunnels supervise immediately without restarting the Bridge.
+- **Cross-Process Desktop GUI Serialization Guard (`native/desktop-commander/windows-full-mcp.mjs`)**:
+  - Added and exported atomic inode-verified `createDesktopGuiLock()` (`desktop-gui.lock` with dead-PID & stale-lock reclamation) protecting `desktop_focus_window`, `desktop_mouse`, `desktop_keyboard`, and `desktop_clipboard` (`action: 'set'`) across concurrent multi-Dot sessions while leaving read-only and shell/SSH tools lock-free.
+
 ## [5.11.1] - 2026-12-14
 
 ### Fixed

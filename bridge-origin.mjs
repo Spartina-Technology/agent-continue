@@ -130,11 +130,18 @@ export async function probeBridgePort({ port = DEFAULT_BRIDGE_PORT, fetchImpl, t
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   const timer = controller && timeoutMs > 0 ? setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs) : null;
   try {
-    const res = await fn(`${origin}/ext/hello`, {
-      method: 'GET',
+    let res = await fn(`${origin}/ext/hello`, {
+      method: 'POST',
       cache: 'no-store',
       ...(controller ? { signal: controller.signal } : {}),
     });
+    if (res.status === 404 || res.status === 405) {
+      res = await fn(`${origin}/ext/hello`, {
+        method: 'GET',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    }
     const text = await res.text().catch(() => '');
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }

@@ -180,7 +180,7 @@
           <div class="cta-row">
             <button id="copyInstallBtn" type="button" class="secondary-btn">Copy Install Command</button>
             <a id="cmdFallbackLink" class="subtle-link" href="#cmd-installer" download="install-agent-continue-bridge.cmd">Download .cmd Installer</a>
-            <a id="zipFallbackLink" class="subtle-link" href="https://github.com/Spartina-Technology/agent-continue/releases/download/v5.11.1/agent-continue-windows-bridge.zip" target="_blank" rel="noopener noreferrer">Manual ZIP v5.11.1 (configure access separately)</a>
+            <a id="zipFallbackLink" class="subtle-link" href="https://github.com/Spartina-Technology/agent-continue/releases/download/v5.12.0/agent-continue-windows-bridge.zip" target="_blank" rel="noopener noreferrer">Manual ZIP v5.12.0 (configure access separately)</a>
           </div>
         </details>
 
@@ -258,6 +258,15 @@
             <input id="tunnelIdInput" type="text" autocomplete="off" spellcheck="false" placeholder="tunnel_...">
             <p class="muted-hint" id="tunnelIdHint">Enter an existing Tunnel ID, then click &quot;One-Click Setup &amp; Connect&quot; again.</p>
           </div>
+
+          <details id="profileAliasDetails" class="sub-field">
+            <summary id="profileAliasSummary">Multi-account Tunnel Profile (optional · default private-research)</summary>
+            <div class="field-head">
+              <label for="profileAliasInput" id="lblProfileAlias">Profile Alias</label>
+            </div>
+            <input id="profileAliasInput" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="private-research / dot-2 ... dot-9">
+            <p class="muted-hint" id="profileAliasHint">Leave blank to use private-research, or enter a distinct alias (letters, digits, - or _) to supervise another independent ChatGPT / Dot tunnel in parallel.</p>
+          </details>
 
           </details>
           <div id="pipelineWrap" class="pipeline-wrap" hidden>

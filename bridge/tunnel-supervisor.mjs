@@ -842,10 +842,23 @@ export async function startTunnelSupervisor(options = {}) {
         : `OpenAI Official Secure MCP Tunnel (profile: ${profile}, OS watchdog supervised).`,
     };
 
+    async function syncProfiles() {
+      if (stopped) return getFleetStatus();
+      refreshFleetRegistry();
+      if (checkPaused()) return getFleetStatus();
+      const procs = inspectRunningTunnelProcesses({ platform, env, inspectProcesses: options.inspectProcesses, spawnSync: runSpawnSync });
+      for (const slot of slots.values()) {
+        if (slot.restartTimer) continue;
+        await probeAndMaintainSlot(slot, procs, { isStartup: false });
+      }
+      return getFleetStatus();
+    }
+
     return {
       info,
       getHealth,
       getFleetStatus,
+      syncProfiles,
       stopManagedOnlyForPause,
       async restart(nextOpts = {}) {
         if (nextOpts.tunnelClientPath) activeExe = nextOpts.tunnelClientPath;

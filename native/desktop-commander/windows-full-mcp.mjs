@@ -19,7 +19,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.11.1';
+export const SERVER_VERSION = '5.12.0';
 export const COMPUTER_USE_TOOL_NAMES = Object.freeze([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -1017,6 +1017,83 @@ export function managedTargetAllowed(roots, name, target) {
   } catch { return false; }
 }
 
+function defaultIsPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try { process.kill(num, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
+}
+
+export function createDesktopGuiLock({
+  lockPath,
+  timeoutMs = 8000,
+  staleMs = 15000,
+  isPidAlive = defaultIsPidAlive,
+} = {}) {
+  if (typeof lockPath !== 'string' || !lockPath.trim()) {
+    throw new Error('desktop_gui_lock_path_required');
+  }
+  const cleanPath = path.resolve(lockPath);
+  const waitTimeoutMs = Number.isFinite(Number(timeoutMs)) ? Math.max(25, Number(timeoutMs)) : 8000;
+  const staleAgeMs = Number.isFinite(Number(staleMs)) ? Math.max(25, Number(staleMs)) : 15000;
+  const checkPid = typeof isPidAlive === 'function' ? isPidAlive : defaultIsPidAlive;
+
+  return async function withDesktopGuiLock(fn) {
+    fs.mkdirSync(path.dirname(cleanPath), { recursive: true });
+    const deadline = Date.now() + waitTimeoutMs;
+    let fd = null;
+    let lockStat = null;
+    while (true) {
+      try {
+        fd = fs.openSync(cleanPath, 'wx', 0o600);
+        lockStat = fs.fstatSync(fd, { bigint: true });
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + '\n', 'utf8');
+        break;
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+        let reclaim = false;
+        try {
+          const st = fs.lstatSync(cleanPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            throw new Error('desktop_gui_lock_unsafe');
+          }
+          const raw = fs.readFileSync(cleanPath, 'utf8');
+          const parsed = JSON.parse(raw);
+          const ownerPid = Number(parsed?.pid);
+          const createdAt = Number(parsed?.createdAt);
+          if (!checkPid(ownerPid) || (Number.isFinite(createdAt) && Date.now() - createdAt > staleAgeMs)) {
+            reclaim = true;
+          }
+        } catch (readErr) {
+          if (readErr?.message === 'desktop_gui_lock_unsafe') throw readErr;
+          try {
+            const st = fs.lstatSync(cleanPath);
+            if (Date.now() - st.mtimeMs > staleAgeMs) reclaim = true;
+          } catch { /* retry */ }
+        }
+        if (reclaim) {
+          try { fs.unlinkSync(cleanPath); } catch { /* raced cleanly */ }
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error('desktop_gui_busy: Another session is using physical desktop input.');
+        }
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+      try {
+        const cur = fs.lstatSync(cleanPath, { bigint: true });
+        if (lockStat && cur.dev === lockStat.dev && cur.ino === lockStat.ino) {
+          fs.unlinkSync(cleanPath);
+        }
+      } catch { /* never unlink another owner's lock */ }
+    }
+  };
+}
+
 export function createWindowsFullMcpRuntime(options = {}) {
   const platform = options.platform ?? process.platform;
   const baseEnv = options.env ?? process.env;
@@ -1030,6 +1107,21 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   const enforceSecurity = options.enforceSecurity === true || Boolean(options.managedConfig);
   const { policyFilePath: resolvedPolicyFilePath, auditLogPath: resolvedAuditLogPath } = resolveStdioSecurityPaths(options, baseEnv);
+  const guiLockDir = typeof options.desktopGuiLockDir === 'string' && options.desktopGuiLockDir.trim()
+    ? options.desktopGuiLockDir.trim()
+    : (resolvedPolicyFilePath
+      ? path.dirname(resolvedPolicyFilePath)
+      : (resolvedAuditLogPath
+        ? path.dirname(resolvedAuditLogPath)
+        : (baseEnv?.LOCALAPPDATA ? path.join(baseEnv.LOCALAPPDATA, 'AgentContinueBridge') : os.tmpdir())));
+  const desktopGuiLockPath = path.join(guiLockDir, 'desktop-gui.lock');
+  const guiLockTimeoutMs = Number.isFinite(options.desktopGuiLockTimeoutMs) ? Math.max(25, Number(options.desktopGuiLockTimeoutMs)) : 8000;
+  const guiLockStaleMs = Number.isFinite(options.desktopGuiLockStaleMs) ? Math.max(25, Number(options.desktopGuiLockStaleMs)) : 15000;
+  const withDesktopGuiLock = createDesktopGuiLock({
+    lockPath: desktopGuiLockPath,
+    timeoutMs: guiLockTimeoutMs,
+    staleMs: guiLockStaleMs,
+  });
   const stdioPrincipal = options.principal ?? { type: 'openai-tunnel-stdio', clientId: 'openai-official-tunnel' };
   const security = options.securityGuard || (enforceSecurity
     ? createSecurityGuard({
@@ -2611,15 +2703,17 @@ export function createWindowsFullMcpRuntime(options = {}) {
       case 'desktop_list_windows':
         return desktopListWindowsTool(args);
       case 'desktop_focus_window':
-        return desktopFocusWindowTool(args);
+        return withDesktopGuiLock(() => desktopFocusWindowTool(args));
       case 'desktop_ui_tree':
         return desktopUiTreeTool(args);
       case 'desktop_mouse':
-        return desktopMouseTool(args);
+        return withDesktopGuiLock(() => desktopMouseTool(args));
       case 'desktop_keyboard':
-        return desktopKeyboardTool(args);
+        return withDesktopGuiLock(() => desktopKeyboardTool(args));
       case 'desktop_clipboard':
-        return desktopClipboardTool(args);
+        return args?.action === 'set'
+          ? withDesktopGuiLock(() => desktopClipboardTool(args))
+          : desktopClipboardTool(args);
       case 'desktop_browser_open':
         return desktopBrowserOpenTool(args);
       default:

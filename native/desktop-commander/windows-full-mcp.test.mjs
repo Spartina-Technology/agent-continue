@@ -489,7 +489,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.11.1');
+  assert.equal(SERVER_VERSION, '5.12.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -530,7 +530,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.11.1');
+  assert.equal(discRes.serverInfo.version, '5.12.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -739,4 +739,50 @@ test('ssh_exec and research_ssh validate fallbackJumpHosts & taskId pre-spawn an
   const okRow = auditRows.find(row => row.outcome === 'ok' && row.summary.includes('taskId=task-ssh-255'));
   assert.ok(okRow, 'Expected audit summary to contain taskId=task-ssh-255');
   assert.equal(okRow.summary, 'gpu-node-1: taskId=task-ssh-255');
+});
+
+test('createDesktopGuiLock serializes concurrent callers, reclaims dead PIDs, and times out when busy', async t => {
+  const { createDesktopGuiLock } = await import('./windows-full-mcp.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-gui-lock-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const lockPath = path.join(tmp, 'desktop-gui.lock');
+
+  // 1. Overlapping async work never runs concurrently
+  const lock = createDesktopGuiLock({ lockPath, timeoutMs: 2000, staleMs: 5000 });
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  const order = [];
+  await Promise.all([
+    lock(async () => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      order.push('a-start');
+      await new Promise(r => setTimeout(r, 60));
+      order.push('a-end');
+      inFlight -= 1;
+    }),
+    lock(async () => {
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      order.push('b-start');
+      await new Promise(r => setTimeout(r, 20));
+      order.push('b-end');
+      inFlight -= 1;
+    }),
+  ]);
+  assert.equal(maxConcurrent, 1);
+  assert.equal(order[1], 'a-end');
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // 2. Reclaims dead PID lock automatically
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: 9999999, createdAt: Date.now() }), 'utf8');
+  const deadLock = createDesktopGuiLock({ lockPath, timeoutMs: 500, staleMs: 5000, isPidAlive: pid => pid === process.pid });
+  const reclaimed = await deadLock(async () => 'reclaimed-ok');
+  assert.equal(reclaimed, 'reclaimed-ok');
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // 3. Throws desktop_gui_busy when held by a live PID past timeoutMs
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
+  const busyLock = createDesktopGuiLock({ lockPath, timeoutMs: 80, staleMs: 60000, isPidAlive: () => true });
+  await assert.rejects(() => busyLock(async () => 'should-not-run'), /desktop_gui_busy/);
 });

@@ -90,11 +90,16 @@ export function writePairCodeFile(dataDir, pairCode, nowOrOptions = Date.now(), 
   const ttlMs = (Number.isFinite(rawTtl) && rawTtl >= 1000)
     ? Math.min(Math.round(rawTtl), PAIRING_TTL_MS)
     : PAIRING_TTL_MS;
+  const rawMaxUses = hasOptsObj ? nowOrOptions.maxUses : extraOptions?.maxUses;
+  const parsedMaxUses = Number.isFinite(Number(rawMaxUses))
+    ? Math.max(1, Math.min(16, Math.round(Number(rawMaxUses))))
+    : 1;
   const pairingPath = path.join(dataDir, PAIRING_FILENAME);
   atomicWritePrivateJson(pairingPath, {
     codeSha256: hashSecretSha256(clean),
     createdAt: nowMs,
     ...(ttlMs < PAIRING_TTL_MS ? { ttlMs } : {}),
+    ...(parsedMaxUses > 1 ? { remainingUses: parsedMaxUses } : {}),
   });
   return pairingPath;
 }
@@ -140,7 +145,13 @@ export function createExtensionPairing(options = {}) {
       : PAIRING_TTL_MS;
     if (createdAt > currentNow + 60_000) return null;
     if (currentNow - createdAt > effectiveTtlMs) return null;
-    return { codeSha256, createdAt, ttlMs: effectiveTtlMs };
+    let remainingUses = 1;
+    if (raw.remainingUses !== undefined) {
+      const parsedUses = Number(raw.remainingUses);
+      if (!Number.isFinite(parsedUses) || parsedUses < 1) return null;
+      remainingUses = Math.min(16, Math.floor(parsedUses));
+    }
+    return { codeSha256, createdAt, ttlMs: effectiveTtlMs, remainingUses };
   }
 
   function readTokenRecords() {
@@ -186,18 +197,31 @@ export function createExtensionPairing(options = {}) {
       return { ok: false, error: 'invalid_or_expired_pair_code' };
     }
     pairFailureCounts.delete(active.codeSha256);
-    // Single-use: consume pairing file synchronously before issuing token (fail closed if locked/unremovable)
-    try {
-      fs.unlinkSync(pairingPath);
-    } catch (err) {
-      if (err?.code !== 'ENOENT') {
+    // Bounded consumption: decrement remainingUses for multi-browser batches, or unlink on last use before issuing token.
+    if (active.remainingUses > 1) {
+      try {
+        atomicWritePrivateJson(pairingPath, {
+          codeSha256: active.codeSha256,
+          createdAt: active.createdAt,
+          ...(active.ttlMs < PAIRING_TTL_MS ? { ttlMs: active.ttlMs } : {}),
+          remainingUses: active.remainingUses - 1,
+        });
+      } catch {
         return { ok: false, error: 'pairing_consume_failed' };
+      }
+    } else {
+      try {
+        fs.unlinkSync(pairingPath);
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          return { ok: false, error: 'pairing_consume_failed' };
+        }
       }
     }
 
     const token = crypto.randomBytes(32).toString('hex');
     const tokenSha256 = hashSecretSha256(token);
-    const existing = readTokenRecords().slice(-19);
+    const existing = readTokenRecords().slice(-31);
     existing.push({ tokenSha256, origin: cleanOrigin, createdAt: now() });
     atomicWritePrivateJson(tokensPath, existing);
     return { ok: true, token };
@@ -213,6 +237,20 @@ export function createExtensionPairing(options = {}) {
     let matched = false;
     for (const entry of records) {
       if (timingSafeEqualHex(entry.tokenSha256, providedHash) && entry.origin === cleanOrigin) {
+        matched = true;
+      }
+    }
+    return matched;
+  }
+
+  function verifyTokenPrivilegedGet(providedToken) {
+    const cleanToken = typeof providedToken === 'string' ? providedToken.trim() : '';
+    if (cleanToken.length < 16 || cleanToken.length > 512) return false;
+    const providedHash = hashSecretSha256(cleanToken);
+    const records = readTokenRecords();
+    let matched = false;
+    for (const entry of records) {
+      if (timingSafeEqualHex(entry.tokenSha256, providedHash) && isAllowedOrigin(entry.origin)) {
         matched = true;
       }
     }
@@ -240,6 +278,7 @@ export function createExtensionPairing(options = {}) {
     getHelloState,
     pair,
     verifyToken,
+    verifyTokenPrivilegedGet,
     revokeOrigin,
     revokeAll,
     files: { pairingPath, tokensPath },

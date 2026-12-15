@@ -21,7 +21,7 @@ export function reportedDesktopScope(status) {
 export const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 export const BRIDGE_HOST_PATTERN = DEFAULT_BRIDGE_HOST_PATTERN;
 // Pin the bootstrapper and its payload to one release, including the CMD fallback.
-const BRIDGE_RELEASE = '5.11.1';
+const BRIDGE_RELEASE = '5.12.0';
 const BRIDGE_ASSETS = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v' + BRIDGE_RELEASE + '/';
 export const BRIDGE_ZIP_URL = BRIDGE_ASSETS + 'agent-continue-windows-bridge.zip';
 export const INSTALL_PS1_URL = BRIDGE_ASSETS + 'install-bridge.ps1';
@@ -281,6 +281,11 @@ const I18N = {
     lblTunnelId: 'OpenAI Tunnel ID',
     tunnelsLink: '打开 OpenAI Tunnels ↗',
     tunnelIdHint: '填入已有 Tunnel ID 后再次点击“一键配置并接通”。',
+    profileAliasSummary: '多账号独立隧道 Profile（可选 · 默认 private-research）',
+    lblProfileAlias: '隧道 Profile 别名',
+    profileAliasPlaceholder: 'private-research / dot-2 ... dot-9',
+    profileAliasHint: '留空默认配置主账号 private-research；填写独立别名（如 dot-2 到 dot-9，仅限字母、数字、-、_）即可并行托管另一套独立的 ChatGPT / Dot 隧道。',
+    invalidProfileAliasErr: 'Profile 别名无效：需以字母或数字开头，长度 1–49，仅允许字母、数字、- 或 _。',
     step3Title: '在 AI 助手完成连接与授权',
     step3Desc: '通道就绪不代表客户端已经接入。请在每个客户端分别验证。',
     accentSwatchesAria: '主题强调色',
@@ -593,6 +598,11 @@ const I18N = {
     lblTunnelId: 'OpenAI Tunnel ID',
     tunnelsLink: 'Open OpenAI Tunnels ↗',
     tunnelIdHint: 'Enter an existing Tunnel ID, then click "One-Click Setup & Connect" again.',
+    profileAliasSummary: 'Multi-account Tunnel Profile (optional · default private-research)',
+    lblProfileAlias: 'Profile Alias',
+    profileAliasPlaceholder: 'private-research / dot-2 ... dot-9',
+    profileAliasHint: 'Leave blank to use private-research, or enter a distinct alias (letters, digits, - or _) to supervise another independent ChatGPT / Dot tunnel in parallel.',
+    invalidProfileAliasErr: 'Invalid profile alias: start with a letter or digit, max 49 chars (letters, digits, - or _).',
     step3Title: 'Connect AI assistants & authorize',
     step3Desc: 'A ready channel does not confirm client access. Verify each client separately.',
     accentSwatchesAria: 'Color accent',
@@ -1102,7 +1112,7 @@ function initConnectPage() {
       'step2Title', 'step2Desc', 'openaiSetupTitle', 'chanOpenaiBtn', 'chanRelayBtn', 'chanCliBtn',
       'step2RelayDesc', 'jumpToPublicRelayBtn', 'step2CliDesc', 'jumpToCustomMcpBtn',
       'lblApiKey', 'adminKeyLink', 'configureBtn', 'apiKeyHint',
-      'lblTunnelId', 'tunnelsLink', 'tunnelIdHint', 'step3Title', 'step3Desc',
+      'lblTunnelId', 'tunnelsLink', 'tunnelIdHint', 'profileAliasSummary', 'lblProfileAlias', 'profileAliasHint', 'step3Title', 'step3Desc',
       'tabChatgptTitle', 'tabChatgptDesc', 'tabChatgptCmd',
       'tabGeminiTitle', 'tabGeminiDesc', 'tabGeminiCmd',
       'tabClaudeTitle', 'tabClaudeDesc', 'tabClaudeCmd',
@@ -1140,6 +1150,8 @@ function initConnectPage() {
     }
     const keyInput = $('apiKeyInput');
     if (keyInput) keyInput.placeholder = t('apiKeyPlaceholder');
+    const profileInput = $('profileAliasInput');
+    if (profileInput) profileInput.placeholder = t('profileAliasPlaceholder');
     const hostInput = $('publicHostnameInput');
     if (hostInput) hostInput.placeholder = t('publicHostnamePlaceholder');
     const workerUrlInput = $('publicWorkerUrlInput');
@@ -2189,7 +2201,7 @@ function initConnectPage() {
       flight.token === extToken && lastStatus?.ok;
     flight.promise = Promise.resolve().then(async () => {
       if (!current() || !(await hasHostPermission()) || !current()) return null;
-      const res = await fetchBridge('/ext/logs?limit=150', { token: flight.token });
+      const res = await fetchBridge('/ext/logs?limit=150', { method: 'POST', token: flight.token });
       return res.ok && res.data?.ok ? res.data : null;
     }).catch(() => null).then(data => {
       if (!current()) return null;
@@ -2416,13 +2428,13 @@ function initConnectPage() {
     let statusData = null;
     if (extToken) {
       try {
-        const statusRes = await fetchBridge('/ext/status', { token: extToken });
+        const statusRes = await fetchBridge('/ext/status', { method: 'POST', token: extToken });
         statusHttp = statusRes.status;
         statusData = statusRes.data;
       } catch { statusHttp = 0; }
     } else {
       try {
-        const helloRes = await fetch(`${readyOrigin}/ext/hello`, { signal: AbortSignal.timeout(500) });
+        const helloRes = await fetch(`${readyOrigin}/ext/hello`, { method: 'POST', signal: AbortSignal.timeout(500) });
         if (helloRes.ok) helloData = await helloRes.json().catch(() => null);
       } catch { /* ignore */ }
       statusHttp = 401;
@@ -2492,7 +2504,7 @@ function initConnectPage() {
       if (pairedNow) stopPolling();
       if (extToken) {
         const checkedToken = extToken;
-        const statusRes = await fetchBridge('/ext/status', { token: checkedToken });
+        const statusRes = await fetchBridge('/ext/status', { method: 'POST', token: checkedToken });
         if (revision !== statusRevision || checkedToken !== extToken) return;
         if (statusRes.ok && statusRes.data?.ok === true) {
           lastStatus = statusRes.data;
@@ -2519,7 +2531,7 @@ function initConnectPage() {
           renderState({ hello: helloRes.data, unreachable: false });
           return;
         }
-        if (statusRes.status === 401 || statusRes.status === 403) {
+        if (statusRes.status === 401 || (statusRes.status === 403 && (!statusRes.data?.error || statusRes.data.error === 'invalid_extension_token' || statusRes.data.error === 'invalid_ext_token'))) {
           extToken = '';
           lastStatus = null;
           revealedSecrets = null;
@@ -2662,7 +2674,13 @@ function initConnectPage() {
     if (busy || !canConfigure()) return;
     const apiKey = useEmptyRepair ? '' : $('apiKeyInput').value.trim();
     const tunnelId = useEmptyRepair ? '' : $('tunnelIdInput').value.trim();
-    if (!useEmptyRepair && !apiKey && !lastStatus?.officialProfile?.hasApiKeyRef) {
+    const profileAlias = useEmptyRepair ? '' : ($('profileAliasInput')?.value?.trim() || '');
+    if (profileAlias && !/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(profileAlias)) {
+      showToast(t('invalidProfileAliasErr'), true);
+      $('profileAliasInput')?.focus();
+      return;
+    }
+    if (!useEmptyRepair && !apiKey && (!lastStatus?.officialProfile?.hasApiKeyRef || (profileAlias && profileAlias !== 'private-research'))) {
       showToast(t('enterKeyPrompt'), true);
       $('apiKeyInput').focus();
       return;
@@ -2676,7 +2694,7 @@ function initConnectPage() {
         if (!canConfigure() || (requireTunnelDown && readOpenAiTunnelReadiness(lastStatus) !== false)) return;
       }
       const endpoint = useEmptyRepair ? '/ext/repair' : '/ext/one-click';
-      const body = useEmptyRepair ? undefined : { apiKey, tunnelId };
+      const body = useEmptyRepair ? undefined : { apiKey, tunnelId, ...(profileAlias ? { profile: profileAlias } : {}) };
       const res = await fetchBridge(endpoint, { method: 'POST', token: extToken, body });
       if (res.status === 423) {
         showToast(t('pausedActionBlocked'), true);

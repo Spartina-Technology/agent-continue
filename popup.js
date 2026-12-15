@@ -889,7 +889,7 @@ async function refreshBridgeSummaryAndLogs() {
     let res = null;
     try {
       res = await fetch(`${activeOrigin}/ext/logs?limit=50`, {
-        method: 'GET',
+        method: 'POST',
         headers: { 'X-Agent-Continue-Ext-Token': token },
         signal: AbortSignal.timeout(2500),
       });

@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { createStreamableHttpBridge } from './streamable-http-server.mjs';
 import { resolveWorkspaceScope } from '../native/desktop-commander/windows-full-mcp.mjs';
 import { detectAvailableTransports, startTunnelSupervisor } from './tunnel-supervisor.mjs';
-import { writePairCodeFile } from './extension-pairing.mjs';
+import { CWS_EXTENSION_ID, DEV_EXTENSION_ID, writePairCodeFile } from './extension-pairing.mjs';
 import {
   DEFAULT_OPENAI_PROFILE,
   checkSetupControlPlane,
   createStartupRegistrationObserver,
+  discoverOfficialProfiles,
   inspectOfficialProfile,
   observeProfileHold,
   observeProfileAgreement,
@@ -145,6 +146,7 @@ export function parseBridgeCliArgs(argv) {
     colabReceiptPath: '',
     reconcileLogPath: '',
     endpointUrl: '',
+    openBatchPair: false,
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -207,6 +209,7 @@ export function parseBridgeCliArgs(argv) {
     else if (flag === '--endpoint-url' || flag.startsWith('--endpoint-url=')) {
       opts.endpointUrl = flag === '--endpoint-url' ? String(args[++i] || '') : flag.slice('--endpoint-url='.length);
     }
+    else if (flag === '--open-batch-pair') opts.openBatchPair = true;
     else if (command === 'review-install' && flag === '--summary') {
       opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
       if (['zh','en'].includes(args[i+1])) i++;
@@ -712,6 +715,180 @@ export function reviewFromStatus(status,dataDir,roots,profileHold,observedAt,com
   };
 }
 
+export function inspectBrowserFleet(options = {}) {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const dataDir = options.dataDir || defaultDataDir();
+  const programFiles = env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localAppData = env.LOCALAPPDATA || '';
+  const appData = env.APPDATA || '';
+
+  const channels = platform === 'win32'
+    ? [
+        {
+          id: 'chrome-stable', family: 'chrome', channel: 'Stable',
+          exeCandidates: [path.win32.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'), path.win32.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'), ...(localAppData ? [path.win32.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe')] : [])],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Google', 'Chrome', 'User Data') : '',
+          installGuide: 'chrome://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'chrome-beta', family: 'chrome', channel: 'Beta',
+          exeCandidates: [path.win32.join(programFiles, 'Google', 'Chrome Beta', 'Application', 'chrome.exe'), path.win32.join(programFilesX86, 'Google', 'Chrome Beta', 'Application', 'chrome.exe'), ...(localAppData ? [path.win32.join(localAppData, 'Google', 'Chrome Beta', 'Application', 'chrome.exe')] : [])],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Google', 'Chrome Beta', 'User Data') : '',
+          installGuide: 'chrome://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'chrome-dev', family: 'chrome', channel: 'Dev',
+          exeCandidates: [path.win32.join(programFiles, 'Google', 'Chrome Dev', 'Application', 'chrome.exe'), path.win32.join(programFilesX86, 'Google', 'Chrome Dev', 'Application', 'chrome.exe'), ...(localAppData ? [path.win32.join(localAppData, 'Google', 'Chrome Dev', 'Application', 'chrome.exe')] : [])],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Google', 'Chrome Dev', 'User Data') : '',
+          installGuide: 'chrome://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'chrome-canary', family: 'chrome', channel: 'Canary',
+          exeCandidates: localAppData ? [path.win32.join(localAppData, 'Google', 'Chrome SxS', 'Application', 'chrome.exe')] : [],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Google', 'Chrome SxS', 'User Data') : '',
+          installGuide: 'chrome://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'edge-stable', family: 'edge', channel: 'Stable',
+          exeCandidates: [path.win32.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), path.win32.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe')],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Microsoft', 'Edge', 'User Data') : '',
+          installGuide: 'edge://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'edge-beta', family: 'edge', channel: 'Beta',
+          exeCandidates: [path.win32.join(programFilesX86, 'Microsoft', 'Edge Beta', 'Application', 'msedge.exe'), path.win32.join(programFiles, 'Microsoft', 'Edge Beta', 'Application', 'msedge.exe')],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Microsoft', 'Edge Beta', 'User Data') : '',
+          installGuide: 'edge://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'edge-dev', family: 'edge', channel: 'Dev',
+          exeCandidates: [path.win32.join(programFilesX86, 'Microsoft', 'Edge Dev', 'Application', 'msedge.exe'), path.win32.join(programFiles, 'Microsoft', 'Edge Dev', 'Application', 'msedge.exe')],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Microsoft', 'Edge Dev', 'User Data') : '',
+          installGuide: 'edge://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'edge-canary', family: 'edge', channel: 'Canary',
+          exeCandidates: localAppData ? [path.win32.join(localAppData, 'Microsoft', 'Edge SxS', 'Application', 'msedge.exe')] : [],
+          userDataDir: localAppData ? path.win32.join(localAppData, 'Microsoft', 'Edge SxS', 'User Data') : '',
+          installGuide: 'edge://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'firefox-release', family: 'firefox', channel: 'Release',
+          exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
+          userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json) or signed .xpi',
+        },
+        {
+          id: 'firefox-beta', family: 'firefox', channel: 'Beta',
+          exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
+          userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json)',
+        },
+        {
+          id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
+          exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
+          userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json)',
+        },
+        {
+          id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
+          exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
+          userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json)',
+        },
+      ]
+    : [];
+
+  const browsers = channels.map(ch => {
+    const executablePath = ch.exeCandidates.find(p => fs.existsSync(p)) || null;
+    const userDataExists = Boolean(ch.userDataDir && fs.existsSync(ch.userDataDir));
+    let installedExtensionIds = [];
+    if (userDataExists && ch.family !== 'firefox') {
+      try {
+        const subDirs = fs.readdirSync(ch.userDataDir, { withFileTypes: true })
+          .filter(d => d.isDirectory() && (d.name === 'Default' || /^Profile \d+$/i.test(d.name)))
+          .map(d => d.name);
+        const foundIds = new Set();
+        for (const sub of subDirs) {
+          for (const prefName of ['Secure Preferences', 'Preferences']) {
+            const prefPath = path.join(ch.userDataDir, sub, prefName);
+            if (!fs.existsSync(prefPath)) continue;
+            try {
+              const raw = fs.readFileSync(prefPath, 'utf8');
+              if (raw.includes(DEV_EXTENSION_ID)) foundIds.add(`${sub}:${DEV_EXTENSION_ID}`);
+              if (raw.includes(CWS_EXTENSION_ID)) foundIds.add(`${sub}:${CWS_EXTENSION_ID}`);
+            } catch { /* ignore unreadable pref */ }
+          }
+        }
+        installedExtensionIds = [...foundIds];
+      } catch { /* ignore */ }
+    } else if (userDataExists && ch.family === 'firefox') {
+      try {
+        const profDirs = fs.readdirSync(ch.userDataDir, { withFileTypes: true })
+          .filter(d => d.isDirectory())
+          .map(d => d.name);
+        const foundFx = new Set();
+        for (const pd of profDirs) {
+          const extJson = path.join(ch.userDataDir, pd, 'extensions.json');
+          if (fs.existsSync(extJson)) {
+            try {
+              const raw = fs.readFileSync(extJson, 'utf8');
+              if (raw.includes('agent-continue@zhentongye.dev')) foundFx.add(pd);
+            } catch { /* ignore */ }
+          }
+        }
+        installedExtensionIds = [...foundFx];
+      } catch { /* ignore */ }
+    }
+    return {
+      id: ch.id,
+      family: ch.family,
+      channel: ch.channel,
+      installed: Boolean(executablePath),
+      executablePath,
+      userDataExists,
+      extensionDetected: installedExtensionIds.length > 0,
+      extensionProfiles: installedExtensionIds,
+      installGuide: ch.installGuide,
+    };
+  });
+
+  let pairedRecords = [];
+  const tokensPath = path.join(dataDir, 'extension-tokens.json');
+  try {
+    if (fs.existsSync(tokensPath)) {
+      const parsed = JSON.parse(fs.readFileSync(tokensPath, 'utf8'));
+      if (Array.isArray(parsed)) {
+        pairedRecords = parsed.filter(item => item && typeof item.origin === 'string');
+      }
+    }
+  } catch { /* ignore */ }
+
+  const uniqueOrigins = [...new Set(pairedRecords.map(r => r.origin))];
+  const tunnelProfiles = discoverOfficialProfiles({ env, platform }).map(p => ({
+    alias: p.alias,
+    tunnelId: p.tunnelId || null,
+    valid: Boolean(p.valid),
+    hasFullMcp: Boolean(p.hasFullMcp),
+    paused: Boolean(p.paused),
+  }));
+
+  return {
+    ok: true,
+    command: 'browser-fleet',
+    dataDir,
+    installedBrowsersCount: browsers.filter(b => b.installed).length,
+    extensionDetectedCount: browsers.filter(b => b.extensionDetected).length,
+    pairedTokenCount: pairedRecords.length,
+    pairedOrigins: uniqueOrigins,
+    tunnelProfilesCount: tunnelProfiles.length,
+    tunnelProfiles,
+    browsers,
+  };
+}
+
 export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {}) {
   const opts = parseBridgeCliArgs(argv);
   const configFile = path.join(opts.dataDir, 'bridge-config.json');
@@ -951,6 +1128,17 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       dryRun: Boolean(opts.dryRun),
       minAgeHours,
     }, null, 2));
+    return;
+  }
+
+  if (opts.command === 'browser-fleet') {
+    const fleetReport = inspectBrowserFleet({ dataDir: opts.dataDir });
+    if (opts.openBatchPair) {
+      const pairCode = crypto.randomBytes(24).toString('base64url');
+      writePairCodeFile(opts.dataDir, pairCode, { nowMs: Date.now(), ttlMs: 300_000, maxUses: 12 });
+      fleetReport.batchPairing = { pairCode, expiresInSec: 300, maxUses: 12 };
+    }
+    console.log(JSON.stringify(fleetReport, null, 2));
     return;
   }
 
@@ -1234,8 +1422,12 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
         },
       }), { changesProfile: targetProfile !== effectiveProfile });
       if (result?.doctor) bootDoctor = result.doctor;
+      if (result?.ok) await supervisor?.syncProfiles?.();
       lastOneClick = result;
       return result;
+    },
+    onProfilesChanged: async () => {
+      await supervisor?.syncProfiles?.();
     },
     getLastOneClick: () => lastOneClick,
     getStartupRegistrationVerified: startupRegistration.read,
