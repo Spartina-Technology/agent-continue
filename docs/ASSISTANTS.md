@@ -1,6 +1,6 @@
-# Multi-Assistant Connector & Browser Scheduler Hub (`v5.11.1`)
+# Multi-Assistant Connector & Browser Scheduler Hub (`v5.12.0`)
 
-Agent Continue (`v5.11.1`) keeps **OpenAI Official Managed Tunnel** as the zero-URL default for **ChatGPT / Your Dot** while requiring **Node.js >= 22** on Windows Bridge and combining:
+Agent Continue (`v5.12.0`) keeps **OpenAI Official Managed Tunnel** as the zero-URL default for **ChatGPT / Your Dot** while requiring **Node.js >= 22** on Windows Bridge and combining:
 1. An opt-in **Public HTTPS MCP + OAuth 2.1 (`PKCE S256`) Hub** with **`cloudflare-worker`** as the recommended Step 2 permanent onboarding default (plus **Standby Auto-Failover** with 120s recovery cooldown and dual-active backups in `connect.html` & `/ui`).
 2. **Runtime Optional-Host Browser Scheduler & Hardened Consent Adapters** in the extension for existing **Google Gemini** (`https://gemini.google.com/app/...`, paired Deny+Allow controls inside `<remy-confirmation-card*>` & `.gem-banner-container`) and **Anthropic Claude** (`https://claude.ai/chat/...`) alongside `https://chatgpt.com/*` — while keeping install-time `host_permissions` strictly `["https://chatgpt.com/*"]` and Dot takeover delegation strictly isolated to `chatgpt.com/dots/*`.
 3. **Programmatic Host Scope Matrix (`HOST_SUPPORT_MATRIX`), Universal `taskId` Re-Queryability & Reversible `create_only` Delivery** (`config.js`, `bridge/mcp-security.mjs`, `native/desktop-commander/windows-full-mcp.mjs`, `bridge/streamable-http-server.mjs`, [`FORGE-INTERFACE.md`](FORGE-INTERFACE.md)).
@@ -21,11 +21,11 @@ The table below reflects the exact runtime boundaries exported by `HOST_SUPPORT_
 | **Linux / GPU Nodes (via Windows Bridge)** | — | — | — | — | — | `ssh_exec` / `research_ssh` (`-J` jump fallback) | `true` | Agents on ChatGPT, Gemini, Claude, or `cli-mcp` reach private Linux/GPU hosts (`bastion-node` -> `gpu-node-1`) over local `~/.ssh/config` without exposing SSH to the internet. Retries `fallbackJumpHosts` only on SSH transport failure (`exitCode === 255 \|\| timedOut`). |
 
 > [!NOTE]
-> **Runtime Optional-Host Scheduler Scope (`v5.11.1`):** Install-time `host_permissions` remains strictly `["https://chatgpt.com/*"]` across all builds (`manifest.json`, `--windows-release`, `--windows-preview`, `--firefox`, `--cws-pure`). `https://gemini.google.com/*`, `https://claude.ai/*`, and loopback `http://127.0.0.1:39140/*`..`39150/*` live strictly in `optional_host_permissions`, granted only upon explicit user click and enforced fail-closed across scheduler probing, tab discovery, and content-script registration (`ac-optional-sites`). Windows Bridge requires **Node.js >= 22**.
+> **Runtime Optional-Host Scheduler Scope (`v5.12.0`):** Install-time `host_permissions` remains strictly `["https://chatgpt.com/*"]` across all builds (`manifest.json`, `--windows-release`, `--windows-preview`, `--firefox`, `--cws-pure`). `https://gemini.google.com/*`, `https://claude.ai/*`, and loopback `http://127.0.0.1:39140/*`..`39150/*` live strictly in `optional_host_permissions`, granted only upon explicit user click and enforced fail-closed across scheduler probing, tab discovery, and content-script registration (`ac-optional-sites`). Loopback Bridge probes use Chromium `host_permissions`-compatible `POST /ext/*` (with gated privileged-`GET` backwards compatibility for `v5.11.1`), while bounded batch pairing (up to 16 browsers, 32 retained extension tokens) and `browser-fleet` discovery simplify connecting Chrome, Edge, and Firefox channels concurrently. Windows Bridge requires **Node.js >= 22**.
 
 ---
 
-## Universal `taskId` Re-Queryability & Reversible `create_only` Delivery (`v5.11.1`)
+## Universal `taskId` Re-Queryability & Reversible `create_only` Delivery (`v5.12.0`)
 
 Long-running multi-host workflows and external orchestrators (see [`docs/FORGE-INTERFACE.md`](FORGE-INTERFACE.md)) require two guarantees when a client or tunnel disconnects mid-flight:
 

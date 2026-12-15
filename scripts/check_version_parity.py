@@ -133,6 +133,8 @@ def check_parity(expected: str | None = None) -> list[str]:
         ("scripts/build-public-site.py", f"V{target}", f"public site eyebrow V{target}"),
         ("docs/figures/agent-continue-architecture.drawio", f"v{target}", f"diagram title v{target}"),
         ("docs/figures/agent-continue-transport-recovery.drawio", f"v{target}", f"diagram title v{target}"),
+        ("docs/figures/agent-continue-l1-l6-selftest.drawio", f"v{target}", f"L1-L6 diagram title v{target}"),
+        ("docs/STORE-LISTING.en.md", f"**{target}**", f"Store listing version **{target}**"),
     ]
     for rel_path, substring, label in doc_markers:
         text = read_text(rel_path)

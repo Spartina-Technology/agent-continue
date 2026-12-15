@@ -1,6 +1,6 @@
-# Agent Continue External Orchestrator & Forge Interface Contract (`v5.11.1`)
+# Agent Continue External Orchestrator & Forge Interface Contract (`v5.12.0`)
 
-This specification defines the external machine and operator contract between **Agent Continue (`v5.11.1`)** and external orchestrators (such as **Forge** or external CLI/Agent runtimes). It covers correlation identifiers, non-blind receipt re-querying, reversible `create_only` file delivery, jump-aware three-state continuity diagnostics, budgeted GPU/Colab lifecycle receipts, and host capability boundaries.
+This specification defines the external machine and operator contract between **Agent Continue (`v5.12.0`)** and external orchestrators (such as **Forge** or external CLI/Agent runtimes). It covers correlation identifiers, non-blind receipt re-querying, reversible `create_only` file delivery, jump-aware three-state continuity diagnostics, budgeted GPU/Colab lifecycle receipts, and host capability boundaries.
 
 > [!IMPORTANT]
 > **Privacy & Sanitization Rule:** Never pass or persist raw chat text, prompts, OAuth secrets, API keys, private IP addresses, or private SSH aliases in `taskId`, `idempotencyKey`, audit summaries, or continuity receipts. Use generic synthetic identifiers (`bastion-node`, `gpu-node-1`, `workspace-root`) in documentation and tests.

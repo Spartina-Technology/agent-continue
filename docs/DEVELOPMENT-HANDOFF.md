@@ -2,6 +2,10 @@
 
 Start here: [2026-12-14 v5.11.0 Cross-Device & Task Continuity handoff (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) (previous: [2026-12-14 v5.10.0 Auto-Unblock handoff](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)).
 
+## 5.12.0 source candidate (2026-12-15)
+
+Release `5.12.0` resolves Chromium MV3 `host_permissions` omitting the `Origin` header on `GET` requests by switching extension loopback probes (`/ext/hello`, `/ext/status`, `/ext/logs`) to `POST` (with single-attempt `GET` fallback on `404`/`405`) while adding strict `isPrivilegedExtensionGet` + `verifyTokenPrivilegedGet` local backwards compatibility on the Bridge so `v5.11.1` store extensions keep connecting seamlessly. It also raises extension token retention to `32`, adds bounded multi-use batch pairing codes (`maxUses` `1..16`, `30..600s` TTL) in `/api/open-pairing` & `/ui`, adds optional `dot-2`..`dot-9` profile aliases in `connect.html`, adds `browser-fleet` discovery in `bridge/windows-bridge-cli.mjs`, and serializes concurrent `desktop_focus_window` / `desktop_mouse` / `desktop_keyboard` / `desktop_clipboard(set)` Computer Use actions with atomic inode-verified `desktop-gui.lock` + dead-PID/stale reclamation in `native/desktop-commander/windows-full-mcp.mjs`.
+
 ## 5.11.1 source candidate (2026-12-14)
 
 Patch release `5.11.1` preserves cross-version inspection, upgrade fallback, and rollback across intact 18-file pre-5.11 releases (`CORE_RELEASE_ENTRYPOINT_FILES`) and bundles `native/bootstrap/ssh-preflight.mjs` inside `agent-continue-windows-bridge.zip` for standalone `continuity-status` diagnostics, building on the [v5.11.0 Cross-Device & Task Continuity checklist (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md).
