@@ -3464,3 +3464,175 @@ test('Phase 8: unknown Mcp-Session-Id returns 404, OAuth /oauth/revoke cascades 
     fs.rmSync(profileDir, { recursive: true, force: true });
   }
 });
+
+test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reasons, and dynamic UI version tag', async () => {
+  const dataDir = makeTempDir('ac-oauth-case-');
+  const profileDir = makeTempDir('ac-oauth-case-prof-');
+  const bridge = createStreamableHttpBridge({
+    dataDir,
+    profileDir,
+    port: 0,
+    tunnelMode: 'local',
+  });
+
+  try {
+    const started = await bridge.start();
+    const base = `http://127.0.0.1:${started.port}`;
+    const staticBearer = bridge.oauth.getStaticBearerToken();
+
+    // 1. RFC 8414 path-insertion discovery routes for /mcp
+    for (const wellKnown of [
+      '/.well-known/oauth-authorization-server/mcp',
+      '/.well-known/openid-configuration/mcp',
+    ]) {
+      const res = await fetch(`${base}${wellKnown}`);
+      assert.equal(res.status, 200, `Expected 200 for ${wellKnown}`);
+      const meta = await res.json();
+      assert.equal(meta.issuer, base);
+      assert.equal(meta.token_endpoint, `${base}/oauth/token`);
+      assert.ok(meta.scopes_supported.includes('mcp:tools') && meta.scopes_supported.includes('offline_access'));
+    }
+
+    // 2. Register ChatGPT client + issue OAuth token via PKCE
+    const regRes = await (await fetch(`${base}/oauth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'ChatGPT',
+        redirect_uris: ['https://chatgpt.com/connector_platform_oauth_redirect'],
+        token_endpoint_auth_method: 'none',
+      }),
+    })).json();
+    assert.ok(regRes.client_id);
+
+    const verifier = 'case_insensitive_bearer_pkce_verifier_0123456789abcdef';
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const authQuery = new URLSearchParams({
+      response_type: 'code',
+      client_id: regRes.client_id,
+      redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+      state: 'chatgpt-state',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope: 'mcp:tools',
+    }).toString();
+    const authorizeHtml = await (await fetch(`${base}/oauth/authorize?${authQuery}`)).text();
+    const nonceMatch = /name="nonce"\s+value="([^"]+)"/.exec(authorizeHtml);
+    assert.ok(nonceMatch && nonceMatch[1]);
+    const authRes = await fetch(`${base}/oauth/authorize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        nonce: nonceMatch[1],
+        decision: 'approve',
+        pin: bridge.oauth.getOperatorPin(),
+      }).toString(),
+      redirect: 'manual',
+    });
+    const code = new URL(authRes.headers.get('location')).searchParams.get('code');
+    assert.ok(code);
+
+    const tok = await (await fetch(`${base}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id: regRes.client_id,
+        code,
+        redirect_uri: 'https://chatgpt.com/connector_platform_oauth_redirect',
+        code_verifier: verifier,
+      }).toString(),
+    })).json();
+    assert.ok(tok.access_token && tok.refresh_token);
+
+    // 3. Lowercase 'bearer <oauth_access_token>' and uppercase 'BEARER <static_bearer>' succeed on initialize + tools/list
+    for (const [label, authHeader] of [
+      ['lowercase oauth bearer', `bearer ${tok.access_token}`],
+      ['uppercase static BEARER', `BEARER ${staticBearer}`],
+    ]) {
+      const initRes = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: label, version: '1.0' } },
+        }),
+      });
+      assert.equal(initRes.status, 200, `Expected initialize 200 for ${label}`);
+      const sid = initRes.headers.get('mcp-session-id');
+      assert.ok(sid);
+
+      const listRes = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { Authorization: authHeader, 'Content-Type': 'application/json', 'Mcp-Session-Id': sid },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      });
+      assert.equal(listRes.status, 200, `Expected tools/list 200 for ${label}`);
+      const listJson = await listRes.json();
+      assert.equal(listJson.result.tools.length, 26);
+    }
+
+    // 4. Unauthorized requests record sanitized reason without leaking raw token
+    const leakProbe = 'bogus_secret_xyz';
+    for (const headers of [
+      { 'Content-Type': 'application/json' },
+      { Authorization: 'Basic abc', 'Content-Type': 'application/json' },
+      { Authorization: `bearer ${leakProbe}`, 'Content-Type': 'application/json' },
+    ]) {
+      const badRes = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }),
+      });
+      assert.equal(badRes.status, 401);
+    }
+
+    // 4b. Silent rejection blind spots: disallowed Origin -> 403, unsupported MCP-Protocol-Version -> 400, unknown path -> 404
+    const evilOriginRes = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', Authorization: `bearer ${tok.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'tools/list' }),
+    });
+    assert.equal(evilOriginRes.status, 403);
+
+    const badVerRes = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { Authorization: `bearer ${tok.access_token}`, 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2099-01-01' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'tools/list' }),
+    });
+    assert.equal(badVerRes.status, 400);
+
+    const probe404Res = await fetch(`${base}/nonexistent-probe`);
+    assert.equal(probe404Res.status, 404);
+
+    const logs = await (await fetch(`${base}/api/logs?limit=50`, {
+      headers: { 'X-Bridge-Local-Token': started.localControlToken },
+    })).json();
+    const serialized = JSON.stringify(logs);
+    assert.ok(!serialized.includes(leakProbe));
+    assert.ok(!serialized.includes(tok.access_token));
+    assert.ok(!serialized.includes(bridge.oauth.getOperatorPin()));
+    assert.ok(logs.events.some(e => e.code === 'mcp.unauthorized' && String(e.detail || '').includes('reason=missing_header') && String(e.detail || '').includes('rpc=tools/list') && String(e.detail || '').includes('hdrs=')));
+    assert.ok(logs.events.some(e => e.code === 'mcp.unauthorized' && String(e.detail || '').includes('reason=invalid_scheme')));
+    assert.ok(logs.events.some(e => e.code === 'mcp.unauthorized' && String(e.detail || '').includes('reason=unmatched_token')));
+    assert.ok(logs.events.some(e => e.code === 'mcp.origin_blocked' && String(e.detail || '').includes('https://evil.example')));
+    assert.ok(logs.events.some(e => e.code === 'mcp.bad_request' && String(e.detail || '').includes('ver=2099-01-01')));
+    assert.ok(logs.events.some(e => e.code === 'http.not_found' && String(e.message || '').includes('GET /nonexistent-probe -> 404')));
+    assert.ok(logs.events.some(e => e.code === 'oauth.http' && String(e.message || '').includes('GET /.well-known/oauth-authorization-server/mcp -> 200')));
+    assert.ok(logs.events.some(e => e.code === 'oauth.http' && String(e.message || '').includes('POST /oauth/register -> 201')));
+    assert.ok(logs.events.some(e => e.code === 'oauth.http' && String(e.message || '').includes('POST /oauth/token -> 200')));
+    assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
+    assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
+
+    // 5. /ui dynamically renders WINDOWS · V5.12.1 and never V5.12.0
+    const uiHtml = await (await fetch(`${base}/ui`)).text();
+    assert.ok(uiHtml.includes('WINDOWS · V5.12.1'));
+    assert.ok(!uiHtml.includes('WINDOWS · V5.12.0'));
+  } finally {
+    await bridge.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  }
+});

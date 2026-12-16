@@ -259,7 +259,7 @@ export function createOAuth21Server(options = {}) {
       resource: `${origin}/mcp`,
       authorization_servers: [origin],
       bearer_methods_supported: ['header'],
-      scopes_supported: ['mcp:tools'],
+      scopes_supported: ['mcp:tools', 'offline_access'],
     };
   }
 
@@ -276,7 +276,7 @@ export function createOAuth21Server(options = {}) {
       grant_types_supported: ['authorization_code', 'refresh_token'],
       token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
       code_challenge_methods_supported: ['S256'],
-      scopes_supported: ['mcp:tools'],
+      scopes_supported: ['mcp:tools', 'offline_access'],
       authorization_response_iss_parameter_supported: true,
       service_documentation: 'https://github.com/Spartina-Technology/agent-continue',
     };
@@ -822,11 +822,14 @@ export function createOAuth21Server(options = {}) {
 
   function verifyBearerToken(authHeader) {
     pruneExpired();
-    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-      return { ok: false };
+    if (typeof authHeader !== 'string' || !authHeader.trim()) {
+      return { ok: false, reason: 'missing_header' };
     }
-    const token = authHeader.slice(7).trim();
-    if (!token) return { ok: false };
+    const match = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
+    if (!match) {
+      return { ok: false, reason: 'invalid_scheme' };
+    }
+    const token = match[1];
     if (safeEqual(token, staticBearerToken)) {
       return { ok: true, principal: 'static-bearer', scope: 'mcp:tools' };
     }
@@ -836,7 +839,7 @@ export function createOAuth21Server(options = {}) {
         return { ok: true, principal: `oauth:${clientName}`, clientId: rec.clientId, scope: rec.scope };
       }
     }
-    return { ok: false };
+    return { ok: false, reason: 'unmatched_token' };
   }
 
   function revokeAll({ rotateStaticBearer = true } = {}) {

@@ -80,6 +80,47 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
+function peekJsonRpcMethod(req, maxBytes = 4096) {
+  if (!req || req.readableEnded) return Promise.resolve('');
+  return new Promise(resolve => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const finish = out => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onFail);
+      req.off('close', onFail);
+      resolve(out);
+    };
+    const onData = chunk => {
+      total += chunk.length;
+      if (total <= maxBytes) chunks.push(chunk);
+    };
+    const onEnd = () => {
+      if (total === 0 || total > maxBytes) return finish('');
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const target = Array.isArray(parsed) ? parsed[0] : parsed;
+        const m = target && typeof target === 'object' ? target.method : '';
+        finish(typeof m === 'string' && /^[a-zA-Z0-9_./-]{1,40}$/.test(m) ? m : '');
+      } catch {
+        finish('');
+      }
+    };
+    const onFail = () => finish('');
+    const timer = setTimeout(() => finish(''), 400);
+    timer.unref?.();
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onFail);
+    req.on('close', onFail);
+  });
+}
+
 function sendJson(res, status, data, extraHeaders = {}) {
   const payload = JSON.stringify(data);
   res.writeHead(status, {
@@ -348,13 +389,17 @@ export function createStreamableHttpBridge(options = {}) {
   function verifyMcpBearer(authHeader) {
     const oauthCheck = oauth.verifyBearerToken(authHeader);
     if (oauthCheck?.ok) return oauthCheck;
-    if (typeof authHeader !== 'string') return { ok: false };
+    if (typeof authHeader !== 'string' || !authHeader.trim()) {
+      return { ok: false, reason: 'missing_header' };
+    }
     const m = /^Bearer\s+(\S+)$/i.exec(authHeader.trim());
-    if (!m) return { ok: false };
+    if (!m) {
+      return { ok: false, reason: 'invalid_scheme' };
+    }
     const rec = selfTestTokens.get(m[1]);
     if (!rec || rec.expiresAt <= now()) {
       if (rec) selfTestTokens.delete(m[1]);
-      return { ok: false };
+      return { ok: false, reason: oauthCheck?.reason || 'unmatched_token' };
     }
     return { ok: true, principal: 'self-test', selfTest: true };
   }
@@ -1583,6 +1628,23 @@ export function createStreamableHttpBridge(options = {}) {
     }
 
     const reply = await mcpRuntime.handleParsedPayload(msg);
+    if (!selfTest && method === 'initialize') {
+      if (reply?.error) {
+        eventLog.record({
+          level: 'warn',
+          category: 'mcp',
+          code: 'mcp.initialize_error',
+          message: `MCP initialize failed (${sanitizeAuditString(principal, 48)}): ${sanitizeAuditString(reply.error.message || '', 64)}`,
+        });
+      } else {
+        eventLog.record({
+          level: 'info',
+          category: 'mcp',
+          code: 'mcp.initialize',
+          message: `MCP initialize completed (${sanitizeAuditString(principal, 48)}).`,
+        });
+      }
+    }
     if ((method === 'tools/list' || method === 'server/discover') && Array.isArray(reply?.result?.tools)) {
       const sec = security.getState();
       if (sec.paused && reply.result.resultType === 'complete') return {...reply, result:{...reply.result, tools:[]}};
@@ -1590,6 +1652,14 @@ export function createStreamableHttpBridge(options = {}) {
       const filteredTools = reply.result.tools.filter(tool => sec.fullAccess
         ? sec.computerUseEnabled || !COMPUTER_USE_TOOLS.has(tool.name)
         : caps.httpDiagnosticTools.includes(tool.name) || caps.workspaceTools.includes(tool.name));
+      if (!selfTest) {
+        eventLog.record({
+          level: 'info',
+          category: 'mcp',
+          code: 'mcp.tools_list',
+          message: `MCP ${method} served ${filteredTools.length} tools (${sanitizeAuditString(principal, 48)}).`,
+        });
+      }
       return {
         ...reply,
         result: {
@@ -1597,6 +1667,14 @@ export function createStreamableHttpBridge(options = {}) {
           tools: filteredTools.map(annotateToolDefinition),
         },
       };
+    }
+    if (!selfTest && method !== 'initialize' && method !== 'tools/list' && method !== 'server/discover' && method !== 'tools/call') {
+      eventLog.record({
+        level: 'info',
+        category: 'mcp',
+        code: 'mcp.rpc',
+        message: `MCP ${sanitizeAuditString(String(method || ''), 40)} (${sanitizeAuditString(principal, 48)})`,
+      });
     }
     return reply;
   }
@@ -1606,7 +1684,17 @@ export function createStreamableHttpBridge(options = {}) {
     const origin = resolvePublicOrigin(req);
     const auth = verifyMcpBearer(req.headers.authorization);
     if (!auth.ok) {
-      eventLog.record({ level: 'warn', category: 'security', code: 'mcp.unauthorized', message: 'Rejected /mcp request without valid Bearer/OAuth token.' });
+      const rpcMethod = await peekJsonRpcMethod(req);
+      const cl = sanitizeAuditString(String(req.headers['content-length'] ?? ''), 12);
+      const hdrNames = Object.keys(req.headers || {}).map(h => h.toLowerCase()).sort().join(',');
+      const ua = sanitizeAuditString(String(req.headers['user-agent'] || '').slice(0, 32), 32);
+      eventLog.record({
+        level: 'warn',
+        category: 'security',
+        code: 'mcp.unauthorized',
+        message: 'Rejected /mcp request without valid Bearer/OAuth token.',
+        detail: `method=POST reason=${auth.reason || 'unauthorized'}${cl ? ` cl=${cl}` : ''}${rpcMethod ? ` rpc=${rpcMethod}` : ''} hdrs=${hdrNames}${ua ? ` ua=${ua}` : ''}`,
+      });
       return sendJson(res, 401, {
         error: 'unauthorized',
         error_description: 'Valid OAuth 2.1 or static Bearer token required.',
@@ -1636,20 +1724,32 @@ export function createStreamableHttpBridge(options = {}) {
     const version = req.headers['mcp-protocol-version'];
     const method = req.headers['mcp-method'];
     const name = req.headers['mcp-name'];
+    const recordBadMcpRequest = errLabel => eventLog.record({
+      level: 'warn',
+      category: 'mcp',
+      code: 'mcp.bad_request',
+      message: 'Rejected /mcp POST with 400.',
+      detail: `ver=${sanitizeAuditString(String(version || ''), 24)} rpc=${sanitizeAuditString(String(Array.isArray(parsed) ? 'batch' : (parsed?.method || '')), 32)} err=${sanitizeAuditString(String(errLabel), 48)}`,
+    });
     if (Array.isArray(parsed) && (method !== undefined || name !== undefined ||
         parsed.some(item => inspectMcpRequest(item, version)))) {
+      recordBadMcpRequest('batch_mixed');
       return sendJson(res, 400, {jsonrpc:'2.0', error:{code:-32600, message:'A single MCP message is required.'}}, cors);
     }
     const protocol = inspectMcpRequest(parsed, version);
     if (protocol || method !== undefined || name !== undefined) {
       const id = parsed?.id;
       const requestId = typeof id === 'string' || Number.isSafeInteger(id) ? {id} : {};
-      if (protocol?.error) return sendJson(res, 400, {jsonrpc:'2.0', ...requestId, error:protocol.error}, cors);
+      if (protocol?.error) {
+        recordBadMcpRequest(protocol.error.message || 'protocol_error');
+        return sendJson(res, 400, {jsonrpc:'2.0', ...requestId, error:protocol.error}, cors);
+      }
       let expected;
       if (parsed?.method === 'tools/call' || parsed?.method === 'prompts/get') expected = parsed.params?.name;
       if (parsed?.method === 'resources/read') expected = parsed.params?.uri;
       if (!version || (protocol && version !== protocol.version) || !method || method !== parsed?.method ||
           !matchesMcpName(name, expected)) {
+        recordBadMcpRequest('header_mismatch');
         return sendJson(res, 400, {jsonrpc:'2.0', ...requestId, error:{code:-32020, message:'MCP header mismatch'}}, cors);
       }
     }
@@ -1673,6 +1773,12 @@ export function createStreamableHttpBridge(options = {}) {
     if (!hasInitialize && sessionId) {
       const existingSession = sessions.get(sessionId);
       if (!existingSession) {
+        eventLog.record({
+          level: 'warn',
+          category: 'mcp',
+          code: 'mcp.session_404',
+          message: 'Rejected /mcp POST with unknown Mcp-Session-Id.',
+        });
         return sendJson(res, 404, {
           jsonrpc: '2.0',
           id: isBatch ? null : (parsed?.id ?? null),
@@ -2469,7 +2575,7 @@ export function createStreamableHttpBridge(options = {}) {
             <h2 data-i18n="heroTitle">Local Bridge Console &amp; Kill Switch</h2>
             <p class="hero-desc" data-i18n="heroDesc">Local operator panel on 127.0.0.1: pause all remote MCP calls immediately, manage OAuth 2.1 Operator PIN &amp; sessions, generate browser pairing codes, or run bridge doctor checks.</p>
           </div>
-          <span class="hero-tag">WINDOWS · V5.12.0</span>
+          <span class="hero-tag">WINDOWS · V${escapeHtml(options.version ?? BRIDGE_VERSION)}</span>
         </div>
 
         <div class="meta-strip">
@@ -4546,7 +4652,16 @@ export function createStreamableHttpBridge(options = {}) {
             try { return origin === new URL(base).origin && origin.startsWith('https://'); }
             catch { return false; }
           }) || extPairing.isAllowedOrigin(origin));
-        if (!allowed) return sendJson(res, 403, {error:'origin_not_allowed'});
+        if (!allowed) {
+          eventLog.record({
+            level: 'warn',
+            category: 'security',
+            code: 'mcp.origin_blocked',
+            message: 'Rejected /mcp request due to disallowed Origin header.',
+            detail: sanitizeAuditString(origin, 100),
+          });
+          return sendJson(res, 403, {error:'origin_not_allowed'});
+        }
       }
       const cors = sendCorsHeaders(req);
 
@@ -4577,20 +4692,32 @@ export function createStreamableHttpBridge(options = {}) {
 
       // OAuth 2.1 Discovery & Authorization Endpoints
       if (req.method === 'GET' && (pathname === '/.well-known/oauth-protected-resource' || pathname === '/.well-known/oauth-protected-resource/mcp')) {
+        eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `GET ${pathname} -> 200` });
         return sendJson(res, 200, oauth.getProtectedResourceMetadata(resolvePublicOrigin(req)), cors);
       }
-      if (req.method === 'GET' && (pathname === '/.well-known/oauth-authorization-server' || pathname === '/.well-known/openid-configuration')) {
+      if (req.method === 'GET' && (
+        pathname === '/.well-known/oauth-authorization-server'
+        || pathname === '/.well-known/oauth-authorization-server/mcp'
+        || pathname === '/.well-known/openid-configuration'
+        || pathname === '/.well-known/openid-configuration/mcp'
+      )) {
+        eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `GET ${pathname} -> 200` });
         return sendJson(res, 200, oauth.getAuthorizationServerMetadata(resolvePublicOrigin(req)), cors);
       }
       if (req.method === 'POST' && pathname === '/oauth/register') {
         let body;
         try { body = JSON.parse(await readBody(req, 65536)); }
-        catch { return sendJson(res, 400, { error: 'invalid_client_metadata' }, cors); }
+        catch {
+          eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `POST ${pathname} -> 400` });
+          return sendJson(res, 400, { error: 'invalid_client_metadata' }, cors);
+        }
         const out = oauth.handleRegister(body);
+        eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `POST ${pathname} -> ${out.status}` });
         return sendJson(res, out.status, out.body, cors);
       }
       if (req.method === 'GET' && pathname === '/oauth/authorize') {
         const out = oauth.renderAuthorizeGet(url.searchParams);
+        eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `GET ${pathname} -> ${out.status}` });
         res.writeHead(out.status, {
           'Content-Type': out.contentType,
           'Cache-Control': 'no-store',
@@ -4604,6 +4731,7 @@ export function createStreamableHttpBridge(options = {}) {
       if (req.method === 'POST' && pathname === '/oauth/authorize') {
         const raw = await readBody(req, 65536);
         const out = oauth.handleAuthorizePost(new URLSearchParams(raw), resolvePublicOrigin(req));
+        eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `POST ${pathname} -> ${out.status}` });
         if (out.status === 302) {
           res.writeHead(302, {
             Location: out.location,
@@ -4634,12 +4762,20 @@ export function createStreamableHttpBridge(options = {}) {
             const obj = JSON.parse(raw);
             params = new URLSearchParams(Object.entries(obj || {}).map(([k, v]) => [k, String(v ?? '')]));
           } catch {
+            eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `POST ${pathname} -> 400` });
             return sendJson(res, 400, { error: 'invalid_request' }, cors);
           }
         } else {
           params = new URLSearchParams(raw);
         }
         const out = oauth.handleToken(params, req.headers.authorization || '');
+        eventLog.record({
+          level: 'info',
+          category: 'security',
+          code: 'oauth.http',
+          message: `POST ${pathname} -> ${out.status}`,
+          detail: `grant=${sanitizeAuditString(params.get('grant_type') || '', 32)} scope=${sanitizeAuditString(out.body?.scope || '', 48)}`,
+        });
         if (out.status >= 400) {
           eventLog.record({ level: 'warn', category: 'security', code: 'oauth.token_error', message: `OAuth token request failed (${out.status}): ${sanitizeAuditString(out.body?.error || 'invalid_grant', 48)}` });
         }
@@ -4648,6 +4784,7 @@ export function createStreamableHttpBridge(options = {}) {
       if (req.method === 'POST' && pathname === '/oauth/revoke') {
         const raw = await readBody(req, 65536);
         const out = oauth.handleRevoke(new URLSearchParams(raw));
+        eventLog.record({ level: 'info', category: 'security', code: 'oauth.http', message: `POST ${pathname} -> ${out.status}` });
         return sendJson(res, out.status, out.body, cors);
       }
 
@@ -4667,6 +4804,15 @@ export function createStreamableHttpBridge(options = {}) {
           const auth = verifyMcpBearer(req.headers.authorization);
           if (!auth.ok) {
             const origin = resolvePublicOrigin(req);
+            const hdrNames = Object.keys(req.headers || {}).map(h => h.toLowerCase()).sort().join(',');
+            const ua = sanitizeAuditString(String(req.headers['user-agent'] || '').slice(0, 32), 32);
+            eventLog.record({
+              level: 'warn',
+              category: 'security',
+              code: 'mcp.unauthorized',
+              message: 'Rejected /mcp request without valid Bearer/OAuth token.',
+              detail: `method=GET reason=${auth.reason || 'unauthorized'} hdrs=${hdrNames}${ua ? ` ua=${ua}` : ''}`,
+            });
             return sendJson(res, 401, { error: 'unauthorized' }, {
               ...cors,
               'WWW-Authenticate': `Bearer realm="agent-continue-bridge", resource_metadata="${origin}/.well-known/oauth-protected-resource", scope="mcp:tools"`,
@@ -4674,8 +4820,21 @@ export function createStreamableHttpBridge(options = {}) {
           }
           const accept = String(req.headers.accept || '');
           if (!accept.includes('text/event-stream')) {
+            eventLog.record({
+              level: 'warn',
+              category: 'mcp',
+              code: 'mcp.method_405',
+              message: `${req.method} /mcp -> 405`,
+              detail: `accept=${sanitizeAuditString(accept, 64)}`,
+            });
             return sendJson(res, 405, { error: 'method_not_allowed' }, { ...cors, Allow: 'POST, DELETE, OPTIONS' });
           }
+          eventLog.record({
+            level: 'info',
+            category: 'mcp',
+            code: 'mcp.sse_open',
+            message: `Opened GET /mcp SSE stream (${sanitizeAuditString(auth.principal, 48)}).`,
+          });
           res.writeHead(200, {
             ...cors,
             'Content-Type': 'text/event-stream; charset=utf-8',
@@ -4689,10 +4848,23 @@ export function createStreamableHttpBridge(options = {}) {
           req.on('close', () => clearInterval(timer));
           return;
         }
+        eventLog.record({
+          level: 'warn',
+          category: 'mcp',
+          code: 'mcp.method_405',
+          message: `${req.method} /mcp -> 405`,
+          detail: `accept=${sanitizeAuditString(String(req.headers.accept || ''), 64)}`,
+        });
         return sendJson(res, 405, { error: 'method_not_allowed' }, cors);
       }
 
       // Non-API fallback
+      eventLog.record({
+        level: 'info',
+        category: 'mcp',
+        code: 'http.not_found',
+        message: `${req.method} ${sanitizeAuditString(pathname, 80)} -> 404`,
+      });
       return sendJson(res, 404, { error: 'not_found' }, cors);
     } catch (err) {
       const cleanErr = sanitizeAuditString(err?.stack || err?.message || err, 200) || 'internal_error';
