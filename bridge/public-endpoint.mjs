@@ -92,6 +92,44 @@ function diagnoseCloudflaredFailure(rawOutput, fallbackCode) {
   return fallbackCode;
 }
 
+/** Extract an official login.tailscale.com Funnel activation URL from CLI output. */
+export function parseTailscaleFunnelEnableUrl(rawOutput) {
+  const text = String(rawOutput || '');
+  const match = /https:\/\/login\.tailscale\.com\/(?:f\/funnel|admin)[A-Za-z0-9/_?=&.%-]*/i.exec(text);
+  if (!match) return '';
+  const cleaned = match[0].replace(/[.,);\]'"]+$/, '');
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'login.tailscale.com') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+/** Classify Tailscale Funnel CLI errors and extract a verified admin activation URL when present. */
+export function diagnoseTailscaleFailure(rawOutput) {
+  const text = String(rawOutput || '').trim();
+  const enableUrl = parseTailscaleFunnelEnableUrl(text);
+  if (enableUrl || /funnel\s+is\s+not\s+enabled|not\s+enabled\s+on\s+your\s+tailnet/i.test(text)) {
+    return {
+      code: 'tailscale_funnel_not_enabled',
+      enableUrl,
+      detail: enableUrl
+        ? 'Tailscale Funnel is not enabled on your tailnet yet. Open the Tailscale approval link to enable Funnel, then retry.'
+        : 'Tailscale Funnel is not enabled on your tailnet yet. Enable Funnel in Tailscale Admin, then retry.',
+    };
+  }
+  const tail = text.slice(0, 200);
+  return {
+    code: 'tailscale_funnel_failed',
+    enableUrl: '',
+    detail: tail ? `Tailscale Funnel failed: ${tail}` : 'Tailscale Funnel failed.',
+  };
+}
+
 function createEmptyBackupState() {
   return {
     enabled: false,
@@ -106,6 +144,7 @@ function createEmptyBackupState() {
     urlChangedAt: null,
     detail: '',
     error: '',
+    enableUrl: '',
   };
 }
 
@@ -192,6 +231,7 @@ export function createPublicEndpointManager(options = {}) {
     urlChangedAt: null,
     detail: 'Public HTTPS endpoint disabled (loopback & OpenAI tunnel unaffected).',
     error: '',
+    enableUrl: '',
     backup: createEmptyBackupState(),
   };
 
@@ -200,7 +240,13 @@ export function createPublicEndpointManager(options = {}) {
   }
 
   function emit(next = {}) {
-    state = { ...state, ...next, backup: { ...backupState } };
+    const clearingEnableUrl = !Object.hasOwn(next, 'enableUrl') && (next.state === 'running' || next.state === 'starting');
+    state = {
+      ...state,
+      ...next,
+      ...(clearingEnableUrl ? { enableUrl: '' } : {}),
+      backup: { ...backupState },
+    };
     const snap = snapshotState();
     onUpdate(snap);
     return snap;
@@ -755,6 +801,7 @@ export function createPublicEndpointManager(options = {}) {
             timeout: 15000,
           });
           if (funnelRes.status !== 0) {
+            const diag = diagnoseTailscaleFailure((funnelRes.stderr || funnelRes.stdout || '').trim());
             backupState = {
               enabled: true,
               provider: 'tailscale-funnel',
@@ -766,8 +813,9 @@ export function createPublicEndpointManager(options = {}) {
               mcpUrl: '',
               stable: true,
               urlChangedAt: null,
-              error: 'tailscale_funnel_failed',
-              detail: `Backup Tailscale Funnel failed: ${(funnelRes.stderr || funnelRes.stdout || '').trim().slice(0, 200)}`,
+              error: diag.code,
+              enableUrl: diag.enableUrl,
+              detail: diag.detail,
             };
             return;
           }
@@ -807,16 +855,18 @@ export function createPublicEndpointManager(options = {}) {
 
         const funnelRes = runSpawnSync(tsExe, ['funnel', '--bg', `http://127.0.0.1:${port}`], { encoding: 'utf8', windowsHide: true, timeout: 15000 });
         if (funnelRes.status !== 0) {
+          const diag = diagnoseTailscaleFailure((funnelRes.stderr || funnelRes.stdout || '').trim());
           backupState = createEmptyBackupState();
           emit({
             enabled: false,
             state: 'error',
             url: '',
             mcpUrl: '',
-            error: 'tailscale_funnel_failed',
-            detail: `Tailscale Funnel failed: ${(funnelRes.stderr || funnelRes.stdout || '').trim().slice(0, 200)}`,
+            error: diag.code,
+            enableUrl: diag.enableUrl,
+            detail: diag.detail,
           });
-          throw new Error(`tailscale_funnel_failed: ${(funnelRes.stderr || funnelRes.stdout || '').trim().slice(0, 240)}`);
+          throw new Error(`${diag.code}: ${diag.enableUrl || diag.detail}`);
         }
         const url = `https://${dnsName}`;
         activatePreparedBackup();
@@ -1019,6 +1069,7 @@ export function createPublicEndpointManager(options = {}) {
         stable: false,
         detail: 'Public HTTPS endpoint disabled (loopback & OpenAI tunnel unaffected).',
         error: '',
+        enableUrl: '',
       });
     },
 

@@ -9,8 +9,10 @@ import {
   PINNED_CLOUDFLARED_SHA256,
   PINNED_CLOUDFLARED_VERSION,
   createPublicEndpointManager,
+  diagnoseTailscaleFailure,
   ensureCloudflared,
   normalizePublicHostname,
+  parseTailscaleFunnelEnableUrl,
 } from './public-endpoint.mjs';
 
 function makeTempDir(prefix = 'ac-public-ep-') {
@@ -672,6 +674,53 @@ test('Phase 8: public-endpoint classifies TUN Fake-IP (198.18.0.0/15) and Cloudf
     proc2.emit('exit', 1);
     await assert.rejects(pEnable2);
     assert.equal(mgr.getState().error, 'cloudflared_rate_limited');
+  } finally {
+    await mgr.stop({ clearSecrets: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('Zero-CF Tailscale Funnel parser extracts only login.tailscale.com enable URLs and clears on success', async () => {
+  assert.equal(
+    parseTailscaleFunnelEnableUrl('Funnel is not enabled. Visit https://login.tailscale.com/f/funnel?node=n123.).'),
+    'https://login.tailscale.com/f/funnel?node=n123',
+  );
+  assert.equal(parseTailscaleFunnelEnableUrl('Visit https://evil.example/f/funnel?node=n1'), '');
+  assert.equal(parseTailscaleFunnelEnableUrl('Visit http://login.tailscale.com/f/funnel?node=n1'), '');
+  const diag = diagnoseTailscaleFailure('To allow, visit:\nhttps://login.tailscale.com/f/funnel?node=nXYZ\n');
+  assert.equal(diag.code, 'tailscale_funnel_not_enabled');
+  assert.equal(diag.enableUrl, 'https://login.tailscale.com/f/funnel?node=nXYZ');
+
+  const dataDir = makeTempDir('ac-ts-funnel-');
+  let funnelEnabledOnTailnet = false;
+  const mgr = createPublicEndpointManager({
+    dataDir,
+    port: 39140,
+    platform: 'win32',
+    tailscalePath: 'fake-tailscale',
+    spawnSync: (_exe, args) => {
+      if (args[0] === 'status') {
+        return { status: 0, stdout: JSON.stringify({ Self: { DNSName: 'zero-cf-pc.tail88.ts.net.' } }), stderr: '' };
+      }
+      if (args[0] === 'funnel' && args[1] === '--bg') {
+        if (!funnelEnabledOnTailnet) {
+          return { status: 1, stdout: '', stderr: 'Funnel is not enabled on your tailnet. Visit https://login.tailscale.com/f/funnel?node=abc123.' };
+        }
+        return { status: 0, stdout: 'Available on the internet: https://zero-cf-pc.tail88.ts.net', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    },
+  });
+  try {
+    await assert.rejects(() => mgr.enable({ provider: 'tailscale-funnel' }), /tailscale_funnel_not_enabled/);
+    assert.equal(mgr.getState().error, 'tailscale_funnel_not_enabled');
+    assert.equal(mgr.getState().enableUrl, 'https://login.tailscale.com/f/funnel?node=abc123');
+
+    funnelEnabledOnTailnet = true;
+    const running = await mgr.enable({ provider: 'tailscale-funnel' });
+    assert.equal(running.state, 'running');
+    assert.equal(running.mcpUrl, 'https://zero-cf-pc.tail88.ts.net/mcp');
+    assert.equal(running.enableUrl, '');
   } finally {
     await mgr.stop({ clearSecrets: true });
     fs.rmSync(dataDir, { recursive: true, force: true });

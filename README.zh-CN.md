@@ -165,8 +165,16 @@ irm https://github.com/Spartina-Technology/agent-continue/releases/latest/downlo
 6. 打开本机统一控制台 `http://127.0.0.1:39140/ui`（`39140..39150` 自动顺延并由 `bridge-port.json` 记录）—— 全新电脑只需填入 **OpenAI API Key**，点击**「自动配置与自愈」**即可完成配置。
 
 > [!IMPORTANT]
-> **没有 OpenAI Organization 的独立个人 ChatGPT Plus/Pro 账号怎么连？**
-> 安装时加上 `-Mode tailscale`（免域名，复用原生 Tailscale Windows 系统服务）或 `-Mode cloudflare`，即可通过标准 **MCP `2025-11-25` Streamable HTTP + OAuth 2.1 PKCE (`S256`)** 直接接入 26 工具服务。详见 [`bridge/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md)。
+> **没有 `sk-admin-...` 组织 Admin Key、不想用 Cloudflare，或需要同时接入多个 ChatGPT + Gemini + Claude？** 按场景选一条最短路径即可（底层共用同一套 26 工具本地 Bridge）：
+>
+> | 新用户场景 | 推荐传输通道 | 需要 Cloudflare 账号？ | 需要 OpenAI Key？ | 重启后地址是否固定？ |
+> | :--- | :--- | :---: | :---: | :---: |
+> | **单主力 ChatGPT / Dot + 拥有 `sk-admin-...`** | **原生 Windows OpenAI 官方隧道** *(默认)* | ❌ 零 CF | 需 `sk-admin-...` | ✅ 固定、重启自动恢复 |
+> | **多账号 ChatGPT（`Server URL + OAuth`）/ Gemini / Claude** | **[Tailscale Funnel](https://tailscale.com/download/windows)** *（零 CF 永久域名首选）* | ❌ 零 CF | ❌ 免 API Key | ✅ 永久 `https://<机器名>.ts.net/mcp` |
+> | **首次 1 分钟零账号快速体验** | **Cloudflare Quick Tunnel** | ❌ 免账号 | ❌ 免 API Key | 临时地址（重启会变） |
+> | **自托管云端边缘中转（`workers.dev`）** | **[30 秒一键部署 Cloudflare Workers](https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay)** | 免费 `$0` 额度 | ❌ 免 API Key | ✅ 永久固定（原生兼容 MCP `2026-07-28`） |
+>
+> 安装时也可直接加 `-Mode tailscale` 或 `-Mode cloudflare`，详见 [`bridge/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md) 与 [`docs/ASSISTANTS.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md)。
 
 ---
 

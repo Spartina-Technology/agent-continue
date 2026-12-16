@@ -164,8 +164,16 @@ What happens automatically in **~4 seconds**:
 6. Opens your local unified Control Center at `http://127.0.0.1:39140/ui` (reading the active port from `bridge-port.json` across `39140..39150`) — on a brand-new PC, simply paste your **OpenAI API Key** and click **Run Auto-Setup & Heal**.
 
 > [!IMPORTANT]
-> **Need to connect a personal ChatGPT Plus/Pro account without an OpenAI Platform Organization?**
-> Pass `-Mode tailscale` (zero domain needed, native Tailscale Funnel HTTPS service) or `-Mode cloudflare` to expose the exact same 26-tool MCP server over **MCP `2025-11-25` Streamable HTTP + OAuth 2.1 PKCE (`S256`)**. See [`bridge/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md).
+> **Need Zero-Cloudflare setup, multiple ChatGPT accounts without an Admin Key, or Gemini / Claude access?** Pick the simplest path below — every transport connects to the exact same 26-tool MCP Bridge:
+>
+> | New-User Scenario | Best Transport | Cloudflare Account? | OpenAI API Key? | Permanence |
+> | :--- | :--- | :---: | :---: | :---: |
+> | **1 ChatGPT / Dot workspace + `sk-admin-...`** | **Native OpenAI Official Tunnel** *(default)* | ❌ Zero CF | `sk-admin-...` | Permanent across reboots |
+> | **Multi-account ChatGPT (`Server URL + OAuth`) / Gemini / Claude** | **[Tailscale Funnel](https://tailscale.com/download/windows)** *(Zero-CF Recommended)* | ❌ Zero CF | ❌ Zero Key | Permanent `https://<pc>.ts.net/mcp` |
+> | **1-minute first-time trial (zero logins)** | **Cloudflare Quick Tunnel** | ❌ Zero Account | ❌ Zero Key | Ephemeral (`*.trycloudflare.com`) |
+> | **Self-hosted cloud edge URL (`workers.dev`)** | **[1-Click Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay)** | Free `$0` tier | ❌ Zero Key | Permanent (`Mcp-Method` + OAuth ready) |
+>
+> Or pass `-Mode tailscale` / `-Mode cloudflare` when running `install-bridge.ps1`. See [`bridge/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md) and [`docs/ASSISTANTS.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md).
 
 ---
 

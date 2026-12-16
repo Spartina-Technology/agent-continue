@@ -29,6 +29,8 @@ import {
 import { createOAuth21Server } from './oauth-server.mjs';
 import { createExtensionPairing, writePairCodeFile } from './extension-pairing.mjs';
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
+import { detectAvailableTransports } from './tunnel-supervisor.mjs';
+import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 
 const BRIDGE_VERSION = '5.12.1';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -224,6 +226,7 @@ function normalizeBackupPayload(raw) {
     urlChangedAt: b.urlChangedAt ?? null,
     detail: sanitizeAuditString(b.detail || '', 180),
     error: sanitizeAuditString(b.error || '', 120),
+    enableUrl: parseTailscaleFunnelEnableUrl(b.enableUrl || ''),
   };
 }
 
@@ -255,6 +258,7 @@ export function createStreamableHttpBridge(options = {}) {
         urlChangedAt: null,
         detail: 'Public HTTPS endpoint disabled (loopback & OpenAI tunnel unaffected).',
         error: '',
+        enableUrl: '',
         backup: normalizeBackupPayload(null),
       };
   let publicEndpointUrl = typeof (publicEndpointState.url ?? publicEndpointState.publicUrl) === 'string'
@@ -549,6 +553,9 @@ export function createStreamableHttpBridge(options = {}) {
       mcpUrl: cleanUrl ? `${cleanUrl}/mcp` : '',
       detail: sanitizeAuditString(nextState.detail ?? publicEndpointState.detail ?? '', 180),
       error: sanitizeAuditString(nextState.error ?? nextState.lastError ?? publicEndpointState.error ?? '', 120),
+      enableUrl: Object.hasOwn(nextState, 'enableUrl')
+        ? parseTailscaleFunnelEnableUrl(nextState.enableUrl || '')
+        : (stateVal === 'running' || stateVal === 'stopped' ? '' : parseTailscaleFunnelEnableUrl(publicEndpointState.enableUrl || '')),
       backup: nextBackup,
     };
     publicEndpointUrl = publicEndpointState.enabled && cleanUrl ? cleanUrl : '';
@@ -577,6 +584,7 @@ export function createStreamableHttpBridge(options = {}) {
       urlChangedAt: publicEndpointState.urlChangedAt ?? null,
       detail: sanitizeAuditString(publicEndpointState.detail || '', 180),
       error: sanitizeAuditString(publicEndpointState.error || publicEndpointState.lastError || '', 120),
+      enableUrl: parseTailscaleFunnelEnableUrl(publicEndpointState.enableUrl || ''),
       backup: normalizeBackupPayload(publicEndpointState.backup),
     };
   }
@@ -818,6 +826,14 @@ export function createStreamableHttpBridge(options = {}) {
         lastRevocationCheck,
       },
     };
+    const rawTransports = typeof options.detectTransports === 'function'
+      ? options.detectTransports()
+      : detectAvailableTransports();
+    const detectedTransports = {
+      openai: Boolean(rawTransports?.openai?.available),
+      tailscale: Boolean(rawTransports?.tailscale?.available),
+      cloudflared: Boolean(rawTransports?.cloudflared?.available),
+    };
     const payload = {
       ok: true,
       version: options.version ?? BRIDGE_VERSION,
@@ -829,6 +845,7 @@ export function createStreamableHttpBridge(options = {}) {
       tunnelMode,
       tunnelDetail: sanitizeAuditString(tunnelDetail, 240),
       tunnelHealth,
+      detectedTransports,
       startupRegistrationVerified: typeof startupRegistration === 'boolean' ? startupRegistration : null,
       fleet,
       publicEndpoint: endpoint,
@@ -1095,6 +1112,7 @@ export function createStreamableHttpBridge(options = {}) {
           url: '',
           mcpUrl: '',
           error: code,
+          enableUrl: parseTailscaleFunnelEnableUrl(live?.enableUrl || msg),
           detail: msg,
         });
       }
@@ -2727,10 +2745,10 @@ export function createStreamableHttpBridge(options = {}) {
               <div class="field">
                 <label for="publicProviderSelect">Provider</label>
                 <select id="publicProviderSelect">
-                  <option value="cloudflare-worker">Cloudflare Workers Relay (Permanent workers.dev URL)</option>
-                  <option value="cloudflare-quick">Cloudflare Quick Tunnel (trycloudflare.com · ephemeral)</option>
+                  <option value="tailscale-funnel">Tailscale Funnel (Zero Cloudflare · Fixed *.ts.net · Recommended)</option>
+                  <option value="cloudflare-worker">Cloudflare Workers Relay (1-Click Deploy · Permanent workers.dev)</option>
+                  <option value="cloudflare-quick">Cloudflare Quick Tunnel (Zero-Account 1-Min Trial · Ephemeral)</option>
                   <option value="cloudflare-named">Cloudflare Named Tunnel (Token + custom hostname)</option>
-                  <option value="tailscale-funnel">Tailscale Funnel (tailscale.ts.net)</option>
                 </select>
               </div>
               <div class="field">
@@ -2762,6 +2780,12 @@ export function createStreamableHttpBridge(options = {}) {
             <div class="cta-row" style="margin-top:10px">
               <button id="enablePublicBtn" type="button" data-i18n="enablePublicBtn">Enable Public HTTPS MCP</button>
               <button id="disablePublicBtn" type="button" data-i18n="disablePublicBtn">Disable Public Endpoint</button>
+            </div>
+            <div id="publicQuickLinks" class="cta-row" style="margin-top:8px;align-items:center">
+              <span id="uiTailscaleBadge" class="doc-pill">Tailscale: checking...</span>
+              <a class="inline-btn" href="https://tailscale.com/download/windows" target="_blank" rel="noopener noreferrer" data-i18n="uiTailscaleInstallLink">Install Tailscale (Zero CF)</a>
+              <a class="inline-btn" href="https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay" target="_blank" rel="noopener noreferrer" data-i18n="uiWorkerOneClickLink">1-Click Deploy Workers Relay</a>
+              <a id="uiTailscaleEnableLink" class="inline-btn" href="https://login.tailscale.com/" target="_blank" rel="noopener noreferrer" hidden data-i18n="uiTailscaleEnableLink">Enable Tailscale Funnel</a>
             </div>
           </div>
           <div id="doctorCard" class="subcard">
@@ -2859,10 +2883,13 @@ export function createStreamableHttpBridge(options = {}) {
         cap3Sub: 'install.log · daemon · JSON',
         cap4Tag: '04 · 多助手公网中继',
         cap4Title: 'Gemini / Claude HTTPS 中继',
-        cap4Sub: 'Workers · Tailscale · Quick',
-        publicTitle: '多助手公网 HTTPS 通道（Gemini / Claude / DeepSeek · Kimi · GLM · MiniMax）',
+        cap4Sub: 'Tailscale 免 CF · Workers · Quick',
+        publicTitle: '多账号公网 HTTPS 通道（ChatGPT OAuth · Gemini · Claude · CLI）',
         enablePublicBtn: '启用公网 HTTPS MCP',
         disablePublicBtn: '停止公网通道',
+        uiTailscaleInstallLink: '下载 Tailscale（零 CF 固定域名）',
+        uiWorkerOneClickLink: 'Cloudflare Workers 30 秒一键部署',
+        uiTailscaleEnableLink: '去 Tailscale 后台开启 Funnel →',
         chipMode: '托管模式', chipProfile: '官方配置', chipTools: '本地工具', chipPersist: '系统常驻',
         oneClickBtn: '健康自检与自愈',
         oneClickBusy: '正在检测环境、运行官方 doctor 并修复隧道…',
@@ -2941,10 +2968,13 @@ export function createStreamableHttpBridge(options = {}) {
         cap3Sub: 'install.log · daemon · JSON',
         cap4Tag: '04 · MULTI-ASSISTANT RELAY',
         cap4Title: 'Gemini / Claude HTTPS Relay',
-        cap4Sub: 'Workers · Tailscale · Quick',
-        publicTitle: 'Multi-Assistant Public HTTPS Endpoint (Gemini / Claude / DeepSeek · Kimi · GLM · MiniMax)',
+        cap4Sub: 'Tailscale Zero-CF · Workers · Quick',
+        publicTitle: 'Multi-Account Public HTTPS Endpoint (ChatGPT OAuth · Gemini · Claude · CLI)',
         enablePublicBtn: 'Enable Public HTTPS MCP',
         disablePublicBtn: 'Disable Public Endpoint',
+        uiTailscaleInstallLink: 'Install Tailscale (Zero CF)',
+        uiWorkerOneClickLink: '1-Click Deploy Workers Relay',
+        uiTailscaleEnableLink: 'Open Tailscale to Enable Funnel →',
         chipMode: 'Mode', chipProfile: 'Profile', chipTools: 'Local tools', chipPersist: 'OS Service',
         oneClickBtn: 'Health Check & Heal',
         oneClickBusy: 'Checking environment, running official doctor and auto-heal...',
@@ -3358,13 +3388,27 @@ export function createStreamableHttpBridge(options = {}) {
       const peStatusEl = document.getElementById('publicEndpointStatus');
       const peUrlEl = document.getElementById('publicMcpUrl');
       const peSelect = document.getElementById('publicProviderSelect');
+      const uiTsBadge = document.getElementById('uiTailscaleBadge');
+      const uiTsEnable = document.getElementById('uiTailscaleEnableLink');
       const bkStatusEl = document.getElementById('publicBackupStatus');
       const bkUrlEl = document.getElementById('publicBackupUrl');
       const bkSelect = document.getElementById('backupProviderSelect');
       const bk = pe.backup || {};
       if (peStatusEl) peStatusEl.textContent = (pe.enabled ? (pe.state || 'starting') : (pe.state === 'error' ? 'error' : 'stopped')) + (pe.error ? (' · ' + pe.error) : '');
-      if (peUrlEl) peUrlEl.textContent = pe.mcpUrl || (lang === 'zh' ? '未启用（需为 Gemini / Claude 开启公网 HTTPS）' : 'Disabled (enable for Gemini / Claude)');
-      if (peSelect && pe.provider && !userSelectedProvider && peSelect !== document.activeElement) peSelect.value = pe.provider;
+      if (peUrlEl) peUrlEl.textContent = pe.mcpUrl || (lang === 'zh' ? '未启用（需为 Gemini / Claude 或免 Key 多账号开启）' : 'Disabled (enable for Gemini / Claude or multi-account OAuth)');
+      if (peSelect && pe.provider && pe.enabled && !userSelectedProvider && peSelect !== document.activeElement) peSelect.value = pe.provider;
+      if (uiTsBadge) {
+        const tsAvail = Boolean(status.detectedTransports?.tailscale);
+        uiTsBadge.className = 'doc-pill ' + (tsAvail ? 'doc-pass' : '');
+        uiTsBadge.textContent = tsAvail
+          ? (lang === 'zh' ? 'Tailscale: 已检测到' : 'Tailscale: Detected')
+          : (lang === 'zh' ? 'Tailscale: 未安装' : 'Tailscale: Not installed');
+      }
+      if (uiTsEnable) {
+        const tsUrl = typeof pe.enableUrl === 'string' && pe.enableUrl.startsWith('https://login.tailscale.com/') ? pe.enableUrl : '';
+        uiTsEnable.hidden = !tsUrl;
+        if (tsUrl) uiTsEnable.href = tsUrl;
+      }
       if (bkStatusEl) bkStatusEl.textContent = (bk.enabled ? (bk.state || 'standby') : 'stopped') + (bk.activeFailover ? ' [FAILOVER ACTIVE]' : '') + (bk.error ? (' · ' + bk.error) : '');
       if (bkUrlEl) bkUrlEl.textContent = bk.mcpUrl || (bk.enabled && bk.provider ? (bk.provider + ' (' + (bk.state || 'standby') + ')') : '-');
       if (bkSelect && !userSelectedBackup && bkSelect !== document.activeElement) bkSelect.value = bk.enabled ? (bk.provider || '') : '';

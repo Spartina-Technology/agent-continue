@@ -3626,10 +3626,20 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V5.12.1 and never V5.12.0
+    // 5. /ui dynamically renders WINDOWS · V5.12.1 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    const stJson = await (await fetch(`${base}/api/status`, {
+      headers: { 'X-Bridge-Local-Token': started.localControlToken },
+    })).json();
+    assert.equal(typeof stJson.detectedTransports?.openai, 'boolean');
+    assert.equal(typeof stJson.detectedTransports?.tailscale, 'boolean');
+    assert.equal(typeof stJson.detectedTransports?.cloudflared, 'boolean');
+    assert.equal('path' in stJson.detectedTransports, false);
+
     const uiHtml = await (await fetch(`${base}/ui`)).text();
     assert.ok(uiHtml.includes('WINDOWS · V5.12.1'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.0'));
+    assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
+    assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
   } finally {
     await bridge.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });

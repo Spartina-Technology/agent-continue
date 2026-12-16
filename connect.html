@@ -232,9 +232,9 @@
 
       <div class="step-body">
         <div id="step2ChannelGroup" class="channel-tabs" role="group" aria-label="AI Channel">
-          <button id="chanOpenaiBtn" type="button" class="channel-btn active" data-channel="openai" aria-pressed="true">ChatGPT / Your Dot [OpenAI Tunnel]</button>
-          <button id="chanRelayBtn" type="button" class="channel-btn" data-channel="relay" aria-pressed="false">Google Gemini / Claude [Workers Relay + OAuth]</button>
-          <button id="chanCliBtn" type="button" class="channel-btn" data-channel="cli" aria-pressed="false">Local CLI / IDE [Loopback HTTP]</button>
+          <button id="chanOpenaiBtn" type="button" class="channel-btn active" data-channel="openai" aria-pressed="true">ChatGPT / Your Dot [Native OpenAI Tunnel · Zero CF]</button>
+          <button id="chanRelayBtn" type="button" class="channel-btn" data-channel="relay" aria-pressed="false">Multi-Account ChatGPT / Gemini / Claude [Tailscale Zero-CF · Workers · Quick]</button>
+          <button id="chanCliBtn" type="button" class="channel-btn" data-channel="cli" aria-pressed="false">Local CLI / IDE [Loopback HTTP · Zero Tunnel]</button>
         </div>
 
         <div id="step2OpenaiBox">
@@ -276,9 +276,9 @@
         </div>
 
         <div id="step2RelayBox" class="sub-field" hidden>
-          <p id="step2RelayDesc" class="muted-hint">Gemini and Claude connect via a permanent Cloudflare Workers Relay (or Named Tunnel / Tailscale Funnel) + OAuth 2.1 DCR &amp; Operator PIN — no OpenAI API key required.</p>
+          <p id="step2RelayDesc" class="muted-hint">Connect multiple ChatGPT Plus/Business accounts, Google Gemini, or Claude via Tailscale Funnel (Zero Cloudflare, Zero API key, permanent *.ts.net), 1-Click Cloudflare Workers Relay, or 1-Min Quick Tunnel.</p>
           <div class="cta-row">
-            <button id="jumpToPublicRelayBtn" type="button" class="primary-btn">Configure Workers Relay &amp; OAuth Below ↓</button>
+            <button id="jumpToPublicRelayBtn" type="button" class="primary-btn">Configure Zero-CF / HTTPS OAuth Below ↓</button>
           </div>
         </div>
 
@@ -368,6 +368,12 @@
             <a id="openChatGptBtn" class="primary-btn link-btn" href="https://chatgpt.com/plugins" target="_blank" rel="noopener noreferrer">Open ChatGPT Plugins</a>
             <button id="copyDotPromptBtn" type="button" class="secondary-btn">Copy Handoff Prompt for Dot / ChatGPT</button>
           </div>
+          <div id="chatgptZeroKeyTip" class="sub-field">
+            <p id="chatgptZeroKeyTipText" class="muted-hint">No <code>sk-admin-...</code> key or binding multiple Plus/Business accounts? Use Zero-CF <strong>Tailscale Funnel</strong> or <strong>Workers Relay</strong> (<code>Server URL + OAuth 2.1</code>) instead.</p>
+            <div class="cta-row">
+              <button id="switchToPublicOauthBtn" type="button" class="secondary-btn small">Switch to Zero-Key HTTPS OAuth →</button>
+            </div>
+          </div>
         </div>
 
         <div id="panelPublicHub" class="assistant-panel" hidden>
@@ -392,19 +398,32 @@
                 <label for="publicProviderSelect" id="publicProviderLabel">Public HTTPS provider (off by default; loopback + OpenAI tunnel only)</label>
               </div>
               <select id="publicProviderSelect" class="select-input">
-                <option id="optCloudflareWorker" value="cloudflare-worker" selected>Cloudflare Workers Relay (Recommended · Permanent HTTPS URL)</option>
-                <option id="optCloudflareQuick" value="cloudflare-quick">Cloudflare Quick Tunnel (Zero-config · Ephemeral — changes on reboot)</option>
-                <option id="optCloudflareNamed" value="cloudflare-named">Cloudflare Named Tunnel (Fixed hostname + Tunnel token)</option>
-                <option id="optTailscaleFunnel" value="tailscale-funnel">Tailscale Funnel (Fixed *.ts.net · Requires Tailscale login)</option>
+                <option id="optTailscaleFunnel" value="tailscale-funnel" selected>Tailscale Funnel (Zero Cloudflare · Fixed *.ts.net · Recommended)</option>
+                <option id="optCloudflareWorker" value="cloudflare-worker">Cloudflare Workers Relay (1-Click Deploy · Free Permanent workers.dev)</option>
+                <option id="optCloudflareQuick" value="cloudflare-quick">Cloudflare Quick Tunnel (Zero-Account 1-Min Trial · Ephemeral)</option>
+                <option id="optCloudflareNamed" value="cloudflare-named">Cloudflare Named Tunnel (Fixed custom hostname + Token)</option>
               </select>
 
-              <p id="publicEphemeralWarn" class="warn-note" hidden>Heads up: Quick Tunnel URLs change on every restart, so you must re-add the connector in Gemini/Claude after a reboot. Choose Cloudflare Workers Relay, Cloudflare Named Tunnel, or Tailscale Funnel for a permanent URL.</p>
+              <p id="publicEphemeralWarn" class="warn-note" hidden>Heads up: Quick Tunnel URLs change on every restart, so you must re-add the connector after a reboot. Choose Tailscale Funnel (Zero Cloudflare) or Cloudflare Workers Relay for a permanent URL.</p>
 
-              <div id="publicWorkerFields" class="named-grid">
+              <div id="publicTailscaleFields" class="sub-field">
+                <div class="field-head">
+                  <span id="lblTailscaleSetup" class="tunnel-label">Tailscale Funnel (Zero Cloudflare · Zero API Key)</span>
+                  <span id="tailscaleDetectPill" class="scope-pill off">Not installed yet</span>
+                </div>
+                <p id="tailscaleGuideDesc" class="muted-hint">Install Tailscale for Windows, sign in once, then click Enable Public HTTPS MCP to get a permanent https://&lt;pc&gt;.ts.net/mcp URL for ChatGPT (Server URL + OAuth), Gemini, and Claude.</p>
+                <div class="cta-row">
+                  <a id="tailscaleDownloadLink" class="secondary-btn small link-btn" href="https://tailscale.com/download/windows" target="_blank" rel="noopener noreferrer">Download Tailscale →</a>
+                  <button id="copyTailscaleWingetBtn" type="button" class="secondary-btn small">Copy winget install</button>
+                </div>
+              </div>
+
+              <div id="publicWorkerFields" class="named-grid" hidden>
                 <div>
                   <div class="field-head">
                     <label for="publicWorkerUrlInput" id="lblPublicWorkerUrl">Cloudflare Worker Permanent URL</label>
-                    <a id="workerDeployGuideLink" class="inline-link" href="https://github.com/Spartina-Technology/agent-continue-relay" target="_blank" rel="noopener noreferrer">Deploy Worker Relay Guide →</a>
+                    <a id="workerDeployGuideLink" class="inline-link" href="https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay" target="_blank" rel="noopener noreferrer">1-Click Deploy to Cloudflare →</a>
+                    <a id="workerRepoLink" class="inline-link" href="https://github.com/Spartina-Technology/agent-continue-relay" target="_blank" rel="noopener noreferrer">Docs →</a>
                   </div>
                   <input id="publicWorkerUrlInput" type="text" autocomplete="off" spellcheck="false" placeholder="https://agent-continue-relay.subdomain.workers.dev">
                 </div>
@@ -463,6 +482,9 @@
               </div>
               <p id="publicDiscoveryStatus" class="muted-hint" hidden></p>
               <p id="publicEndpointError" class="error-note" hidden></p>
+              <div id="tailscaleEnableActionRow" class="cta-row" hidden>
+                <a id="tailscaleEnableLink" class="primary-btn small link-btn" href="https://login.tailscale.com/" target="_blank" rel="noopener noreferrer">Open Tailscale Admin to Enable Funnel →</a>
+              </div>
             </div>
           </div>
 

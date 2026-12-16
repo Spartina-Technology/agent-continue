@@ -667,6 +667,7 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
   let context = null;
   let pairingOpen = false;
   let publicProbeWrongTarget = false;
+  let tailscaleNeedFunnelEnable = false;
   let expectedCode = '';
   let pairedToken = '';
   let statusState = null;
@@ -736,7 +737,8 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
           },
           oneClick: null,
           dotPrompt: 'Call windows_status now.',
-          publicEndpoint: { enabled: false, provider: 'cloudflare-quick', hostname: '', state: 'stopped', url: '', mcpUrl: '', stable: false, error: '' },
+          detectedTransports: { openai: true, tailscale: true, cloudflared: true },
+          publicEndpoint: { enabled: false, provider: 'tailscale-funnel', hostname: '', state: 'stopped', url: '', mcpUrl: '', stable: true, error: '', enableUrl: '' },
           localMcpUrl: `${BRIDGE_ORIGIN}/mcp`,
         };
         return route.fulfill({
@@ -817,11 +819,37 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
       if (pathname === '/ext/public-endpoint') {
         const body = JSON.parse(req.postData() || '{}');
         if (body.enabled) {
+          if (body.provider === 'tailscale-funnel' && tailscaleNeedFunnelEnable) {
+            statusState.publicEndpoint = {
+              enabled: false,
+              provider: 'tailscale-funnel',
+              hostname: 'win-pc.tail9a21.ts.net',
+              state: 'error',
+              url: '',
+              mcpUrl: '',
+              stable: true,
+              error: 'tailscale_funnel_not_enabled',
+              enableUrl: 'https://login.tailscale.com/f/funnel?node=mockNode1',
+            };
+            return route.fulfill({
+              status: 502,
+              headers: corsHeaders,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                ok: false,
+                code: 'tailscale_funnel_not_enabled',
+                error: 'tailscale_funnel_not_enabled: https://login.tailscale.com/f/funnel?node=mockNode1',
+                publicEndpoint: statusState.publicEndpoint,
+              }),
+            });
+          }
           let url = 'https://demo-public.trycloudflare.com';
           if (body.provider === 'cloudflare-named') {
             url = `https://${body.hostname || 'fixed.example.com'}`;
           } else if (body.provider === 'cloudflare-worker') {
             url = String(body.relayUrl || 'https://agent-continue-relay.example.workers.dev').replace(/\/mcp\/?$/i, '').replace(/\/+$/, '');
+          } else if (body.provider === 'tailscale-funnel') {
+            url = 'https://win-pc.tail9a21.ts.net';
           }
           statusState.publicEndpoint = {
             enabled: true,
@@ -833,6 +861,7 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
             mcpUrl: `${url}/mcp`,
             stable: body.provider !== 'cloudflare-quick',
             error: '',
+            enableUrl: '',
             backup: body.backupProvider
               ? {
                   enabled: true,
@@ -1037,14 +1066,39 @@ test('connect.html pairs automatically, handles project-key Tunnel ID prompt, co
     selfTestBusy = false;
     assert.ok((await page.locator('#layerValL4').textContent()).includes('OAuth 2'));
 
-    await page.click('#chanRelayBtn');
+    await page.click('#tabChatgpt');
+    await page.waitForSelector('#panelChatgpt:not([hidden])', { timeout: 5000 });
+    await page.click('#switchToPublicOauthBtn');
     await page.waitForSelector('#step2RelayBox:not([hidden])', { timeout: 5000 });
-    await page.click('#tabGemini');
     await page.waitForSelector('#guideGemini:not([hidden])', { timeout: 5000 });
     assert.equal(await page.locator('#panelChatgpt').isHidden(), true);
-    assert.equal(await page.locator('#publicProviderSelect').inputValue(), 'cloudflare-worker', 'default provider must be cloudflare-worker');
-    assert.equal(await page.locator('#publicWorkerFields').isHidden(), false);
+    assert.equal(await page.locator('#publicProviderSelect').inputValue(), 'tailscale-funnel', 'default provider must be zero-CF tailscale-funnel');
+    assert.equal(await page.locator('#publicTailscaleFields').isHidden(), false);
+    assert.equal(await page.locator('#publicWorkerFields').isHidden(), true);
     assert.equal(await page.locator('#publicEphemeralWarn').isHidden(), true);
+    assert.ok((await page.locator('#tailscaleDetectPill').textContent()).length > 0);
+    await page.click('#copyTailscaleWingetBtn');
+    const copiedWinget = await page.evaluate(() => navigator.clipboard.lastWrite);
+    assert.equal(copiedWinget, 'winget install Tailscale.Tailscale');
+
+    tailscaleNeedFunnelEnable = true;
+    await page.click('#enablePublicEndpointBtn');
+    await page.waitForSelector('#tailscaleEnableActionRow:not([hidden])', { timeout: 5000 });
+    assert.equal(
+      await page.locator('#tailscaleEnableLink').getAttribute('href'),
+      'https://login.tailscale.com/f/funnel?node=mockNode1',
+    );
+    tailscaleNeedFunnelEnable = false;
+    await page.click('#enablePublicEndpointBtn');
+    await page.waitForFunction(() => (document.getElementById('publicMcpUrlCode')?.textContent || '').includes('win-pc.tail9a21.ts.net/mcp'), null, { timeout: 5000 });
+    assert.equal(await page.locator('#tailscaleEnableActionRow').isHidden(), true);
+
+    await page.selectOption('#publicProviderSelect', 'cloudflare-worker');
+    await page.waitForSelector('#publicWorkerFields:not([hidden])', { timeout: 5000 });
+    assert.equal(
+      await page.locator('#workerDeployGuideLink').getAttribute('href'),
+      'https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay',
+    );
     await page.click('#generateWorkerSecretBtn');
     const generatedSecret = await page.inputValue('#publicWorkerSecretInput');
     assert.match(generatedSecret, /^[A-Za-z0-9_-]{32}$/);

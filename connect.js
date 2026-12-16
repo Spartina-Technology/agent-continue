@@ -245,14 +245,25 @@ const I18N = {
     step2Title: '选择并激活你的 AI 连接通道',
     openaiSetupTitle: 'OpenAI 隧道设置',
     step2Desc: '选择 ChatGPT / Your Dot、Gemini / Claude 或本机 CLI / IDE。可用工具取决于本机授权。',
-    chanOpenaiBtn: 'ChatGPT / Dot [OpenAI 隧道]',
-    chanRelayBtn: 'Gemini / Claude [Workers 中转 + OAuth]',
-    chanCliBtn: '本机 CLI / IDE [回环直连]',
-    step2RelayDesc: 'Gemini 与 Claude 通过固定 Cloudflare Workers 中转（或 Named Tunnel / Tailscale Funnel）+ OAuth 2.1 与 Operator PIN 接入，无需填写 OpenAI API Key。',
-    jumpToPublicRelayBtn: '前往下方配置 Workers 中转与 OAuth ↓',
+    chanOpenaiBtn: 'ChatGPT / Dot [原生 OpenAI 隧道 · 零 CF]',
+    chanRelayBtn: '多账号 ChatGPT / Gemini / Claude [Tailscale 免 CF · Workers]',
+    chanCliBtn: '本机 CLI / IDE [回环直连 · 免隧道]',
+    step2RelayDesc: '无需 OpenAI API Key：推荐用 Tailscale Funnel（零 Cloudflare 账号、永久 *.ts.net 域名），或 30 秒一键部署 Cloudflare Workers 中转 / 零配置 Quick 试用，同时接入多个 ChatGPT Plus/Business、Gemini 与 Claude。',
+    jumpToPublicRelayBtn: '前往下方启用零 CF / OAuth 公网通道 ↓',
     step2CliDesc: '本机 CLI 与 IDE（Claude Code / Cursor / VS Code / OpenCode）直接通过本机回环 HTTP + Bearer 密钥连接，无需 OpenAI Key 或公网穿透。',
     jumpToCustomMcpBtn: '前往下方复制 CLI / IDE 配置 ↓',
-    workerDeployGuideLink: '部署 Workers 中转指南 ↗',
+    workerDeployGuideLink: '30 秒一键部署 Cloudflare Workers ↗',
+    workerRepoLink: '教程文档 ↗',
+    chatgptZeroKeyTipText: '没有 sk-admin-... Key，或要接多个 ChatGPT Plus / Business 账号？无需 API Key，直接切换到免 Key 公网 HTTPS OAuth 通道（推荐零 CF 的 Tailscale Funnel）。',
+    switchToPublicOauthBtn: '切换到免 Key HTTPS OAuth →',
+    lblTailscaleSetup: 'Tailscale Funnel（零 Cloudflare · 零 API Key · 永久固定域名）',
+    tailscaleDetectedYes: '本机已检测到 Tailscale',
+    tailscaleDetectedNo: '本机暂未检测到 Tailscale',
+    tailscaleGuideDesc: '安装 Windows 版 Tailscale 并登录一次后，直接点击“开启公网 HTTPS MCP”即可拿到永久固定 https://<机器名>.ts.net/mcp 地址，用于 ChatGPT（Server URL + OAuth）、Gemini 与 Claude。',
+    tailscaleDownloadLink: '下载 Tailscale →',
+    copyTailscaleWingetBtn: '复制 winget 安装命令',
+    wingetCopiedToast: '已复制 winget install Tailscale.Tailscale。',
+    tailscaleEnableLink: '去 Tailscale 后台一键启用 Funnel →',
     generateWorkerSecretBtn: '生成 32 位随机密钥',
     workerSecretGeneratedToast: '已生成 32 位高强度 RELAY_SECRET（仅填入表单内存，不会保存进扩展存储）。',
     verifyPublicDiscoveryBtn: '校验公网 HTTPS 与 OAuth 发现端点',
@@ -315,11 +326,11 @@ const I18N = {
     lblPublicMcpUrl: '公网 MCP 地址：',
     copyPublicMcpUrlBtn: '复制 URL',
     publicProviderLabel: '公网穿透方式（不开启则默认仅本机回环 + OpenAI 官方隧道）',
-    optCloudflareQuick: 'Cloudflare Quick Tunnel（零配置 · 重启即失效的临时地址）',
-    optCloudflareWorker: 'Cloudflare Workers 自建中转（推荐 · 永久固定 HTTPS 网址）',
-    optCloudflareNamed: 'Cloudflare Named Tunnel（固定域名 · 填入 Token 与域名）',
-    optTailscaleFunnel: 'Tailscale Funnel（固定 *.ts.net · 需已登录 Tailscale）',
-    publicEphemeralWarn: '提示：Quick Tunnel 在每次重启后会生成新域名，需在 Gemini / Claude 重新添加连接器；如需固定地址请选用 Cloudflare Workers 自建中转、Cloudflare Named Tunnel 或 Tailscale Funnel。',
+    optCloudflareQuick: 'Cloudflare Quick Tunnel（零账号 1 分钟试用 · 重启即失效的临时地址）',
+    optCloudflareWorker: 'Cloudflare Workers 中转（30 秒一键部署 · 免费永久 workers.dev）',
+    optCloudflareNamed: 'Cloudflare Named Tunnel（固定自定义域名 · 填入 Token 与域名）',
+    optTailscaleFunnel: 'Tailscale Funnel（零 Cloudflare · 永久固定 *.ts.net · 推荐）',
+    publicEphemeralWarn: '提示：Quick Tunnel 在每次重启后会生成新域名，需在客户端重新添加连接器；如需永久地址请优先选用 Tailscale Funnel（零 CF）或 Cloudflare Workers 中转。',
     lblPublicWorkerUrl: 'Cloudflare Worker 固定地址 (URL)',
     publicWorkerUrlPlaceholder: 'https://agent-continue-relay.subdomain.workers.dev',
     lblPublicWorkerSecret: 'Worker RELAY_SECRET（仅传给本机桥接器保存，不存入扩展）',
@@ -402,7 +413,8 @@ const I18N = {
     publicErrorWorkerAuth: 'Worker 拒绝了 RELAY_SECRET（HTTP 401），请核对与 Cloudflare 变量中一致后重试。',
     publicErrorWorkerQuota: 'Cloudflare Workers 达到免费限额 / 限流（HTTP 429），已尝试或建议切换自动容灾备线。',
     publicErrorBackupSame: '备用隧道不能与主隧道选择相同的穿透方式，请更换另一条零配额备线。',
-    publicErrorTailscale: '本机未安装或未登录 Tailscale，可安装并登录 Tailscale，或改选 Cloudflare Quick Tunnel。',
+    publicErrorTailscale: '本机未安装或未登录 Tailscale：请点击上方下载/复制 winget 安装并登录 Tailscale，或先切换 Quick Tunnel 试用 1 分钟。',
+    publicErrorTailscaleNotEnabled: '你的 Tailscale 账号尚未开启 Funnel 功能：请点击下方“去 Tailscale 后台一键启用 Funnel”按钮批准一次后再重试。',
     statusChecking: '检测中',
     statusOnline: '已在线',
     statusOffline: '未运行',
@@ -562,14 +574,25 @@ const I18N = {
     step2Title: 'Choose & activate your AI channel',
     openaiSetupTitle: 'OpenAI tunnel settings',
     step2Desc: 'Select ChatGPT / Your Dot, Gemini / Claude, or local CLI / IDE. Available tools depend on local permissions.',
-    chanOpenaiBtn: 'ChatGPT / Your Dot [OpenAI Tunnel]',
-    chanRelayBtn: 'Google Gemini / Claude [Workers Relay + OAuth]',
-    chanCliBtn: 'Local CLI / IDE [Loopback HTTP]',
-    step2RelayDesc: 'Gemini and Claude connect via a permanent Cloudflare Workers Relay (or Named Tunnel / Tailscale Funnel) + OAuth 2.1 DCR & Operator PIN — no OpenAI API key required.',
-    jumpToPublicRelayBtn: 'Configure Workers Relay & OAuth Below ↓',
+    chanOpenaiBtn: 'ChatGPT / Your Dot [Native OpenAI Tunnel · Zero CF]',
+    chanRelayBtn: 'Multi-Account ChatGPT / Gemini / Claude [Tailscale Zero-CF · Workers · Quick]',
+    chanCliBtn: 'Local CLI / IDE [Loopback HTTP · Zero Tunnel]',
+    step2RelayDesc: 'Connect multiple ChatGPT Plus/Business accounts, Google Gemini, or Claude via Tailscale Funnel (Zero Cloudflare, Zero API key, permanent *.ts.net), 1-Click Cloudflare Workers Relay, or 1-Min Quick Tunnel.',
+    jumpToPublicRelayBtn: 'Configure Zero-CF / HTTPS OAuth Below ↓',
     step2CliDesc: 'Local CLI & IDEs (Claude Code, Cursor, VS Code, OpenCode) connect directly over local loopback HTTP with Bearer auth — no OpenAI key or public tunnel required.',
     jumpToCustomMcpBtn: 'Copy Loopback CLI / IDE Config Below ↓',
-    workerDeployGuideLink: 'Deploy Worker Relay Guide ↗',
+    workerDeployGuideLink: '1-Click Deploy to Cloudflare ↗',
+    workerRepoLink: 'Docs ↗',
+    chatgptZeroKeyTipText: 'No sk-admin-... key or binding multiple Plus/Business accounts? Skip API keys and switch to Zero-Key HTTPS OAuth (Tailscale Funnel needs zero Cloudflare account).',
+    switchToPublicOauthBtn: 'Switch to Zero-Key HTTPS OAuth →',
+    lblTailscaleSetup: 'Tailscale Funnel (Zero Cloudflare · Zero API Key)',
+    tailscaleDetectedYes: 'Tailscale detected on this PC',
+    tailscaleDetectedNo: 'Not installed yet',
+    tailscaleGuideDesc: 'Install Tailscale for Windows, sign in once, then click Enable Public HTTPS MCP for a permanent https://<pc>.ts.net/mcp URL for ChatGPT (Server URL + OAuth), Gemini, and Claude.',
+    tailscaleDownloadLink: 'Download Tailscale →',
+    copyTailscaleWingetBtn: 'Copy winget install',
+    wingetCopiedToast: 'Copied: winget install Tailscale.Tailscale',
+    tailscaleEnableLink: 'Open Tailscale Admin to Enable Funnel →',
     generateWorkerSecretBtn: 'Generate 32-char Secret',
     workerSecretGeneratedToast: 'Generated 32-char RELAY_SECRET in memory (never written to extension storage).',
     verifyPublicDiscoveryBtn: 'Verify Public HTTPS & OAuth Discovery',
@@ -632,11 +655,11 @@ const I18N = {
     lblPublicMcpUrl: 'Public MCP URL:',
     copyPublicMcpUrlBtn: 'Copy URL',
     publicProviderLabel: 'Public HTTPS provider (off by default; loopback + OpenAI tunnel only)',
-    optCloudflareQuick: 'Cloudflare Quick Tunnel (Zero-config · Ephemeral — changes on reboot)',
-    optCloudflareWorker: 'Cloudflare Workers Relay (Recommended · Permanent HTTPS URL)',
-    optCloudflareNamed: 'Cloudflare Named Tunnel (Fixed hostname + Tunnel token)',
-    optTailscaleFunnel: 'Tailscale Funnel (Fixed *.ts.net · Requires Tailscale login)',
-    publicEphemeralWarn: 'Heads up: Quick Tunnel URLs change on every restart, so you must re-add the connector in Gemini/Claude after a reboot. Choose Cloudflare Workers Relay, Cloudflare Named Tunnel, or Tailscale Funnel for a permanent URL.',
+    optCloudflareQuick: 'Cloudflare Quick Tunnel (Zero-Account 1-Min Trial · Ephemeral)',
+    optCloudflareWorker: 'Cloudflare Workers Relay (1-Click Deploy · Free Permanent workers.dev)',
+    optCloudflareNamed: 'Cloudflare Named Tunnel (Fixed custom hostname + Token)',
+    optTailscaleFunnel: 'Tailscale Funnel (Zero Cloudflare · Fixed *.ts.net · Recommended)',
+    publicEphemeralWarn: 'Heads up: Quick Tunnel URLs change on every restart, so you must re-add the connector after a reboot. Choose Tailscale Funnel (Zero Cloudflare) or Cloudflare Workers Relay for a permanent URL.',
     lblPublicWorkerUrl: 'Cloudflare Worker Permanent URL',
     publicWorkerUrlPlaceholder: 'https://agent-continue-relay.subdomain.workers.dev',
     lblPublicWorkerSecret: 'Worker RELAY_SECRET (saved locally with ACL, never saved in extension)',
@@ -719,7 +742,8 @@ const I18N = {
     publicErrorWorkerAuth: 'Worker rejected RELAY_SECRET (HTTP 401). Double-check the secret configured on Cloudflare.',
     publicErrorWorkerQuota: 'Cloudflare Workers hit a quota/rate limit (HTTP 429). Auto-failover or an independent zero-quota backup is recommended.',
     publicErrorBackupSame: 'Backup tunnel must use a different provider than the primary tunnel.',
-    publicErrorTailscale: 'Tailscale is not installed or signed in. Install & log in to Tailscale, or switch to Cloudflare Quick Tunnel.',
+    publicErrorTailscale: 'Tailscale is not installed or signed in. Install & sign in to Tailscale above (zero Cloudflare), or test 1 minute with Quick Tunnel.',
+    publicErrorTailscaleNotEnabled: 'Tailscale Funnel is not enabled on your tailnet yet. Click "Open Tailscale Admin to Enable Funnel" below, approve once, and retry.',
     statusChecking: 'Checking',
     statusOnline: 'Online',
     statusOffline: 'Not running',
@@ -1043,6 +1067,7 @@ function initConnectPage() {
   let revealedSecrets = null;
   let recoveryLadder = { mode: null, port: null, origin: null };
   let lastPublicError = '';
+  let lastTailscaleEnableUrl = '';
   let publicDiscoveryEndpoint = null;
   let userSelectedProvider = false;
   let userSelectedBackup = false;
@@ -1120,7 +1145,9 @@ function initConnectPage() {
       'lblCurrentTunnel', 'copyTunnelIdBtn', 'openChatGptBtn', 'copyDotPromptBtn',
       'lblPublicStatus', 'lblPublicMcpUrl', 'copyPublicMcpUrlBtn', 'publicProviderLabel',
       'optCloudflareQuick', 'optCloudflareWorker', 'optCloudflareNamed', 'optTailscaleFunnel',
-      'publicEphemeralWarn', 'lblPublicWorkerUrl', 'workerDeployGuideLink', 'lblPublicWorkerSecret', 'generateWorkerSecretBtn',
+      'publicEphemeralWarn', 'lblTailscaleSetup', 'tailscaleGuideDesc', 'tailscaleDownloadLink', 'copyTailscaleWingetBtn', 'tailscaleEnableLink',
+      'lblPublicWorkerUrl', 'workerDeployGuideLink', 'workerRepoLink', 'lblPublicWorkerSecret', 'generateWorkerSecretBtn',
+      'chatgptZeroKeyTipText', 'switchToPublicOauthBtn',
       'lblPublicHostname', 'lblPublicToken',
       'backupProviderLabel', 'optBackupNone', 'optBackupQuick', 'optBackupTailscale', 'optBackupNamed',
       'lblBackupHostname', 'lblBackupToken', 'lblBackupStatus', 'copyBackupMcpUrlBtn',
@@ -1904,12 +1931,18 @@ function initConnectPage() {
     if ($('backupProviderSelect') && !userSelectedBackup && pe.enabled) {
       $('backupProviderSelect').value = bk.enabled ? (bk.provider || '') : '';
     }
-    const activeProvider = $('publicProviderSelect')?.value || 'cloudflare-worker';
+    const activeProvider = $('publicProviderSelect')?.value || 'tailscale-funnel';
     const selectedBackup = $('backupProviderSelect')?.value || '';
     if ($('publicEphemeralWarn')) $('publicEphemeralWarn').hidden = activeProvider !== 'cloudflare-quick';
+    if ($('publicTailscaleFields')) $('publicTailscaleFields').hidden = activeProvider !== 'tailscale-funnel';
     if ($('publicWorkerFields')) $('publicWorkerFields').hidden = activeProvider !== 'cloudflare-worker';
     if ($('publicNamedFields')) $('publicNamedFields').hidden = activeProvider !== 'cloudflare-named';
     if ($('backupNamedFields')) $('backupNamedFields').hidden = selectedBackup !== 'cloudflare-named';
+    if ($('tailscaleDetectPill')) {
+      const tsAvail = Boolean(lastStatus?.detectedTransports?.tailscale);
+      $('tailscaleDetectPill').className = `scope-pill ${tsAvail ? 'active' : 'off'}`;
+      $('tailscaleDetectPill').textContent = t(tsAvail ? 'tailscaleDetectedYes' : 'tailscaleDetectedNo');
+    }
     if (pe.provider === 'cloudflare-worker' && pe.url && $('publicWorkerUrlInput') && $('publicWorkerUrlInput') !== document.activeElement && !$('publicWorkerUrlInput').value) {
       $('publicWorkerUrlInput').value = pe.url;
     }
@@ -1973,6 +2006,12 @@ function initConnectPage() {
     if ($('publicEndpointError')) {
       $('publicEndpointError').hidden = !errText;
       $('publicEndpointError').textContent = errText;
+    }
+    const tsEnableUrl = normalizeTailscaleEnableUrl(lastTailscaleEnableUrl || pe.enableUrl || '');
+    const showTsEnable = activeProvider === 'tailscale-funnel' && Boolean(tsEnableUrl) && !peRunning;
+    if ($('tailscaleEnableActionRow') && $('tailscaleEnableLink')) {
+      $('tailscaleEnableActionRow').hidden = !showTsEnable;
+      $('tailscaleEnableLink').href = showTsEnable ? tsEnableUrl : 'https://login.tailscale.com/';
     }
 
     // Step 3 ChatGPT panel & badge
@@ -2783,6 +2822,20 @@ function initConnectPage() {
     }
   }
 
+  function normalizeTailscaleEnableUrl(rawInput) {
+    const text = String(rawInput || '');
+    const match = /https:\/\/login\.tailscale\.com\/(?:f\/funnel|admin)[A-Za-z0-9/_?=&.%-]*/i.exec(text);
+    if (!match) return '';
+    const cleaned = match[0].replace(/[.,);\]'"]+$/, '');
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'login.tailscale.com') return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  }
+
   function formatPublicEndpointError(code, rawError) {
     if (code === 'invalid_public_hostname') return t('publicErrorNamedHostname');
     if (code === 'cloudflare_token_required') return t('publicErrorNamedToken');
@@ -2792,12 +2845,13 @@ function initConnectPage() {
     if (code === 'worker_relay_quota_exceeded') return t('publicErrorWorkerQuota');
     if (code === 'backup_provider_matches_primary') return t('publicErrorBackupSame');
     if (code === 'tailscale_not_installed' || code === 'tailscale_not_signed_in') return t('publicErrorTailscale');
+    if (code === 'tailscale_funnel_not_enabled') return t('publicErrorTailscaleNotEnabled');
     return String(rawError || code || 'Failed');
   }
 
   async function enablePublicEndpoint() {
     if (!extToken || busy) return;
-    const provider = $('publicProviderSelect')?.value || 'cloudflare-worker';
+    const provider = $('publicProviderSelect')?.value || 'tailscale-funnel';
     const hostname = $('publicHostnameInput')?.value?.trim() || '';
     const tokenVal = $('publicTokenInput')?.value?.trim() || '';
     const workerUrl = $('publicWorkerUrlInput')?.value?.trim() || '';
@@ -2806,6 +2860,7 @@ function initConnectPage() {
     const backupHostname = $('backupHostnameInput')?.value?.trim() || '';
     const backupCloudflareToken = $('backupTokenInput')?.value?.trim() || '';
     lastPublicError = '';
+    lastTailscaleEnableUrl = '';
     if (provider === 'cloudflare-named' && !hostname) {
       lastPublicError = t('publicErrorNamedHostname');
       renderState();
@@ -2851,12 +2906,14 @@ function initConnectPage() {
       if (!res.ok || !res.data?.ok) {
         const msg = formatPublicEndpointError(res.data?.code, res.data?.error || `HTTP ${res.status}`);
         lastPublicError = msg;
+        lastTailscaleEnableUrl = normalizeTailscaleEnableUrl(res.data?.publicEndpoint?.enableUrl || res.data?.error || '');
         if (res.data?.publicEndpoint) {
           lastStatus = { ...(lastStatus || { ok: true }), publicEndpoint: res.data.publicEndpoint };
         }
         showToast(msg, true);
         return;
       }
+      lastTailscaleEnableUrl = '';
       lastStatus = {
         ...(lastStatus?.layers && !res.data.layers ? { layers: lastStatus.layers } : {}),
         ...res.data,
@@ -2889,6 +2946,7 @@ function initConnectPage() {
     if (!extToken || busy) return;
     busy = true;
     lastPublicError = '';
+    lastTailscaleEnableUrl = '';
     renderState();
     try {
       const res = await fetchBridge('/ext/public-endpoint', {
@@ -3077,6 +3135,15 @@ function initConnectPage() {
     renderState();
     $('guideCustomMcp')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   });
+  $('switchToPublicOauthBtn')?.addEventListener('click', () => {
+    activeStep2Channel = 'relay';
+    activeAssistant = 'gemini';
+    renderState();
+    $('publicEndpointCard')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  });
+  $('copyTailscaleWingetBtn')?.addEventListener('click', async () => {
+    await copyWithFeedback('winget install Tailscale.Tailscale', 'wingetCopiedToast');
+  });
   $('runSelfTestBtn')?.addEventListener('click', () => { void runBoundedSelfTest(); });
   $('verifyPublicDiscoveryBtn')?.addEventListener('click', () => { void verifyPublicDiscovery(); });
   $('generateWorkerSecretBtn')?.addEventListener('click', () => {
@@ -3108,11 +3175,13 @@ function initConnectPage() {
   $('publicProviderSelect')?.addEventListener('change', () => {
     userSelectedProvider = true;
     lastPublicError = '';
+    lastTailscaleEnableUrl = '';
     renderState();
   });
   $('backupProviderSelect')?.addEventListener('change', () => {
     userSelectedBackup = true;
     lastPublicError = '';
+    lastTailscaleEnableUrl = '';
     renderState();
   });
   $('enablePublicEndpointBtn')?.addEventListener('click', () => { void enablePublicEndpoint(); });
