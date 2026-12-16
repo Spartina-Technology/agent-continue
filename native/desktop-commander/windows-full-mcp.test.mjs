@@ -489,7 +489,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.12.0');
+  assert.equal(SERVER_VERSION, '5.12.1');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -530,7 +530,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.12.0');
+  assert.equal(discRes.serverInfo.version, '5.12.1');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -785,4 +785,33 @@ test('createDesktopGuiLock serializes concurrent callers, reclaims dead PIDs, an
   fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
   const busyLock = createDesktopGuiLock({ lockPath, timeoutMs: 80, staleMs: 60000, isPidAlive: () => true });
   await assert.rejects(() => busyLock(async () => 'should-not-run'), /desktop_gui_busy/);
+});
+
+test('v5.12.1: desktop_browser_open exposes 13 Chrome/Edge/Firefox channels, keeps 26 total tools, and rejects unknown channels pre-spawn', async () => {
+  const { createWindowsFullMcpRuntime, DESKTOP_BROWSER_CHANNELS, TOOLS } = await import('./windows-full-mcp.mjs');
+  assert.equal(TOOLS.length, 26);
+  const openDef = TOOLS.find(t => t.name === 'desktop_browser_open');
+  assert.ok(openDef);
+  assert.deepEqual(openDef.inputSchema.properties.browser.enum, [...DESKTOP_BROWSER_CHANNELS]);
+  for (const ch of ['chrome-dev', 'chrome-canary', 'edge-beta', 'edge-dev', 'edge-canary', 'firefox', 'firefox-nightly']) {
+    assert.ok(DESKTOP_BROWSER_CHANNELS.includes(ch), `Missing browser channel: ${ch}`);
+  }
+
+  let spawnCalled = false;
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    spawnImpl: () => {
+      spawnCalled = true;
+      throw new Error('spawnImpl must not run for invalid channel');
+    },
+  });
+  const badRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 901,
+    method: 'tools/call',
+    params: { name: 'desktop_browser_open', arguments: { url: 'https://example.com', browser: 'safari' } },
+  });
+  assert.equal(spawnCalled, false);
+  assert.equal(badRes.result.isError, true);
+  assert.match(badRes.result.structuredContent.error, /Unsupported browser channel/);
 });

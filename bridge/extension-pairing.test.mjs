@@ -121,7 +121,7 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
     assert.equal(helloClosed.headers.get('access-control-allow-origin'), devOrigin);
     assert.deepEqual(await helloClosed.json(), {
       bridge: true,
-      version: '5.12.0',
+      version: '5.12.1',
       paired: false,
       pairingOpen: false,
       port,
@@ -779,7 +779,7 @@ test('v5.0.0 Bridge hardening: bridge-events ring buffer & redaction, /ui Origin
       headers: { Origin: devOrigin, 'X-Agent-Continue-Ext-Token': extToken },
     })).json();
     assert.equal(extLogs.ok, true);
-    assert.equal(extLogs.version, '5.12.0');
+    assert.equal(extLogs.version, '5.12.1');
     assert.equal(extLogs.tunnelHealth.ready, true);
     assert.equal(extLogs.fleet.totalProfiles, 2);
     assert.ok(Array.isArray(extLogs.events) && extLogs.events.length <= 10);
@@ -797,7 +797,7 @@ test('v5.0.0 Bridge hardening: bridge-events ring buffer & redaction, /ui Origin
       headers: { Origin: base, 'X-Bridge-Local-Token': localToken },
     })).json();
     assert.equal(apiLogs.ok, true);
-    assert.equal(apiLogs.version, '5.12.0');
+    assert.equal(apiLogs.version, '5.12.1');
     assert.ok(Array.isArray(apiLogs.daemonLog) && apiLogs.daemonLog.length >= 1);
 
     // 6. Pause triggers onPauseChanged(true) & Kill Switch enforces HTTP 423 on one-click, repair, and public-endpoint
@@ -939,7 +939,7 @@ test('v5.4.0 bridge falls back past occupied port, discovers live port via bridg
     const helloA = await fetch(`${fallbackBase}/ext/hello`, { headers: { Origin: unpackedA } });
     assert.equal(helloA.status, 200);
     const helloBody = await helloA.json();
-    assert.equal(helloBody.version, '5.12.0');
+    assert.equal(helloBody.version, '5.12.1');
     assert.equal(helloBody.port, started.port);
 
     const { pairCode } = await (await fetch(`${fallbackBase}/api/open-pairing`, {
@@ -1188,6 +1188,149 @@ test('v5.12.0: POST /ext/* reads, privileged-GET legacy CWS compat, multi-use ba
     }, 'POST', JSON.stringify({ pairCode: 'some-pair-code-value' }))).status, 403);
   } finally {
     await bridge.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  }
+});
+
+test('v5.12.1: GET /api/browser-fleet enforces local auth/proxy guardrails, sanitizes paths, and /ui renders fleet + profile alias safely', async () => {
+  const dataDir = makeTempDir('ac-fleet-data-');
+  const profileDir = makeTempDir('ac-fleet-prof-');
+  const unconfigured = createStreamableHttpBridge({
+    dataDir,
+    profileDir,
+    port: 0,
+    tunnelMode: 'local',
+    fullAccess: true,
+  });
+
+  try {
+    const started = await unconfigured.start();
+    const base = `http://127.0.0.1:${started.port}`;
+    assert.equal((await fetch(`${base}/api/browser-fleet`, { headers: { Origin: base } })).status, 403);
+    const unavailable = await fetch(`${base}/api/browser-fleet`, {
+      headers: { Origin: base, 'X-Bridge-Local-Token': started.localControlToken },
+    });
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).error, 'browser_fleet_unavailable');
+  } finally {
+    await unconfigured.stop();
+  }
+
+  const configured = createStreamableHttpBridge({
+    dataDir,
+    profileDir,
+    port: 0,
+    tunnelMode: 'openai',
+    fullAccess: true,
+    getBrowserFleet: () => ({
+      ok: true,
+      dataDir: 'C:\\Users\\secret-user\\AppData\\Local\\AgentContinueBridge',
+      installedBrowsersCount: 2,
+      extensionDetectedCount: 1,
+      pairedTokenCount: 3,
+      tunnelProfilesCount: 2,
+      tunnelProfiles: [
+        { alias: 'private-research', tunnelId: 'tunnel_1', valid: true, hasFullMcp: true, paused: false },
+        { alias: 'dot-2', tunnelId: 'tunnel_2', valid: true, hasFullMcp: true, paused: false },
+      ],
+      browsers: [
+        {
+          id: 'chrome-stable',
+          family: 'chrome',
+          channel: 'Stable',
+          installed: true,
+          executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          userDataExists: true,
+          extensionDetected: true,
+          extensionProfiles: ['Default:kpjgmkakklpdhjmbfahlkffgkcphebkc'],
+          installGuide: 'chrome://extensions -> Developer mode -> Load unpacked',
+        },
+        {
+          id: 'firefox-nightly',
+          family: 'firefox',
+          channel: 'Nightly',
+          installed: true,
+          executablePath: 'C:\\Program Files\\Firefox Nightly\\firefox.exe',
+          userDataExists: true,
+          extensionDetected: false,
+          extensionProfiles: [],
+          installGuide: 'about:debugging -> Load Temporary Add-on',
+        },
+      ],
+    }),
+  });
+
+  try {
+    const started = await configured.start();
+    const base = `http://127.0.0.1:${started.port}`;
+    const localHeaders = { Origin: base, 'X-Bridge-Local-Token': started.localControlToken };
+
+    const proxied = await fetch(`${base}/api/browser-fleet`, {
+      headers: { ...localHeaders, 'X-Forwarded-For': '203.0.113.10' },
+    });
+    assert.equal(proxied.status, 403);
+
+    const fleetRes = await fetch(`${base}/api/browser-fleet`, { headers: localHeaders });
+    assert.equal(fleetRes.status, 200);
+    assert.equal(fleetRes.headers.get('cache-control'), 'no-store');
+    const fleetJson = await fleetRes.json();
+    assert.equal(fleetJson.ok, true);
+    assert.equal(fleetJson.installedBrowsersCount, 2);
+    assert.equal(fleetJson.extensionDetectedCount, 1);
+    assert.equal(fleetJson.pairedTokenCount, 3);
+    assert.equal(fleetJson.maxPairedTokens, 32);
+    assert.equal(fleetJson.tunnelProfilesCount, 2);
+    assert.equal(fleetJson.dataDir, undefined);
+    assert.equal(fleetJson.browsers[0].executablePath, undefined);
+    assert.equal(fleetJson.browsers[1].extensionDetected, false);
+
+    const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
+    for (const marker of ['V5.12.1', 'id="browserFleetCard"', 'id="pairCodeTitle"', 'id="profileAliasInput"', 'batchPairCodeTitle']) {
+      assert.ok(uiHtml.includes(marker), `Missing /ui marker: ${marker}`);
+    }
+
+    const controls = {};
+    const posted = [];
+    const checkMessages = [];
+    const doc = {
+      getElementById(id) {
+        return controls[id] ??= { value: '', hidden: false, disabled: false, textContent: '', addEventListener(_, fn) { this.click = fn; } };
+      },
+    };
+    vm.runInNewContext(
+      uiHtml.slice(uiHtml.indexOf('async function runBridgeCheck('), uiHtml.indexOf("document.getElementById('toggleCredBtn').addEventListener")),
+      {
+        document: doc,
+        lang: 'en',
+        t: x => x,
+        renderOneClick() {},
+        setFeedback(msg) { checkMessages.push(msg); },
+        refresh() {},
+        api: async (_, url, data) => { posted.push([url, { ...data }]); return { ok: true }; },
+      },
+    );
+    doc.getElementById('credBox').hidden = false;
+    doc.getElementById('apiKeyInput').value = 'k-empty';
+    doc.getElementById('tunnelIdInput').value = 'tun-empty';
+    doc.getElementById('profileAliasInput').value = '';
+    await controls.saveCredBtn.click();
+    assert.deepEqual(posted[0], ['/api/one-click', { tunnelId: 'tun-empty', apiKey: 'k-empty' }]);
+
+    doc.getElementById('credBox').hidden = false;
+    doc.getElementById('apiKeyInput').value = 'k-dot2';
+    doc.getElementById('tunnelIdInput').value = 'tun-dot2';
+    doc.getElementById('profileAliasInput').value = 'dot-2';
+    await controls.saveCredBtn.click();
+    assert.deepEqual(posted[1], ['/api/one-click', { tunnelId: 'tun-dot2', apiKey: 'k-dot2', profile: 'dot-2' }]);
+    assert.equal(doc.getElementById('profileAliasInput').value, '');
+
+    doc.getElementById('profileAliasInput').value = 'invalid alias with space';
+    await controls.saveCredBtn.click();
+    assert.equal(posted.length, 2);
+    assert.equal(checkMessages.at(-1), 'invalidProfileAliasErr');
+  } finally {
+    await configured.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(profileDir, { recursive: true, force: true });
   }

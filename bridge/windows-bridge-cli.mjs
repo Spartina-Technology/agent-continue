@@ -778,25 +778,25 @@ export function inspectBrowserFleet(options = {}) {
           id: 'firefox-release', family: 'firefox', channel: 'Release',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json) or signed .xpi',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.1-firefox.zip -> manifest.json) or signed .xpi',
         },
         {
           id: 'firefox-beta', family: 'firefox', channel: 'Beta',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.1-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.1-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.12.1-firefox.zip -> manifest.json)',
         },
       ]
     : [];
@@ -1431,6 +1431,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     },
     getLastOneClick: () => lastOneClick,
     getStartupRegistrationVerified: startupRegistration.read,
+    getBrowserFleet: () => inspectBrowserFleet({ dataDir: opts.dataDir }),
     getPublicEndpointState: () => publicEndpointManager?.getState?.() || null,
     onPublicEndpoint: async reqOpts => {
       bootRestoreToken += 1;

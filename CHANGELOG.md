@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.12.1] - 2026-12-15
+
+### Added & Improved
+- **Local `/ui` 9-Browser Fleet Matrix, Dynamic Batch-Pair Banner & Profile Alias (`bridge/streamable-http-server.mjs`, `bridge/windows-bridge-cli.mjs`)**:
+  - Exposed authenticated, proxy-isolated `GET /api/browser-fleet` (`Cache-Control: no-store`, omitting local filesystem `dataDir` and `executablePath`) backed by `inspectBrowserFleet()`.
+  - Added `#browserFleetCard` ("9-Browser Multi-Account Extension Fleet") inside `/ui`, dynamically switches `#pairCodeTitle` to show the 5-minute / 12-use batch-pairing banner (making clear no additional `Win+R` reinstall is needed), and added optional multi-account `profileAliasInput` (`dot-2`..`dot-9`) to the `/ui` OpenAI tunnel setup panel without altering the default empty-alias payload.
+- **13-Channel Browser Launch Support (`native/desktop-commander/windows-full-mcp.mjs`)**:
+  - Extended `desktop_browser_open` `browser` enum (`DESKTOP_BROWSER_CHANNELS`) across `default`, Chrome (`chrome`, `chrome-beta`, `chrome-dev`, `chrome-canary`), Edge (`edge`, `edge-beta`, `edge-dev`, `edge-canary`), and Firefox (`firefox`, `firefox-beta`, `firefox-devedition`, `firefox-nightly`) while keeping total MCP tool count strictly at 26.
+
 ## [5.12.0] - 2026-12-15
 
 ### Fixed & Added

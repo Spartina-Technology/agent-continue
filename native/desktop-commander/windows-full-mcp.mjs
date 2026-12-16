@@ -19,7 +19,22 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.12.0';
+export const SERVER_VERSION = '5.12.1';
+export const DESKTOP_BROWSER_CHANNELS = Object.freeze([
+  'default',
+  'chrome',
+  'chrome-beta',
+  'chrome-dev',
+  'chrome-canary',
+  'edge',
+  'edge-beta',
+  'edge-dev',
+  'edge-canary',
+  'firefox',
+  'firefox-beta',
+  'firefox-devedition',
+  'firefox-nightly',
+]);
 export const COMPUTER_USE_TOOL_NAMES = Object.freeze([
   'desktop_screenshot',
   'desktop_list_windows',
@@ -537,7 +552,7 @@ const RAW_TOOLS = [
   },
   {
     name: 'desktop_browser_open',
-    description: 'Open a validated http:// or https:// URL in the current Windows user default browser, Chrome, or Edge (preserving existing logged-in browser profiles).',
+    description: 'Open a validated http:// or https:// URL in the current Windows user default browser or any installed Chrome, Edge, or Firefox channel (preserving existing logged-in browser profiles).',
     annotations: MUTATION_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -545,7 +560,7 @@ const RAW_TOOLS = [
       required: ['url'],
       properties: {
         url: { type: 'string', minLength: 8, maxLength: 4096 },
-        browser: { type: 'string', enum: ['default', 'chrome', 'edge'] },
+        browser: { type: 'string', enum: [...DESKTOP_BROWSER_CHANNELS] },
         newWindow: { type: 'boolean' },
       },
     },
@@ -2611,25 +2626,40 @@ export function createWindowsFullMcpRuntime(options = {}) {
       throw new Error('desktop_browser_open only permits http:// and https:// URLs.');
     }
     const browser = args.browser ?? 'default';
-    if (!['default', 'chrome', 'edge'].includes(browser)) {
-      throw new Error('browser must be "default", "chrome", or "edge".');
+    if (typeof browser !== 'string' || !DESKTOP_BROWSER_CHANNELS.includes(browser)) {
+      throw new Error(`Unsupported browser channel. Choose one of: ${DESKTOP_BROWSER_CHANNELS.join(', ')}.`);
     }
 
     const ps = [
-      '$exeName = switch ($p.browser) { "chrome" { "chrome.exe" } "edge" { "msedge.exe" } default { "" } }',
+      '$channelRelMap = @{',
+      '  "chrome" = @("Google\\Chrome\\Application\\chrome.exe")',
+      '  "chrome-beta" = @("Google\\Chrome Beta\\Application\\chrome.exe")',
+      '  "chrome-dev" = @("Google\\Chrome Dev\\Application\\chrome.exe")',
+      '  "chrome-canary" = @("Google\\Chrome SxS\\Application\\chrome.exe")',
+      '  "edge" = @("Microsoft\\Edge\\Application\\msedge.exe")',
+      '  "edge-beta" = @("Microsoft\\Edge Beta\\Application\\msedge.exe")',
+      '  "edge-dev" = @("Microsoft\\Edge Dev\\Application\\msedge.exe")',
+      '  "edge-canary" = @("Microsoft\\Edge SxS\\Application\\msedge.exe")',
+      '  "firefox" = @("Mozilla Firefox\\firefox.exe")',
+      '  "firefox-beta" = @("Mozilla Firefox Beta\\firefox.exe", "Firefox Beta\\firefox.exe")',
+      '  "firefox-devedition" = @("Firefox Developer Edition\\firefox.exe")',
+      '  "firefox-nightly" = @("Firefox Nightly\\firefox.exe")',
+      '}',
+      '$appPathExe = switch ($p.browser) { "chrome" { "chrome.exe" } "edge" { "msedge.exe" } "firefox" { "firefox.exe" } default { "" } }',
       '$exePath = $null',
-      'if ($exeName) {',
+      'if ($p.browser -ne "default") {',
       '  $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) | Where-Object { $_ }',
-      '  $relPaths = if ($exeName -eq "chrome.exe") { @("Google\\Chrome\\Application\\chrome.exe") } else { @("Microsoft\\Edge\\Application\\msedge.exe") }',
+      '  $relPaths = $channelRelMap[[string]$p.browser]',
       '  foreach ($rt in $roots) { foreach ($rp in $relPaths) { $cand = Join-Path $rt $rp; if (Test-Path -LiteralPath $cand) { $exePath = $cand; break } }; if ($exePath) { break } }',
-      '  if (-not $exePath) {',
-      '    $reg = Get-ItemProperty -LiteralPath ("HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + $exeName) -ErrorAction SilentlyContinue',
+      '  if (-not $exePath -and $appPathExe) {',
+      '    $reg = Get-ItemProperty -LiteralPath ("HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + $appPathExe) -ErrorAction SilentlyContinue',
       '    if ($reg."(default)" -and (Test-Path -LiteralPath $reg."(default)")) { $exePath = $reg."(default)" }',
       '  }',
-      '  if (-not $exePath) { throw ("Requested browser binary not found: " + $exeName) }',
+      '  if (-not $exePath) { throw ("Requested browser channel not found: " + $p.browser) }',
       '}',
       'if ($exePath) {',
-      '  $bArgs = if ($p.newWindow) { @("--new-window", [string]$p.url) } else { @([string]$p.url) }',
+      '  $winFlag = if ([string]$p.browser -like "firefox*") { "-new-window" } else { "--new-window" }',
+      '  $bArgs = if ($p.newWindow) { @($winFlag, [string]$p.url) } else { @([string]$p.url) }',
       '  $proc = Start-Process -FilePath $exePath -ArgumentList $bArgs -PassThru',
       '  $launchedVia = $p.browser',
       '  $pidOut = if ($proc) { [int]$proc.Id } else { $null }',

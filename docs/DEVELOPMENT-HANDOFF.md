@@ -2,7 +2,11 @@
 
 Start here: [2026-12-14 v5.11.0 Cross-Device & Task Continuity handoff (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) (previous: [2026-12-14 v5.10.0 Auto-Unblock handoff](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)).
 
-## 5.12.0 source candidate (2026-12-15)
+## 5.12.1 source candidate (2026-12-15)
+
+Patch `5.12.1` adds authenticated local `GET /api/browser-fleet` (`Cache-Control: no-store`, sanitizing filesystem paths) backed by `inspectBrowserFleet()`, renders `#browserFleetCard` ("9-Browser Multi-Account Extension Fleet") and dynamic `#pairCodeTitle` batch-pairing messaging plus optional `profileAliasInput` (`dot-2`..`dot-9`) directly in `/ui`, and expands `desktop_browser_open` in `native/desktop-commander/windows-full-mcp.mjs` to support all 13 `DESKTOP_BROWSER_CHANNELS` across Chrome, Edge, and Firefox without increasing total tool count (26 tools).
+
+## 5.12.0 milestone (2026-12-15)
 
 Release `5.12.0` resolves Chromium MV3 `host_permissions` omitting the `Origin` header on `GET` requests by switching extension loopback probes (`/ext/hello`, `/ext/status`, `/ext/logs`) to `POST` (with single-attempt `GET` fallback on `404`/`405`) while adding strict `isPrivilegedExtensionGet` + `verifyTokenPrivilegedGet` local backwards compatibility on the Bridge so `v5.11.1` store extensions keep connecting seamlessly. It also raises extension token retention to `32`, adds bounded multi-use batch pairing codes (`maxUses` `1..16`, `30..600s` TTL) in `/api/open-pairing` & `/ui`, adds optional `dot-2`..`dot-9` profile aliases in `connect.html`, adds `browser-fleet` discovery in `bridge/windows-bridge-cli.mjs`, and serializes concurrent `desktop_focus_window` / `desktop_mouse` / `desktop_keyboard` / `desktop_clipboard(set)` Computer Use actions with atomic inode-verified `desktop-gui.lock` + dead-PID/stale reclamation in `native/desktop-commander/windows-full-mcp.mjs`.
 

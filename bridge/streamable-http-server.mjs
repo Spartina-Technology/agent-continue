@@ -30,7 +30,7 @@ import { createOAuth21Server } from './oauth-server.mjs';
 import { createExtensionPairing, writePairCodeFile } from './extension-pairing.mjs';
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
 
-const BRIDGE_VERSION = '5.12.0';
+const BRIDGE_VERSION = '5.12.1';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -2432,7 +2432,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.12.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.12.1</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2516,7 +2516,7 @@ export function createStreamableHttpBridge(options = {}) {
           <p id="readOutcome" role="status"></p>
         </section>
         <div id="pairCodeBox" class="cred-box" hidden>
-          <strong data-i18n="pairCodeTitle">One-time browser pair code (expires in 3 min):</strong>
+          <strong id="pairCodeTitle" data-i18n="pairCodeTitle">One-time browser pair code (expires in 3 min):</strong>
           <code id="pairCodeVal"></code>
           <button id="copyPairCodeBtn" type="button" class="inline-btn" data-i18n="copyPairCodeBtn">Copy Pair Code</button>
         </div>
@@ -2537,6 +2537,10 @@ export function createStreamableHttpBridge(options = {}) {
             <div class="field">
               <label for="tunnelIdInput" data-i18n="lblTunnelId">OpenAI Tunnel ID (optional · auto-created with Admin Key)</label>
               <input id="tunnelIdInput" type="text" placeholder="Optional: tunnel_xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="profileAliasInput" data-i18n="lblProfileAlias">Tunnel Profile Alias (optional · default private-research)</label>
+              <input id="profileAliasInput" type="text" maxlength="49" placeholder="private-research / dot-2 ... dot-9" autocomplete="off" spellcheck="false">
             </div>
           </div>
           <div class="cta-row" style="margin-top:10px">
@@ -2600,6 +2604,15 @@ export function createStreamableHttpBridge(options = {}) {
       <details id="advancedDrawer" class="drawer">
         <summary data-i18n="advancedTitle">Doctor Diagnostics, Multi-Assistant Relay, Logs &amp; Audit</summary>
         <div class="drawer-body">
+          <div id="browserFleetCard" class="subcard">
+            <div class="log-toolbar">
+              <h3 style="margin:0" data-i18n="fleetTitle">9-Browser Multi-Account Extension Fleet (Chrome / Edge / Firefox)</h3>
+              <button id="refreshFleetBtn" class="ghost" type="button" data-i18n="fleetRefreshBtn">Refresh Fleet</button>
+            </div>
+            <p class="cred-hint" data-i18n="fleetHint">Local Bridge is already running: other browsers do not need the Win+R installer again — load the extension and paste one batch pair code from above.</p>
+            <p class="kv" id="fleetSummary">--</p>
+            <div id="fleetList" class="doctor-grid"></div>
+          </div>
           <div id="publicCard" class="subcard">
             <h3 id="publicTitleHeading" data-i18n="publicTitle">Multi-Assistant Public HTTPS Endpoint (Gemini / Claude / DeepSeek · Kimi · GLM · MiniMax)</h3>
             <p class="kv"><strong>Status:</strong> <span id="publicEndpointStatus">stopped</span> · <code><span id="publicMcpUrl">-</span></code></p>
@@ -2705,6 +2718,8 @@ export function createStreamableHttpBridge(options = {}) {
     let currentLogs = null;
     let logLevelFilter = 'all';
     let pinVisible = false;
+    let pairCodeMode = 'single';
+    let currentFleet = null;
     let userSelectedProvider = false;
     let userSelectedBackup = false;
     let uiTheme = 'light';
@@ -2717,7 +2732,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.12.0',
+        eyebrow: '本地控制台 · V5.12.1',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -2748,6 +2763,7 @@ export function createStreamableHttpBridge(options = {}) {
         genPairBtn: '浏览器配对码 (3 分钟)',
         genBatchPairBtn: '批量配对 9 浏览器 (5 分钟)',
         pairCodeTitle: '一次性浏览器配对码（3 分钟内有效）：',
+        batchPairCodeTitle: '多浏览器批量配对码（5 分钟有效 · 最多 12 次使用 · 无需重复执行 Win+R 安装）：',
         copyPairCodeBtn: '复制配对码',
         pauseBtn: '急停暂停', resumeBtn: '恢复远程访问',
         editCredBtn: 'OpenAI 密钥 / 隧道',
@@ -2758,6 +2774,11 @@ export function createStreamableHttpBridge(options = {}) {
         linkPlugins: '3. 在 ChatGPT Plugins 刷新绑定 →',
         lblApiKey: 'OpenAI API Key（Admin Key 自动建隧道；支持 file:/env: 引用）',
         lblTunnelId: 'OpenAI Tunnel ID（可选 · Admin Key 将自动创建）',
+        lblProfileAlias: '多账号隧道别名（可选 · 默认 private-research）',
+        invalidProfileAliasErr: '隧道别名无效：需以字母或数字开头，长度 1–49，仅允许字母、数字、- 或 _。',
+        fleetTitle: '9 浏览器多账号扩展矩阵（Chrome / Edge / Firefox）',
+        fleetRefreshBtn: '刷新矩阵',
+        fleetHint: '本机 Bridge 已运行：其余浏览器无需再跑 Win+R 单行安装命令，加载扩展后点击上方“批量配对 9 浏览器 (5 分钟)”输入同一个 6 位码即可。',
         saveCredBtn: '保存密钥并配置隧道',
         advancedTitle: 'Doctor 诊断、多助手公网中继、日志与审计',
         docTitle: '官方 tunnel-client doctor 检查项',
@@ -2793,7 +2814,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.12.0',
+        eyebrow: 'LOCAL CONSOLE · V5.12.1',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -2824,6 +2845,7 @@ export function createStreamableHttpBridge(options = {}) {
         genPairBtn: 'Pair Browser (3 min)',
         genBatchPairBtn: 'Batch Pair 9 Browsers (5 min)',
         pairCodeTitle: 'One-time browser pair code (expires in 3 min):',
+        batchPairCodeTitle: 'Multi-browser batch pair code (valid 5 min · up to 12 uses · no Win+R reinstall needed):',
         copyPairCodeBtn: 'Copy Pair Code',
         pauseBtn: 'Pause (Kill Switch)', resumeBtn: 'Resume Access',
         editCredBtn: 'OpenAI Key / Tunnel',
@@ -2834,6 +2856,11 @@ export function createStreamableHttpBridge(options = {}) {
         linkPlugins: '3. ChatGPT Plugins →',
         lblApiKey: 'OpenAI API Key (Admin Key auto-creates tunnel; file:/env: ref supported)',
         lblTunnelId: 'OpenAI Tunnel ID (optional · auto-created with Admin Key)',
+        lblProfileAlias: 'Tunnel Profile Alias (optional · default private-research)',
+        invalidProfileAliasErr: 'Invalid profile alias: start with a letter or digit, max 49 chars (letters, digits, - or _).',
+        fleetTitle: '9-Browser Multi-Account Extension Fleet (Chrome / Edge / Firefox)',
+        fleetRefreshBtn: 'Refresh Fleet',
+        fleetHint: 'Local Bridge is already running: other browsers do not need the Win+R installer again — load the extension and paste one batch pair code from above.',
         saveCredBtn: 'Save Key & Configure Tunnel',
         advancedTitle: 'Doctor Diagnostics, Multi-Assistant Relay, Logs & Audit',
         docTitle: 'Official tunnel-client doctor checks',
@@ -2908,9 +2935,56 @@ export function createStreamableHttpBridge(options = {}) {
       }
       document.getElementById('langToggle').textContent = t('langNext');
       document.getElementById('togglePinBtn').textContent = pinVisible ? t('hidePinBtn') : t('revealPinBtn');
+      const pct = document.getElementById('pairCodeTitle');
+      if (pct) pct.textContent = pairCodeMode === 'batch' ? t('batchPairCodeTitle') : t('pairCodeTitle');
       applyTheme();
       if (currentStatus) renderStatus(currentStatus);
       if (currentLogs) renderLogsSection(currentLogs);
+      if (currentFleet) renderBrowserFleet(currentFleet);
+    }
+
+    function renderBrowserFleet(fleet) {
+      const sumEl = document.getElementById('fleetSummary');
+      const listEl = document.getElementById('fleetList');
+      if (!sumEl || !listEl || !fleet) return;
+      const zh = lang === 'zh';
+      const installed = (Array.isArray(fleet.browsers) ? fleet.browsers : []).filter(b => b && b.installed);
+      const extCount = Number(fleet.extensionDetectedCount || 0);
+      const tokCount = Number(fleet.pairedTokenCount || 0);
+      const maxTok = Number(fleet.maxPairedTokens || 32);
+      const tunCount = Number(fleet.tunnelProfilesCount || 0);
+      sumEl.textContent = zh
+        ? ('已检测本机浏览器 ' + String(installed.length) + ' 个 · 已加载扩展 ' + String(extCount) + ' 个 · 已配对扩展令牌 ' + String(tokCount) + ' / ' + String(maxTok) + ' · 独立隧道 Profile ' + String(tunCount) + ' 条')
+        : ('Detected browsers: ' + String(installed.length) + ' · Extension loaded: ' + String(extCount) + ' · Paired extension tokens: ' + String(tokCount) + ' / ' + String(maxTok) + ' · Tunnel profiles: ' + String(tunCount));
+      listEl.replaceChildren();
+      for (const b of installed) {
+        const pill = document.createElement('span');
+        pill.className = b.extensionDetected ? 'doc-pill doc-pass' : 'doc-pill';
+        const profs = Array.isArray(b.extensionProfiles) && b.extensionProfiles.length ? (' (' + b.extensionProfiles.length + ')') : '';
+        const stLabel = b.extensionDetected
+          ? (zh ? '已安装扩展' + profs : 'Extension ready' + profs)
+          : (zh ? '待加载扩展' : 'Not loaded');
+        pill.textContent = String(b.id || b.channel || '') + ': ' + stLabel;
+        pill.title = String(b.installGuide || '');
+        listEl.append(pill);
+      }
+      if (!installed.length) {
+        const empty = document.createElement('span');
+        empty.className = 'kv';
+        empty.textContent = zh ? '未检测到本机浏览器通道。' : 'No local browser channels detected.';
+        listEl.append(empty);
+      }
+    }
+
+    async function refreshBrowserFleet() {
+      try {
+        const fleet = await api('GET', '/api/browser-fleet');
+        currentFleet = fleet;
+        renderBrowserFleet(fleet);
+      } catch (err) {
+        const sumEl = document.getElementById('fleetSummary');
+        if (sumEl) sumEl.textContent = (lang === 'zh' ? '暂无法读取浏览器矩阵：' : 'Fleet unavailable: ') + String(err?.message || 'error');
+      }
     }
 
     async function api(method, path, payload) {
@@ -3297,7 +3371,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.12.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.12.1'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -3384,6 +3458,16 @@ export function createStreamableHttpBridge(options = {}) {
           const key = document.getElementById('apiKeyInput');
           payload.tunnelId = document.getElementById('tunnelIdInput').value.trim();
           payload.apiKey = key.value.trim();
+          const aliasEl = document.getElementById('profileAliasInput');
+          const alias = aliasEl && typeof aliasEl.value === 'string' ? aliasEl.value.trim() : '';
+          if (alias) {
+            if (!/^[a-z0-9][a-z0-9_-]{0,48}$/i.test(alias)) {
+              setFeedback(t('invalidProfileAliasErr'));
+              key.value = '';
+              return;
+            }
+            payload.profile = alias;
+          }
           key.value = '';
         }
         const result = await api('POST', '/api/one-click', payload);
@@ -3397,6 +3481,10 @@ export function createStreamableHttpBridge(options = {}) {
           const input = document.getElementById('tunnelIdInput');
           if (input.value.trim() === payload.tunnelId && !document.getElementById('apiKeyInput').value) {
             input.value = '';
+            const aliasEl = document.getElementById('profileAliasInput');
+            if (aliasEl && typeof aliasEl.value === 'string' && aliasEl.value.trim() === (payload.profile || '')) {
+              aliasEl.value = '';
+            }
             document.getElementById('credBox').hidden = true;
           }
         }
@@ -3484,6 +3572,9 @@ export function createStreamableHttpBridge(options = {}) {
     document.getElementById('genPairBtn').addEventListener('click', async () => {
       try {
         const out = await api('POST', '/api/open-pairing');
+        pairCodeMode = 'single';
+        const pct = document.getElementById('pairCodeTitle');
+        if (pct) pct.textContent = t('pairCodeTitle');
         document.getElementById('pairCodeVal').textContent = String(out.pairCode || '');
         document.getElementById('pairCodeBox').hidden = false;
         setFeedback(lang === 'zh' ? '已生成 3 分钟有效的一次性浏览器配对码。' : 'Generated one-time browser pairing code (valid 3 min).');
@@ -3494,14 +3585,21 @@ export function createStreamableHttpBridge(options = {}) {
     document.getElementById('genBatchPairBtn').addEventListener('click', async () => {
       try {
         const out = await api('POST', '/api/open-pairing', { maxUses: 12, ttlSec: 300 });
+        pairCodeMode = 'batch';
+        const pct = document.getElementById('pairCodeTitle');
+        if (pct) pct.textContent = t('batchPairCodeTitle');
         document.getElementById('pairCodeVal').textContent = String(out.pairCode || '');
         document.getElementById('pairCodeBox').hidden = false;
         setFeedback(lang === 'zh'
           ? '已生成 5 分钟内最多 12 次使用的批量配对码（可用于 Edge / Chrome / Firefox 多浏览器依次配对）。'
           : 'Generated multi-browser batch pairing code (up to 12 uses, valid 5 min).');
+        void refreshBrowserFleet();
       } catch (err) {
         setFeedback('Pairing error: ' + err.message);
       }
+    });
+    document.getElementById('refreshFleetBtn').addEventListener('click', () => {
+      void refreshBrowserFleet();
     });
     document.getElementById('copyPairCodeBtn').addEventListener('click', () => copyText(document.getElementById('pairCodeVal').textContent || '', 'Pair Code'));
     document.getElementById('rotatePinBtn').addEventListener('click', async () => {
@@ -3817,7 +3915,7 @@ export function createStreamableHttpBridge(options = {}) {
       for (const navBtn of document.querySelectorAll('.rail-nav')) {
         navBtn.classList.toggle('active', navBtn.getAttribute('data-jump') === targetId);
       }
-      if (['publicCard', 'doctorCard', 'logsCard', 'auditCard'].includes(targetId)) {
+      if (['browserFleetCard', 'publicCard', 'doctorCard', 'logsCard', 'auditCard'].includes(targetId)) {
         const drawer = document.getElementById('advancedDrawer');
         if (drawer) drawer.open = true;
       }
@@ -3904,6 +4002,7 @@ export function createStreamableHttpBridge(options = {}) {
       applyLocale();
       drawCapabilityCanvases();
       const initialStatus = refresh();
+      void refreshBrowserFleet();
       setInterval(refresh, 5000);
       if (!openCheck && !reviewOnly) return;
       const alignRead = () => requestAnimationFrame(() => {
@@ -4244,6 +4343,49 @@ export function createStreamableHttpBridge(options = {}) {
             category: url.searchParams.get('category') || '',
             taskId: url.searchParams.get('taskId') || '',
           }));
+        }
+        if (req.method === 'GET' && pathname === '/api/browser-fleet') {
+          const headers = { 'Cache-Control': 'no-store' };
+          if (typeof options.getBrowserFleet !== 'function') {
+            return sendJson(res, 503, { ok: false, error: 'browser_fleet_unavailable' }, headers);
+          }
+          try {
+            const rawFleet = await options.getBrowserFleet();
+            const browsers = Array.isArray(rawFleet?.browsers)
+              ? rawFleet.browsers.map(b => ({
+                  id: String(b?.id || ''),
+                  family: String(b?.family || ''),
+                  channel: String(b?.channel || ''),
+                  installed: Boolean(b?.installed),
+                  extensionDetected: Boolean(b?.extensionDetected),
+                  extensionProfiles: Array.isArray(b?.extensionProfiles)
+                    ? b.extensionProfiles.slice(0, 8).map(p => String(p))
+                    : [],
+                  installGuide: String(b?.installGuide || ''),
+                }))
+              : [];
+            const tunnelProfiles = Array.isArray(rawFleet?.tunnelProfiles)
+              ? rawFleet.tunnelProfiles.map(tp => ({
+                  alias: String(tp?.alias || ''),
+                  tunnelId: typeof tp?.tunnelId === 'string' ? tp.tunnelId : null,
+                  valid: Boolean(tp?.valid),
+                  hasFullMcp: Boolean(tp?.hasFullMcp),
+                  paused: Boolean(tp?.paused),
+                }))
+              : [];
+            return sendJson(res, 200, {
+              ok: true,
+              installedBrowsersCount: Number(rawFleet?.installedBrowsersCount || browsers.filter(b => b.installed).length),
+              extensionDetectedCount: Number(rawFleet?.extensionDetectedCount || browsers.filter(b => b.extensionDetected).length),
+              pairedTokenCount: Number(rawFleet?.pairedTokenCount || 0),
+              maxPairedTokens: 32,
+              tunnelProfilesCount: Number(rawFleet?.tunnelProfilesCount || tunnelProfiles.length),
+              tunnelProfiles,
+              browsers,
+            }, headers);
+          } catch {
+            return sendJson(res, 503, { ok: false, error: 'browser_fleet_unavailable' }, headers);
+          }
         }
         if (req.method === 'POST' && pathname === '/api/open-pairing') {
           let reqPayload = {};

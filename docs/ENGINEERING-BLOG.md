@@ -1,10 +1,10 @@
-# Designing Agent Continue v5.12.0: 6-Layer Verification, Layer-3 Auto-Unblock, Multi-Hop SSH & OS-Persistent MCP Control
+# Designing Agent Continue v5.12.1: 6-Layer Verification, Layer-3 Auto-Unblock, Multi-Hop SSH & OS-Persistent MCP Control
 
 **Language:** **English** · [简体中文](ENGINEERING-BLOG.zh-CN.md) · [Interactive Web Edition](https://1235357.github.io/agent-continue-blog.html) · [Project README](../README.md) · [L1–L6 Troubleshooting](TROUBLESHOOTING.md)
 
 ---
 
-Modern AI coding and research workflows stall on two deceptively boring problems: browser tabs fall asleep mid-task or prompt for confirmation, and local tool bridges silently break or report "Connected" falsely after a port collision, a Windows reboot, a Fake-IP proxy rule, or an unguarded remote call. **Agent Continue v5.12.0** solves both halves together: an isolated Manifest V3 browser scheduler with fail-closed Layer-3 Auto-Unblock and dual status visibility (**Product A**) paired with an OS-persistent, 6-layer verifiable Windows + multi-hop OpenSSH MCP control bridge (**Product B**).
+Modern AI coding and research workflows stall on two deceptively boring problems: browser tabs fall asleep mid-task or prompt for confirmation, and local tool bridges silently break or report "Connected" falsely after a port collision, a Windows reboot, a Fake-IP proxy rule, or an unguarded remote call. **Agent Continue v5.12.1** solves both halves together: an isolated Manifest V3 browser scheduler with fail-closed Layer-3 Auto-Unblock and dual status visibility (**Product A**) paired with an OS-persistent, 6-layer verifiable Windows + multi-hop OpenSSH MCP control bridge (**Product B**).
 
 > **Newcomer Quick Key (5 Terms):**
 > - **MCP (`Model Context Protocol`)**: Standard JSON-RPC 2.0 protocol letting AI assistants discover (`tools/list`) and invoke (`tools/call`) authorized local tools.
@@ -13,9 +13,9 @@ Modern AI coding and research workflows stall on two deceptively boring problems
 > - **DPAPI**: Windows per-user OS encryption (`ProtectedData::Protect`) keeping your OpenAI Admin Key encrypted at rest on disk.
 > - **Kill Switch (`423 bridge_paused`)**: Physical pause toggle in `/ui`, popup, and System Tray that blocks remote tool calls instantaneously.
 
-This post follows the **read-the-diagram-first, 5-stage progression** behind v5.12.0—showing **why naive scripts fail**, **how each failure motivated the production mechanism**, and **which exact runtime invariants and verification gates hold it together**.
+This post follows the **read-the-diagram-first, 5-stage progression** behind v5.12.1—showing **why naive scripts fail**, **how each failure motivated the production mechanism**, and **which exact runtime invariants and verification gates hold it together**.
 
-![Agent Continue v5.12.0 End-to-End Architecture & Unified Security Gate](figures/agent-continue-architecture.svg)
+![Agent Continue v5.12.1 End-to-End Architecture & Unified Security Gate](figures/agent-continue-architecture.svg)
 
 *Download or edit source: [Architecture SVG](figures/agent-continue-architecture.svg) · [Editable Draw.io XML](figures/agent-continue-architecture.drawio)*
 
@@ -35,7 +35,7 @@ This post follows the **read-the-diagram-first, 5-stage progression** behind v5.
 | **3** | **HTTP / OAuth Control Plane** | `bridge/streamable-http-server.mjs`, `bridge/oauth-server.mjs`, `bridge/extension-pairing.mjs` | Local-only `/ui`, `/api/*`, `/ext/*` (`isStrictlyLocalRequest`); `/mcp` + `/oauth/*` PKCE `S256` with 10-try PIN lockout | Exposed operator UI through reverse proxies or unauthenticated redirect hijacks |
 | **4** | **Unified MCP Security Gate** | `bridge/mcp-security.mjs` (`createSecurityGuard`, `evaluateToolCall`), `windows-full-mcp.mjs` (`startStdioServer`) | Hot-reloads `bridge-policy.json`; filters 8 `COMPUTER_USE_TOOLS` in `tools/list`; enforces `SENSITIVE_PATH_PATTERNS` on HTTP & `stdio` | Standalone OpenAI Tunnel `stdio` bypassing Kill Switch, CU toggle, or secret-path guards |
 | **5** | **DPAPI Secret & Audit Store** | `bridge/one-click-engine.mjs` (`protectAdminKeyAtRest`), `bridge/bridge-events.mjs` | Encrypts key via DPAPI `ProtectedData::Protect(..., CurrentUser)` -> `secrets/openai-admin-key.dpapi`; writes redacted `audit.jsonl` | Plaintext OpenAI Admin Key persistence and bearer/pair secrets leaking into logs |
-| **6** | **26-Tool Host & SSH Runtime** | `native/desktop-commander/windows-full-mcp.mjs` (`createWindowsFullMcpRuntime`, `SERVER_VERSION = '5.12.0'`) | **18 core** (shell/process/filesystem/multi-hop OpenSSH) + **8 toggleable** Win32 UIA Computer Use tools (`MAX_SESSIONS=32`, atomic `desktop-gui.lock`) | Unbounded child shells, leaked bridge tokens, concurrent GUI races, duplicate non-255 SSH retries, or public SSH exposure |
+| **6** | **26-Tool Host & SSH Runtime** | `native/desktop-commander/windows-full-mcp.mjs` (`createWindowsFullMcpRuntime`, `SERVER_VERSION = '5.12.1'`) | **18 core** (shell/process/filesystem/multi-hop OpenSSH) + **8 toggleable** Win32 UIA Computer Use tools (`MAX_SESSIONS=32`, atomic `desktop-gui.lock`) | Unbounded child shells, leaked bridge tokens, concurrent GUI races, duplicate non-255 SSH retries, or public SSH exposure |
 
 ```json
 // Shared HTTP + OpenAI Tunnel stdio policy contract (bridge-policy.json & mcp-stdio.env)
@@ -58,7 +58,7 @@ A prototype of an autonomous assistant harness is easy to wire up in an afternoo
 4. **Raw stdio servers skip HTTP middleware**: Guarding `/mcp` HTTP requests means nothing if `tunnel-client` spawns `windows-full-mcp.mjs` directly over stdin/stdout without reading `bridge-policy.json` or honoring Computer Use consent toggles.
 5. **Unbuffered tunnel failover drops active sessions**: Immediately killing a working backup Quick Tunnel the instant a named tunnel emits a startup event severs in-flight tool calls during route propagation.
 
-Each stage of Agent Continue v5.12.0 closes one of these failure modes cleanly (adding `L1–L6` layer isolation, `< 5s` live `/ext/self-test`, unknown `Mcp-Session-Id` `404` & OAuth DCR caps, `198.18.0.0/15` TUN Fake-IP diagnostics, Layer-3 Auto-Unblock policy gating, Dual Scheduler/Agent status separation, transport-only multi-hop SSH fallback, Chromium `host_permissions` `POST /ext/*` loopback compatibility, multi-browser batch pairing, and atomic `desktop-gui.lock` GUI serialization).
+Each stage of Agent Continue v5.12.1 closes one of these failure modes cleanly (adding `L1–L6` layer isolation, `< 5s` live `/ext/self-test`, unknown `Mcp-Session-Id` `404` & OAuth DCR caps, `198.18.0.0/15` TUN Fake-IP diagnostics, Layer-3 Auto-Unblock policy gating, Dual Scheduler/Agent status separation, transport-only multi-hop SSH fallback, Chromium `host_permissions` `POST /ext/*` loopback compatibility, `/ui` 9-browser fleet & batch pairing, 13-channel browser launch support, and atomic `desktop-gui.lock` GUI serialization).
 
 ---
 
@@ -98,7 +98,7 @@ Meanwhile, `onInstalled` (`reason === 'update'`) in [`background.js`](../backgro
 
 ## Stage 3: Dual Transport & `120s` Failover Stand-Down Cooldown
 
-![Agent Continue v5.12.0 Dual Transport, DPAPI Secrets & Failover Recovery](figures/agent-continue-transport-recovery.svg)
+![Agent Continue v5.12.1 Dual Transport, DPAPI Secrets & Failover Recovery](figures/agent-continue-transport-recovery.svg)
 
 *Download or edit source: [Transport & Recovery SVG](figures/agent-continue-transport-recovery.svg) · [Editable Draw.io XML](figures/agent-continue-transport-recovery.drawio)*
 
@@ -128,11 +128,11 @@ On the Cloudflare Workers Free-Plan transport path, [`bridge/worker-relay-client
 
 By v5.6.0+, unifying HTTP and OpenAI Tunnel stdio eliminated standalone subprocess policy drift; **v5.9.1** completes protocol hardening across [`bridge/mcp-security.mjs`](../bridge/mcp-security.mjs) and [`bridge/streamable-http-server.mjs`](../bridge/streamable-http-server.mjs) with canonical `L1–L6` observability and bounded live probing:
 
-![Agent Continue v5.12.0 L1-L6 Health Model & Bounded /ext/self-test Sequence](figures/agent-continue-l1-l6-selftest.svg)
+![Agent Continue v5.12.1 L1-L6 Health Model & Bounded /ext/self-test Sequence](figures/agent-continue-l1-l6-selftest.svg)
 
 *Download or edit source: [L1–L6 Self-Test SVG](figures/agent-continue-l1-l6-selftest.svg) · [Editable Draw.io XML](figures/agent-continue-l1-l6-selftest.drawio)*
 
-- **Default Stdio Enforcement & `404` Session Hygiene**: [`native/desktop-commander/windows-full-mcp.mjs`](../native/desktop-commander/windows-full-mcp.mjs) (`SERVER_VERSION = '5.12.0'`) imports `createSecurityGuard` and `annotateToolDefinition` from `../../bridge/mcp-security.mjs`. `createWindowsFullMcpRuntime()` keeps `enforceSecurity` opt-in (`false` by default) so `streamable-http-server.mjs` never double-audits HTTP calls, while `startStdioServer()` enables `enforceSecurity: runtimeOptions.enforceSecurity !== false` automatically. Meanwhile Streamable HTTP enforces a 2h idle TTL, 256-session cap, HTTP `404` on unknown/expired `Mcp-Session-Id`, max 64 OAuth DCR clients + per-minute DCR rate limits, and `< 5s` `POST /ext/self-test` & `POST /api/self-test` verification across `L1–L6` (`unauth: 401`, live `echo` + `windows_status`, optional `publicDiscovery`, revoked Bearer `401`, and transient `423` Kill Switch verification restored safely in `finally`).
+- **Default Stdio Enforcement & `404` Session Hygiene**: [`native/desktop-commander/windows-full-mcp.mjs`](../native/desktop-commander/windows-full-mcp.mjs) (`SERVER_VERSION = '5.12.1'`) imports `createSecurityGuard` and `annotateToolDefinition` from `../../bridge/mcp-security.mjs`. `createWindowsFullMcpRuntime()` keeps `enforceSecurity` opt-in (`false` by default) so `streamable-http-server.mjs` never double-audits HTTP calls, while `startStdioServer()` enables `enforceSecurity: runtimeOptions.enforceSecurity !== false` automatically. Meanwhile Streamable HTTP enforces a 2h idle TTL, 256-session cap, HTTP `404` on unknown/expired `Mcp-Session-Id`, max 64 OAuth DCR clients + per-minute DCR rate limits, and `< 5s` `POST /ext/self-test` & `POST /api/self-test` verification across `L1–L6` (`unauth: 401`, live `echo` + `windows_status`, optional `publicDiscovery`, revoked Bearer `401`, and transient `423` Kill Switch verification restored safely in `finally`).
 - **Zero-Secret Env Handoff**: `resolveStdioSecurityPaths()` reads `AC_BRIDGE_POLICY_FILE` and `AC_BRIDGE_AUDIT_LOG` (written by `bridge/one-click-engine.mjs` into `mcp-stdio.env`, or resolved relative to `[\\/]app[\\/]native[\\/]desktop-commander$` / `POLICY_IMMUTABLE_RELEASE_DIR_RE` `/[\\/]releases[\\/][^\\/]+[\\/]native[\\/]desktop-commander$/i` if invoked standalone). Sensitive installer secrets (`OPENAI_ADMIN_KEY`, `CLOUDFLARED_TOKEN`, `RELAY_SECRET`, etc.) are stripped from child environments via `STRIPPED_ENV_PATTERN`.
 - **Unified Decision Gate**:
   1. `syncPolicyFromDisk()` hot-reloads `bridge-policy.json`; parse or lstat failures fail closed (`paused = true`, `computerUseEnabled = false`).
@@ -148,16 +148,16 @@ For OpenAI Admin Key storage during one-click setup, `protectAdminKeyAtRest()` a
 
 Release correctness is enforced mechanically before any archive or tag ships:
 
-- **Isolated Distribution Builds**: [`scripts/package.py`](../scripts/package.py) emits four distinct, allowlist-audited ZIP bundles—`agent-continue-5.12.0.zip` (full unpacked, excluding legacy bloat), `agent-continue-5.12.0-cws-store.zip` (zero `nativeMessaging`, strict `self` CSP + `127.0.0.1:39140..39150` fallback), `agent-continue-5.12.0-firefox.zip` (Firefox 140.0+ MV3 manifest), and `agent-continue-windows-bridge.zip` (bundling `bridge/mcp-security.mjs` and `native/bootstrap/ssh-preflight.mjs`), guarded by automated `scripts/check_version_parity.py` parity checks.
+- **Isolated Distribution Builds**: [`scripts/package.py`](../scripts/package.py) emits four distinct, allowlist-audited ZIP bundles—`agent-continue-5.12.1.zip` (full unpacked, excluding legacy bloat), `agent-continue-5.12.1-cws-store.zip` (zero `nativeMessaging`, strict `self` CSP + `127.0.0.1:39140..39150` fallback), `agent-continue-5.12.1-firefox.zip` (Firefox 140.0+ MV3 manifest), and `agent-continue-windows-bridge.zip` (bundling `bridge/mcp-security.mjs` and `native/bootstrap/ssh-preflight.mjs`), guarded by automated `scripts/check_version_parity.py` parity checks.
 - **Headed Chromium + Workflow Verification**: CI and local verification combine headed Playwright suites (`TEST_HEADED=1`), `npm run check`, `test_package.py`, `test_release_source.py`, and `test_windows_release_workflow.py` (which verifies `.github/workflows/release.yml` calls `prepareCompatibilityPayload()` before `npm run check` and `scripts/package.py` so tagged releases generate `SHA256SUMS` cleanly without `dist/` workspace pollution).
 
 ---
 
-## Multi-Browser Batch Pairing, GUI Lock, Layer-3 Auto-Unblock & Multi-Hop SSH (`v5.12.0`)
+## Multi-Browser Batch Pairing, Fleet UI, GUI Lock, Layer-3 Auto-Unblock & Multi-Hop SSH (`v5.12.1`)
 
-In **v5.12.0**, loopback discovery switches extension read probes (`/ext/hello`, `/ext/status`, `/ext/logs`) to `POST`—working around Chromium MV3 omitting `Origin` on `host_permissions` `GET` requests while retaining gated local `isPrivilegedExtensionGet` backwards compatibility (`sec-fetch-site: none` + `sec-fetch-mode: cors`, read-only endpoints only) for `v5.11.1` packages. The Bridge also scales multi-account workflows to **32 retained extension tokens**, bounded **1..16 browser batch pairing codes** (`30..600s` TTL), `browser-fleet` channel discovery across Chrome/Edge/Firefox, and an atomic inode-verified `desktop-gui.lock` around interactive Computer Use tools—building directly on `v5.11.1` pre-5.11 immutable rollback verification (`CORE_RELEASE_ENTRYPOINT_FILES`) and standalone `ssh-preflight.mjs` bundling, as well as v5.11.0's universal `taskId` correlation across all 26 MCP tools, 4 MiB `.previous.jsonl` rotation of `audit.jsonl`, atomic `write_file(mode: 'create_only')` (`wx`) + `idempotencyKey` (`EEXIST_IDEMPOTENT`) delivery with independent hash/inode-guarded cleanup, jump-aware `resolveJumpRoutes()` SSH preflight and three-state continuity diagnostics (`bridge/continuity-diagnostics.mjs`), independent `HOST_SUPPORT_MATRIX` (`config.js`), and external orchestrator contract (`docs/FORGE-INTERFACE.md`).
+In **v5.12.1**, `/ui` surfaces the authenticated **9-Browser Multi-Account Extension Fleet** panel (`GET /api/browser-fleet`, stripped of filesystem paths), updates the batch-pairing banner dynamically to clarify zero extra `Win+R` installs, adds optional `dot-2`..`dot-9` profile aliases to `/ui`, and expands `desktop_browser_open` to launch all 13 Chrome, Edge, and Firefox channels while keeping total MCP tools at 26. This builds directly on **v5.12.0** (loopback `POST /ext/*` for Chromium MV3 `host_permissions`, gated local `isPrivilegedExtensionGet` backwards compatibility for `v5.11.1`, **32** retained extension tokens, **1..16** browser batch pairing codes, `browser-fleet` CLI discovery, and atomic `desktop-gui.lock`), **v5.11.1** (`CORE_RELEASE_ENTRYPOINT_FILES` and standalone `ssh-preflight.mjs` bundling), and **v5.11.0** (universal `taskId`, 4 MiB `audit.jsonl` rotation, atomic `write_file(mode: 'create_only')`, jump-aware `resolveJumpRoutes()`, three-state continuity diagnostics, `HOST_SUPPORT_MATRIX`, and `docs/FORGE-INTERFACE.md`).
 
-Beyond Layer-2 tool approvals, long autonomous coding sessions often stall on multi-option structured decision cards (for example, choosing between a local fallback tool, continuing investigation, waiting for an external credential, or bundling a production release) while the scheduler itself still shows `Running`. Carried forward from v5.10.0 into **v5.12.0**, both the browser-side decision loop and the Windows SSH transport loop stay unified:
+Beyond Layer-2 tool approvals, long autonomous coding sessions often stall on multi-option structured decision cards (for example, choosing between a local fallback tool, continuing investigation, waiting for an external credential, or bundling a production release) while the scheduler itself still shows `Running`. Carried forward from v5.10.0 into **v5.12.1**, both the browser-side decision loop and the Windows SSH transport loop stay unified:
 
 1. **Fail-Closed Layer-3 Auto-Unblock & Closed-Loop Verification (`config.js`, `content.js`, `adapter.js`, `background.js`)**:
    - `DEFAULT_DECISION_POLICY` defaults every capability to off (`enabled: false`, `releasePolicy: 'ask'`, `blockOtherAccountSubmit: true`).
