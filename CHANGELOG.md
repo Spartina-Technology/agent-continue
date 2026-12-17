@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.12.2] - 2026-12-17
+
+### Added & Hardened
+- **Bridge OAuth `offline_access`, RFC 6750/8414 Hardening & MCP `2026-07-28` Tracing (`bridge/oauth-server.mjs`, `bridge/streamable-http-server.mjs`)**:
+  - Advertised `offline_access` alongside `mcp:tools` in OAuth protected-resource and RFC 8414 authorization-server metadata (`/.well-known/oauth-authorization-server/mcp`, `/.well-known/openid-configuration/mcp`), accepted case-insensitive `Bearer` scheme parsing (`RFC 6750`) with structured failure reasons (`missing_header`, `invalid_scheme`, `unmatched_token`) in sanitized audit/event logs, and surfaced explicit `403` origin-block, `400` unsupported `MCP-Protocol-Version`, `405`, and `404` diagnostic traces.
+  - Added MCP `2026-07-28` `server/discover` dispatch parity and non-sensitive `mcp-method` / `mcp-name` request-header / JSON-RPC peek tracing without logging raw tokens or payloads.
+- **Zero-Cloudflare Onboarding Priority (`bridge/public-endpoint.mjs`, `bridge/streamable-http-server.mjs`, `connect.html`, `connect.js`)**:
+  - Prioritized **OpenAI Official Managed Tunnel** (zero CF, zero URL) and **Tailscale Funnel** (`tailscale-funnel`, permanent `https://<node>.ts.net/mcp` without Cloudflare or API keys) for fresh installs, backed by secret-free boolean `detectedTransports` (`openai`, `tailscale`, `cloudflared` — zero raw paths) in `/api/status`.
+  - Added one-click `winget install Tailscale.Tailscale` quick-copy button (`#copyTailscaleWingetBtn`), direct `login.tailscale.com` Funnel activation URL extraction (`parseTailscaleFunnelEnableUrl`), `#switchToPublicOauthBtn` from the ChatGPT panel to the Zero-Key HTTPS OAuth hub, and official **[1-Click Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay)** links.
+- **Dedicated Firefox MV3 Kit & Spartina MCP Federation Blueprint (`scripts/package.py`, `docs/SPARTINA-MCP-FEDERATION.md`, `docs/README.md`)**:
+  - Synchronized `5.12.2` version parity across extension manifests, Bridge, flat MCP payload, Draw.io SVGs, and standalone Firefox MV3 unpacked packaging (`agent-continue-5.12.2-firefox.zip`), and documented control-plane separation, custom-domain Workers relay hot-deploy (`bridge.<your-domain>`), and the `v5.13.0` opt-in local/LAN MCP federation + Windows CUA alignment contract in `docs/SPARTINA-MCP-FEDERATION.md`.
+
 ## [5.12.1] - 2026-12-15
 
 ### Added & Improved

@@ -2,6 +2,10 @@
 
 Start here: [2026-12-14 v5.11.0 Cross-Device & Task Continuity handoff (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) (previous: [2026-12-14 v5.10.0 Auto-Unblock handoff](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)).
 
+## 5.12.2 source candidate (2026-12-17)
+
+Candidate `5.12.2` combines OAuth `offline_access` scope advertisement, RFC 6750/8414 hardening (`/.well-known/oauth-authorization-server/mcp`, `/.well-known/openid-configuration/mcp`, case-insensitive `Bearer` parsing with sanitized 401/403/400/405/404 audit traces), and MCP `2026-07-28` (`server/discover`, `mcp-method`, `mcp-name`) tracing; prioritizes Zero-CF onboarding (`OpenAI Managed Tunnel` + `Tailscale Funnel`, secret-free `detectedTransports`, `winget install Tailscale.Tailscale` quick copy, `login.tailscale.com` activation link extraction, `#switchToPublicOauthBtn`, and official 1-click Cloudflare Workers deploy links); and ships a dedicated Firefox MV3 unpacked kit alongside the Spartina MCP Federation blueprint (`docs/SPARTINA-MCP-FEDERATION.md`).
+
 ## 5.12.1 source candidate (2026-12-15)
 
 Patch `5.12.1` adds authenticated local `GET /api/browser-fleet` (`Cache-Control: no-store`, sanitizing filesystem paths) backed by `inspectBrowserFleet()`, renders `#browserFleetCard` ("9-Browser Multi-Account Extension Fleet") and dynamic `#pairCodeTitle` batch-pairing messaging plus optional `profileAliasInput` (`dot-2`..`dot-9`) directly in `/ui`, and expands `desktop_browser_open` in `native/desktop-commander/windows-full-mcp.mjs` to support all 13 `DESKTOP_BROWSER_CHANNELS` across Chrome, Edge, and Firefox without increasing total tool count (26 tools).
