@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.13.0] - 2026-12-17
+
+### Added & Hardened
+- **Opt-In Local & LAN Upstream MCP Federation (`bridge/upstream-mcp-federation.mjs`, `bridge/streamable-http-server.mjs`, `bridge/mcp-security.mjs`, `bridge/release-manager.mjs`, `bridge/Install-WindowsBridge.ps1`, `scripts/package.py`)**:
+  - Added fail-closed local/LAN upstream MCP federation loaded from operator-local `%LOCALAPPDATA%\AgentContinueBridge\upstream-mcps.json` (disabled by default when absent, rejecting symlinks/oversized configs/inline credentials, and added to `SENSITIVE_PATH_PATTERNS` & `SENSITIVE_SHELL_PATTERNS`).
+  - Enforced SSRF, DNS-rebinding (`validateUpstreamEndpoint`), and zero-redirect (`redirect: 'error'`) guards permitting loopback, RFC 1918 LAN, CGNAT, or explicit `allowPublicHttps` HTTPS endpoints while blocking metadata, unspecified, multicast, reserved, and non-allowlisted IPv6 ULA/NAT64 addresses.
+  - Added deterministic `<upstreamId>__<toolName>` namespacing (`UPSTREAM_ID_RE`), JSON Schema pass-through, per-upstream concurrency semaphores and sliding-window circuit breakers (`closed` / `open` / `half_open`), plus unified inheritance of OAuth 2.1 / static Bearer auth, HTTP `423` Kill Switch, workspace read-only scope (`readOnlyTools` + `readOnlyHint` double-check), universal `taskId` (`X-Agent-Continue-TaskId`), and `audit.jsonl` receipts (`routeUsed: federated:<upstreamId>`), surfaced via `GET /api/federation`, `/api/status`, and the read-only `/ui` federation card.
+- **Windows Computer Use (`CUA`) Precision & Verification Upgrades (`native/desktop-commander/windows-full-mcp.mjs`, `native/bootstrap/payload/windows-full-mcp.mjs`)**:
+  - Upgraded Win32 helpers from `SetProcessDPIAware()` to Per-Monitor DPIv2 (`EnablePerMonitorDpiV2` / `SetProcessDpiAwarenessContext`) with `dpiAwareness`, `virtualScreen`, and `scaleToSource` metadata returned on `desktop_screenshot`, plus exported `resolveDesktopMouseCoordinates()` supporting `coordSpace: 'virtual_px' | 'normalized_1000' | 'screenshot_px'` with `screenshotBounds` on `desktop_mouse`.
+  - Added semantic UIA element targeting (`validateDesktopTargetSelector`, `target: { hwnd?, automationId?, name?, controlType?, index?, invokePattern? }`) using `ControlViewWalker` and `InvokePattern` / `TogglePattern` / `ScrollItemPattern` (with center-point `SendInput` fallback and `[REDACTED_PASSWORD]` redaction), stepped `drag` (`steps`, `holdMs`), horizontal scrolling (`scrollAxis: 'horizontal'`), and optional `verifyState` foreground `hwnd` / `processName` / `titleSha256` before/after receipts across `desktop_focus_window`, `desktop_mouse`, and `desktop_keyboard` while preserving `TOOLS.length === 26` and `desktop-gui.lock`.
+- **Workers Relay Validated `PUBLIC_ORIGIN` Forwarding & Custom-Domain Support (`agent-continue-relay`, `docs/SPARTINA-MCP-FEDERATION.md`)**:
+  - Added `PUBLIC_ORIGIN` validation (`normalizePublicOrigin()`) and `x-forwarded-host` / `x-forwarded-proto: https` forwarding in `agent-continue-relay` (`src/protocol.mjs`, `src/relay-core.mjs`) alongside custom-domain and thin external reverse-proxy CNAME documentation so Bridge `resolvePublicOrigin()` advertises custom subdomains cleanly in OAuth metadata and redirects.
+
 ## [5.12.2] - 2026-12-17
 
 ### Added & Hardened

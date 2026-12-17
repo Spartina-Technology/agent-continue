@@ -448,6 +448,15 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
       assert.equal(shot.content[0].mimeType, 'image/png');
       const pngBytes = Buffer.from(shot.content[0].data, 'base64');
       assert.deepEqual([...pngBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+      assert.ok(['per_monitor_v2', 'system'].includes(shot.structuredContent.dpiAwareness));
+      assert.equal(typeof shot.structuredContent.virtualScreen?.x, 'number');
+      assert.equal(typeof shot.structuredContent.virtualScreen?.y, 'number');
+      assert.ok(shot.structuredContent.virtualScreen?.width > 0);
+      assert.ok(shot.structuredContent.virtualScreen?.height > 0);
+      assert.deepEqual(shot.structuredContent.scaleToSource, {
+        x: Number((shot.structuredContent.sourceWidth / shot.structuredContent.width).toFixed(4)),
+        y: Number((shot.structuredContent.sourceHeight / shot.structuredContent.height).toFixed(4)),
+      });
     }
   }
 
@@ -489,7 +498,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.12.2');
+  assert.equal(SERVER_VERSION, '5.13.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -530,7 +539,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.12.2');
+  assert.equal(discRes.serverInfo.version, '5.13.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -814,4 +823,380 @@ test('v5.12.1: desktop_browser_open exposes 13 Chrome/Edge/Firefox channels, kee
   assert.equal(spawnCalled, false);
   assert.equal(badRes.result.isError, true);
   assert.match(badRes.result.structuredContent.error, /Unsupported browser channel/);
+});
+
+test('CUA schemas keep TOOLS.length === 26 and expose additive properties on desktop_* tools', async () => {
+  const { TOOLS, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
+  assert.equal(TOOLS.length, 26);
+  assert.equal(SERVER_VERSION, '5.13.0');
+
+  const shotTool = TOOLS.find(t => t.name === 'desktop_screenshot');
+  assert.ok(shotTool);
+  assert.equal(shotTool.inputSchema.additionalProperties, false);
+  for (const key of ['hwnd', 'x', 'y', 'width', 'height', 'maxWidth', 'format', 'taskId']) {
+    assert.ok(Object.hasOwn(shotTool.inputSchema.properties, key), `desktop_screenshot missing ${key}`);
+  }
+
+  const focusTool = TOOLS.find(t => t.name === 'desktop_focus_window');
+  assert.ok(focusTool);
+  assert.equal(focusTool.inputSchema.additionalProperties, false);
+  assert.deepEqual(focusTool.inputSchema.properties.verifyState, { type: 'boolean' });
+  for (const key of ['hwnd', 'titleContains', 'processName', 'restore', 'taskId']) {
+    assert.ok(Object.hasOwn(focusTool.inputSchema.properties, key), `desktop_focus_window missing ${key}`);
+  }
+
+  const kbTool = TOOLS.find(t => t.name === 'desktop_keyboard');
+  assert.ok(kbTool);
+  assert.equal(kbTool.inputSchema.additionalProperties, false);
+  assert.deepEqual(kbTool.inputSchema.properties.verifyState, { type: 'boolean' });
+  for (const key of ['action', 'text', 'keys', 'key', 'taskId']) {
+    assert.ok(Object.hasOwn(kbTool.inputSchema.properties, key), `desktop_keyboard missing ${key}`);
+  }
+
+  const mouseTool = TOOLS.find(t => t.name === 'desktop_mouse');
+  assert.ok(mouseTool);
+  assert.equal(mouseTool.inputSchema.additionalProperties, false);
+  for (const key of ['action', 'x', 'y', 'endX', 'endY', 'delta', 'taskId']) {
+    assert.ok(Object.hasOwn(mouseTool.inputSchema.properties, key), `desktop_mouse missing ${key}`);
+  }
+  assert.deepEqual(mouseTool.inputSchema.properties.coordSpace, {
+    type: 'string',
+    enum: ['virtual_px', 'normalized_1000', 'screenshot_px'],
+  });
+  assert.equal(mouseTool.inputSchema.properties.screenshotBounds.additionalProperties, false);
+  assert.deepEqual(mouseTool.inputSchema.properties.screenshotBounds.required, ['x', 'y', 'width', 'height']);
+  assert.equal(mouseTool.inputSchema.properties.target.additionalProperties, false);
+  for (const k of ['hwnd', 'automationId', 'name', 'controlType', 'index', 'invokePattern']) {
+    assert.ok(Object.hasOwn(mouseTool.inputSchema.properties.target.properties, k), `target missing ${k}`);
+  }
+  assert.deepEqual(mouseTool.inputSchema.properties.steps, { type: 'integer', minimum: 1, maximum: 40 });
+  assert.deepEqual(mouseTool.inputSchema.properties.holdMs, { type: 'integer', minimum: 0, maximum: 1000 });
+  assert.deepEqual(mouseTool.inputSchema.properties.scrollAxis, { type: 'string', enum: ['vertical', 'horizontal'] });
+  assert.deepEqual(mouseTool.inputSchema.properties.verifyState, { type: 'boolean' });
+});
+
+test('resolveDesktopMouseCoordinates supports virtual_px, normalized_1000, screenshot_px and rejects malformed inputs', async () => {
+  const { resolveDesktopMouseCoordinates } = await import('./windows-full-mcp.mjs');
+  const multiMonitorVs = { x: -3200, y: 0, width: 6400, height: 2000 };
+
+  // 1. virtual_px (default and explicit)
+  assert.deepEqual(resolveDesktopMouseCoordinates({ action: 'click', x: -120, y: 450 }), {
+    coordSpace: 'virtual_px',
+    x: -120,
+    y: 450,
+    endX: null,
+    endY: null,
+  });
+  assert.deepEqual(resolveDesktopMouseCoordinates({ action: 'drag', coordSpace: 'virtual_px', x: 10, y: 20, endX: 300, endY: 400 }), {
+    coordSpace: 'virtual_px',
+    x: 10,
+    y: 20,
+    endX: 300,
+    endY: 400,
+  });
+  assert.deepEqual(resolveDesktopMouseCoordinates({ action: 'scroll' }), {
+    coordSpace: 'virtual_px',
+    x: null,
+    y: null,
+    endX: null,
+    endY: null,
+  });
+
+  // 2. normalized_1000 onto virtualScreen (multi-monitor with negative X origin)
+  assert.deepEqual(resolveDesktopMouseCoordinates({ x: 500, y: 500, coordSpace: 'normalized_1000' }, multiMonitorVs), {
+    coordSpace: 'normalized_1000',
+    x: 0,
+    y: 1000,
+    endX: null,
+    endY: null,
+  });
+  assert.deepEqual(resolveDesktopMouseCoordinates({ action: 'drag', x: 0, y: 0, endX: 1000, endY: 1000, coordSpace: 'normalized_1000' }, multiMonitorVs), {
+    coordSpace: 'normalized_1000',
+    x: -3200,
+    y: 0,
+    endX: 3199,
+    endY: 1999,
+  });
+
+  // 3. normalized_1000 onto screenshotBounds
+  assert.deepEqual(resolveDesktopMouseCoordinates({
+    action: 'click',
+    x: 500,
+    y: 250,
+    coordSpace: 'normalized_1000',
+    screenshotBounds: { x: 100, y: 200, width: 800, height: 600 },
+  }, multiMonitorVs), {
+    coordSpace: 'normalized_1000',
+    x: 500,
+    y: 350,
+    endX: null,
+    endY: null,
+  });
+
+  // 4. screenshot_px onto screenshotBounds with imageWidth/imageHeight scaling
+  assert.deepEqual(resolveDesktopMouseCoordinates({
+    action: 'drag',
+    coordSpace: 'screenshot_px',
+    x: 0,
+    y: 0,
+    endX: 640,
+    endY: 360,
+    screenshotBounds: { x: 100, y: 200, width: 1920, height: 1080, imageWidth: 1280, imageHeight: 720 },
+  }), {
+    coordSpace: 'screenshot_px',
+    x: 100,
+    y: 200,
+    endX: 1060,
+    endY: 740,
+  });
+  assert.deepEqual(resolveDesktopMouseCoordinates({
+    coordSpace: 'screenshot_px',
+    x: 1280,
+    y: 720,
+    screenshotBounds: { x: 100, y: 200, width: 1920, height: 1080, imageWidth: 1280, imageHeight: 720 },
+  }), {
+    coordSpace: 'screenshot_px',
+    x: 2019,
+    y: 1279,
+    endX: null,
+    endY: null,
+  });
+
+  // 5. Explicit error paths
+  for (const [badArgs, vs, pattern] of [
+    [{ coordSpace: 'window_px', x: 10, y: 10 }, multiMonitorVs, /coordSpace/],
+    [{ x: 10 }, multiMonitorVs, /Provide both x and y/],
+    [{ x: 10, y: 20, endX: 30 }, multiMonitorVs, /Provide both endX and endY/],
+    [{ action: 'move' }, multiMonitorVs, /move requires x and y/],
+    [{ action: 'drag', x: 10, y: 20 }, multiMonitorVs, /drag requires endX and endY/],
+    [{ x: 10.5, y: 20, coordSpace: 'virtual_px' }, multiMonitorVs, /integer/],
+    [{ x: Number.NaN, y: 20 }, multiMonitorVs, /finite/],
+    [{ x: -1, y: 500, coordSpace: 'normalized_1000' }, multiMonitorVs, /0 and 1000/],
+    [{ x: 500, y: 1001, coordSpace: 'normalized_1000' }, multiMonitorVs, /0 and 1000/],
+    [{ x: 500, y: 500, coordSpace: 'normalized_1000' }, null, /virtualScreen/],
+    [{ x: 500, y: 500, coordSpace: 'normalized_1000' }, { x: 0, y: 0, width: 0, height: 100 }, /positive/],
+    [{ x: 10, y: 10, coordSpace: 'screenshot_px' }, multiMonitorVs, /screenshotBounds/],
+    [{ x: 10, y: 10, coordSpace: 'screenshot_px', screenshotBounds: { x: 0, y: 0, width: 100, height: 100 } }, multiMonitorVs, /imageWidth/],
+    [{ x: 10, y: 10, coordSpace: 'screenshot_px', screenshotBounds: { x: 0, y: 0, width: 100, height: 100, imageWidth: 0, imageHeight: 100 } }, multiMonitorVs, /imageWidth/],
+    [{ x: 101, y: 10, coordSpace: 'screenshot_px', screenshotBounds: { x: 0, y: 0, width: 100, height: 100, imageWidth: 100, imageHeight: 100 } }, multiMonitorVs, /screenshotBounds imageWidth/],
+    [{ x: 10, y: -1, coordSpace: 'screenshot_px', screenshotBounds: { x: 0, y: 0, width: 100, height: 100, imageWidth: 100, imageHeight: 100 } }, multiMonitorVs, /screenshotBounds imageWidth/],
+  ]) {
+    assert.throws(() => resolveDesktopMouseCoordinates(badArgs, vs), pattern);
+  }
+});
+
+test('validateDesktopTargetSelector validates fields, defaults, lengths, and control chars', async () => {
+  const { validateDesktopTargetSelector } = await import('./windows-full-mcp.mjs');
+
+  assert.deepEqual(validateDesktopTargetSelector({ name: 'Save' }), {
+    name: 'Save',
+    index: 0,
+    invokePattern: false,
+  });
+  assert.deepEqual(validateDesktopTargetSelector({
+    hwnd: 4096,
+    automationId: 'btnSubmit',
+    name: '  Submit  ',
+    controlType: 'ControlType.Button',
+    index: 50,
+    invokePattern: true,
+  }), {
+    hwnd: 4096,
+    automationId: 'btnSubmit',
+    name: 'Submit',
+    controlType: 'Button',
+    index: 50,
+    invokePattern: true,
+  });
+
+  for (const [badTarget, pattern] of [
+    [null, /selector object/],
+    [[], /selector object/],
+    [{ hwnd: 1234 }, /at least one/],
+    [{ name: 'OK', extra: 'nope' }, /Unsupported target selector property/],
+    [{ name: 'OK', hwnd: 0 }, /positive integer/],
+    [{ name: 'OK', hwnd: 1.5 }, /positive integer/],
+    [{ name: '   ' }, /non-empty string/],
+    [{ name: 'OK\n' }, /control characters/],
+    [{ automationId: 'bad\x00id' }, /control characters/],
+    [{ name: 'a'.repeat(257) }, /maximum length/],
+    [{ automationId: 'a'.repeat(257) }, /maximum length/],
+    [{ controlType: 'Button;calc' }, /control type/],
+    [{ controlType: 'a'.repeat(65) }, /maximum length/],
+    [{ name: 'OK', index: -1 }, /0 and 50/],
+    [{ name: 'OK', index: 51 }, /0 and 50/],
+    [{ name: 'OK', index: 1.5 }, /0 and 50/],
+    [{ name: 'OK', invokePattern: 'yes' }, /boolean/],
+  ]) {
+    assert.throws(() => validateDesktopTargetSelector(badTarget), pattern);
+  }
+});
+
+test('desktop_mouse, desktop_keyboard, and desktop_focus_window validate bounds/verifyState pre-spawn and emit DPIv2/UIA/scroll/stepped-drag/verifyState scripts', async () => {
+  const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
+  const calls = [];
+  let nextResponse = () => ({ ok: true });
+
+  function mockSpawn(file, args, opts) {
+    const record = { file, args: [...args], env: { ...opts?.env }, stdin: '' };
+    calls.push(record);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', chunk => { record.stdin += chunk.toString('utf8'); });
+    child.stdin.on('end', () => {
+      const payload = nextResponse(record);
+      child.stdout.write(`AC_JSON:${JSON.stringify(payload)}\n`);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    platform: 'win32',
+    spawn: mockSpawn,
+  });
+
+  // 1. Pre-spawn validation errors
+  for (const [toolName, badArgs, pattern] of [
+    ['desktop_mouse', { action: 'drag', x: 0, y: 0, endX: 10, endY: 10, steps: 0 }, /steps must be an integer between 1 and 40/],
+    ['desktop_mouse', { action: 'drag', x: 0, y: 0, endX: 10, endY: 10, steps: 41 }, /steps must be an integer between 1 and 40/],
+    ['desktop_mouse', { action: 'drag', x: 0, y: 0, endX: 10, endY: 10, steps: 2.5 }, /steps must be an integer between 1 and 40/],
+    ['desktop_mouse', { action: 'click', holdMs: -1 }, /holdMs must be an integer between 0 and 1000/],
+    ['desktop_mouse', { action: 'click', holdMs: 1001 }, /holdMs must be an integer between 0 and 1000/],
+    ['desktop_mouse', { action: 'click', holdMs: 1.5 }, /holdMs must be an integer between 0 and 1000/],
+    ['desktop_mouse', { action: 'scroll', scrollAxis: 'diagonal' }, /scrollAxis must be "vertical" or "horizontal"/],
+    ['desktop_mouse', { action: 'click', verifyState: 'yes' }, /verifyState must be a boolean/],
+    ['desktop_mouse', { action: 'click', x: 10, y: 20, target: { name: 'Save' } }, /Cannot combine target selector with explicit x\/y/],
+    ['desktop_mouse', { action: 'drag', target: { name: 'Save' } }, /target selector is only supported for/],
+    ['desktop_mouse', { action: 'scroll', target: { name: 'Save' } }, /target selector is only supported for/],
+    ['desktop_mouse', { action: 'click', coordSpace: 'normalized_1000', target: { name: 'Save' } }, /Cannot combine target selector with coordSpace/],
+    ['desktop_keyboard', { action: 'key', key: 'enter', verifyState: 'true' }, /verifyState must be a boolean/],
+    ['desktop_focus_window', { hwnd: 123, verifyState: 1 }, /verifyState must be a boolean/],
+  ]) {
+    const res = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: toolName, arguments: badArgs },
+    });
+    assert.equal(res.result.isError, true, `Expected error for ${toolName} ${JSON.stringify(badArgs)}`);
+    assert.match(res.result.structuredContent.error, pattern);
+  }
+  assert.equal(calls.length, 0, 'All validation failures must reject pre-spawn');
+
+  // 2. Horizontal scroll emits MOUSEEVENTF_HWHEEL (0x1000) and EnablePerMonitorDpiV2
+  nextResponse = () => ({ ok: true, action: 'scroll', dispatchedEvents: 1, cursor: { x: 100, y: 200 } });
+  const hscroll = await runtime.callTool('desktop_mouse', { action: 'scroll', scrollAxis: 'horizontal', delta: 120 });
+  assert.equal(hscroll.action, 'scroll');
+  assert.equal(calls.length, 1);
+  assert.equal(JSON.parse(calls[0].env.AC_CU_ARGS_JSON).scrollAxis, 'horizontal');
+  assert.match(calls[0].stdin, /EnablePerMonitorDpiV2/);
+  assert.match(calls[0].stdin, /SetProcessDpiAwarenessContext\(\(IntPtr\)\(-4\)\)/);
+  assert.match(calls[0].stdin, /0x1000/);
+
+  // 3. Stepped drag with screenshot_px normalization and verifyState
+  nextResponse = () => ({
+    ok: true,
+    action: 'drag',
+    dispatchedEvents: 8,
+    cursor: { x: 1060, y: 740 },
+    stateVerification: {
+      before: { hwnd: 10, processName: 'app', titleSha256: 'a'.repeat(64) },
+      after: { hwnd: 10, processName: 'app', titleSha256: 'b'.repeat(64) },
+      foregroundChanged: false,
+    },
+  });
+  const dragRes = await runtime.callTool('desktop_mouse', {
+    action: 'drag',
+    coordSpace: 'screenshot_px',
+    screenshotBounds: { x: 100, y: 200, width: 1920, height: 1080, imageWidth: 1280, imageHeight: 720 },
+    x: 0,
+    y: 0,
+    endX: 640,
+    endY: 360,
+    steps: 5,
+    holdMs: 20,
+    verifyState: true,
+  });
+  assert.equal(dragRes.stateVerification.foregroundChanged, false);
+  const dragArgs = JSON.parse(calls[1].env.AC_CU_ARGS_JSON);
+  assert.equal(dragArgs.x, 100);
+  assert.equal(dragArgs.y, 200);
+  assert.equal(dragArgs.endX, 1060);
+  assert.equal(dragArgs.endY, 740);
+  assert.equal(dragArgs.steps, 5);
+  assert.equal(dragArgs.holdMs, 20);
+  assert.equal(dragArgs.verifyState, true);
+
+  // 4. Semantic UIA target selector + verifyState receipt
+  nextResponse = () => ({
+    ok: true,
+    action: 'click',
+    dispatchedEvents: 0,
+    cursor: { x: 500, y: 500 },
+    resolvedTarget: {
+      name: 'Save',
+      automationId: 'btnSave',
+      controlType: 'Button',
+      bounds: { x: 480, y: 490, width: 40, height: 20 },
+      method: 'uia_invoke',
+    },
+    stateVerification: {
+      before: { hwnd: 10, processName: 'app', titleSha256: 'c'.repeat(64) },
+      after: { hwnd: 20, processName: 'dialog', titleSha256: 'd'.repeat(64) },
+      foregroundChanged: true,
+    },
+  });
+  const targetRes = await runtime.callTool('desktop_mouse', {
+    action: 'click',
+    target: { name: 'Save', controlType: 'ControlType.Button', invokePattern: true },
+    verifyState: true,
+  });
+  assert.equal(targetRes.resolvedTarget.method, 'uia_invoke');
+  assert.equal(targetRes.stateVerification.foregroundChanged, true);
+  assert.match(calls[2].stdin, /ControlViewWalker/);
+  assert.match(calls[2].stdin, /IsPassword/);
+  assert.match(calls[2].stdin, /InvokePattern/);
+  assert.match(calls[2].stdin, /TogglePattern/);
+  assert.match(calls[2].stdin, /ScrollItemPattern/);
+
+  // 5. desktop_keyboard and desktop_focus_window pass verifyState + Get-ForegroundSnapshot
+  nextResponse = () => ({
+    ok: true,
+    action: 'key',
+    dispatchedEvents: 2,
+    stateVerification: {
+      before: { hwnd: 10, processName: 'notepad', titleSha256: 'e'.repeat(64) },
+      after: { hwnd: 10, processName: 'notepad', titleSha256: 'f'.repeat(64) },
+      foregroundChanged: false,
+    },
+  });
+  const kbRes = await runtime.callTool('desktop_keyboard', { action: 'key', key: 'enter', verifyState: true });
+  assert.equal(kbRes.stateVerification.before.hwnd, 10);
+  assert.equal(JSON.parse(calls[3].env.AC_CU_ARGS_JSON).verifyState, true);
+  assert.match(calls[3].stdin, /Get-ForegroundSnapshot/);
+
+  nextResponse = () => ({
+    ok: true,
+    focused: true,
+    hwnd: 99,
+    title: 'Notepad',
+    processName: 'notepad',
+    bounds: { x: 0, y: 0, width: 800, height: 600 },
+    stateVerification: {
+      before: { hwnd: 10, processName: 'explorer', titleSha256: '1'.repeat(64) },
+      after: { hwnd: 99, processName: 'notepad', titleSha256: '2'.repeat(64) },
+      foregroundChanged: true,
+    },
+  });
+  const focusRes = await runtime.callTool('desktop_focus_window', { hwnd: 99, verifyState: true });
+  assert.equal(focusRes.stateVerification.foregroundChanged, true);
+  assert.equal(JSON.parse(calls[4].env.AC_CU_ARGS_JSON).verifyState, true);
+  assert.match(calls[4].stdin, /Get-ForegroundSnapshot/);
 });

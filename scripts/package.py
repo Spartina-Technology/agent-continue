@@ -93,6 +93,7 @@ BRIDGE_PACKAGE_ENTRIES = (
     ("bridge/release-manager.mjs", "bridge/release-manager.mjs"),
     ("bridge/streamable-http-server.mjs", "bridge/streamable-http-server.mjs"),
     ("bridge/tunnel-supervisor.mjs", "bridge/tunnel-supervisor.mjs"),
+    ("bridge/upstream-mcp-federation.mjs", "bridge/upstream-mcp-federation.mjs"),
     ("bridge/worker-relay-client.mjs", "bridge/worker-relay-client.mjs"),
     ("bridge/windows-bridge-cli.mjs", "bridge/windows-bridge-cli.mjs"),
     ("bridge/README.md", "bridge/README.md"),

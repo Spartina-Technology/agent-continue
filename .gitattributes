@@ -44,6 +44,7 @@ bridge/public-endpoint.mjs text eol=lf
 bridge/release-manager.mjs text eol=lf
 bridge/streamable-http-server.mjs text eol=lf
 bridge/tunnel-supervisor.mjs text eol=lf
+bridge/upstream-mcp-federation.mjs text eol=lf
 bridge/worker-relay-client.mjs text eol=lf
 bridge/windows-bridge-cli.mjs text eol=lf
 bridge/AgentContinueBridgeTray.ps1 text eol=lf

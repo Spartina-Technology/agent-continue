@@ -19,7 +19,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.12.2';
+export const SERVER_VERSION = '5.13.0';
 export const DESKTOP_BROWSER_CHANNELS = Object.freeze([
   'default',
   'chrome',
@@ -484,6 +484,7 @@ const RAW_TOOLS = [
         titleContains: { type: 'string', minLength: 1, maxLength: 256 },
         processName: { type: 'string', minLength: 1, maxLength: 128 },
         restore: { type: 'boolean' },
+        verifyState: { type: 'boolean' },
       },
     },
   },
@@ -504,7 +505,7 @@ const RAW_TOOLS = [
   },
   {
     name: 'desktop_mouse',
-    description: 'Send DPI-aware virtual-screen Win32 mouse input (move, click, double_click, right_click, middle_click, drag, scroll) in the interactive Windows user session.',
+    description: 'Send DPI-aware virtual-screen Win32 mouse input (move, click, double_click, right_click, middle_click, drag, scroll) or UIA semantic element targeting in the interactive Windows user session.',
     annotations: MUTATION_ANNOTATIONS,
     inputSchema: {
       type: 'object',
@@ -517,6 +518,36 @@ const RAW_TOOLS = [
         endX: { type: 'integer', minimum: -32768, maximum: 32768 },
         endY: { type: 'integer', minimum: -32768, maximum: 32768 },
         delta: { type: 'integer', minimum: -2400, maximum: 2400 },
+        coordSpace: { type: 'string', enum: ['virtual_px', 'normalized_1000', 'screenshot_px'] },
+        screenshotBounds: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['x', 'y', 'width', 'height'],
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number', minimum: 1 },
+            height: { type: 'number', minimum: 1 },
+            imageWidth: { type: 'number', minimum: 1 },
+            imageHeight: { type: 'number', minimum: 1 },
+          },
+        },
+        target: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            hwnd: { type: 'integer', minimum: 1 },
+            automationId: { type: 'string', minLength: 1, maxLength: 256 },
+            name: { type: 'string', minLength: 1, maxLength: 256 },
+            controlType: { type: 'string', minLength: 1, maxLength: 64 },
+            index: { type: 'integer', minimum: 0, maximum: 50 },
+            invokePattern: { type: 'boolean' },
+          },
+        },
+        steps: { type: 'integer', minimum: 1, maximum: 40 },
+        holdMs: { type: 'integer', minimum: 0, maximum: 1000 },
+        scrollAxis: { type: 'string', enum: ['vertical', 'horizontal'] },
+        verifyState: { type: 'boolean' },
       },
     },
   },
@@ -533,6 +564,7 @@ const RAW_TOOLS = [
         text: { type: 'string', minLength: 1, maxLength: 8192 },
         keys: { type: 'array', minItems: 1, maxItems: 6, items: { type: 'string', minLength: 1, maxLength: 32 } },
         key: { type: 'string', minLength: 1, maxLength: 32 },
+        verifyState: { type: 'boolean' },
       },
     },
   },
@@ -741,6 +773,26 @@ class RingStreamBuffer {
   }
 }
 
+const CU_DPI_CSHARP = `
+using System;
+using System.Runtime.InteropServices;
+
+public static class ACDpiWin32 {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
+
+  public static string EnablePerMonitorDpiV2() {
+    try {
+      if (SetProcessDpiAwarenessContext((IntPtr)(-4))) return "per_monitor_v2";
+    } catch (EntryPointNotFoundException) {
+    } catch (DllNotFoundException) {
+    }
+    SetProcessDPIAware();
+    return "system";
+  }
+}
+`;
+
 const CU_WINDOW_CSHARP = `
 using System;
 using System.Collections.Generic;
@@ -753,6 +805,7 @@ public static class ACWindowWin32 {
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
@@ -762,6 +815,16 @@ public static class ACWindowWin32 {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+  public static string EnablePerMonitorDpiV2() {
+    try {
+      if (SetProcessDpiAwarenessContext((IntPtr)(-4))) return "per_monitor_v2";
+    } catch (EntryPointNotFoundException) {
+    } catch (DllNotFoundException) {
+    }
+    SetProcessDPIAware();
+    return "system";
+  }
 
   public static List<IntPtr> ListTopLevelWindows() {
     var list = new List<IntPtr>();
@@ -807,7 +870,18 @@ public static class ACFocusWin32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+
+  public static string EnablePerMonitorDpiV2() {
+    try {
+      if (SetProcessDpiAwarenessContext((IntPtr)(-4))) return "per_monitor_v2";
+    } catch (EntryPointNotFoundException) {
+    } catch (DllNotFoundException) {
+    }
+    SetProcessDPIAware();
+    return "system";
+  }
 
   public static List<IntPtr> ListTopLevelWindows() {
     var list = new List<IntPtr>();
@@ -845,6 +919,7 @@ public static class ACFocusWin32 {
 const CU_INPUT_CSHARP = `
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class ACInputWin32 {
   [StructLayout(LayoutKind.Sequential)]
@@ -879,9 +954,33 @@ public static class ACInputWin32 {
   }
 
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLengthW(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+  public static string EnablePerMonitorDpiV2() {
+    try {
+      if (SetProcessDpiAwarenessContext((IntPtr)(-4))) return "per_monitor_v2";
+    } catch (EntryPointNotFoundException) {
+    } catch (DllNotFoundException) {
+    }
+    SetProcessDPIAware();
+    return "system";
+  }
+
+  public static string ReadWindowTitle(IntPtr hWnd) {
+    int len = GetWindowTextLengthW(hWnd);
+    if (len <= 0) return "";
+    var sb = new StringBuilder(len + 2);
+    GetWindowTextW(hWnd, sb, sb.Capacity);
+    return sb.ToString();
+  }
 }
 `;
 
@@ -921,6 +1020,209 @@ function resolveVirtualKey(name) {
   const vk = VK_KEY_MAP.get(clean);
   if (vk === undefined) throw new Error(`Unsupported key name: ${name}`);
   return vk;
+}
+
+const DESKTOP_COORD_SPACES = new Set(['virtual_px', 'normalized_1000', 'screenshot_px']);
+const DESKTOP_TARGET_KEYS = new Set(['hwnd', 'automationId', 'name', 'controlType', 'index', 'invokePattern']);
+
+function validateBoundsRect(rect, label, { requireImageDimensions = false } = {}) {
+  if (!rect || typeof rect !== 'object' || Array.isArray(rect)) {
+    throw new Error(`${label} must be an object with finite x, y, width, and height.`);
+  }
+  for (const field of ['x', 'y', 'width', 'height']) {
+    if (typeof rect[field] !== 'number' || !Number.isFinite(rect[field])) {
+      throw new Error(`${label}.${field} must be a finite number.`);
+    }
+  }
+  if (rect.width <= 0 || rect.height <= 0) {
+    throw new Error(`${label}.width and ${label}.height must be positive numbers.`);
+  }
+  if (requireImageDimensions || rect.imageWidth !== undefined || rect.imageHeight !== undefined) {
+    for (const field of ['imageWidth', 'imageHeight']) {
+      if (typeof rect[field] !== 'number' || !Number.isFinite(rect[field]) || rect[field] <= 0) {
+        throw new Error(`${label}.${field} must be a positive finite number.`);
+      }
+    }
+  }
+  return rect;
+}
+
+function clampProjectedCoord(value, origin, extent) {
+  const minVal = Math.round(origin);
+  const maxVal = minVal + Math.max(1, Math.round(extent)) - 1;
+  return Math.max(minVal, Math.min(maxVal, Math.round(value)));
+}
+
+/**
+ * Normalize desktop_mouse coordinates across virtual_px, normalized_1000, and screenshot_px.
+ */
+export function resolveDesktopMouseCoordinates(args = {}, virtualScreen) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw new Error('Invalid arguments.');
+  }
+  const coordSpace = args.coordSpace ?? 'virtual_px';
+  if (typeof coordSpace !== 'string' || !DESKTOP_COORD_SPACES.has(coordSpace)) {
+    throw new Error('coordSpace must be "virtual_px", "normalized_1000", or "screenshot_px".');
+  }
+  const hasX = args.x !== undefined;
+  const hasY = args.y !== undefined;
+  if (hasX !== hasY) {
+    throw new Error('Provide both x and y when specifying coordinates.');
+  }
+  const hasEndX = args.endX !== undefined;
+  const hasEndY = args.endY !== undefined;
+  if (hasEndX !== hasEndY) {
+    throw new Error('Provide both endX and endY when specifying drag end coordinates.');
+  }
+  if ((args.action === 'move' || args.action === 'drag') && !hasX) {
+    throw new Error(`${args.action} requires x and y coordinates.`);
+  }
+  if (args.action === 'drag' && !hasEndX) {
+    throw new Error('drag requires endX and endY coordinates.');
+  }
+
+  let validatedBounds = null;
+  if (coordSpace === 'screenshot_px') {
+    validatedBounds = validateBoundsRect(args.screenshotBounds, 'screenshotBounds', { requireImageDimensions: true });
+  } else if (args.screenshotBounds !== undefined) {
+    validatedBounds = validateBoundsRect(args.screenshotBounds, 'screenshotBounds', { requireImageDimensions: false });
+  }
+
+  let targetRect = validatedBounds;
+  if (coordSpace === 'normalized_1000' && !targetRect) {
+    if (hasX || hasEndX || virtualScreen !== undefined) {
+      targetRect = validateBoundsRect(virtualScreen, 'virtualScreen', { requireImageDimensions: false });
+    }
+  }
+
+  function convertPair(rawX, rawY, prefix = '') {
+    if (typeof rawX !== 'number' || !Number.isFinite(rawX) || typeof rawY !== 'number' || !Number.isFinite(rawY)) {
+      throw new Error(`${prefix}x and ${prefix}y must be finite numbers.`);
+    }
+    if (coordSpace === 'virtual_px') {
+      if (!Number.isInteger(rawX) || !Number.isInteger(rawY)) {
+        throw new Error(`Provide integer ${prefix}x and ${prefix}y coordinates for virtual_px.`);
+      }
+      return [rawX, rawY];
+    }
+    if (coordSpace === 'normalized_1000') {
+      if (rawX < 0 || rawX > 1000 || rawY < 0 || rawY > 1000) {
+        throw new Error(`normalized_1000 ${prefix}x and ${prefix}y must be between 0 and 1000.`);
+      }
+      return [
+        clampProjectedCoord(targetRect.x + (rawX / 1000) * targetRect.width, targetRect.x, targetRect.width),
+        clampProjectedCoord(targetRect.y + (rawY / 1000) * targetRect.height, targetRect.y, targetRect.height),
+      ];
+    }
+    if (rawX < 0 || rawX > validatedBounds.imageWidth || rawY < 0 || rawY > validatedBounds.imageHeight) {
+      throw new Error(`screenshot_px ${prefix}x and ${prefix}y must lie within screenshotBounds imageWidth and imageHeight.`);
+    }
+    return [
+      clampProjectedCoord(validatedBounds.x + (rawX / validatedBounds.imageWidth) * validatedBounds.width, validatedBounds.x, validatedBounds.width),
+      clampProjectedCoord(validatedBounds.y + (rawY / validatedBounds.imageHeight) * validatedBounds.height, validatedBounds.y, validatedBounds.height),
+    ];
+  }
+
+  const start = hasX ? convertPair(args.x, args.y, '') : null;
+  const end = hasEndX ? convertPair(args.endX, args.endY, 'end') : null;
+  return {
+    coordSpace,
+    x: start ? start[0] : null,
+    y: start ? start[1] : null,
+    endX: end ? end[0] : null,
+    endY: end ? end[1] : null,
+  };
+}
+
+function validateSelectorText(value, field, maxLen) {
+  if (typeof value !== 'string') {
+    throw new Error(`target.${field} must be a non-empty string.`);
+  }
+  if (/[\x00-\x1f\x7f]/.test(value)) {
+    throw new Error(`target.${field} must not contain control characters.`);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new Error(`target.${field} must be a non-empty string.`);
+  }
+  if (trimmed.length > maxLen) {
+    throw new Error(`target.${field} exceeds maximum length (${maxLen}).`);
+  }
+  return trimmed;
+}
+
+/**
+ * Validate and normalize a UIA semantic target selector for desktop_mouse.
+ */
+export function validateDesktopTargetSelector(target) {
+  if (!target || typeof target !== 'object' || Array.isArray(target)) {
+    throw new Error('target must be a selector object.');
+  }
+  for (const key of Object.keys(target)) {
+    if (!DESKTOP_TARGET_KEYS.has(key)) {
+      throw new Error(`Unsupported target selector property: ${key}`);
+    }
+  }
+  let hwnd;
+  if (target.hwnd !== undefined) {
+    if (!Number.isInteger(target.hwnd) || target.hwnd < 1 || target.hwnd > Number.MAX_SAFE_INTEGER) {
+      throw new Error('target.hwnd must be a positive integer.');
+    }
+    hwnd = target.hwnd;
+  }
+  const automationId = target.automationId !== undefined ? validateSelectorText(target.automationId, 'automationId', 256) : '';
+  const name = target.name !== undefined ? validateSelectorText(target.name, 'name', 256) : '';
+  let controlType = '';
+  if (target.controlType !== undefined) {
+    const rawType = validateSelectorText(target.controlType, 'controlType', 64);
+    if (!/^[A-Za-z][A-Za-z0-9_.]{0,63}$/.test(rawType)) {
+      throw new Error('target.controlType must be a valid UIA control type name.');
+    }
+    controlType = rawType.replace(/^ControlType\./i, '');
+  }
+  if (!automationId && !name && !controlType) {
+    throw new Error('target requires at least one of automationId, name, or controlType.');
+  }
+  const index = target.index ?? 0;
+  if (!Number.isInteger(index) || index < 0 || index > 50) {
+    throw new Error('target.index must be an integer between 0 and 50.');
+  }
+  const invokePattern = target.invokePattern ?? false;
+  if (typeof invokePattern !== 'boolean') {
+    throw new Error('target.invokePattern must be a boolean.');
+  }
+  return {
+    ...(hwnd !== undefined ? { hwnd } : {}),
+    ...(automationId ? { automationId } : {}),
+    ...(name ? { name } : {}),
+    ...(controlType ? { controlType } : {}),
+    index,
+    invokePattern,
+  };
+}
+
+function buildForegroundSnapshotPs(win32Class) {
+  return [
+    'function Get-ForegroundSnapshot {',
+    `  $fg = [${win32Class}]::GetForegroundWindow()`,
+    '  if ($fg -eq [IntPtr]::Zero) { return @{ hwnd = 0; processName = ""; titleSha256 = $null } }',
+    '  [uint32]$fgPid = 0',
+    `  [void][${win32Class}]::GetWindowThreadProcessId($fg, [ref]$fgPid)`,
+    '  $pname = ""',
+    '  if ($fgPid -gt 0) {',
+    '    try { $pname = ([System.Diagnostics.Process]::GetProcessById([int]$fgPid)).ProcessName } catch { $pname = "" }',
+    '  }',
+    `  $rawTitle = [${win32Class}]::ReadWindowTitle($fg)`,
+    '  $sha = [System.Security.Cryptography.SHA256]::Create()',
+    '  try {',
+    '    $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes([string]$rawTitle))',
+    '    $titleSha = ([System.BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()',
+    '  } finally {',
+    '    $sha.Dispose()',
+    '  }',
+    '  return @{ hwnd = $fg.ToInt64(); processName = $pname; titleSha256 = $titleSha }',
+    '}',
+  ].join('\n');
 }
 
 function resolveStdioSecurityPaths(options = {}, baseEnv = process.env) {
@@ -2197,7 +2499,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     let regionH = hasRegion ? args.height : null;
     if (hasHwnd) {
       const rectPs = [
-        '[ACWindowWin32]::SetProcessDPIAware() | Out-Null',
+        '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
         '$hw = [IntPtr][int64]$p.hwnd',
         'if (-not [ACWindowWin32]::IsWindow($hw)) { throw "Target window hwnd does not exist." }',
         '$r = New-Object ACWindowWin32+RECT',
@@ -2217,8 +2519,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const outPath = path.join(shotDir, format === 'jpeg' ? 'shot.jpg' : 'shot.png');
     try {
       const ps = [
-        'Add-Type -MemberDefinition \'[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();\' -Name ACDpi -Namespace Win32',
-        '[Win32.ACDpi]::SetProcessDPIAware() | Out-Null',
+        '$dpiAwareness = [ACDpiWin32]::EnablePerMonitorDpiV2()',
         'Add-Type -AssemblyName System.Drawing',
         'Add-Type -AssemblyName System.Windows.Forms',
         '$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen',
@@ -2250,7 +2551,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
         '  }',
         '  $payload = @{',
         '    ok = $true; width = $dstW; height = $dstH; sourceWidth = $vw; sourceHeight = $vh;',
+        '    dpiAwareness = $dpiAwareness;',
         '    bounds = @{ x = $vx; y = $vy; width = $vw; height = $vh };',
+        '    virtualScreen = @{ x = $vs.X; y = $vs.Y; width = $vs.Width; height = $vs.Height };',
         '    format = $p.format; mimeType = $mime;',
         '    capturedAt = [DateTimeOffset]::UtcNow.ToString("o");',
         '  }',
@@ -2261,7 +2564,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
         '}',
       ].join('\n');
 
-      const meta = await runStaPowerShellJson('', ps, {
+      const meta = await runStaPowerShellJson(CU_DPI_CSHARP, ps, {
         x: regionX,
         y: regionY,
         width: regionW,
@@ -2273,7 +2576,11 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
       const fileBuf = fs.readFileSync(outPath);
       const data = fileBuf.toString('base64');
-      const fullMeta = { ...meta, bytes: fileBuf.length };
+      const scaleToSource = {
+        x: Number((meta.sourceWidth / meta.width).toFixed(4)),
+        y: Number((meta.sourceHeight / meta.height).toFixed(4)),
+      };
+      const fullMeta = { ...meta, scaleToSource, bytes: fileBuf.length };
       return {
         __mcpContent: [
           { type: 'image', data, mimeType: fullMeta.mimeType },
@@ -2296,7 +2603,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     }
 
     const ps = [
-      '[ACWindowWin32]::SetProcessDPIAware() | Out-Null',
+      '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
       '$fg = [ACWindowWin32]::GetForegroundWindow()',
       '$handles = [ACWindowWin32]::ListTopLevelWindows()',
       '$procCache = @{}',
@@ -2343,10 +2650,16 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (!hasHwnd && !titleContains && !processName) {
       throw new Error('Provide hwnd, titleContains, or processName to focus a window.');
     }
+    if (args.verifyState !== undefined && typeof args.verifyState !== 'boolean') {
+      throw new Error('verifyState must be a boolean.');
+    }
     const restore = args.restore !== false;
+    const verifyState = args.verifyState === true;
 
     const ps = [
-      '[ACFocusWin32]::SetProcessDPIAware() | Out-Null',
+      '[ACFocusWin32]::EnablePerMonitorDpiV2() | Out-Null',
+      buildForegroundSnapshotPs('ACFocusWin32'),
+      '$beforeSnap = if ($p.verifyState) { Get-ForegroundSnapshot } else { $null }',
       '$target = [IntPtr]::Zero',
       'if ($null -ne $p.hwnd) {',
       '  $cand = [IntPtr][int64]$p.hwnd',
@@ -2368,10 +2681,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '[uint32]$fpid = 0; [void][ACFocusWin32]::GetWindowThreadProcessId($target, [ref]$fpid)',
       '$fpname = ""; try { $fpname = ([System.Diagnostics.Process]::GetProcessById([int]$fpid)).ProcessName } catch {}',
       '$res = @{ ok = $true; focused = [bool]$focused; hwnd = $target.ToInt64(); title = [ACFocusWin32]::ReadWindowTitle($target); processName = $fpname; bounds = @{ x = $r.Left; y = $r.Top; width = $r.Right - $r.Left; height = $r.Bottom - $r.Top } }',
+      'if ($p.verifyState) {',
+      '  Start-Sleep -Milliseconds 50',
+      '  $afterSnap = Get-ForegroundSnapshot',
+      '  $res.stateVerification = @{ before = $beforeSnap; after = $afterSnap; foregroundChanged = ($beforeSnap.hwnd -ne $afterSnap.hwnd) }',
+      '}',
       'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 6))',
     ].join('\n');
 
-    return runStaPowerShellJson(CU_FOCUS_CSHARP, ps, { hwnd: hasHwnd ? args.hwnd : null, titleContains, processName, restore }, 15000);
+    return runStaPowerShellJson(CU_FOCUS_CSHARP, ps, { hwnd: hasHwnd ? args.hwnd : null, titleContains, processName, restore, verifyState }, 15000);
   }
 
   async function desktopUiTreeTool(args = {}) {
@@ -2385,7 +2703,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const nameFilter = typeof args.nameFilter === 'string' ? args.nameFilter.trim() : '';
 
     const ps = [
-      '[ACWindowWin32]::SetProcessDPIAware() | Out-Null',
+      '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
       'Add-Type -AssemblyName UIAutomationClient',
       'Add-Type -AssemblyName UIAutomationTypes',
       '$hw = if ($null -ne $p.hwnd) { [IntPtr][int64]$p.hwnd } else { [ACWindowWin32]::GetForegroundWindow() }',
@@ -2451,30 +2769,85 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (!['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll'].includes(action)) {
       throw new Error('Invalid mouse action.');
     }
-    if (action === 'move' || action === 'drag') {
-      if (!Number.isInteger(args.x) || !Number.isInteger(args.y)) {
-        throw new Error(`${action} requires integer x and y coordinates.`);
-      }
+    const steps = args.steps ?? 1;
+    if (!Number.isInteger(steps) || steps < 1 || steps > 40) {
+      throw new Error('steps must be an integer between 1 and 40.');
     }
-    if (action === 'drag' && (!Number.isInteger(args.endX) || !Number.isInteger(args.endY))) {
-      throw new Error('drag requires integer endX and endY coordinates.');
+    const holdMs = args.holdMs ?? 0;
+    if (!Number.isInteger(holdMs) || holdMs < 0 || holdMs > 1000) {
+      throw new Error('holdMs must be an integer between 0 and 1000.');
     }
-    if ((args.x !== undefined) !== (args.y !== undefined) || (args.x !== undefined && (!Number.isInteger(args.x) || !Number.isInteger(args.y)))) {
-      throw new Error('Provide both integer x and y when specifying coordinates.');
+    const scrollAxis = args.scrollAxis ?? 'vertical';
+    if (!['vertical', 'horizontal'].includes(scrollAxis)) {
+      throw new Error('scrollAxis must be "vertical" or "horizontal".');
     }
     const delta = args.delta ?? -360;
     if (!Number.isInteger(delta) || delta < -2400 || delta > 2400) {
       throw new Error('delta must be an integer between -2400 and 2400.');
     }
+    if (args.verifyState !== undefined && typeof args.verifyState !== 'boolean') {
+      throw new Error('verifyState must be a boolean.');
+    }
+    const verifyState = args.verifyState === true;
+
+    let validatedTarget = null;
+    let psCoordSpace = 'virtual_px';
+    let psX = null;
+    let psY = null;
+    let psEndX = null;
+    let psEndY = null;
+    if (args.target !== undefined) {
+      if (!['move', 'click', 'double_click', 'right_click', 'middle_click'].includes(action)) {
+        throw new Error('target selector is only supported for move, click, double_click, right_click, and middle_click.');
+      }
+      if (args.x !== undefined || args.y !== undefined || args.endX !== undefined || args.endY !== undefined) {
+        throw new Error('Cannot combine target selector with explicit x/y coordinates.');
+      }
+      if (args.coordSpace !== undefined || args.screenshotBounds !== undefined) {
+        throw new Error('Cannot combine target selector with coordSpace or screenshotBounds.');
+      }
+      validatedTarget = validateDesktopTargetSelector(args.target);
+    } else if ((args.coordSpace ?? 'virtual_px') === 'normalized_1000' && args.screenshotBounds === undefined) {
+      resolveDesktopMouseCoordinates(args, { x: 0, y: 0, width: 1000, height: 1000 });
+      psCoordSpace = 'normalized_1000';
+      psX = args.x ?? null;
+      psY = args.y ?? null;
+      psEndX = args.endX ?? null;
+      psEndY = args.endY ?? null;
+    } else {
+      const resolved = resolveDesktopMouseCoordinates(args);
+      psX = resolved.x;
+      psY = resolved.y;
+      psEndX = resolved.endX;
+      psEndY = resolved.endY;
+    }
 
     const ps = [
-      '[ACInputWin32]::SetProcessDPIAware() | Out-Null',
+      '[ACInputWin32]::EnablePerMonitorDpiV2() | Out-Null',
+      buildForegroundSnapshotPs('ACInputWin32'),
+      '$beforeSnap = if ($p.verifyState) { Get-ForegroundSnapshot } else { $null }',
       '$vx = [ACInputWin32]::GetSystemMetrics(76); $vy = [ACInputWin32]::GetSystemMetrics(77)',
       '$vw = [ACInputWin32]::GetSystemMetrics(78); $vh = [ACInputWin32]::GetSystemMetrics(79)',
       'if ($vw -le 1 -or $vh -le 1) {',
       '  Add-Type -AssemblyName System.Windows.Forms',
       '  $b = [System.Windows.Forms.SystemInformation]::VirtualScreen',
       '  $vx = $b.X; $vy = $b.Y; $vw = $b.Width; $vh = $b.Height',
+      '}',
+      'function Resolve-Norm1000([double]$val, [int]$origin, [int]$extent) {',
+      '  $mapped = [int][Math]::Round($origin + ($val / 1000.0) * $extent)',
+      '  $maxCoord = $origin + [Math]::Max(1, $extent) - 1',
+      '  return [Math]::Max($origin, [Math]::Min($maxCoord, $mapped))',
+      '}',
+      '$tx = $p.x; $ty = $p.y; $tex = $p.endX; $tey = $p.endY',
+      'if ($p.coordSpace -eq "normalized_1000") {',
+      '  if ($null -ne $tx -and $null -ne $ty) {',
+      '    $tx = Resolve-Norm1000 ([double]$tx) $vx $vw',
+      '    $ty = Resolve-Norm1000 ([double]$ty) $vy $vh',
+      '  }',
+      '  if ($null -ne $tex -and $null -ne $tey) {',
+      '    $tex = Resolve-Norm1000 ([double]$tex) $vx $vw',
+      '    $tey = Resolve-Norm1000 ([double]$tey) $vy $vh',
+      '  }',
       '}',
       'function New-MouseMove([int]$px, [int]$py) {',
       '  $nx = [Math]::Max(0, [Math]::Min(65535, [int][Math]::Round((($px - $vx) * 65535.0) / [Math]::Max(1, $vw - 1))))',
@@ -2488,39 +2861,184 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  $inp.u.mi.dwFlags = $flags; $inp.u.mi.mouseData = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$data), 0)',
       '  return $inp',
       '}',
-      '$events = New-Object "System.Collections.Generic.List[ACInputWin32+INPUT]"',
-      'if ($null -ne $p.x -and $null -ne $p.y) { $events.Add((New-MouseMove ([int]$p.x) ([int]$p.y))) }',
-      'switch ($p.action) {',
-      '  "move" { }',
-      '  "click" { $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseBtn 0x0004)) }',
-      '  "double_click" { $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseBtn 0x0004)); $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseBtn 0x0004)) }',
-      '  "right_click" { $events.Add((New-MouseBtn 0x0008)); $events.Add((New-MouseBtn 0x0010)) }',
-      '  "middle_click" { $events.Add((New-MouseBtn 0x0020)); $events.Add((New-MouseBtn 0x0040)) }',
-      '  "drag" { $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseMove ([int]$p.endX) ([int]$p.endY))); $events.Add((New-MouseBtn 0x0004)) }',
-      '  "scroll" { $events.Add((New-MouseBtn 0x0800 ([int]$p.delta))) }',
+      '$cbInput = [System.Runtime.InteropServices.Marshal]::SizeOf([type][ACInputWin32+INPUT])',
+      '$totalSent = 0',
+      'function Send-MouseBatch($batch) {',
+      '  if ($null -eq $batch -or $batch.Count -eq 0) { return }',
+      '  $arr = $batch.ToArray()',
+      '  $sent = [ACInputWin32]::SendInput([uint32]$arr.Length, $arr, $cbInput)',
+      '  if ($sent -eq 0) { throw "Win32 SendInput mouse dispatch returned 0." }',
+      '  $script:totalSent += [int]$sent',
       '}',
-      '$arr = $events.ToArray()',
-      '$sent = [ACInputWin32]::SendInput([uint32]$arr.Length, $arr, [System.Runtime.InteropServices.Marshal]::SizeOf([type][ACInputWin32+INPUT]))',
-      'if ($sent -eq 0) { throw "Win32 SendInput mouse dispatch returned 0." }',
+      '$resolvedTarget = $null',
+      '$uiaHandled = $false',
+      'if ($null -ne $p.target) {',
+      '  Add-Type -AssemblyName UIAutomationClient',
+      '  Add-Type -AssemblyName UIAutomationTypes',
+      '  $t = $p.target',
+      '  $hw = if ($null -ne $t.hwnd) { [IntPtr][int64]$t.hwnd } else { [ACInputWin32]::GetForegroundWindow() }',
+      '  if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { throw "Target window is unavailable for UI Automation." }',
+      '  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hw)',
+      '  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
+      '  $wantIdx = [int]$t.index',
+      '  $exactHits = New-Object System.Collections.ArrayList',
+      '  $partialHits = New-Object System.Collections.ArrayList',
+      '  $queue = New-Object System.Collections.Queue',
+      '  $queue.Enqueue(@{ el = $root; depth = 0 })',
+      '  $visited = 0; $maxVisit = 1500; $maxDepth = 12',
+      '  while ($queue.Count -gt 0 -and $visited -lt $maxVisit) {',
+      '    $item = $queue.Dequeue()',
+      '    $el = $item.el; $depth = [int]$item.depth; $visited++',
+      '    try {',
+      '      $cur = $el.Current',
+      '      $ctype = try { ($cur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
+      '      $nm = if ($cur.Name) { [string]$cur.Name } else { "" }',
+      '      $aid = if ($cur.AutomationId) { [string]$cur.AutomationId } else { "" }',
+      '      $okType = (-not $t.controlType) -or ($ctype -ieq [string]$t.controlType)',
+      '      $okAid = (-not $t.automationId) -or ($aid -ieq [string]$t.automationId)',
+      '      if ($okType -and $okAid) {',
+      '        if (-not $t.name -or ($nm -ieq [string]$t.name)) {',
+      '          [void]$exactHits.Add($el)',
+      '          if ($exactHits.Count -gt $wantIdx) { break }',
+      '        } elseif ($nm.IndexOf([string]$t.name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {',
+      '          [void]$partialHits.Add($el)',
+      '        }',
+      '      }',
+      '      if ($depth -lt $maxDepth) {',
+      '        $child = try { $walker.GetFirstChild($el) } catch { $null }',
+      '        while ($null -ne $child) {',
+      '          $queue.Enqueue(@{ el = $child; depth = ($depth + 1) })',
+      '          $child = try { $walker.GetNextSibling($child) } catch { $null }',
+      '        }',
+      '      }',
+      '    } catch {}',
+      '  }',
+      '  $pool = if ($exactHits.Count -gt $wantIdx) { $exactHits } elseif ($exactHits.Count -eq 0 -and $partialHits.Count -gt $wantIdx) { $partialHits } else { $null }',
+      '  if ($null -eq $pool) { throw ("No matching UIA target element found at index " + $wantIdx + ".") }',
+      '  $targetEl = $pool[$wantIdx]',
+      '  $tCur = $targetEl.Current',
+      '  $tType = try { ($tCur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
+      '  $tNameRaw = if ($tCur.Name) { [string]$tCur.Name } else { "" }',
+      '  $tName = if ([bool]$tCur.IsPassword) { "[REDACTED_PASSWORD]" } elseif ($tNameRaw.Length -gt 160) { $tNameRaw.Substring(0, 160) } else { $tNameRaw }',
+      '  $tAidRaw = if ($tCur.AutomationId) { [string]$tCur.AutomationId } else { "" }',
+      '  $tAid = if ($tAidRaw.Length -gt 80) { $tAidRaw.Substring(0, 80) } else { $tAidRaw }',
+      '  $tBr = $tCur.BoundingRectangle',
+      '  $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
+      '  $tMethod = "send_input_center"',
+      '  if ($t.invokePattern -and $p.action -eq "click") {',
+      '    $inv = $null; $tog = $null; $scr = $null',
+      '    if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv) -and $null -ne $inv) {',
+      '      $inv.Invoke(); $tMethod = "uia_invoke"; $uiaHandled = $true',
+      '    } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tog) -and $null -ne $tog) {',
+      '      $tog.Toggle(); $tMethod = "uia_toggle"; $uiaHandled = $true',
+      '    } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scr) -and $null -ne $scr) {',
+      '      $scr.ScrollIntoView()',
+      '      $tBr = $targetEl.Current.BoundingRectangle',
+      '      $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
+      '      if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { $tMethod = "uia_scroll_item"; $uiaHandled = $true } else { $tMethod = "uia_scroll_item_send_input" }',
+      '    }',
+      '  }',
+      '  if (-not $uiaHandled) {',
+      '    if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { throw "Resolved UIA target has no clickable bounding rectangle." }',
+      '    $tx = [int][Math]::Round($tBr.X + ($tBr.Width / 2.0))',
+      '    $ty = [int][Math]::Round($tBr.Y + ($tBr.Height / 2.0))',
+      '  }',
+      '  $resolvedTarget = @{ name = $tName; automationId = $tAid; controlType = $tType; bounds = $tBounds; method = $tMethod }',
+      '}',
+      'if (-not $uiaHandled) {',
+      '  $events = New-Object "System.Collections.Generic.List[ACInputWin32+INPUT]"',
+      '  $steps = [int]$p.steps; $holdMs = [int]$p.holdMs',
+      '  if ($p.action -eq "drag") {',
+      '    $events.Add((New-MouseMove ([int]$tx) ([int]$ty)))',
+      '    $events.Add((New-MouseBtn 0x0002))',
+      '    if ($holdMs -gt 0) {',
+      '      Send-MouseBatch $events',
+      '      for ($s = 1; $s -le $steps; $s++) {',
+      '        Start-Sleep -Milliseconds $holdMs',
+      '        $frac = $s / [double]$steps',
+      '        $ix = [int][Math]::Round([int]$tx + ([int]$tex - [int]$tx) * $frac)',
+      '        $iy = [int][Math]::Round([int]$ty + ([int]$tey - [int]$ty) * $frac)',
+      '        $stepBatch = New-Object "System.Collections.Generic.List[ACInputWin32+INPUT]"',
+      '        $stepBatch.Add((New-MouseMove $ix $iy))',
+      '        Send-MouseBatch $stepBatch',
+      '      }',
+      '      Start-Sleep -Milliseconds $holdMs',
+      '      $upBatch = New-Object "System.Collections.Generic.List[ACInputWin32+INPUT]"',
+      '      $upBatch.Add((New-MouseBtn 0x0004))',
+      '      Send-MouseBatch $upBatch',
+      '    } else {',
+      '      for ($s = 1; $s -le $steps; $s++) {',
+      '        $frac = $s / [double]$steps',
+      '        $ix = [int][Math]::Round([int]$tx + ([int]$tex - [int]$tx) * $frac)',
+      '        $iy = [int][Math]::Round([int]$ty + ([int]$tey - [int]$ty) * $frac)',
+      '        $events.Add((New-MouseMove $ix $iy))',
+      '      }',
+      '      $events.Add((New-MouseBtn 0x0004))',
+      '      Send-MouseBatch $events',
+      '    }',
+      '  } else {',
+      '    if ($null -ne $tx -and $null -ne $ty) { $events.Add((New-MouseMove ([int]$tx) ([int]$ty))) }',
+      '    if ($holdMs -gt 0 -and ($p.action -eq "click" -or $p.action -eq "right_click" -or $p.action -eq "middle_click")) {',
+      '      $downFlag = switch ($p.action) { "click" { 0x0002 } "right_click" { 0x0008 } "middle_click" { 0x0020 } }',
+      '      $upFlag = switch ($p.action) { "click" { 0x0004 } "right_click" { 0x0010 } "middle_click" { 0x0040 } }',
+      '      $events.Add((New-MouseBtn ([uint32]$downFlag)))',
+      '      Send-MouseBatch $events',
+      '      Start-Sleep -Milliseconds $holdMs',
+      '      $upBatch = New-Object "System.Collections.Generic.List[ACInputWin32+INPUT]"',
+      '      $upBatch.Add((New-MouseBtn ([uint32]$upFlag)))',
+      '      Send-MouseBatch $upBatch',
+      '    } else {',
+      '      $wheelFlag = if ($p.scrollAxis -eq "horizontal") { [uint32]0x1000 } else { [uint32]0x0800 }',
+      '      switch ($p.action) {',
+      '        "move" { }',
+      '        "click" { $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseBtn 0x0004)) }',
+      '        "double_click" { $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseBtn 0x0004)); $events.Add((New-MouseBtn 0x0002)); $events.Add((New-MouseBtn 0x0004)) }',
+      '        "right_click" { $events.Add((New-MouseBtn 0x0008)); $events.Add((New-MouseBtn 0x0010)) }',
+      '        "middle_click" { $events.Add((New-MouseBtn 0x0020)); $events.Add((New-MouseBtn 0x0040)) }',
+      '        "scroll" { $events.Add((New-MouseBtn $wheelFlag ([int]$p.delta))) }',
+      '      }',
+      '      Send-MouseBatch $events',
+      '    }',
+      '  }',
+      '}',
+      '$stateVerification = $null',
+      'if ($p.verifyState) {',
+      '  Start-Sleep -Milliseconds 50',
+      '  $afterSnap = Get-ForegroundSnapshot',
+      '  $stateVerification = @{ before = $beforeSnap; after = $afterSnap; foregroundChanged = ($beforeSnap.hwnd -ne $afterSnap.hwnd) }',
+      '}',
       '$pt = New-Object ACInputWin32+POINT; [void][ACInputWin32]::GetCursorPos([ref]$pt)',
-      '$res = @{ ok = $true; action = $p.action; dispatchedEvents = [int]$sent; cursor = @{ x = $pt.X; y = $pt.Y } }',
-      'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 4))',
+      '$res = @{ ok = $true; action = $p.action; dispatchedEvents = $totalSent; cursor = @{ x = $pt.X; y = $pt.Y } }',
+      'if ($null -ne $resolvedTarget) { $res.resolvedTarget = $resolvedTarget }',
+      'if ($null -ne $stateVerification) { $res.stateVerification = $stateVerification }',
+      'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 6))',
     ].join('\n');
 
+    const timeoutMs = Math.max(15000, 15000 + (action === 'drag' ? (steps + 1) * holdMs : holdMs));
     return runStaPowerShellJson(CU_INPUT_CSHARP, ps, {
       action,
-      x: args.x ?? null,
-      y: args.y ?? null,
-      endX: args.endX ?? null,
-      endY: args.endY ?? null,
+      coordSpace: psCoordSpace,
+      x: psX,
+      y: psY,
+      endX: psEndX,
+      endY: psEndY,
       delta,
-    }, 15000);
+      steps,
+      holdMs,
+      scrollAxis,
+      target: validatedTarget,
+      verifyState,
+    }, timeoutMs);
   }
 
   async function desktopKeyboardTool(args = {}) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid arguments.');
     const action = args.action;
     if (!['type', 'hotkey', 'key'].includes(action)) throw new Error('Invalid keyboard action.');
+    if (args.verifyState !== undefined && typeof args.verifyState !== 'boolean') {
+      throw new Error('verifyState must be a boolean.');
+    }
+    const verifyState = args.verifyState === true;
 
     let text = '';
     let vks = [];
@@ -2539,6 +3057,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
     }
 
     const ps = [
+      '[ACInputWin32]::EnablePerMonitorDpiV2() | Out-Null',
+      buildForegroundSnapshotPs('ACInputWin32'),
+      '$beforeSnap = if ($p.verifyState) { Get-ForegroundSnapshot } else { $null }',
       'function New-VkInput([uint16]$vk, [bool]$up) {',
       '  $ext = @([uint16]0x21,[uint16]0x22,[uint16]0x23,[uint16]0x24,[uint16]0x25,[uint16]0x26,[uint16]0x27,[uint16]0x28,[uint16]0x2C,[uint16]0x2D,[uint16]0x2E,[uint16]0x5B,[uint16]0x5C,[uint16]0x5D,[uint16]0xA3,[uint16]0xA5)',
       '  $flags = [uint32]0',
@@ -2579,10 +3100,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  $totalSent += [int]$sent',
       '}',
       '$res = @{ ok = $true; action = $p.action; dispatchedEvents = $totalSent }',
-      'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 4))',
+      'if ($p.verifyState) {',
+      '  Start-Sleep -Milliseconds 50',
+      '  $afterSnap = Get-ForegroundSnapshot',
+      '  $res.stateVerification = @{ before = $beforeSnap; after = $afterSnap; foregroundChanged = ($beforeSnap.hwnd -ne $afterSnap.hwnd) }',
+      '}',
+      'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 6))',
     ].join('\n');
 
-    return runStaPowerShellJson(CU_INPUT_CSHARP, ps, { action, text, vks }, 20000);
+    return runStaPowerShellJson(CU_INPUT_CSHARP, ps, { action, text, vks, verifyState }, 20000);
   }
 
   async function desktopClipboardTool(args = {}) {

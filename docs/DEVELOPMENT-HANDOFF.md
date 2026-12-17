@@ -2,6 +2,13 @@
 
 Start here: [2026-12-14 v5.11.0 Cross-Device & Task Continuity handoff (Chinese)](handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md) · [Forge Interface Contract](FORGE-INTERFACE.md) (previous: [2026-12-14 v5.10.0 Auto-Unblock handoff](handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md)).
 
+## 5.13.0 source candidate (2026-12-17)
+
+Candidate `5.13.0` ships the Spartina MCP Federation & Windows CUA upgrades described in [`docs/SPARTINA-MCP-FEDERATION.md`](SPARTINA-MCP-FEDERATION.md):
+- **Opt-In Local/LAN Upstream MCP Federation** (`bridge/upstream-mcp-federation.mjs`, `GET /api/federation`, `/ui` read-only federation card): loads operator-local `%LOCALAPPDATA%\AgentContinueBridge\upstream-mcps.json` (disabled when absent, protected in `bridge/mcp-security.mjs` `SENSITIVE_PATH_PATTERNS`/`SENSITIVE_SHELL_PATTERNS`), enforces SSRF/DNS/redirect guards (`validateUpstreamEndpoint`, `redirect: 'error'`), namespaces `<upstreamId>__<toolName>`, applies per-upstream semaphores and circuit breakers, and inherits OAuth 2.1 / static Bearer auth, HTTP `423` Kill Switch, workspace read-only policy, `taskId`, and `audit.jsonl` receipts.
+- **Windows CUA Upgrades** (`native/desktop-commander/windows-full-mcp.mjs`, synced into `native/bootstrap/payload/windows-full-mcp.mjs`): upgrades Win32 helpers to `EnablePerMonitorDpiV2` with `scaleToSource` and `resolveDesktopMouseCoordinates` across `virtual_px`, `normalized_1000`, and `screenshot_px`, adds semantic UIA element targeting (`validateDesktopTargetSelector`, `ControlViewWalker`, `InvokePattern`/`TogglePattern`/`ScrollItemPattern`), stepped `drag` (`steps`, `holdMs`), `scrollAxis: 'horizontal'`, and optional `verifyState` `titleSha256` receipts.
+- **Relay Custom-Domain `PUBLIC_ORIGIN` Forwarding** (`agent-continue-relay`): validates `PUBLIC_ORIGIN` (`normalizePublicOrigin()`) and forwards `x-forwarded-host` / `x-forwarded-proto: https` for custom-domain and external reverse-proxy CNAME setups.
+
 ## 5.12.2 source candidate (2026-12-17)
 
 Candidate `5.12.2` combines OAuth `offline_access` scope advertisement, RFC 6750/8414 hardening (`/.well-known/oauth-authorization-server/mcp`, `/.well-known/openid-configuration/mcp`, case-insensitive `Bearer` parsing with sanitized 401/403/400/405/404 audit traces), and MCP `2026-07-28` (`server/discover`, `mcp-method`, `mcp-name`) tracing; prioritizes Zero-CF onboarding (`OpenAI Managed Tunnel` + `Tailscale Funnel`, secret-free `detectedTransports`, `winget install Tailscale.Tailscale` quick copy, `login.tailscale.com` activation link extraction, `#switchToPublicOauthBtn`, and official 1-click Cloudflare Workers deploy links); and ships a dedicated Firefox MV3 unpacked kit alongside the Spartina MCP Federation blueprint (`docs/SPARTINA-MCP-FEDERATION.md`).

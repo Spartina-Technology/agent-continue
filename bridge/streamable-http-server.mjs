@@ -31,8 +31,9 @@ import { createExtensionPairing, writePairCodeFile } from './extension-pairing.m
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
+import { createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '5.12.2';
+const BRIDGE_VERSION = '5.13.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -343,6 +344,14 @@ export function createStreamableHttpBridge(options = {}) {
   });
 
   const eventLog = options.eventLog || createBridgeEventLog({ dataDir, now });
+  const upstreamFederation = options.upstreamFederation ?? createUpstreamMcpFederation({
+    dataDir,
+    eventLog,
+    env: options.env,
+    fetchImpl: options.federationFetchImpl ?? options.fetchImpl,
+    lookupImpl: options.federationLookupImpl ?? options.lookupImpl,
+    now,
+  });
   const clientRead = createClientReadCheck({dataDir, now, context:() => {
     if (security.isPaused()) return {code:'bridge-paused'};
     if (oneClickInFlight || selfTestInFlight) return {code:'busy'};
@@ -862,6 +871,7 @@ export function createStreamableHttpBridge(options = {}) {
       security: secState,
       ...(workspace ? {workspaceAccess:workspace.access} : {}),
       capabilities,
+      federation: upstreamFederation.getStatus(),
       clientReadCheckSupported: typeof options.getClientReadContext === 'function',
       layers,
       dotPrompt: secState.fullAccess ? buildDotMaintenancePrompt(`${origin}/mcp`, 'en') :
@@ -1592,8 +1602,95 @@ export function createStreamableHttpBridge(options = {}) {
           TASK_ID_RE.test(toolArgs.idempotencyKey)
         ? toolArgs.idempotencyKey
         : undefined;
+      const isFederated = upstreamFederation.isFederatedTool(toolName);
       const decision = security.evaluateToolCall({ toolName, args: toolArgs, principal });
       const sec = security.getState();
+      if (isFederated) {
+        if (decision.allowed && !sec.fullAccess && !upstreamFederation.isReadOnlyTool(toolName)) {
+          if (upstreamFederation.mayBeReadOnlyTool?.(toolName)) {
+            try {
+              await upstreamFederation.listTools({ allowMutating: false });
+            } catch { /* fail closed below */ }
+          }
+          if (!upstreamFederation.isReadOnlyTool(toolName)) {
+            Object.assign(decision, {
+              allowed: false,
+              code: 'outside_workspace',
+              message: 'Workspace scope does not permit non-read-only federated tool calls.',
+            });
+          }
+        }
+        const parsedFed = parseFederatedToolName(toolName);
+        const routeHint = parsedFed ? `federated:${parsedFed.upstreamId}` : undefined;
+        if (!decision.allowed) {
+          security.recordAudit({
+            principal,
+            toolName,
+            args: formatSshAuditArgs(toolName, toolArgs),
+            outcome: 'blocked',
+            reason: decision.code,
+            durationMs: 0,
+            ...(taskId ? { taskId } : {}),
+            ...(routeHint ? { routeUsed: routeHint } : {}),
+          });
+          return {
+            jsonrpc: '2.0',
+            id: msg.id ?? null,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: decision.message }],
+            },
+          };
+        }
+        const started = now();
+        try {
+          const fedResult = await upstreamFederation.callTool(toolName, toolArgs, { taskId });
+          const durationMs = Math.max(0, now() - started);
+          const failed = Boolean(fedResult?.isError);
+          const structured = fedResult?.structuredContent;
+          security.recordAudit({
+            principal,
+            toolName,
+            args: formatSshAuditArgs(toolName, toolArgs),
+            outcome: failed ? 'error' : 'ok',
+            reason: failed && typeof structured?.error === 'string' ? structured.error : '',
+            durationMs,
+            ...(taskId ? { taskId } : {}),
+            ...(typeof structured?.sha256 === 'string' ? { artifactSha256: structured.sha256 } : {}),
+            ...(typeof (fedResult?.routeUsed || routeHint) === 'string' ? { routeUsed: fedResult?.routeUsed || routeHint } : {}),
+          });
+          return {
+            jsonrpc: '2.0',
+            id: msg.id ?? null,
+            result: {
+              content: fedResult.content,
+              ...(fedResult.isError !== undefined ? { isError: fedResult.isError } : {}),
+              ...(fedResult.structuredContent !== undefined ? { structuredContent: fedResult.structuredContent } : {}),
+            },
+          };
+        } catch (err) {
+          const durationMs = Math.max(0, now() - started);
+          const safeErr = sanitizeAuditString(err?.message || err || 'Upstream federated tool failed.', 240) || 'Upstream federated tool failed.';
+          security.recordAudit({
+            principal,
+            toolName,
+            args: formatSshAuditArgs(toolName, toolArgs),
+            outcome: 'error',
+            reason: sanitizeAuditString(err?.code || safeErr, 80),
+            durationMs,
+            ...(taskId ? { taskId } : {}),
+            ...(routeHint ? { routeUsed: routeHint } : {}),
+          });
+          return {
+            jsonrpc: '2.0',
+            id: msg.id ?? null,
+            result: {
+              isError: true,
+              content: [{ type: 'text', text: safeErr }],
+            },
+          };
+        }
+      }
       const diagnostic = toolName === 'echo' || (selfTest && toolName === 'windows_status');
       if (decision.allowed && !sec.fullAccess && !diagnostic &&
           !workspaceCallAllowed(resolveWorkspaceScope(sec, dataDir), toolName, toolArgs?.path)) {
@@ -1670,19 +1767,33 @@ export function createStreamableHttpBridge(options = {}) {
       const filteredTools = reply.result.tools.filter(tool => sec.fullAccess
         ? sec.computerUseEnabled || !COMPUTER_USE_TOOLS.has(tool.name)
         : caps.httpDiagnosticTools.includes(tool.name) || caps.workspaceTools.includes(tool.name));
+      const annotatedTools = filteredTools.map(annotateToolDefinition);
+      if (!sec.paused) {
+        const nativeNames = new Set(annotatedTools.map(tool => tool.name));
+        try {
+          const federatedTools = await upstreamFederation.listTools({ allowMutating: sec.fullAccess });
+          if (Array.isArray(federatedTools)) {
+            for (const fedTool of federatedTools) {
+              if (!fedTool || typeof fedTool.name !== 'string' || nativeNames.has(fedTool.name)) continue;
+              nativeNames.add(fedTool.name);
+              annotatedTools.push(fedTool);
+            }
+          }
+        } catch { /* federation failure must never degrade native tools/list */ }
+      }
       if (!selfTest) {
         eventLog.record({
           level: 'info',
           category: 'mcp',
           code: 'mcp.tools_list',
-          message: `MCP ${method} served ${filteredTools.length} tools (${sanitizeAuditString(principal, 48)}).`,
+          message: `MCP ${method} served ${annotatedTools.length} tools (${sanitizeAuditString(principal, 48)}).`,
         });
       }
       return {
         ...reply,
         result: {
           ...reply.result,
-          tools: filteredTools.map(annotateToolDefinition),
+          tools: annotatedTools,
         },
       };
     }
@@ -1754,7 +1865,14 @@ export function createStreamableHttpBridge(options = {}) {
       recordBadMcpRequest('batch_mixed');
       return sendJson(res, 400, {jsonrpc:'2.0', error:{code:-32600, message:'A single MCP message is required.'}}, cors);
     }
-    const protocol = inspectMcpRequest(parsed, version);
+    const isFederatedModernCall = !Array.isArray(parsed)
+      && parsed?.method === 'tools/call'
+      && typeof parsed?.params?.name === 'string'
+      && upstreamFederation.isFederatedTool(parsed.params.name);
+    const protocol = inspectMcpRequest(
+      isFederatedModernCall ? { ...parsed, params: { ...parsed.params, name: 'echo' } } : parsed,
+      version,
+    );
     if (protocol || method !== undefined || name !== undefined) {
       const id = parsed?.id;
       const requestId = typeof id === 'string' || Number.isSafeInteger(id) ? {id} : {};
@@ -2556,7 +2674,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.12.2</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.13.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2788,6 +2906,12 @@ export function createStreamableHttpBridge(options = {}) {
               <a id="uiTailscaleEnableLink" class="inline-btn" href="https://login.tailscale.com/" target="_blank" rel="noopener noreferrer" hidden data-i18n="uiTailscaleEnableLink">Enable Tailscale Funnel</a>
             </div>
           </div>
+          <div id="federationCard" class="subcard">
+            <h3 id="federationTitleHeading" data-i18n="federationTitle">Local / LAN Upstream MCP Federation (Read-Only View)</h3>
+            <p class="kv"><strong data-i18n="federationStateLabel">Status:</strong> <span id="federationSummary" data-i18n="federationDisabled">Disabled (opt-in)</span></p>
+            <p class="kv" id="federationConfigNote" hidden></p>
+            <div id="federationList" class="doctor-grid"></div>
+          </div>
           <div id="doctorCard" class="subcard">
             <h3 data-i18n="docTitle">Official tunnel-client doctor checks</h3>
             <p class="kv" id="tunnelDetail">${escapeHtml(tunnelDetail)}</p>
@@ -2862,7 +2986,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.12.2',
+        eyebrow: '本地控制台 · V5.13.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -2942,12 +3066,15 @@ export function createStreamableHttpBridge(options = {}) {
         readCopy:'复制请求', readAnswer:'客户端返回的标记', readFinish:'核对回执', readCancel:'取消',
         selfTestPass: 'Bridge 自检通过，未测试外部客户端调用',
         cuEnableBtn: '桌面控制：开启 (26 工具)', cuDisableBtn: '桌面控制：关闭 (18 工具)',
+        federationTitle: '本机 / 局域网外部 MCP 联邦（只读视图）',
+        federationStateLabel: '状态:',
+        federationDisabled: '已关闭（需本机显式启用 upstream-mcps.json）',
         langNext: 'EN',
         themeToDark: '深色',
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.12.2',
+        eyebrow: 'LOCAL CONSOLE · V5.13.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3027,6 +3154,9 @@ export function createStreamableHttpBridge(options = {}) {
         readCopy:'Copy request', readAnswer:'Marker returned by the client', readFinish:'Check receipt', readCancel:'Cancel',
         selfTestPass: 'Bridge passed. Hosted client calls not tested',
         cuEnableBtn: 'Computer Use: On (26)', cuDisableBtn: 'Computer Use: Off (18)',
+        federationTitle: 'Local / LAN Upstream MCP Federation (Read-Only View)',
+        federationStateLabel: 'Status:',
+        federationDisabled: 'Disabled (opt-in)',
         langNext: '中文',
         themeToDark: 'Dark',
         themeToLight: 'Light',
@@ -3109,6 +3239,41 @@ export function createStreamableHttpBridge(options = {}) {
         empty.className = 'kv';
         empty.textContent = zh ? '未检测到本机浏览器通道。' : 'No local browser channels detected.';
         listEl.append(empty);
+      }
+    }
+
+    function renderFederation(fed) {
+      const summaryEl = document.getElementById('federationSummary');
+      const noteEl = document.getElementById('federationConfigNote');
+      const listEl = document.getElementById('federationList');
+      if (!summaryEl || !listEl) return;
+      const zh = lang === 'zh';
+      listEl.replaceChildren();
+      if (noteEl) {
+        if (fed?.configError) {
+          noteEl.hidden = false;
+          noteEl.textContent = (zh ? '配置错误: ' : 'Config error: ') + String(fed.configError);
+        } else {
+          noteEl.hidden = true;
+          noteEl.textContent = '';
+        }
+      }
+      if (!fed || !fed.configPresent || !fed.enabledCount) {
+        summaryEl.textContent = t('federationDisabled');
+      } else {
+        summaryEl.textContent = zh
+          ? ('已启用 ' + String(fed.enabledCount) + ' / ' + String(fed.upstreamCount || 0) + ' 个上游 · 共 ' + String(fed.totalTools || 0) + ' 个联邦工具')
+          : ('Enabled ' + String(fed.enabledCount) + ' / ' + String(fed.upstreamCount || 0) + ' upstream(s) · ' + String(fed.totalTools || 0) + ' tool(s)');
+      }
+      const ups = Array.isArray(fed?.upstreams) ? fed.upstreams : [];
+      for (const u of ups) {
+        const pill = document.createElement('span');
+        const cls = u.state === 'closed' ? 'doc-pass' : ((u.state === 'open' || u.state === 'invalid') ? 'doc-fail' : '');
+        pill.className = cls ? ('doc-pill ' + cls) : 'doc-pill';
+        const errSuffix = u.lastError ? (' · ' + String(u.lastError)) : '';
+        pill.textContent = String(u.id || '') + ': ' + String(u.state || 'disabled') + ' (' + String(u.toolCount || 0) + ')' + errSuffix;
+        pill.title = String(u.endpointOrigin || '');
+        listEl.append(pill);
       }
     }
 
@@ -3412,6 +3577,7 @@ export function createStreamableHttpBridge(options = {}) {
       if (bkStatusEl) bkStatusEl.textContent = (bk.enabled ? (bk.state || 'standby') : 'stopped') + (bk.activeFailover ? ' [FAILOVER ACTIVE]' : '') + (bk.error ? (' · ' + bk.error) : '');
       if (bkUrlEl) bkUrlEl.textContent = bk.mcpUrl || (bk.enabled && bk.provider ? (bk.provider + ' (' + (bk.state || 'standby') + ')') : '-');
       if (bkSelect && !userSelectedBackup && bkSelect !== document.activeElement) bkSelect.value = bk.enabled ? (bk.provider || '') : '';
+      renderFederation(status.federation);
     }
 
     function renderLogsSection(logsData) {
@@ -3521,7 +3687,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.12.2'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.13.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -4487,6 +4653,12 @@ export function createStreamableHttpBridge(options = {}) {
             upgradeBlockers: upgradeBlockers(1),
           });
         }
+        if (req.method === 'GET' && pathname === '/api/federation') {
+          return sendJson(res, 200, {
+            ok: true,
+            ...upstreamFederation.getStatus(),
+          });
+        }
         if (req.method === 'GET' && pathname === '/api/logs') {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
             level: url.searchParams.get('level') || '',
@@ -4933,6 +5105,7 @@ export function createStreamableHttpBridge(options = {}) {
     security,
     eventLog,
     mcpRuntime,
+    upstreamFederation,
     pairing: extPairing,
     localControlToken,
     localTokenFile,
