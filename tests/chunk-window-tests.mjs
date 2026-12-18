@@ -34,7 +34,7 @@ for (const text of ['a'.repeat(2048), 'a\n\nb\nc\u{1F680}'.repeat(300), '\n'.rep
     }
   }
 }
-const simulate = new Script('(delays, counters, lengthFor = size => size) => { const metrics = { counters }; let chunkSize = 1000;'+
+const simulate = new Script('(delays, counters, lengthFor = size => size) => { const metrics = { counters }; const usedBatch = false; let chunkSize = 1000;'+
   block('let prevSlowRate = 0;', 'const readChunkDraft') +
   'return delays.map(chunkElapsed => { const chunk = {length: lengthFor(chunkSize)};' +
   block('const isolatedStall =', 'if (offset < logicalValue.length)') +

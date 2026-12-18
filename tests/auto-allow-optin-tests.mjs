@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DEFAULT_CONFIG, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, DEFAULT_TAKEOVER_REPLY_EN, DEFAULT_TAKEOVER_REPLY_ZH } from '../config.js';
+import { DEFAULT_CONFIG, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, DEFAULT_TAKEOVER_REPLY_EN, DEFAULT_TAKEOVER_REPLY_ZH, DEFAULT_APPROVAL_PROMPT_REPLY_EN, DEFAULT_APPROVAL_PROMPT_REPLY_ZH } from '../config.js';
 import { pageAction } from '../adapter.js';
 import { buildActivityExport } from '../activity-export.js';
 import { setLanguage } from '../i18n.js';
@@ -2740,4 +2740,235 @@ window.chrome = {
   } finally {
     await browser.close();
   }
+});
+
+test('autoAllowPromptFallback defaults false, gates approval-unclickable reply with dedup and cap, and keeps hard safety paused', async () => {
+  assert.equal(DEFAULT_CONFIG.autoAllow, false);
+  assert.equal(DEFAULT_CONFIG.autoAllowPromptFallback, false);
+  assert.equal(readConfig({ prompt: 'Run' }).autoAllowPromptFallback, false);
+  assert.equal(readConfig({ prompt: 'Run', autoAllow: true, autoAllowPromptFallback: true }).autoAllowPromptFallback, true);
+  for (const badBool of ['true', 1, {}]) {
+    assert.throws(() => readConfig({ prompt: 'Run', autoAllowPromptFallback: badBool }));
+  }
+  assert.equal(resolvedApprovalPromptReply('zh_CN'), DEFAULT_APPROVAL_PROMPT_REPLY_ZH);
+  assert.equal(resolvedApprovalPromptReply('en'), DEFAULT_APPROVAL_PROMPT_REPLY_EN);
+  assert.equal(/[\u4e00-\u9fff]/.test(DEFAULT_APPROVAL_PROMPT_REPLY_EN), false);
+
+  const sanitized = buildActivityExport({
+    now: 1_760_000_000_000,
+    logs: [
+      { at: 1_759_999_999_000, event: 'busy', message: 'PRIVATE_MSG', diagnostic: { code: 'approval-unclickable', autoAllowPromptFallback: true, optionCount: 3, evidence: ['approval-card', 'unclickable-routine', 'bogus'] } },
+      { at: 1_759_999_999_500, event: 'takeover-replied', message: 'PRIVATE_MSG', diagnostic: { code: 'approval-prompt-replied', autoAllowPromptFallback: true, manualReply: false, evidence: ['approval-card', 'unclickable-routine'] } },
+    ],
+  });
+  assert.equal(JSON.stringify(sanitized).includes('PRIVATE_MSG'), false);
+  assert.equal(JSON.stringify(sanitized).includes('bogus'), false);
+  assert.equal(sanitized.logs[0].diagnostic.code, 'approval-unclickable');
+  assert.equal(sanitized.logs[0].diagnostic.autoAllowPromptFallback, true);
+  assert.deepEqual(sanitized.logs[0].diagnostic.evidence, ['approval-card', 'unclickable-routine']);
+  assert.equal(sanitized.logs[1].diagnostic.code, 'approval-prompt-replied');
+
+  const url = 'https://chatgpt.com/dots/home';
+  const listeners = { onMessage: [], onAlarm: [], onRemoved: [], onUpdated: [], onStartup: [], onCommand: [], onInstalled: [], onConnect: [] };
+  const state = {
+    session: {},
+    local: {},
+    alarms: new Map(),
+    tabs: new Map([[9, { id: 9, url, title: 'Your dot', status: 'complete', active: true, autoDiscardable: true }]]),
+    injections: [],
+    probeArgs: [],
+    sendArgs: [],
+  };
+  let probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~a1', assistantCount: 1 });
+  let sendHandler = async () => ({ status: 'sent', assistantToken: 'acct~dot~Msg~a2', assistantCount: 2, identity: 'acct~dot' });
+  const copy = v => v === undefined ? undefined : structuredClone(v);
+  const mkArea = area => ({
+    async get(k) { return Object.fromEntries((Array.isArray(k) ? k : [k]).map(key => [key, copy(state[area][key])])); },
+    async set(v) { Object.assign(state[area], copy(v)); },
+    async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete state[area][key]; },
+    async setAccessLevel() {},
+  });
+  globalThis.chrome = {
+    storage: { session: mkArea('session'), local: mkArea('local') },
+    action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {} },
+    alarms: { async get(n) { return state.alarms.get(n); }, async clear(n) { return state.alarms.delete(n); }, async create(n, v) { state.alarms.set(n, { name: n, ...v }); }, onAlarm: { addListener: fn => listeners.onAlarm.push(fn) } },
+    permissions: { async contains() { return false; } },
+    power: { requestKeepAwake() {}, releaseKeepAwake() {} },
+    tabs: {
+      async query(q = {}) { return [...state.tabs.values()].filter(t => !q.url || t.url.startsWith('https://chatgpt.com/')).map(copy); },
+      async get(id) { if (!state.tabs.has(id)) throw new Error('missing'); return copy(state.tabs.get(id)); },
+      async sendMessage() { return {}; },
+      async update(id, upd) { Object.assign(state.tabs.get(id), upd); return copy(state.tabs.get(id)); },
+      onRemoved: { addListener: fn => listeners.onRemoved.push(fn) },
+      onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
+    },
+    scripting: {
+      async executeScript(req) {
+        state.injections.push(req);
+        const arg = req.args?.[0];
+        if (arg?.mode === 'check') {
+          state.probeArgs.push(arg);
+          return [{ frameId: 0, result: await probeHandler(arg) }];
+        }
+        state.sendArgs.push(arg);
+        return [{ frameId: 0, result: await sendHandler(arg) }];
+      },
+    },
+    runtime: {
+      id: 'ext-fallback-id',
+      getURL: p => 'chrome-extension://ext-fallback-id/' + p,
+      onMessage: { addListener: fn => listeners.onMessage.push(fn) },
+      onStartup: { addListener: fn => listeners.onStartup.push(fn) },
+      onInstalled: { addListener: fn => listeners.onInstalled.push(fn) },
+      onConnect: { addListener: fn => listeners.onConnect.push(fn) },
+      async sendMessage() {},
+    },
+    commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
+  };
+  await setLanguage('en');
+  await import(pathToFileURL(path.join(root, 'background.js')).href + '?fallback-test=1');
+  const panel = { id: 'ext-fallback-id', url: 'chrome-extension://ext-fallback-id/popup.html' };
+  const pageSender = { id: 'ext-fallback-id', tab: copy(state.tabs.get(9)), frameId: 0, url };
+  const msg = (m, s = panel) => new Promise(resolve => listeners.onMessage[0](m, s, resolve));
+  assert.equal((await msg({ type: 'GET_STATE' })).ok, true);
+
+  // autoAllow=false + autoAllowPromptFallback=true must pass false into pageAction and stay blocked.
+  await msg({ type: 'START', tabId: 9, targetUrl: url, config: { prompt: 'Keep going', autoAllow: false, autoAllowPromptFallback: true } });
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.sendArgs.at(-1).autoAllowPromptFallback, false);
+
+  // autoAllow=true + autoAllowPromptFallback=false: approval-unclickable must NOT reply.
+  await msg({ type: 'START', tabId: 9, targetUrl: url, config: { prompt: 'Keep going', autoAllow: true, autoAllowPromptFallback: false } });
+  probeHandler = async () => ({ status: 'blocked', diagnosticCode: 'approval-unclickable', surface: 'inline-card', optionCount: 3, takeoverAssistantToken: 'tok-off', evidenceFlags: ['approval-card', 'unclickable-routine'] });
+  state.sendArgs = [];
+  await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender);
+  assert.equal(state.probeArgs.at(-1).autoAllowPromptFallback, false);
+  assert.equal(state.sendArgs.length, 0);
+  assert.equal(state.session.job.lastDiagnosticCode, 'approval-unclickable');
+  assert.equal(state.session.job.needsAttention, true);
+
+  // autoAllow=true + autoAllowPromptFallback=true (even with autoAuthorizeTakeover=false): 1-shot reply, no sentCount consumption, deduped!
+  probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~a1', assistantCount: 1 });
+  await msg({ type: 'START', tabId: 9, targetUrl: url, config: { prompt: 'Keep going', mode: 'queue-loop', queue: [{ name: 'Q1', text: 'First task' }], autoAllow: true, autoAllowPromptFallback: true, autoAuthorizeTakeover: false } });
+  probeHandler = async () => ({ status: 'blocked', diagnosticCode: 'approval-unclickable', surface: 'inline-card', optionCount: 3, takeoverAssistantToken: 'tok-fb-1', takeoverLanguage: 'en', evidenceFlags: ['approval-card', 'unclickable-routine'] });
+  state.sendArgs = [];
+  sendHandler = async () => ({ status: 'sent', assistantToken: 'tok-fb-1', assistantCount: 2, identity: 'acct~dot' });
+  const r1 = await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender);
+  assert.equal(r1.ok, true);
+  assert.equal(state.probeArgs.at(-1).autoAllowPromptFallback, true);
+  assert.equal(state.sendArgs.length, 1);
+  assert.equal(state.sendArgs[0].prompt, DEFAULT_APPROVAL_PROMPT_REPLY_EN);
+  assert.equal(state.sendArgs[0].autoAllowPromptFallback, false, 'fallback send must not recursively enable prompt fallback');
+  assert.equal(state.session.job.sentCount, 0);
+  assert.equal(state.session.job.queueIndex, 0);
+  assert.equal(state.session.job.consecutiveTakeoverReplies, 1);
+  assert.equal(state.session.job.lastTakeoverToken, 'tok-fb-1');
+  const repliedLog = state.local.logs.at(-1);
+  assert.equal(repliedLog.event, 'takeover-replied');
+  assert.equal(repliedLog.diagnostic.code, 'approval-prompt-replied');
+  assert.deepEqual(repliedLog.diagnostic.evidence, ['approval-card', 'unclickable-routine']);
+
+  // Duplicate token MUST NOT send again.
+  await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender);
+  assert.equal(state.sendArgs.length, 1, 'duplicate token must be deduplicated');
+
+  // Hard safety codes MUST still pause with zero prompt replies!
+  for (const guardCode of ['oauth-required', 'captcha-required', 'decision-blocked-safety']) {
+    probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~g', assistantCount: 1 });
+    await msg({ type: 'START', tabId: 9, targetUrl: url, config: { prompt: 'Keep going', autoAllow: true, autoAllowPromptFallback: true, autoAuthorizeTakeover: false } });
+    probeHandler = async () => ({ status: 'blocked', diagnosticCode: guardCode, takeoverAssistantToken: `tok-${guardCode}` });
+    state.sendArgs = [];
+    await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender);
+    assert.equal(state.sendArgs.length, 0, `${guardCode} must never trigger prompt fallback`);
+    assert.equal(state.session.job.enabled, false, `${guardCode} must pause`);
+    assert.equal(state.session.job.lastDiagnosticCode, guardCode);
+  }
+  // 2nd & 3rd succeed via SEND_NOW path too (Chinese prompt -> Chinese reply); 4th pauses cleanly.
+  probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~cap', assistantCount: 1 });
+  await msg({ type: 'START', tabId: 9, targetUrl: url, config: { prompt: '继续推进', autoAllow: true, autoAllowPromptFallback: true } });
+  let sendSeq = 0;
+  state.sendArgs = [];
+  sendHandler = async args => {
+    sendSeq++;
+    if (args.isTakeoverReply) return { status: 'sent', assistantToken: `tok-cap-${sendSeq}`, assistantCount: sendSeq, identity: 'acct~dot' };
+    return { status: 'blocked', retryable: false, diagnosticCode: 'approval-unclickable', takeoverAssistantToken: `tok-cap-${sendSeq}`, takeoverLanguage: 'zh_CN', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+  };
+  await msg({ type: 'SEND_NOW' });
+  await msg({ type: 'SEND_NOW' });
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.session.job.consecutiveTakeoverReplies, 3);
+  assert.equal(state.session.job.enabled, true);
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).at(-1).prompt, DEFAULT_APPROVAL_PROMPT_REPLY_ZH);
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.session.job.enabled, false, '4th consecutive fallback reply must pause');
+  assert.equal(state.session.job.lastDiagnosticCode, 'approval-unclickable');
+});
+
+test('content.js skips MutationObserver walks while scanTimer is pending and avoids innerText reflow on large normal Dot DOMs', async () => {
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(path.join(root, 'content.js'), 'utf8');
+  let timerCb = null;
+  let idleCb = null;
+  let observerCb = null;
+  let queryCalls = 0;
+  let innerTextReads = 0;
+  let closestCalls = 0;
+  const makeNode = (text, tagName = 'DIV') => ({
+    nodeType: 1,
+    tagName,
+    isConnected: true,
+    childElementCount: 0,
+    disabled: false,
+    textContent: text,
+    get innerText() { innerTextReads++; return text; },
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    matches: () => false,
+    closest: () => { closestCalls++; return null; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ width: 100, height: 24 }),
+    parentElement: null,
+    classList: { contains: () => false },
+  });
+  let controlQueryCalls = 0;
+  const doc = {
+    body: makeNode(''),
+    documentElement: makeNode('', 'HTML'),
+    visibilityState: 'visible',
+    querySelector: () => null,
+    querySelectorAll(sel) {
+      queryCalls++;
+      if (sel.includes('button, [role="button"]')) {
+        controlQueryCalls++;
+        return [makeNode('Copy', 'BUTTON')];
+      }
+      if (sel.includes('article.message-row:not(.self)')) return [makeNode('Ordinary completed progress update without approvals.')];
+      return [];
+    },
+  };
+  const ctx = {
+    document: doc,
+    window: { location: { hostname: 'chatgpt.com', pathname: '/dots/perf-test' }, addEventListener() {} },
+    chrome: { runtime: { id: 'perf-ext', onMessage: { addListener() {} }, sendMessage: async () => ({ ok: true }) } },
+    setTimeout(fn) { timerCb = fn; return 1; },
+    clearTimeout() { timerCb = null; },
+    requestIdleCallback(fn) { idleCb = fn; },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto', position: 'static' }),
+    MutationObserver: class { constructor(cb) { observerCb = cb; } observe() {} },
+    WeakMap, Map, Set, Date, Math, Array, Object, Number, String, Boolean, RegExp, JSON,
+  };
+  vm.runInNewContext(src, ctx);
+  assert.ok(typeof timerCb === 'function' && typeof observerCb === 'function');
+  // While initial scanTimer is pending, a burst of 1000 mutations must skip closest() entirely.
+  const mutTarget = { nodeType: 1, closest() { closestCalls++; return null; } };
+  observerCb(Array.from({ length: 1000 }, () => ({ target: mutTarget })));
+  assert.equal(closestCalls, 0, 'MutationObserver must skip subtree traversal while scanTimer covers next gap');
+  const fire = timerCb;
+  timerCb = null;
+  fire();
+  await idleCb();
+  assert.equal(innerTextReads, 0, 'ordinary Dot turns must not trigger innerText layout reflows');
+  assert.equal(controlQueryCalls, 1, 'allControlsSelector must be queried only once per scan tick');
+  assert.ok(queryCalls <= 7, `expected <= 7 querySelectorAll calls per scan, got ${queryCalls}`);
 });

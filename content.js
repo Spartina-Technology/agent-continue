@@ -275,8 +275,64 @@
     return isElementVisible(el, styleCache);
   }
 
-  function getDedupedUserTurns(overlayRoots) {
+  const allControlsSelector = 'button, [role="button"], [role="option"], [role="radio"], gem-button';
+  const createScanCache = () => ({
+    nodeText: new WeakMap(),
+    userTurnsRaw: undefined,
+    dedupedUserTurns: undefined,
+    lastUserTurn: undefined,
+    lastUserTurnOverlayRef: undefined,
+    assistantScanNodes: undefined,
+    allControls: undefined,
+    dialogs: undefined,
+    hasGlobalCaptcha: undefined,
+    stopVisible: undefined,
+  });
+  function getNodeText(node, scanCache = null) {
+    if (!node) return '';
+    if (scanCache) {
+      if (scanCache.nodeText.has(node)) return scanCache.nodeText.get(node);
+      const val = String(node.textContent || '');
+      scanCache.nodeText.set(node, val);
+      return val;
+    }
+    return String(node.textContent || '');
+  }
+  function getUserTurnNodes(scanCache = null) {
+    if (scanCache && scanCache.userTurnsRaw !== undefined) return scanCache.userTurnsRaw;
     const raw = document.querySelectorAll(userTurnSelector);
+    if (scanCache) scanCache.userTurnsRaw = raw;
+    return raw;
+  }
+  function getAssistantScanNodes(scanCache = null) {
+    if (scanCache && scanCache.assistantScanNodes !== undefined) return scanCache.assistantScanNodes;
+    const raw = document.querySelectorAll(assistantTurnScanSelector);
+    if (scanCache) scanCache.assistantScanNodes = raw;
+    return raw;
+  }
+  function getAllControlNodes(scanCache = null) {
+    if (scanCache && scanCache.allControls !== undefined) return scanCache.allControls;
+    const raw = document.querySelectorAll(allControlsSelector);
+    if (scanCache) scanCache.allControls = raw;
+    return raw;
+  }
+  function getVisibleDialogs(overlayRoots, styleCache, scanCache = null) {
+    if (scanCache && scanCache.dialogs !== undefined) return scanCache.dialogs;
+    const rawDialogs = document.querySelectorAll(overlaySelector);
+    const dialogs = [];
+    for (let i = 0; i < rawDialogs.length; i++) {
+      const d = rawDialogs[i];
+      if (isVisibleNonOverlay(d, { allowOverlay: true, overlayRoots, styleCache })) dialogs.push(d);
+    }
+    if (scanCache) scanCache.dialogs = dialogs;
+    return dialogs;
+  }
+
+  function getDedupedUserTurns(overlayRoots, scanCache = null) {
+    if (scanCache && scanCache.dedupedUserTurns !== undefined && scanCache.lastUserTurnOverlayRef === overlayRoots) {
+      return scanCache.dedupedUserTurns;
+    }
+    const raw = getUserTurnNodes(scanCache);
     const geminiOrClaude = isGeminiSite() || isClaudeSite();
     const nodes = [];
     const seen = new Set();
@@ -291,20 +347,33 @@
         nodes.push(target);
       }
     }
+    if (scanCache) {
+      scanCache.dedupedUserTurns = nodes;
+      scanCache.lastUserTurnOverlayRef = overlayRoots;
+      scanCache.lastUserTurn = nodes.at(-1) || null;
+    }
     return nodes;
   }
 
-  function getLastUserTurn(overlayRoots) {
-    if (isGeminiSite() || isClaudeSite()) return getDedupedUserTurns(overlayRoots).at(-1) || null;
-    const raw = document.querySelectorAll(userTurnSelector);
+  function getLastUserTurn(overlayRoots, scanCache = null) {
+    if (scanCache && scanCache.lastUserTurn !== undefined && scanCache.lastUserTurnOverlayRef === overlayRoots) {
+      return scanCache.lastUserTurn;
+    }
+    if (isGeminiSite() || isClaudeSite()) return getDedupedUserTurns(overlayRoots, scanCache).at(-1) || null;
+    const raw = getUserTurnNodes(scanCache);
     const skipSelector = sidebarSelector + ', [hidden], [inert]';
+    let found = null;
     for (let i = raw.length - 1; i >= 0; i--) {
       const el = raw[i];
       if (el.closest?.(skipSelector) || isInOverlay(el, overlayRoots)) continue;
       const target = el.querySelector?.('.message-body') || el;
-      if (!target.closest?.(skipSelector) && !isInOverlay(target, overlayRoots)) return target;
+      if (!target.closest?.(skipSelector) && !isInOverlay(target, overlayRoots)) { found = target; break; }
     }
-    return null;
+    if (scanCache) {
+      scanCache.lastUserTurn = found;
+      scanCache.lastUserTurnOverlayRef = overlayRoots;
+    }
+    return found;
   }
 
   function readButtonText(node) {
@@ -329,8 +398,16 @@
   }
 
   const captchaWidgetSelector = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .cf-turnstile, .g-recaptcha';
-  const hasAnsweredReplyMarker = (rootEl, anchorEl = rootEl) => {
+  const getHasGlobalCaptcha = (scanCache = null) => {
+    if (scanCache && scanCache.hasGlobalCaptcha !== undefined) return scanCache.hasGlobalCaptcha;
+    const found = Boolean(document.querySelector(captchaWidgetSelector));
+    if (scanCache) scanCache.hasGlobalCaptcha = found;
+    return found;
+  };
+  const hasAnsweredReplyMarker = (rootEl, anchorEl = rootEl, scanCache = null) => {
     if (!rootEl) return false;
+    const fullText = getNodeText(rootEl, scanCache);
+    if (!fullText || !/(?:\brepl(?:y|ies)\b|条回复|↪)/i.test(fullText)) return false;
     const isAfterOrInsideAnchor = n => !anchorEl || anchorEl.contains(n) || (
       anchorEl !== n
       && !n.contains(anchorEl)
@@ -348,11 +425,11 @@
     }
     return false;
   };
-  function hasUnansweredRoutineToolCard(overlayRoots, styleCache) {
+  function hasUnansweredRoutineToolCard(overlayRoots, styleCache, scanCache = null) {
     if (!document.body) return { found: false };
     const nowMs = Date.now();
     const dotPage = isDotPage();
-    const lastUserTurn = getLastUserTurn(overlayRoots);
+    const lastUserTurn = getLastUserTurn(overlayRoots, scanCache);
     const isElementPointerNone = el => {
       try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
     };
@@ -364,15 +441,10 @@
       && typeof Node !== 'undefined'
       && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
     );
-    const hasGlobalCaptchaWidget = Boolean(document.querySelector(captchaWidgetSelector));
-    const rawDialogs = document.querySelectorAll(overlaySelector);
-    const dialogs = [];
-    for (let i = 0; i < rawDialogs.length; i++) {
-      const d = rawDialogs[i];
-      if (isVisibleNonOverlay(d, { allowOverlay: true, overlayRoots, styleCache })) dialogs.push(d);
-    }
+    const hasGlobalCaptchaWidget = getHasGlobalCaptcha(scanCache);
+    const dialogs = getVisibleDialogs(overlayRoots, styleCache, scanCache);
     const dialogSet = new Set(dialogs);
-    const rawTurns = document.querySelectorAll(assistantTurnScanSelector);
+    const rawTurns = getAssistantScanNodes(scanCache);
     const visibleTurns = [];
     const geminiOrClaude = isGeminiSite() || isClaudeSite();
     if (geminiOrClaude) {
@@ -390,9 +462,9 @@
     const recentTurns = visibleTurns.slice(-2);
     const latestTurn = recentTurns.at(-1) || null;
     const inlineRoots = [];
-    const controlSel = 'button, [role="button"], [role="option"], [role="radio"], gem-button';
+    const controlSel = allControlsSelector;
     const excludedRoot = '[data-message-author-role="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
-    const allButtons = document.querySelectorAll(controlSel);
+    const allButtons = getAllControlNodes(scanCache);
     const isMdcDisabled = el => {
       if (!el) return false;
       if (el.classList?.contains?.('mat-mdc-button-disabled') || el.classList?.contains?.('gem-button-disabled')) return true;
@@ -401,12 +473,12 @@
     };
     for (let i = 0; i < allButtons.length; i++) {
       const btn = allButtons[i];
+      if (!btn?.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
       if (btn?.matches?.('gem-button') && btn.querySelector?.('button, [role="button"]')) continue;
       const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
-      if (!btn?.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true'
-          || isMdcDisabled(btn)
-          || btn.closest?.('[inert], [aria-disabled="true"]')
-          || btn.childElementCount > maxKids) continue;
+      if (btn.childElementCount > maxKids) continue;
+      if (lastUserTurn && isStrictlyBefore(btn, lastUserTurn)) continue;
+      if (isMdcDisabled(btn) || btn.closest?.('[inert], [aria-disabled="true"]')) continue;
       const rawTxt = btn.textContent;
       if (rawTxt && rawTxt.length > 180) continue;
       const t = (rawTxt ? readButtonText(btn) : '') || String(btn.getAttribute?.('aria-label') || '').trim();
@@ -419,19 +491,18 @@
       const denyAnchor = denyOptionRegex.test(cleanT);
       if (!denyAnchor && !recAnchor) continue;
       if (btn.closest?.(excludedRoot)) continue;
-      if (lastUserTurn && isStrictlyBefore(btn, lastUserTurn)) continue;
       if (isElementPointerNone(btn) || !isVisibleNonOverlay(btn, { overlayRoots, styleCache })) continue;
       let curr = btn.parentElement;
       for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++, curr = curr.parentElement) {
         if (curr.getAttribute('aria-hidden') === 'true' || curr.closest?.(excludedRoot)) break;
         if (FORBIDDEN_HIDE_TAGS.has(String(curr.tagName || '').toUpperCase())) continue;
-        const len = (curr.textContent || '').length;
-        if (len > 4000) break;
+        const currFullText = getNodeText(curr, scanCache);
+        if (currFullText.length > 4000) break;
         if (!isVisibleNonOverlay(curr, { overlayRoots, styleCache })) break;
         if (curr.querySelectorAll(allTurnRootSelector).length > 1) break;
-        if (inlineRoots.includes(curr)) break;
+        if (inlineRoots.includes(curr) || recentTurns.includes(curr)) break;
         const cardBtns = curr.querySelectorAll(controlSel);
-        if (toolPromptPattern.test(curr.textContent?.slice(0, 4000) || '') || (dotPage && cardBtns.length >= 2 && cardBtns.length <= 6)) {
+        if (toolPromptPattern.test(currFullText.slice(0, 4000)) || (dotPage && cardBtns.length >= 2 && cardBtns.length <= 6)) {
           inlineRoots.push(curr);
           break;
         }
@@ -478,8 +549,8 @@
         ? root.parentElement
         : null;
       const turnOrCardRoot = turnArticle || safeParent || root;
-      const rootText = root.textContent?.slice(0, 4000) || '';
-      const turnText = turnOrCardRoot === root ? rootText : (turnOrCardRoot.textContent?.slice(0, 4000) || '');
+      const rootText = getNodeText(root, scanCache).slice(0, 4000);
+      const turnText = turnOrCardRoot === root ? rootText : getNodeText(turnOrCardRoot, scanCache).slice(0, 4000);
       if (hasGlobalCaptchaWidget
           || root.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
           || captchaPattern.test(rootText) || captchaPattern.test(turnText)
@@ -493,7 +564,7 @@
       const isTurnRoot = recentTurns.includes(root);
       const turnAnswered = dotPage && !fromDialog && (
         (latestTurn && isTurnRoot && root !== latestTurn && isStrictlyBefore(root, latestTurn))
-        || hasAnsweredReplyMarker(turnOrCardRoot, root)
+        || hasAnsweredReplyMarker(turnOrCardRoot, root, scanCache)
       );
       if (turnAnswered || isChoiceAlreadyClicked(root)) continue;
       let sawAllow = false;
@@ -672,14 +743,14 @@
     return token;
   }
 
-  function findDotSignInCardToken(overlayRoots, styleCache) {
+  function findDotSignInCardToken(overlayRoots, styleCache, scanCache = null) {
     if (!document.body || !isDotPage()) return null;
     pruneTrackedCardTokens(overlayRoots, styleCache);
     const dotPage = isDotPage();
     let cachedUserStats = null;
     const getUserStats = () => {
       if (cachedUserStats) return cachedUserStats;
-      const userTurns = dotPage ? getDedupedUserTurns(overlayRoots) : [];
+      const userTurns = dotPage ? getDedupedUserTurns(overlayRoots, scanCache) : [];
       cachedUserStats = {
         lastUserTurn: userTurns.length ? userTurns[userTurns.length - 1] : null,
         userCount: userTurns.length,
@@ -687,11 +758,12 @@
       return cachedUserStats;
     };
     if (dotPage) {
-      const rawDialogs = document.querySelectorAll(overlaySelector);
-      for (let i = 0; i < rawDialogs.length; i++) {
-        const dlg = rawDialogs[i];
-        if (!isVisibleNonOverlay(dlg, { allowOverlay: true, overlayRoots, styleCache })) continue;
-        const dlgText = stripClosedSignInLines((dlg.innerText ?? dlg.textContent ?? '').trim());
+      const dialogs = getVisibleDialogs(overlayRoots, styleCache, scanCache);
+      for (let i = 0; i < dialogs.length; i++) {
+        const dlg = dialogs[i];
+        const rawDlgTc = getNodeText(dlg, scanCache);
+        if (!dotSignInModalPattern.test(rawDlgTc) && !closedSignInCardPattern.test(rawDlgTc)) continue;
+        const dlgText = stripClosedSignInLines((dlg.innerText ?? rawDlgTc).trim());
         if (dlgText && dotSignInModalPattern.test(dlgText) && !captchaPattern.test(dlgText)) {
           const { userCount } = getUserStats();
           return {
@@ -702,12 +774,13 @@
       }
     }
     const handbackPattern = /^(?:give\s+control\s+back|hand\s+(?:control\s+)?back|return\s+control|交回控制权|归还控制权)$/i;
-    const controlBtns = document.querySelectorAll('button, [role="button"]');
+    const controlBtns = getAllControlNodes(scanCache);
     const handbackBtns = [];
     const signInBtns = [];
     for (let i = 0; i < controlBtns.length; i++) {
       const btn = controlBtns[i];
       if (!btn?.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true' || btn.childElementCount > 4) continue;
+      if (String(btn.tagName || '').toUpperCase() !== 'BUTTON' && btn.getAttribute?.('role') !== 'button') continue;
       const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
       if (!txt || txt.length > 48) continue;
       const isHandback = handbackPattern.test(txt);
@@ -726,7 +799,11 @@
       let curr = btn.parentElement;
       for (let depth = 0; depth < 8 && curr && curr !== document.body && curr !== document.documentElement; depth++, curr = curr.parentElement) {
         if (!isVisibleNonOverlay(curr, { overlayRoots, styleCache })) break;
-        const rawCurrText = curr.innerText ?? curr.textContent ?? '';
+        const rawCurrTc = getNodeText(curr, scanCache);
+        if (!rawCurrTc || rawCurrTc.length > 1500) break;
+        if (closedSignInCardPattern.test(rawCurrTc)) break;
+        if (!signInCardTextPattern.test(rawCurrTc)) continue;
+        const rawCurrText = curr.innerText ?? rawCurrTc;
         const cardText = stripClosedSignInLines(rawCurrText).trim();
         if (!cardText || cardText.length > 1500) break;
         if (curr.querySelectorAll('article.message-row, [data-message-author-role], [role="textbox"]').length > 1) break;
@@ -754,9 +831,15 @@
     }
     return false;
   }
+  function isStopControlVisible(overlayRoots, styleCache, scanCache = null) {
+    if (scanCache && scanCache.stopVisible !== undefined) return scanCache.stopVisible;
+    const visible = hasAnyVisibleControl(stopControlSelector, overlayRoots, styleCache);
+    if (scanCache) scanCache.stopVisible = visible;
+    return visible;
+  }
 
-  function isIdleForTakeover(overlayRoots, mainEditor, styleCache) {
-    if (hasAnyVisibleControl(stopControlSelector, overlayRoots, styleCache)) {
+  function isIdleForTakeover(overlayRoots, mainEditor, styleCache, scanCache = null) {
+    if (isStopControlVisible(overlayRoots, styleCache, scanCache)) {
       return false;
     }
     const dotPage = isDotPage();
@@ -794,21 +877,22 @@
     return false;
   }
 
-  function observeIdleTakeoverPrompt(overlayCtx, styleCache) {
+  function observeIdleTakeoverPrompt(overlayCtx, styleCache, scanCache = null) {
     if (!document.body || !isDotPage()) return null;
     const { overlayRoots, mainEditor } = overlayCtx;
-    const cardToken = findDotSignInCardToken(overlayRoots, styleCache);
+    const cardToken = findDotSignInCardToken(overlayRoots, styleCache, scanCache);
     if (cardToken) return cardToken;
-    if (!isIdleForTakeover(overlayRoots, mainEditor, styleCache)) return null;
+    if (!isIdleForTakeover(overlayRoots, mainEditor, styleCache, scanCache)) return null;
     const dotPage = isDotPage();
     const assistantTurnSelector = dotPage
       ? '[data-message-author-role="assistant"], article.message-row:not(.self)'
       : '[data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]';
-    const rawTurns = document.querySelectorAll(assistantTurnSelector);
+    const rawTurns = getAssistantScanNodes(scanCache);
     let last = null;
     let body = null;
     for (let i = rawTurns.length - 1; i >= 0; i--) {
       const turn = rawTurns[i];
+      if (!turn?.matches?.(assistantTurnSelector)) continue;
       const cand = turn?.querySelector?.('.message-body') || turn;
       if (isVisibleNonOverlay(cand, { overlayRoots, styleCache })) {
         last = turn;
@@ -817,7 +901,12 @@
       }
     }
     if (!last || !body) return null;
-    const rawText = (body.innerText ?? body.textContent ?? '').trim();
+    const rawTc = getNodeText(body, scanCache).trim();
+    if (!rawTc || captchaPattern.test(rawTc)) return null;
+    const boundedTc = rawTc.length > 32768 ? rawTc.slice(-32768) : rawTc;
+    const toolQuestionTc = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(rawTc);
+    if (!toolQuestionTc && !takeoverRequestPattern.test(boundedTc) && !closedSignInCardPattern.test(rawTc)) return null;
+    const rawText = (body.innerText ?? rawTc).trim();
     if (!rawText || captchaPattern.test(rawText)) return null;
     const text = stripClosedSignInLines(rawText).trim();
     if (!text) return null;
@@ -826,7 +915,7 @@
     if (toolQuestion && (last.querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], [role="menuitem"], pre, code, blockquote')
         || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
     if (!toolQuestion && !takeoverRequestPattern.test(boundedText)) return null;
-    const lastUserTurn = getLastUserTurn(overlayRoots);
+    const lastUserTurn = getLastUserTurn(overlayRoots, scanCache);
     if (lastUserTurn && typeof body.compareDocumentPosition === 'function' && typeof Node !== 'undefined'
         && (body.compareDocumentPosition(lastUserTurn) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))) {
       return null;
@@ -845,11 +934,12 @@
     };
   }
 
-  function getAssistantSnapshot(overlayCtx, styleCache) {
+  function getAssistantSnapshot(overlayCtx, styleCache, scanCache = null) {
     if (!document.body) return { latest: null, assistantToken: null, assistantTextLen: 0, agentStreaming: false };
     const { overlayRoots } = overlayCtx;
-    const agentStreaming = hasAnyVisibleControl(`${stopControlSelector}, .typing-indicator`, overlayRoots, styleCache);
-    const rawTurns = document.querySelectorAll(assistantTurnScanSelector);
+    const agentStreaming = isStopControlVisible(overlayRoots, styleCache, scanCache)
+      || hasAnyVisibleControl('.typing-indicator', overlayRoots, styleCache);
+    const rawTurns = getAssistantScanNodes(scanCache);
     let latest = null;
     for (let i = rawTurns.length - 1; i >= 0; i--) {
       const el = rawTurns[i];
@@ -864,10 +954,10 @@
     return { latest, assistantToken, assistantTextLen, agentStreaming };
   }
 
-  function observeStructuredDecisionCard(overlayCtx, styleCache) {
+  function observeStructuredDecisionCard(overlayCtx, styleCache, scanCache = null) {
     if (!document.body || !isDotPage()) return null;
     const { overlayRoots } = overlayCtx;
-    const rawTurns = document.querySelectorAll(assistantTurnScanSelector);
+    const rawTurns = getAssistantScanNodes(scanCache);
     let latestTurn = null;
     for (let i = rawTurns.length - 1; i >= 0; i--) {
       const el = rawTurns[i];
@@ -877,7 +967,7 @@
       }
     }
     if (!latestTurn) return null;
-    const lastUserTurn = getLastUserTurn(overlayRoots);
+    const lastUserTurn = getLastUserTurn(overlayRoots, scanCache);
     const isStrictlyBefore = (beforeNode, afterNode) => Boolean(
       beforeNode && afterNode
       && beforeNode !== afterNode
@@ -887,7 +977,7 @@
       && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
     );
     if (lastUserTurn && isStrictlyBefore(latestTurn, lastUserTurn)) return null;
-    if (hasAnsweredReplyMarker(latestTurn, latestTurn)) return null;
+    if (hasAnsweredReplyMarker(latestTurn, latestTurn, scanCache)) return null;
 
     const controlSel = 'button, [role="button"], [role="option"], [role="radio"]';
     const rawBtns = latestTurn.querySelectorAll?.(controlSel);
@@ -950,12 +1040,11 @@
         }
         if (!lca || tried.has(lca) || !latestTurn.contains(lca)) continue;
         tried.add(lca);
+        const grpItems = tail.filter(c => lca.contains(c.el));
+        if (grpItems.length < 2 || grpItems.length > 4) continue;
         if (lca.querySelectorAll(allTurnRootSelector).length > 1) continue;
         if (isInOverlay(lca, overlayRoots) || lca.closest?.(excludedRoot)) continue;
-        const grpItems = tail.filter(c => lca.contains(c.el));
-        if (grpItems.length >= 2 && grpItems.length <= 4) {
-          groups.push({ container: lca, items: grpItems });
-        }
+        groups.push({ container: lca, items: grpItems });
       }
     }
     if (!groups.length) return null;
@@ -978,17 +1067,17 @@
       return false;
     };
 
-    const turnText = String(latestTurn.textContent || '').slice(0, 4000);
+    const turnText = getNodeText(latestTurn, scanCache).slice(0, 4000);
     const turnKey = getTurnKey(latestTurn);
     for (const grp of groups) {
       if (grp.items.some(c => c.completedOrDisabled)) continue;
       if (grp.items.some(c => hasCheckSvg(c.el)) && grp.items.some(c => (c.el.querySelectorAll?.('svg')?.length || 0) === 0)) continue;
-      if (hasAnsweredReplyMarker(latestTurn, grp.container)) continue;
+      if (hasAnsweredReplyMarker(latestTurn, grp.container, scanCache)) continue;
       if (grp.container.getAttribute?.('data-agent-continue-choice-clicked') === '1'
           || grp.items.some(c => c.el.getAttribute?.('data-agent-continue-choice-clicked') === '1')) continue;
       if (lastUserTurn && isStrictlyBefore(grp.container, lastUserTurn)) continue;
 
-      const grpText = String(grp.container.textContent || '').slice(0, 4000);
+      const grpText = getNodeText(grp.container, scanCache).slice(0, 4000);
       const scopeText = `${grpText}\n${turnText}`;
       const otherAccountContext = decisionOtherAccountContextPattern.test(scopeText);
       const toolUnavailableContext = decisionToolUnavailablePattern.test(scopeText);
@@ -1025,7 +1114,7 @@
         || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
       if (!hasPromptCue && !hasOptionMix) continue;
 
-      const hasCaptcha = Boolean(document.querySelector(captchaWidgetSelector)
+      const hasCaptcha = Boolean(getHasGlobalCaptcha(scanCache)
         || grp.container.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
         || captchaPattern.test(scopeText));
       const hasOAuth = tagged.some(t => t.isAuthBtn);
@@ -1059,6 +1148,8 @@
   let scanRescheduleQueued = false;
   let activeScanId = 0;
   let lastScanAt = 0;
+  let lastScanDurationMs = 0;
+  const getMinScanGapMs = () => (lastScanDurationMs > 50 ? Math.min(10000, Math.max(2000, Math.round(lastScanDurationMs * 40))) : 2000);
   let lastKind = null;
   let lastRoutineApprovalAt = 0;
   let lastRoutineApprovalHandled = false;
@@ -1075,7 +1166,7 @@
     if (typeof chrome === 'undefined' || !chrome.runtime?.id) return;
     // The queued callback reads the live DOM and current epoch, including resets.
     if (idleScanPending) return;
-    const waitMs = bypassMinGap ? Math.max(0, delay) : Math.max(delay, lastScanAt + 2000 - Date.now());
+    const waitMs = bypassMinGap ? Math.max(0, delay) : Math.max(delay, lastScanAt + getMinScanGapMs() - Date.now());
     const targetAt = Date.now() + waitMs;
     if (scanTimer !== null) {
       if (targetAt + 25 >= scanTimerTargetAt) return;
@@ -1107,6 +1198,10 @@
         scanInFlight = true;
         const myScanId = ++activeScanId;
         const scanCtxEpoch = scanEpoch;
+        let syncStart = Date.now();
+        let syncElapsedMs = 0;
+        const pauseSyncClock = () => { syncElapsedMs += Math.max(0, Date.now() - syncStart); };
+        const resumeSyncClock = () => { syncStart = Date.now(); };
         try {
           let context = runClassifyDialogContext();
           if (context.recheckAfterMs) scheduleDialogCheck(context.recheckAfterMs);
@@ -1118,6 +1213,7 @@
               lastExceptionMaskToken = null;
               lastExceptionMaskCount = 0;
             } else {
+              pauseSyncClock();
               const exReply = await safeSendMessage({
                 type: 'DIALOG_EXCEPTION',
                 kind,
@@ -1125,6 +1221,7 @@
                 ...(Array.isArray(context?.evidenceFlags) ? { evidence: context.evidenceFlags } : {}),
                 ...(typeof context?.composerPresent === 'boolean' ? { composerPresent: context.composerPresent } : {}),
               });
+              resumeSyncClock();
               if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
               if (exReply?.initializationPending === true) {
                 if (lastKind === kind && initializationRetryKind !== kind) {
@@ -1155,11 +1252,12 @@
             lastExceptionMaskCount = 0;
           }
           let styleCache = new WeakMap();
+          let scanCache = createScanCache();
           let overlayCtx = getOverlayContext(styleCache);
           let notBlockedByAuth = !['session-expired', 'oauth-popup'].includes(context.kind);
           let routineHandledThisTick = false;
           if (notBlockedByAuth) {
-            const routineCard = hasUnansweredRoutineToolCard(overlayCtx.overlayRoots, styleCache);
+            const routineCard = hasUnansweredRoutineToolCard(overlayCtx.overlayRoots, styleCache, scanCache);
             if (routineCard.found) {
               const appElapsed = Date.now() - lastRoutineApprovalAt;
               if (appElapsed < 1500) {
@@ -1167,7 +1265,9 @@
                 if (lastRoutineApprovalHandled) routineHandledThisTick = true;
               } else {
                 lastRoutineApprovalAt = Date.now();
+                pauseSyncClock();
                 const appReply = await safeSendMessage({ type: 'ROUTINE_APPROVAL_OBSERVED' });
+                resumeSyncClock();
                 if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
                 const didRoutineAction = appReply?.handled === true && appReply?.approvalAction !== false;
                 lastRoutineApprovalHandled = didRoutineAction;
@@ -1178,8 +1278,9 @@
                 context = runClassifyDialogContext();
                 notBlockedByAuth = !['session-expired', 'oauth-popup'].includes(context.kind);
                 styleCache = new WeakMap();
+                scanCache = createScanCache();
                 overlayCtx = getOverlayContext(styleCache);
-                if (didRoutineAction && hasUnansweredRoutineToolCard(overlayCtx.overlayRoots, styleCache).found) {
+                if (didRoutineAction && hasUnansweredRoutineToolCard(overlayCtx.overlayRoots, styleCache, scanCache).found) {
                   scheduleDialogCheck(250, true);
                 }
               }
@@ -1189,14 +1290,15 @@
             }
           }
           if (isDotPage() && activeDecisionObs) {
-            const currentDecision = observeStructuredDecisionCard(overlayCtx, styleCache);
-            const snap = getAssistantSnapshot(overlayCtx, styleCache);
+            const currentDecision = observeStructuredDecisionCard(overlayCtx, styleCache, scanCache);
+            const snap = getAssistantSnapshot(overlayCtx, styleCache, scanCache);
             const cardDismissed = !currentDecision || currentDecision.fingerprint !== activeDecisionObs.fingerprint;
             const dismissedEdge = cardDismissed && !activeDecisionObs.reportedDismissed;
             const streamingEdge = snap.agentStreaming && !activeDecisionObs.reportedStreaming;
             const replyAdvancedEdge = (Boolean(snap.assistantToken) && snap.assistantToken !== activeDecisionObs.reportedAdvanceToken)
               || snap.assistantTextLen > activeDecisionObs.reportedAdvanceLen;
             if (dismissedEdge || streamingEdge || replyAdvancedEdge) {
+              pauseSyncClock();
               const actReply = await safeSendMessage({
                 type: 'AGENT_ACTIVITY_OBSERVED',
                 fingerprint: activeDecisionObs.fingerprint,
@@ -1205,6 +1307,7 @@
                 assistantToken: snap.assistantToken,
                 assistantTextLen: snap.assistantTextLen,
               });
+              resumeSyncClock();
               if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
               if (actReply === null || actReply?.transient === true) {
                 scheduleDialogCheck(1500);
@@ -1227,7 +1330,7 @@
           }
           let decisionHandledThisTick = false;
           if (isDotPage() && notBlockedByAuth && !routineHandledThisTick) {
-            const decisionObs = observeStructuredDecisionCard(overlayCtx, styleCache);
+            const decisionObs = observeStructuredDecisionCard(overlayCtx, styleCache, scanCache);
             if (decisionObs && !observedDecisionFingerprints.has(decisionObs.fingerprint)) {
               const decElapsed = Date.now() - lastDecisionObservedAt;
               if (decElapsed < 1500) {
@@ -1241,7 +1344,7 @@
                 while (observedDecisionFingerprints.size > 32) {
                   observedDecisionFingerprints.delete(observedDecisionFingerprints.keys().next().value);
                 }
-                const snap = getAssistantSnapshot(overlayCtx, styleCache);
+                const snap = getAssistantSnapshot(overlayCtx, styleCache, scanCache);
                 activeDecisionObs = {
                   fingerprint: decisionObs.fingerprint,
                   baselineToken: snap.assistantToken,
@@ -1251,12 +1354,14 @@
                   reportedAdvanceToken: snap.assistantToken,
                   reportedAdvanceLen: snap.assistantTextLen,
                 };
+                pauseSyncClock();
                 const decReply = await safeSendMessage({
                   type: 'DECISION_CARD_OBSERVED',
                   fingerprint: decisionObs.fingerprint,
                   requestType: decisionObs.requestType,
                   optionCount: decisionObs.optionCount,
                 });
+                resumeSyncClock();
                 if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
                 if (decReply === null || decReply?.transient === true) {
                   observedDecisionFingerprints.delete(decisionObs.fingerprint);
@@ -1268,7 +1373,7 @@
             }
           }
           if (notBlockedByAuth && !routineHandledThisTick && !decisionHandledThisTick) {
-            const takeoverObs = observeIdleTakeoverPrompt(overlayCtx, styleCache);
+            const takeoverObs = observeIdleTakeoverPrompt(overlayCtx, styleCache, scanCache);
             if (!takeoverObs) {
               if (lastTakeoverToken && (lastTakeoverIsModal || lastTakeoverToken.startsWith('handover:') || lastTakeoverToken.startsWith('card:'))) {
                 lastTakeoverToken = null;
@@ -1284,10 +1389,12 @@
                 lastTakeoverToken = takeoverObs.token;
                 lastTakeoverIsModal = Boolean(takeoverObs.isModal);
                 lastTakeoverAt = Date.now();
+                pauseSyncClock();
                 const tkReply = await safeSendMessage({
                   type: 'TAKEOVER_PROMPT_OBSERVED',
                   assistantToken: takeoverObs.token,
                 });
+                resumeSyncClock();
                 if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
                 if (tkReply === null || tkReply?.transient === true) {
                   if (lastTakeoverToken === takeoverObs.token) {
@@ -1310,7 +1417,11 @@
             }
           }
         } finally {
-          if (scanCtxEpoch === scanEpoch) lastScanAt = Date.now();
+          pauseSyncClock();
+          if (scanCtxEpoch === scanEpoch) {
+            lastScanAt = Date.now();
+            lastScanDurationMs = syncElapsedMs;
+          }
           scanInFlight = false;
           if (scanRescheduleQueued) {
             scanRescheduleQueued = false;
@@ -1339,6 +1450,7 @@
         lastTakeoverMaskToken = null;
         lastTakeoverMaskCount = 0;
         lastScanAt = 0;
+        lastScanDurationMs = 0;
         lastRoutineApprovalAt = 0;
         lastRoutineApprovalHandled = false;
         lastTakeoverAt = 0;
@@ -1368,6 +1480,11 @@
     new MutationObserver(records => {
       // The pending idle callback reads the live DOM; no mutation can advance it.
       if (idleScanPending) return;
+      if (scanTimer !== null) {
+        const nowMs = Date.now();
+        const nextPossibleAt = nowMs + Math.max(500, lastScanAt + getMinScanGapMs() - nowMs);
+        if (nextPossibleAt + 25 >= scanTimerTargetAt) return;
+      }
       // A batch reports the final DOM. Reuse negative target checks only
       // within this callback; each record can still add different nodes.
       const ignoredTargets = records?.length > 1 ? new Set() : null;

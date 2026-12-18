@@ -111,7 +111,7 @@ function resolveAgentStatus(job) {
 const fallbackConfig = {
   ...DEFAULT_CONFIG, intervalMinutes: DEFAULT_CONFIG.intervalMinutes ?? 20,
   mode: 'repeat', queue: [], scheduleMode: 'interval', keepAwake: false,
-  autoAllow: false, autoAuthorizeTakeover: false, unlimitedTakeover: false, autoContinueGeneration: false, takeoverReply: '',
+  autoAllow: false, autoAllowPromptFallback: false, autoAuthorizeTakeover: false, unlimitedTakeover: false, autoContinueGeneration: false, takeoverReply: '',
   startImmediately: false, waitForIdle: false, sendMethod: 'auto',
   quietHours: { enabled: false, start: '23:00', end: '07:00' },
   decisionPolicy: clone(DEFAULT_CONFIG.decisionPolicy ?? DEFAULT_DECISION_POLICY_FALLBACK),
@@ -177,7 +177,7 @@ let queueSignature = '';
 let currentSourceIdentity = null;
 let showingTaskIdError = false;
 const configFields = ['interval', 'maxSends', 'stopMarkers', 'preventDiscard', 'mode',
-  'scheduleMode', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'sendMethod', 'quietEnabled', 'quietStart', 'quietEnd',
+  'scheduleMode', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'sendMethod', 'quietEnabled', 'quietStart', 'quietEnd',
   'decisionPolicyEnabled', 'policyAllowLocalFallback', 'policyAllowContinueInvestigation', 'policyAllowContinueDev', 'policyReleasePolicy', 'policyBlockOtherAccount', 'taskCorrelationId'];
 const editableButtons = ['importPrompt', 'importQueue', 'addToQueue', 'loadTemplate', 'deleteTemplate', 'exportPromptTxt',
   'saveTemplate', 'importConfig', 'saveQueueItem', 'fillMaintenancePrompt'];
@@ -275,6 +275,7 @@ function gatherConfig() {
     startImmediately: $('startImmediately').checked,
     waitForIdle: $('waitForIdle').checked,
     autoAllow: $('autoAllow').checked,
+    autoAllowPromptFallback: $('autoAllowPromptFallback').checked,
     autoAuthorizeTakeover: $('autoAuthorizeTakeover').checked,
     unlimitedTakeover: $('unlimitedTakeover').checked,
     autoContinueGeneration: $('autoContinueGeneration').checked,
@@ -1082,7 +1083,7 @@ function paint(job) {
     policyReleasePolicy: policy.releasePolicy, taskCorrelationId: taskId })) setField(id, value);
   $('taskCorrelationId')?.setAttribute('aria-invalid', isValidTaskId(taskId) ? 'false' : 'true');
   for (const [id, value] of Object.entries({ preventDiscard: config.preventDiscard, keepAwake: config.keepAwake,
-    startImmediately: config.startImmediately, waitForIdle: config.waitForIdle, autoAllow: config.autoAllow, taskAutoAllow: config.autoAllow, autoAuthorizeTakeover: config.autoAuthorizeTakeover, taskAutoAuthorizeTakeover: config.autoAuthorizeTakeover, unlimitedTakeover: config.unlimitedTakeover, autoContinueGeneration: config.autoContinueGeneration, quietEnabled: config.quietHours.enabled,
+    startImmediately: config.startImmediately, waitForIdle: config.waitForIdle, autoAllow: config.autoAllow, taskAutoAllow: config.autoAllow, autoAllowPromptFallback: config.autoAllowPromptFallback, autoAuthorizeTakeover: config.autoAuthorizeTakeover, taskAutoAuthorizeTakeover: config.autoAuthorizeTakeover, unlimitedTakeover: config.unlimitedTakeover, autoContinueGeneration: config.autoContinueGeneration, quietEnabled: config.quietHours.enabled,
     decisionPolicyEnabled: policy.enabled, taskAutoUnblockSafe: policy.enabled, policyAllowLocalFallback: policy.allowLocalFallback, policyAllowContinueInvestigation: policy.allowContinueInvestigation, policyAllowContinueDev: policy.allowContinueDev, policyBlockOtherAccount: policy.blockOtherAccountSubmit })) $(id).checked = !!value;
   const safePresetActive = isSafeDecisionPolicyPreset(policy);
   const taskUnblockStateEl = $('taskAutoUnblockState');
@@ -1152,7 +1153,7 @@ function paint(job) {
   }
   const deliveryHint = config.waitForIdle ? t('当前方式：等待 Agent 空闲再发送。') : t('当前方式：到点打断并发送。');
   const submitHint = t('提交方式：') + ({ auto: t('自动选择单次提交'), 'ctrl-enter': t('仅 Ctrl+Enter'), button: t('仅发送按钮') }[config.sendMethod] || t('自动选择单次提交')) + t('。');
-  const cadenceHint = (config.scheduleMode === 'after-reply' ? t('已选择回复结束后才开始下一间隔。') : '') + (config.autoAllow ? t('已开启常规权限自动允许。') : '') + (config.autoAuthorizeTakeover ? t('已开启 Dot 接管与登录授权自动回复。') : '') + (config.autoAuthorizeTakeover && config.unlimitedTakeover ? t('已解除接管上限。') : '') + (config.autoContinueGeneration ? t('已开启继续生成与错误重试。') : '') + (policy.enabled ? t('已开启 Auto-Unblock 决策策略。') : '');
+  const cadenceHint = (config.scheduleMode === 'after-reply' ? t('已选择回复结束后才开始下一间隔。') : '') + (config.autoAllow ? t('已开启常规权限自动允许。') : '') + (config.autoAllow && config.autoAllowPromptFallback ? t('已开启无法点击工具确认时的聊天授权回退。') : '') + (config.autoAuthorizeTakeover ? t('已开启 Dot 接管与登录授权自动回复。') : '') + (config.autoAuthorizeTakeover && config.unlimitedTakeover ? t('已解除接管上限。') : '') + (config.autoContinueGeneration ? t('已开启继续生成与错误重试。') : '') + (policy.enabled ? t('已开启 Auto-Unblock 决策策略。') : '');
   $('configHint').textContent = deliveryHint + submitHint + cadenceHint + (enabled
     ? t('这里显示正在运行任务的实际配置。暂停后可编辑；“继续原任务”会沿用原配置。')
     : job ? t('修改设置后点击“绑定目标并开始”建立新任务。“继续原任务”沿用原提示词、间隔和计数。')
@@ -1551,7 +1552,7 @@ function downloadJson(filename, value) {
 function exportableConfig(config, includePrompt) {
   const safe = {};
   for (const key of ['intervalMinutes', 'maxSends', 'stopMarkers', 'preventDiscard', 'mode', 'scheduleMode',
-    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'sendMethod', 'quietHours', 'decisionPolicy', 'taskId']) {
+    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'sendMethod', 'quietHours', 'decisionPolicy', 'taskId']) {
     if (config[key] !== undefined) safe[key] = clone(config[key]);
   }
   if (includePrompt) { safe.prompt = config.prompt; safe.queue = clone(config.queue); if (typeof config.takeoverReply === 'string' && config.takeoverReply) safe.takeoverReply = config.takeoverReply; }
@@ -1562,7 +1563,7 @@ function checkedImport(value) {
   if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error(t('配置文件格式不正确。'));
   const next = clone(draftConfig);
   for (const key of ['intervalMinutes', 'maxSends', 'stopMarkers', 'preventDiscard', 'mode', 'scheduleMode',
-    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'extensionPriority', 'sendMethod', 'quietHours', 'decisionPolicy', 'taskId', 'prompt', 'queue']) {
+    'keepAwake', 'startImmediately', 'waitForIdle', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'takeoverReply', 'extensionPriority', 'sendMethod', 'quietHours', 'decisionPolicy', 'taskId', 'prompt', 'queue']) {
     if (Object.hasOwn(source, key)) next[key] = source[key];
   }
   if ('prompt' in source && typeof source.prompt !== 'string') throw new Error(t('提示词必须是文本。'));
@@ -1715,9 +1716,12 @@ function applySafeDecisionPolicyPreset() {
   $('policyAllowContinueDev').checked = SAFE_DECISION_POLICY_PRESET.allowContinueDev;
   $('policyReleasePolicy').value = SAFE_DECISION_POLICY_PRESET.releasePolicy;
   $('policyBlockOtherAccount').checked = SAFE_DECISION_POLICY_PRESET.blockOtherAccountSubmit;
+  $('autoAllow').checked = true;
+  if ($('taskAutoAllow')) $('taskAutoAllow').checked = true;
+  $('autoAllowPromptFallback').checked = true;
   if ($('taskAutoUnblockSafe')) $('taskAutoUnblockSafe').checked = true;
   onConfigurationInput();
-  if (!showingTaskIdError) tell(t('已开启 Auto-Unblock 安全预设：正式发布仍需询问，他人账号提交保持拦截。'));
+  if (!showingTaskIdError) tell(t('已开启 Auto-Unblock 安全预设：已启用常规自动允许与无法点击时的聊天授权回退，正式发布仍需询问，他人账号提交保持拦截。'));
 }
 $('taskAutoUnblockSafe')?.addEventListener('change', () => {
   if (!canEdit()) return;

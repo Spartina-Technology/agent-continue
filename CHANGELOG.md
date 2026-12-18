@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.14.0] - 2026-12-18
+
+### Added & Fixed
+- **3-/4-Option Dot Routine Tool Approvals (`adapter.js`, `tests/dot-adapter-tests.mjs`)**:
+  - Expanded routine approval matching across 2-, 3-, and 4-option stacked `button` / `role="button"` cards, `role="radiogroup"` / `input[type="radio"]` / `role="option"` groups, and standalone `Always allow / Allow once / Other...` cards with EN/ZH conversation/session/always/once/deny synonyms, `Option/Choice [A-D1-4]:` / `选项 [A-D1-4]：` prefix stripping, question-sentence (`?`/`？`) exclusion, and `Other...` non-click protection.
+  - Added companion `Confirm`/`Submit`/`确认`/`提交` button clicking after radio selection (immediate or single bounded `30ms` wait when initially disabled), keeping hard-safety OAuth/CAPTCHA/2FA/destructive/binding-consent cards strictly blocked with 0 clicks.
+- **Opt-In `autoAllowPromptFallback` & Safe Auto-Unblock Preset (`config.js`, `background.js`, `adapter.js`, `popup.html`, `popup.js`, `i18n-html.js`, `i18n-popup.js`, `activity-export.js`, `scripts/activity-recovery.mjs`)**:
+  - Added fail-closed `autoAllowPromptFallback: false` in `DEFAULT_CONFIG` (`DEFAULT_DECISION_POLICY` and `DEFAULT_CONFIG.autoAllow` remain `false`); only strictly routine unclickable Dot tool prompts emit `approval-unclickable` with `takeoverAssistantToken` for 1-shot deduplicated, bounded prompt authorization via `runTakeoverReplyRound(..., 'approval-prompt')` after all hard-safety checks.
+  - Added `#autoAllowPromptFallback` checkbox and wired `#enableSafeDecisionPreset` / `#taskAutoUnblockSafe` to enable routine auto-allow + chat-reply fallback while keeping `releasePolicy: 'ask'` and `blockOtherAccountSubmit: true`; added allowlisted `approval-unclickable`, `approval-prompt-replied`, `unclickable-routine`, and `autoAllowPromptFallback` export/recovery fields.
+- **Page-Freeze & Forced-Reflow Elimination (`content.js`, `background.js`, `adapter.js`)**:
+  - Eliminated synchronous `innerText` forced reflows on normal Dot scan, detection, and length-snapshot paths (`0` `innerText` reads in heavy-DOM benchmark), added `MutationObserver` timer-pending early-exit and adaptive `2s -> 10s` scan backoff, per-scan `scanCache`, `recoverAdmission` adaptive backoff (`2s -> 10s`), and `400ms` `pingDialogObserver` coalescing.
+  - Broke backward button scans at `lastUserTurn`/`latestTurn`, replaced O(M²) leaf/chain collapse with O(M·depth) `Map` ancestor walks, shared `bootScope` caches across initial checks, ramped fast `insertHTML` chunks up to `4000` chars (`36,859` units in `11` chunks / `40ms`), and forced macrotask yield on hidden tabs after heavy (`>=100ms`) chunks.
+- **Compact `skyshot` UI Tree & Bounded CUA Batching (`native/desktop-commander/windows-full-mcp.mjs`, `native/bootstrap/payload/windows-full-mcp.mjs`)**:
+  - Added `format: 'skyshot'` (`formatUiTreeSkyshot()`) on `desktop_ui_tree` returning concise single-line indexed elements with password redaction and collapsed whitespace; added `action: 'batch'` (`validateDesktopMouseBatch()`, `1..8` steps) on `desktop_mouse` executing sequentially in one `withDesktopGuiLock` acquisition and single STA PowerShell invocation with per-step `-LiteralPath` `bridge-policy.json` checks, stop-on-error partial receipts, and optional `verifyState`.
+  - Hardened stale/closed/minimized `hwnd` and `CopyFromScreen` errors with actionable `desktop_list_windows` / `restore=true` guidance while keeping `TOOLS.length === 26`.
+- **MCP Metadata, `405` `Allow` Header & Gemini Write-Gate Diagnosis (`native/desktop-commander/windows-full-mcp.mjs`, `bridge/streamable-http-server.mjs`)**:
+  - Added `LOCAL_MUTATION_ANNOTATIONS` (`openWorldHint: false`, `destructiveHint: true`) on local FS/process/GUI mutating tools (preserving `openWorldHint: true` on shell/SSH/browser tools), clarified literal `[brackets]` / space path hints on `write_file`/`edit_file`/`create_directory`/`move_file`, and added `Allow: GET, POST, DELETE, OPTIONS` on fallback `405` (`HEAD /mcp` probes).
+  - Confirmed from `2026-12-18` `audit.jsonl` / `bridge-events.jsonl` that Google Gemini (`oauth:Google`) completed 39/39 read/list/PowerShell calls and never sent a `write_file` call to the Bridge, isolating the reported `"安全检查拦截了本地写入"` message to client-side Gemini safety gating rather than Bridge or `mcp-security.mjs`.
+
 ## [5.13.1] - 2026-12-18
 
 ### Fixed & Improved

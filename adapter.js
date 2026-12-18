@@ -151,8 +151,10 @@ export async function pageAction(args) {
   const clean = value => String(value ?? '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n{2,}/g, '\n').trim();
   const textOf = element => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
     ? element.value : (element.innerText ?? element.textContent ?? '');
-  const yieldFrame = () => {
-    if (document.visibilityState !== 'visible' || typeof requestAnimationFrame !== 'function') return Promise.resolve();
+  const yieldFrame = (forceMacrotask = false) => {
+    if (document.visibilityState !== 'visible' || typeof requestAnimationFrame !== 'function') {
+      return forceMacrotask ? new Promise(resolve => setTimeout(resolve, 0)) : Promise.resolve();
+    }
     return new Promise(resolve => {
       let frame;
       const timer = setTimeout(() => {
@@ -528,7 +530,7 @@ export async function pageAction(args) {
     for (let i = 0; i < raw.length; i++) {
       const el = raw[i];
       const target = isDot
-        ? (el.querySelector?.('.message-body') || el)
+        ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
         : (isGemini || isClaude) ? el : (el.closest?.(modernSelector(role)) || el);
       if ((isGemini || isClaude) && nodes.some(prev => prev === target || prev.contains?.(target))) continue;
       if (!seen.has(target)
@@ -549,7 +551,9 @@ export async function pageAction(args) {
     const skipSelector = sidebarSelector + ', [hidden], [inert]';
     for (let i = raw.length - 1; i >= 0; i--) {
       const el = raw[i];
-      const target = isDot ? (el.querySelector?.('.message-body') || el) : (el.closest?.(modernSelector(role)) || el);
+      const target = isDot
+        ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
+        : (el.closest?.(modernSelector(role)) || el);
       if (!target.closest?.(skipSelector)
           && !isInOverlay(target)
           && (role !== 'assistant' || visible(target, cache))) {
@@ -570,7 +574,7 @@ export async function pageAction(args) {
     for (let i = rows.length - 1; i >= 0; i--) {
       const row = rows[i];
       if (row.closest?.(sidebarSelector) || isInOverlay(row)) continue;
-      const target = row?.querySelector?.('.message-body') || row;
+      const target = row?.classList?.contains?.('message-body') ? row : (row?.querySelector?.('.message-body') || row);
       const explicit = target?.getAttribute?.('data-message-id')
         || target?.closest?.('[data-message-id]')?.getAttribute?.('data-message-id')
         || modernMessageKey(target);
@@ -599,11 +603,11 @@ export async function pageAction(args) {
 
   let beforeAssistant = null;
   const result = (status, message, diagnosticCode, meta = null) => {
-    metrics.reason = ['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
+    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
       ? diagnosticCode : resultReason(status);
     return { status, message,
     ...(args.persistentDelivery === true && !submitted && !manualPending && ['blocked', 'draft', 'busy', 'error'].includes(status)
-      && !['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
+      && !['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
       ? { retryable: true } : {}),
     ...(diagnosticCode ? { diagnosticCode } : {}),
     ...(meta && typeof meta === 'object' ? meta : {}),
@@ -719,12 +723,17 @@ export async function pageAction(args) {
   const oauthKeywordPattern = /\b(?:oauth|sign[\s-]?in|log[\s-]?in|login|account|sso|app|connector|integration|workspace|repo|repository|api[\s-]?key|access[\s-]?token|oauth[\s-]?token|pat|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox|box|drive|gmail|calendar)\b|账号|账户|登录|绑定|关联|应用|工作区|仓库|密钥|令牌|凭证/i;
   const recommendationSuffixPattern = /(?:\s*[（(\[【]\s*(?:推荐|强烈推荐|建议|首选|recommended|preferred|default)\s*[）)\]】]|\s+recommended)\s*$/i;
   const exactDenyTerms = [
-    'deny', 'decline', 'reject', "don't allow", 'do not allow', 'never allow', 'cancel',
+    'deny', 'decline', 'decline all', 'reject', 'refuse', "don't allow", 'do not allow', 'do not allow this', "don't allow this tool",
+    'never allow', 'never allow this tool', 'deny access', 'deny once', 'deny this', 'deny this tool',
+    'no, deny', 'no, do not allow', "no, don't allow", 'cancel',
     'dismiss', 'skip', 'not now', 'no', 'nope', 'no, thanks', 'no thanks', 'disagree', 'block', 'abort',
     'hold', 'hold off', 'defer', 'later', 'wait', 'stop', 'keep as is', 'do nothing', 'keep unchanged',
-    '拒绝', '不允许', '取消', '驳回', '跳过', '暂不', '先不', '不要', '暂缓', '稍后', '不用', '不用了',
+    '拒绝', '拒绝访问', '拒绝执行', '拒绝此工具', '拒绝此次', '拒绝本次', '不允许', '不予允许', '不通过', '永不允许',
+    '取消', '驳回', '跳过', '暂不', '先不', '不要', '暂缓', '稍后', '不用', '不用了',
     '否', '不同意', '阻止', '忽略', '维持现状', '保持现状', '不发布', '不合并', '不执行', '不上线', '不授权', '暂停', '停止', '放弃',
   ];
+  const otherOptionPattern = /^(?:other(?:\s*[.…]+)?|something\s+else|tell\s+(?:dot|chatgpt|gemini|claude|assistant)\s+what\s+to\s+do(?:\s+differently)?|其他(?:\s*[.…]+)?|其它(?:\s*[.…]+)?)$/i;
+  const companionConfirmPattern = /^(?:confirm|submit|continue|apply|ok|okay|save|done|确认|确定|提交|继续|应用|完成)$/i;
   const sentenceDenyPattern = /^(?:no\b|nope\b|not\s+now\b|don'?t\b|do\s+not\b|never\b|deny\b|decline\b|reject\b|cancel\b|dismiss\b|skip\b|disagree\b|block\b|abort\b|stop\b|hold(?:\s+(?:off|for\s+now|release|deployment|merge))?\b|defer\b|wait\b|later\b|leave\s+(?:it|as\s+is|unchanged)\b|keep\s+(?:current|existing|as\s+is|unchanged|pr\s+open|draft|locked|without)\b|stay\s+on\b)|^(?:yes|是(?:的)?|好(?:的)?|可以)[，,\s]+(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t|do\s+not|hold|keep\s+(?:current|as\s+is|unchanged)|暂不|先不|不要|不(?:发布|合并|上线|部署|执行)|保留(?:现状|当前|原有)|维持(?:现状|原状)|取消|跳过|放弃|暂停)\b|(?:,\s*(?:not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|skip\b|abort\b|reject\b|decline\b|deny\b|defer\b|wait\b|stop\b|keep\s+(?:pr|as\s+is|current|unchanged)|hold\s+(?:off|release|for\s+now)|cancel\b)|\bwithout\s+(?:deploying|publishing|merging|releasing|pushing)\b)|^(?:暂不|先不|不要|暂缓|别|勿|先别|暂停|拒绝|不允许|不同意|取消|驳回|跳过|放弃|稍后|不用|停止|中止|维持(?:原状|现状)|保持(?:原状|现状|不变)|先保留|仅保留|只保留|保留(?:当前|现有|旧|原有|课程|已验证|现状)|不(?:发布|合并|上线|部署|提交|推送|执行|授权|允许|继续|操作|修改|更新|升级))|[，,、;；]\s*(?:暂不|先不|不要|暂缓|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|更新|升级)|跳过|取消|稍后|维持(?:现状|原状)|保持不变|保留(?:现状|当前|原有)|放弃|暂停)|(?:并|后)(?:取消|放弃|跳过|停止|中止)$/i;
   const negGuardInsideAffirmativePattern = /\b(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed)|keep\s+(?:current|existing|as\s+is|unchanged|draft)|unchanged)\b|不要|先别|暂不|先不|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|操作|修改)|保留(?:现状|当前|原有|课程|已验证)|维持(?:现状|原状)|放弃|取消|跳过|稍后/i;
   const dotDecisionPromptPattern = /是否(?:授权|允许|同意|确认|继续|合并|发布|上线|部署|执行|推进|提交|推送|处理)|请(?:你|您)?(?:授权|确认|决定|选择)|需要(?:你|您)?(?:授权|确认|决定|选择)|要我.{0,40}吗[？?]?|\b(?:should\s+i|would\s+you\s+like\s+me\s+to|do\s+you\s+(?:authorize|approve|want\s+me\s+to)|may\s+i|shall\s+i|ready\s+to\s+(?:merge|deploy|publish|release|proceed))\b/i;
@@ -745,10 +754,11 @@ export async function pageAction(args) {
   const classifyOptionText = rawInput => {
     const raw = String(rawInput ?? '').replace(/[\s✓✔☑→›↗]+$/g, '').replace(/\s+/g, ' ').trim();
     if (!raw || raw.length > 140) return null;
+    if (/[?？]$/.test(raw)) return null;
     if (chromeButtonPattern.test(raw)) return null;
     const hasLetterBadge = /^(?:\([A-D]\)\s*|[A-D][.):\-、]+\s*|[A-D]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z])|[A-D](?=[\u4e00-\u9fa5]))/.test(raw);
     const badgeNormalized = raw.replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
-    const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
+    const badgeFree = badgeNormalized.replace(/^(?:(?:option|choice)\s*[A-D1-4]\s*[.):\-、：]+\s*|选项\s*[A-D1-4]\s*[.):\-、：]+\s*|\([A-D1-4]\)\s*|[A-D1-4][.):\-、：]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/i, '').trim();
     const hasBadge = badgeFree.length < badgeNormalized.trim().length;
     if (!badgeFree) return null;
     if (chromeButtonPattern.test(badgeFree)) return null;
@@ -759,27 +769,41 @@ export async function pageAction(args) {
     if (exactDenyTerms.includes(core) || sentenceDenyPattern.test(core)) {
       return { kind: 'deny', priority: 0, raw, core, hasBadge, hasLetterBadge, isRecommended: false, choiceOnly: false, highConfidence: false };
     }
+    if (otherOptionPattern.test(core)) {
+      return { kind: 'other-choice', priority: 0, raw, core, hasBadge, hasLetterBadge, isRecommended: false, choiceOnly: false, highConfidence: false };
+    }
     if (highRiskActionOptionPattern.test(core)) return null;
     if ([
-      'always allow', 'allow always', 'always approve', 'always permit', 'allow all', 'allow all tools',
+      'always allow', 'allow always', 'always allow tool', 'always allow access', 'always allow this action',
+      'allow always for this tool', 'always approve', 'always permit', 'allow all', 'allow all tools',
       'always accept', 'trust always', 'always continue', 'yes, always allow', 'yes, always approve',
-      'allow for this site', 'allow for all sites', 'allow for this domain', 'always allow for this site', 'always allow this tool',
-      '始终允许', '总是允许', '一直允许', '全部允许', '始终同意', '始终批准', '始终授权',
-      '允许此网站', '始终允许此网站', '始终允许此工具', '永久允许',
-    ].includes(core) || /^(?:(?:yes,?\s+)?always\s+(?:allow|approve|permit|accept|continue)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|始终允许|总是允许|一直允许|始终允许此网站|永久允许)\b/i.test(core)) {
+      'allow for this site', 'allow for all sites', 'allow for this domain', 'allow for this workspace', 'allow for this project',
+      'always allow for this site', 'always allow for this workspace', 'always allow for this project',
+      'always allow this tool', 'allow and remember', 'allow without asking', "allow and don't ask again", "don't ask again and allow",
+      '始终允许', '总是允许', '一直允许', '全部允许', '以后都允许', '一律允许', '默认允许', '始终同意', '总是同意', '始终批准', '总是批准', '始终授权',
+      '允许此网站', '始终允许此网站', '始终允许此工具', '始终允许此操作', '始终允许该工具', '始终允许该操作', '总是允许此工具', '总是允许该工具',
+      '始终允许并记住', '允许且不再询问', '允许并记住', '永久允许',
+    ].includes(core) || /^(?:(?:yes,?\s+)?always\s+(?:allow|approve|permit|accept|continue)|allow\s+always\b|allow\s+(?:and\s+)?don'?t\s+ask\s+again|allow\s+for\s+(?:this|all)\s+(?:site|domain|workspace|project)s?|始终允许|总是允许|一直允许|以后都允许|一律允许|默认允许|始终允许此网站|永久允许)\b/i.test(core)) {
       return { kind: 'always-allow', priority: 4, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
     }
     if ([
       'allow this tool for this conversation', 'allow for this conversation', 'allow tool for this conversation', 'allow for conversation',
-      'allow this tool for this chat', 'allow for this chat', 'allow for this session', 'allow for this thread',
+      'allow this tool for this chat', 'allow for this chat', 'allow for this session', 'allow for session', 'allow this session',
+      'allow for this thread', 'allow in this session', 'allow in this conversation', 'allow in this chat', 'allow in this thread',
+      'allow during this session', 'allow during this conversation', 'always allow for this conversation', 'always allow for this session',
+      'always allow for this chat', 'always allow in this conversation',
       '本会话允许此工具', '此对话允许此工具', '本对话允许此工具', '此会话允许此工具',
-    ].includes(core) || /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)\b|^(?:本(?:会话|对话)|此(?:对话|会话|聊天))允许/i.test(core)) {
+      '本轮会话允许', '本次会话允许', '本次对话允许', '在此对话中允许', '在此会话中允许', '在本对话中允许', '在本会话中允许',
+      '允许本对话', '允许本会话', '允许此对话', '允许此会话',
+    ].includes(core) || /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in|during)\s+(?:the\s+rest\s+of\s+)?(?:this\s+)?(?:conversation|chat|session|thread)\b|^allow\s+this\s+(?:conversation|chat|session|thread)\b|^(?:在)?(?:本|此)(?:会话|对话|聊天|轮会话|次会话|次对话)(?:中)?允许|^允许(?:本|此)(?:会话|对话|聊天)/i.test(core)) {
       return { kind: 'always-allow', priority: 3, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
     }
     if ([
-      'allow once', 'allow this time', 'allow this action', 'approve once', 'just once', 'only this time', 'permit once', 'yes, allow once',
-      '允许一次', '仅允许一次', '本次允许', '仅此一次', '这次允许',
-    ].includes(core) || /^(?:(?:yes,?\s+)?allow\s+once|allow\s+this\s+(?:time|action)|approve\s+once|允许一次|仅允许一次|本次允许)\b/i.test(core)) {
+      'allow once', 'only allow once', 'allow just once', 'allow once only', 'allow this time', 'allow this action',
+      'approve once', 'just once', 'only this time', 'permit once', 'yes, allow once',
+      '允许一次', '仅允许一次', '只允许这一次', '只允许一次', '仅允许这一次', '仅本次允许', '只允许本次', '允许这一次',
+      '本次允许', '仅此一次', '这次允许', '单次允许', '临时允许',
+    ].includes(core) || /^(?:(?:yes,?\s+)?(?:only\s+)?allow\s+(?:once|just\s+once)|allow\s+this\s+(?:time|action)|approve\s+once|允许一次|仅允许一次|只允许(?:这)?一次|仅本次允许|本次允许|单次允许|临时允许)/i.test(core)) {
       return { kind: 'allow-once', priority: 2, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: true };
     }
     if ([
@@ -956,12 +980,12 @@ export async function pageAction(args) {
       return true;
     }
     const last = lastMessageNode('assistant', scope);
-    const txt = last ? textOf(last) : '';
+    const txt = last ? String(last.textContent ?? '') : '';
     const pattern = (isDot && args.autoAuthorizeTakeover === true) ? strictCaptchaPattern : captchaOr2FAPattern;
     return Boolean(txt && pattern.test(txt));
   };
 
-  const toolDialogPattern = /\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action|request|operation)\b|始终允许(?:此|该)?(?:工具|操作|命令)|允许未来调用(?:此|该)?工具|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行)/i;
+  const toolDialogPattern = /\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\ballow\s+access\s+to\b|\bgrant\s+permission\s+to\b|\btool\s+permission\b|\buse\s+(?:the\s+)?tool\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action|request|operation)\b|始终允许(?:此|该)?(?:工具|操作|命令)|允许未来调用(?:此|该)?工具|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行)|工具权限|允许使用(?:此|该)?工具|允许调用|是否允许调用|请求使用工具|请求工具权限/i;
   const authTextPattern = /\b(?:sign[\s-]?in(?:\s+with|\s+to)?|log[\s-]?in(?:\s+with|\s+to)?|login|oauth|re-?authorize|account[\s-]?linking|requires?\s+account[\s-]?linking|authorize\s+(?:this\s+)?(?:app|with|account|connector|integration|workspace|repo|repository|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox)|connect\s+(?:to|with|(?:your\s+)?[a-z0-9_.\s-]{0,30}\s*(?:account|integration|connector|workspace|app|repo|repository))|allow\s+connection|link\s+(?:your\s+)?(?:account|accounts|repo|repository)|session\s+expired|continue\s+with\s+\S+|api[\s-]?key|access[\s-]?token|password|2fa|two-factor)\b|使用\s*(?:Google|Apple|Microsoft|GitHub|Anthropic|Okta|GitLab)\s*登录|(?:通过|使用)\s*.+\s*账号登录|第三方\s*(?:sso|oauth|登录|授权)|会话已过期|重新登录|授权登录|同意登录|同意并登录|去登录|去授权|重新授权|授权给\s*\S+|授予权限|连接账号|关联账号|绑定账号|允许连接|连接仓库/i;
 
   const detectSessionExpiredOrOffSite = (styleCache = null) => {
@@ -988,7 +1012,7 @@ export async function pageAction(args) {
       const card = cards[i];
       if (!card?.isConnected || card.closest?.(inlineAuthExcludedSelector) || inOverlay(card) || !visible(card, cache)) continue;
       if (lastUser && isNodeStrictlyBefore(card, lastUser)) continue;
-      const cardText = clean(card.innerText ?? card.textContent ?? '');
+      const cardText = clean(extractOptionText(card, 4000));
       if (!cardText || cardText.length > 4000) continue;
       if (!inlineCardAuthPattern.test(cardText)) continue;
       const buttons = card.querySelectorAll?.('button, [role="button"], gem-button') || [];
@@ -1048,6 +1072,11 @@ export async function pageAction(args) {
     pruneTrackedDotCardNodes(isInOverlay, styleCache);
     const cardCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true) ? strictCaptchaPattern : captchaOr2FAPattern;
     let cachedUserStats = null;
+    let cachedLastUserTurn;
+    const getLastUserTurn = () => {
+      if (cachedLastUserTurn === undefined) cachedLastUserTurn = lastMessageNode('user', scope);
+      return cachedLastUserTurn;
+    };
     const getUserStats = () => {
       if (cachedUserStats) return cachedUserStats;
       const userTurns = messageNodes('user', scope);
@@ -1061,23 +1090,25 @@ export async function pageAction(args) {
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
       if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
-      const raw = (dlg.innerText ?? dlg.textContent ?? '').trim();
+      const raw = extractOptionText(dlg, 1500);
       const dlgText = stripClosedSignInLines(raw);
       if (!dlgText || !dotSignInModalPattern.test(dlgText) || cardCaptchaPattern.test(dlgText)) continue;
       const { userCount } = getUserStats();
       return { el: dlg, text: dlgText, token: resolveDotCardToken(dlg, clean(dlgText).slice(0, 120), userCount), surface: 'modal' };
     }
     const btns = document.querySelectorAll('button, [role="button"]');
-    for (let i = 0; i < btns.length; i++) {
+    const lastUserForBreak = getLastUserTurn();
+    for (let i = btns.length - 1; i >= 0; i--) {
       const btn = btns[i];
       if (!btn?.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true' || btn.childElementCount > 4) continue;
+      if (lastUserForBreak && isNodeStrictlyBefore(btn, lastUserForBreak)) break;
       const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
       if (!txt || txt.length > 48 || !dotInlineAuthButtonPattern.test(txt)) continue;
       if (btn.closest?.(sidebarSelector) || isInOverlay(btn) || !visible(btn, styleCache)) continue;
       let curr = btn.parentElement;
       for (let depth = 0; depth < 8 && curr && curr !== document.body && curr !== document.documentElement; depth++, curr = curr.parentElement) {
         if (curr.closest?.(sidebarSelector) || isInOverlay(curr) || !visible(curr, styleCache)) break;
-        const raw = (curr.innerText ?? curr.textContent ?? '').trim();
+        const raw = extractOptionText(curr, 1501);
         const cardText = stripClosedSignInLines(raw);
         if (!cardText || cardText.length > 1500) break;
         if (curr.querySelectorAll('article.message-row, [data-message-author-role], [role="textbox"]').length > 1) break;
@@ -1146,7 +1177,7 @@ export async function pageAction(args) {
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
       if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
-      const dlgText = stripClosedSignInLines((dlg.innerText ?? dlg.textContent ?? '').trim());
+      const dlgText = stripClosedSignInLines(extractOptionText(dlg, 4000));
       if (!dlgText || !dotSignInModalPattern.test(dlgText) || cardCaptchaPattern.test(dlgText)) continue;
       const dismissBtns = [...dlg.querySelectorAll('button, [role="button"]')].filter(el => {
         if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.childElementCount > 4) return false;
@@ -1175,10 +1206,10 @@ export async function pageAction(args) {
     return null;
   };
 
-  function checkTakeoverConversationPrompt(allowWhenPaused = false) {
+  function checkTakeoverConversationPrompt(allowWhenPaused = false, externalScope = null) {
     if (!isDot || args.autoAuthorizeTakeover !== true || (args.mode !== 'send' && args.detectTakeover !== true) || args.isTakeoverReply === true) return null;
-    const styleCache = new WeakMap();
-    const isInOverlay = currentOverlayScope(styleCache);
+    const styleCache = externalScope?.styleCache || new WeakMap();
+    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
     if (detectCaptchaOr2FABlock(scope)) {
       metrics.observations.busy = true;
@@ -1228,7 +1259,7 @@ export async function pageAction(args) {
           && (last.compareDocumentPosition(lastUser) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))) {
         return null;
       }
-      const bodyText = stripClosedSignInLines(textOf(last));
+      const bodyText = stripClosedSignInLines(String(last.textContent ?? ''));
       const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(clean(bodyText));
       if (toolQuestion && ((last.closest('article.message-row') || last).querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], [role="menuitem"], pre, code, blockquote')
           || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
@@ -1289,7 +1320,7 @@ export async function pageAction(args) {
         let curr = btn.parentElement;
         for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++, curr = curr.parentElement) {
           if (curr.querySelectorAll(allTurnRootSelector).length > 1) break;
-          const containerText = (curr.innerText ?? curr.textContent ?? '').trim();
+          const containerText = extractOptionText(curr, 1201);
           if (containerText.length <= 1200 && generationErrorPattern.test(containerText)) {
             hasErrorContext = true;
             break;
@@ -1363,23 +1394,23 @@ export async function pageAction(args) {
       if (s && !scanScopes.includes(s)) scanScopes.push(s);
     }
     const optionSet = optionEls instanceof Set ? optionEls : null;
+    const optionArr = optionSet ? [...optionSet] : null;
     for (const scanScope of scanScopes) {
       const nodes = scanScope.querySelectorAll('button, [role="button"], a, span, div, p');
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
-        if (!n?.isConnected || n.closest?.(excludedSel) || isInOverlay(n)) continue;
-        if (optionSet && (optionSet.has(n) || [...optionSet].some(opt => opt.contains(n)))) continue;
-        if (n.childElementCount > 2) continue;
+        if (!n?.isConnected || n.childElementCount > 2) continue;
         const txt = String(n.textContent || '').replace(/\s+/g, ' ').trim();
         if (!txt || txt.length > 140) continue;
         const isMarker = answeredReplyMarkerPattern.test(txt) || txt.startsWith('↪');
         if (!isMarker) continue;
+        if (n.closest?.(excludedSel) || isInOverlay(n)) continue;
+        if (optionSet && (optionSet.has(n) || optionArr.some(opt => opt.contains(n)))) continue;
         if (!visible(n, styleCache)) continue;
         if (groupEl && groupEl !== n) {
           if (!groupEl.contains(n) && !isNodeStrictlyBefore(groupEl, n)) continue;
-          if (groupEl.contains(n) && optionSet) {
-            const opts = [...optionSet];
-            if (opts.length && !opts.every(opt => isNodeStrictlyBefore(opt, n))) continue;
+          if (groupEl.contains(n) && optionArr) {
+            if (optionArr.length && !optionArr.every(opt => isNodeStrictlyBefore(opt, n))) continue;
           }
         }
         return true;
@@ -1610,8 +1641,8 @@ export async function pageAction(args) {
     for (let i = standaloneBtns.length - 1; i >= 0 && triedStandalone.size < 12; i--) {
       const btn = standaloneBtns[i];
       if (!btn?.isConnected || btn.closest?.(excludedRoot) || isInOverlay(btn) || !visible(btn, styleCache)) continue;
-      if (lastUserTurn && isNodeStrictlyBefore(btn, lastUserTurn)) continue;
-      if (latestTurn && isNodeStrictlyBefore(btn, latestTurn)) continue;
+      if (lastUserTurn && isNodeStrictlyBefore(btn, lastUserTurn)) break;
+      if (latestTurn && isNodeStrictlyBefore(btn, latestTurn)) break;
       let curr = btn.parentElement;
       for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; depth++, curr = curr.parentElement) {
         if (triedStandalone.has(curr) || curr.closest?.(excludedRoot) || isInOverlay(curr)) break;
@@ -1816,7 +1847,7 @@ export async function pageAction(args) {
     const snapBefore = assistantState(scope);
     const snapTurn = lastMessageNode('assistant', scope);
     const snapBody = snapTurn?.querySelector?.('.message-body') || snapTurn;
-    const assistantTextLen = snapBody ? String(snapBody.innerText ?? snapBody.textContent ?? '').trim().length : 0;
+    const assistantTextLen = snapBody ? String(snapBody.textContent ?? '').trim().length : 0;
 
     decisionWeakClicks.add(container);
     decisionWeakClicks.add(chosen.el);
@@ -1857,7 +1888,7 @@ export async function pageAction(args) {
     const snap = assistantState(bootScope);
     const snapTurn = lastMessageNode('assistant', bootScope);
     const snapBody = snapTurn?.querySelector?.('.message-body') || snapTurn;
-    const assistantTextLen = snapBody ? String(snapBody.innerText ?? snapBody.textContent ?? '').trim().length : 0;
+    const assistantTextLen = snapBody ? String(snapBody.textContent ?? '').trim().length : 0;
     const prevToken = typeof args.prevAssistantToken === 'string' ? args.prevAssistantToken : null;
     const prevLen = Number.isFinite(args.prevAssistantTextLen) ? args.prevAssistantTextLen : null;
     const progressObserved = Boolean(
@@ -2020,11 +2051,11 @@ export async function pageAction(args) {
 
   const editable = () => !editor.disabled && !editor.readOnly && (editor.isContentEditable || editor instanceof HTMLTextAreaElement);
 
-  const findApprovalPrompt = () => {
-    const selector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], label, li, a, div, span';
+  const findApprovalPrompt = (externalScope = null) => {
+    const selector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], input[type="radio"], label, li, a, div, span';
     const excludedSelector = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
-    const styleCache = new WeakMap();
-    const isInOverlay = currentOverlayScope(styleCache);
+    const styleCache = externalScope?.styleCache || new WeakMap();
+    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const approvalPromptPattern = /(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|wants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|authorize\s+.+\s+to\b|requires?\s+(?:authorization|authentication|permission|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)|(?:connect|link|sign\s+in\s+to|log\s+in\s+to|authorize)\s+(?:your\s+)?[a-z0-9_.\s-]{1,40}\s*(?:account|workspace|integration|connector|app)?|to\s+continue,?\s+(?:please\s+)?(?:sign\s+in|log\s+in|connect|authorize|allow|confirm)|confirm\s+(?:this\s+)?(?:action|request|tool|command|operation)|always\s+allow\s+(?:this\s+(?:tool|action|command)|future\s+calls)|allow\s+future\s+calls\s+to\s+(?:this|the)\s+tool|\b(?:do\s+you\s+authorize\s+me|authorize\s+me\s+to|should\s+i\s+(?:merge|deploy|publish|release|proceed)|would\s+you\s+like\s+me\s+to)\b|是否(?:允许|授权)\s*(?:chatgpt|dot|gemini|claude|我)|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|搜索|读取|执行|连接|查看|修改)|(?:需要|请求|请先?)\s*(?:授权|登录|连接|确认权限|允许访问)|(?:连接|关联|绑定|登录|授权)\s*(?:你的|您的)?\s*[^\s，。！？]{1,30}\s*(?:账号|账户|工作区|应用|服务)?|始终允许(?:此|该)?(?:工具|操作)|允许未来调用(?:此|该)?工具/i;
     const assistantOrDialogSelector = `${assistantTurnBoundarySelector}, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]${isGemini || isClaude ? ', remy-confirmation-card-v2, action-card, [data-testid="tool-use-approval"]' : ''}`;
     const resolveSafeTurnRoot = (node, modalEl = null) => {
@@ -2077,6 +2108,50 @@ export async function pageAction(args) {
       return false;
     };
 
+    const isRadioOrOptionEl = el => Boolean(
+      el?.matches?.('[role="radio"], [role="option"], input[type="radio"]')
+      || el?.querySelector?.('input[type="radio"]')
+      || (el?.tagName === 'LABEL' && el.htmlFor && document.getElementById?.(el.htmlFor)?.type === 'radio')
+    );
+    const isCompanionConfirmEl = (opt, hasRadio) => Boolean(
+      hasRadio
+      && opt?.pillEl
+      && opt.info?.priority === 1
+      && !opt.pillEl.matches?.('[role="radio"], [role="option"], input[type="radio"]')
+      && opt.pillEl.matches?.('button, [role="button"], input[type="submit"], input[type="button"]')
+      && companionConfirmPattern.test(opt.info.core || '')
+      && !buttonDestructiveOrPaymentPattern.test(opt.info.core || '')
+    );
+    const findCompanionConfirmButton = (groupContainer, optionElSet, hasRadio, dialog = null) => {
+      if (!hasRadio || !groupContainer) return null;
+      let searchRoot = groupContainer;
+      for (let depth = 0; depth <= 2 && searchRoot && searchRoot !== document.body && searchRoot !== document.documentElement && searchRoot.tagName !== 'MAIN'; depth++, searchRoot = searchRoot.parentElement) {
+        if (depth > 0) {
+          if (dialog && !dialog.contains(searchRoot)) break;
+          if (searchRoot.closest?.(excludedSelector) || searchRoot.closest?.(sidebarSelector)) break;
+          if (searchRoot.querySelectorAll?.(allTurnRootSelector)?.length > 1) break;
+        }
+        const btns = searchRoot.querySelectorAll?.('button, [role="button"], input[type="submit"], input[type="button"]') || [];
+        const matches = [];
+        for (let b = 0; b < btns.length; b++) {
+          const btn = btns[b];
+          if (!btn?.isConnected || optionElSet.has(btn) || btn.closest?.(excludedSelector) || btn.closest?.(sidebarSelector)) continue;
+          if (btn.matches?.('[role="radio"], [role="option"], input[type="radio"]')) continue;
+          let insideOption = false;
+          for (const optEl of optionElSet) {
+            if (optEl === btn || optEl.contains?.(btn) || btn.contains?.(optEl)) { insideOption = true; break; }
+          }
+          if (insideOption) continue;
+          const label = clean((btn.tagName === 'INPUT' ? btn.value : extractOptionText(btn, 80)) || btn.getAttribute?.('aria-label') || '');
+          if (!label || !companionConfirmPattern.test(label) || buttonDestructiveOrPaymentPattern.test(label)) continue;
+          if (!visible(btn, styleCache)) continue;
+          matches.push(btn);
+        }
+        if (matches.length === 1) return matches[0];
+        if (matches.length > 1) return null;
+      }
+      return null;
+    };
     const scanRoot = (root, dialog, rawMatched, seenVisited) => {
       let nodes = [];
       try { nodes = root.querySelectorAll(selector); } catch { return; }
@@ -2085,9 +2160,12 @@ export async function pageAction(args) {
         if (seenVisited.has(el)) continue;
         seenVisited.add(el);
         if (el.shadowRoot) scanRoot(el.shadowRoot, dialog, rawMatched, seenVisited);
-        const maxKids = el?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
-        if (el.childElementCount > maxKids) continue;
-        const rawTC = el.textContent;
+        const childCount = el.childElementCount;
+        if (childCount > 10) continue;
+        const isButtonLike = el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.getAttribute?.('role') === 'button' || el.tagName === 'GEM-BUTTON';
+        if (childCount > (isButtonLike ? 10 : 4)) continue;
+        const isRadioInput = el.tagName === 'INPUT' && el.type === 'radio';
+        const rawTC = isRadioInput ? '' : el.textContent;
         if (rawTC && rawTC.length > 180) continue;
         if (editor && (el === editor || editor.contains(el))) continue;
         if (composer && (el === composer || composer.contains(el))) continue;
@@ -2095,7 +2173,7 @@ export async function pageAction(args) {
         if (dialog ? el.closest?.(overlaySelector) !== dialog : isInOverlay(el)) continue;
         if (el.tagName === 'A' && el.hasAttribute('href') && !el.matches?.('[role="button"]') && !/oauth|authorize|connect|login|signin|auth/i.test(el.getAttribute('href') || '')) continue;
         let optText = rawTC ? extractOptionText(el) : '';
-        if (!optText && el.matches?.('button, [role="button"], [role="option"], [role="radio"], [role="menuitem"]')) {
+        if (!optText && (isRadioInput || el.matches?.('button, [role="button"], [role="option"], [role="radio"], [role="menuitem"]'))) {
           optText = (el.getAttribute?.('aria-label') || '').trim();
         }
         const info = classifyOptionText(optText);
@@ -2105,7 +2183,7 @@ export async function pageAction(args) {
       }
     };
 
-    const semanticSelector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], a, label, input[type="button"], input[type="submit"]';
+    const semanticSelector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], input[type="radio"], a, label, input[type="button"], input[type="submit"]';
     // A short title alone says nothing about the requested scope. Only accept
     // this compact Dot layout for named diagnostics with the full choice set.
     const compactToolDialog = dialog => {
@@ -2129,16 +2207,33 @@ export async function pageAction(args) {
       for (const root of roots) scanRoot(root, dialog, rawMatched, seenVisited);
       if (!rawMatched.length) return null;
 
-      // Collapse nested parent-child chains that represent a single option pill/button.
-      const leafItems = rawMatched.filter(item =>
-        !rawMatched.some(other => other.el !== item.el && item.el.contains(other.el) && other.info.kind === item.info.kind)
-      );
+      // Collapse nested parent-child chains in O(M * depth) via element->item map.
+      const matchedByEl = new Map();
+      for (let i = 0; i < rawMatched.length; i++) matchedByEl.set(rawMatched[i].el, rawMatched[i]);
+      const nonLeafEls = new Set();
+      for (let i = 0; i < rawMatched.length; i++) {
+        const item = rawMatched[i];
+        let parent = item.el.parentElement;
+        while (parent) {
+          const ancestor = matchedByEl.get(parent);
+          if (ancestor && ancestor.info.kind === item.info.kind) {
+            nonLeafEls.add(ancestor.el);
+          }
+          parent = parent.parentElement;
+        }
+      }
+      const leafItems = rawMatched.filter(item => !nonLeafEls.has(item.el));
       const options = [];
       const seenPills = new Set();
       for (const leaf of leafItems) {
-        const chain = rawMatched
-          .filter(item => item.info.kind === leaf.info.kind && (item.el === leaf.el || item.el.contains(leaf.el)))
-          .sort((a, b) => (a.el === b.el ? 0 : a.el.contains(b.el) ? -1 : 1)); // outermost to innermost
+        const chain = [leaf];
+        let parent = leaf.el.parentElement;
+        while (parent) {
+          const ancestor = matchedByEl.get(parent);
+          if (ancestor && ancestor.info.kind === leaf.info.kind) chain.push(ancestor);
+          parent = parent.parentElement;
+        }
+        chain.reverse(); // outermost to innermost
         let pill = [...chain].reverse().find(item => item.el.matches?.(semanticSelector));
         let isInteractive = Boolean(pill);
         if (!pill) {
@@ -2171,11 +2266,14 @@ export async function pageAction(args) {
 
       const allowOptions = options.filter(o => o.info.priority > 0 && (!dialog ? (!o.info.choiceOnly || isDot) : !o.info.choiceOnly));
       const denyOptions = options.filter(o => o.info.kind === 'deny');
+      const otherOptions = options.filter(o => o.info.kind === 'other-choice');
       if (!allowOptions.length) return null;
-      if (compact && (allowOptions.length !== 2 || denyOptions.length !== 1)) return null;
+      if (compact && (allowOptions.length !== 2 || denyOptions.length !== 1 || otherOptions.length !== 0)) return null;
       if (dialog) {
-        const highestPriority = allowOptions.reduce((highest, option) => Math.max(highest, option.info.priority), 0);
-        if (allowOptions.filter(o => o.isInteractive && o.info.priority === highestPriority).length > 1) return null;
+        const dialogHasRadio = options.some(o => isRadioOrOptionEl(o.pillEl));
+        const dialogAllows = dialogHasRadio ? allowOptions.filter(o => !isCompanionConfirmEl(o, true)) : allowOptions;
+        const highestPriority = dialogAllows.reduce((highest, option) => Math.max(highest, option.info.priority), 0);
+        if (dialogAllows.filter(o => o.isInteractive && o.info.priority === highestPriority).length > 1) return null;
       }
 
       let deferredMatch = null;
@@ -2204,11 +2302,20 @@ export async function pageAction(args) {
         }
         if (!groupContainer) {
           if (allowOpt.info.choiceOnly) continue;
-          if (!allowOpt.isInteractive || !allowOpt.pillEl.closest?.(assistantOrDialogSelector)) continue;
+          const hasStandaloneOther = isDot && allowOpt.info.highConfidence && otherOptions.length > 0;
+          if (!allowOpt.isInteractive || (!allowOpt.pillEl.closest?.(assistantOrDialogSelector) && !hasStandaloneOther)) continue;
           let curr = allowOpt.pillEl.parentElement;
           for (let depth = 0; depth < 12 && curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; depth++, curr = curr.parentElement) {
             if (curr.querySelectorAll(allTurnRootSelector).length > 1) break;
+            if (curr.closest?.(excludedSelector) || curr.closest?.(sidebarSelector)) break;
             const currText = extractOptionText(curr, 4000);
+            if (!allowOpt.pillEl.closest?.(assistantOrDialogSelector)) {
+              if (toolDialogPattern.test(currText) && otherOptions.some(o => curr.contains(o.pillEl))) {
+                groupContainer = curr;
+                break;
+              }
+              continue;
+            }
             if (approvalPromptPattern.test(currText)) {
               groupContainer = curr;
               break;
@@ -2224,27 +2331,48 @@ export async function pageAction(args) {
         }
         if (!groupContainer) continue;
         if (compact) groupContainer = dialog;
-        // Dot can wrap Once + Deny in a row below the persistent option.
-        const outer = groupContainer.parentElement;
-        if (isDot && pairedDeny && allowOpt.info.kind === 'allow-once'
-            && outer?.matches('section, div, [role="dialog"]')
-            && !outer.querySelector(allTurnRootSelector)
-            && groupContainer.contains(pairedDeny.pillEl)
-            && groupContainer.querySelectorAll('button').length === 2
-            && outer.querySelectorAll(semanticSelector).length === 3
-            && [...outer.childNodes].some(node => (node.nodeType === 3 || node.matches?.('p, h2, h3, span'))
-              && toolDialogPattern.test(node.textContent || ''))) {
-          const persistent = allowOptions.find(o => o.pillEl.parentElement === outer
-            && o.pillEl.matches('button') && /^(always allow|始终允许|总是允许)$/i.test(o.info.core));
-          if (persistent && allowOpt.pillEl.matches('button') && pairedDeny.pillEl.matches('button')
-              && /^(allow once|仅允许一次|允许一次)$/i.test(allowOpt.info.core)
-              && /^(deny|拒绝|不允许)$/i.test(pairedDeny.info.core)) groupContainer = outer;
+        // Dot can stack Always allow / Allow for this conversation above Once + Deny (3- or 4-option cards).
+        if (isDot && !compact) {
+          const innerHasRadio = options.some(o => groupContainer.contains(o.pillEl) && isRadioOrOptionEl(o.pillEl));
+          const innerAllows = allowOptions.filter(o => groupContainer.contains(o.pillEl) && !isCompanionConfirmEl(o, innerHasRadio)).sort(compareChoiceRank);
+          const innerDenies = denyOptions.filter(o => groupContainer.contains(o.pillEl));
+          if ((innerAllows[0]?.info.priority || 0) < 3 && innerDenies.length <= 1) {
+            let outer = groupContainer.parentElement;
+            for (let depth = 0; depth < 3 && outer && outer !== document.body && outer !== document.documentElement && outer.tagName !== 'MAIN'; depth++, outer = outer.parentElement) {
+              if (dialog && !dialog.contains(outer)) break;
+              if (outer.closest?.(excludedSelector) || outer.closest?.(sidebarSelector)) break;
+              if (outer.querySelectorAll(allTurnRootSelector).length > 1) break;
+              const outerHasRadio = options.some(o => outer.contains(o.pillEl) && isRadioOrOptionEl(o.pillEl));
+              const outerAllows = allowOptions.filter(o => outer.contains(o.pillEl) && !isCompanionConfirmEl(o, outerHasRadio)).sort(compareChoiceRank);
+              const outerDenies = denyOptions.filter(o => outer.contains(o.pillEl));
+              const outerOthers = otherOptions.filter(o => outer.contains(o.pillEl));
+              if (outerDenies.length > innerDenies.length) break;
+              const totalOuter = outerAllows.length + outerDenies.length + outerOthers.length;
+              if (totalOuter > 4) break;
+              const hasHigherPersistent = outerAllows.some(o => !groupContainer.contains(o.pillEl) && o.info.priority >= 3);
+              if (!hasHigherPersistent) continue;
+              const outerText = extractOptionText(outer, 4000);
+              const isOuterToolCard = toolDialogPattern.test(outerText)
+                || Boolean(outer.matches?.('[role="dialog"], [role="alertdialog"], [role="radiogroup"], [role="listbox"]'));
+              if (isOuterToolCard) {
+                groupContainer = outer;
+                break;
+              }
+            }
+          }
         }
         const turnRoot = resolveSafeTurnRoot(groupContainer);
-        const groupAllows = allowOptions.filter(o => groupContainer.contains(o.pillEl)).sort(compareChoiceRank);
+        const rawGroupAllows = allowOptions.filter(o => groupContainer.contains(o.pillEl));
         const groupDenies = denyOptions.filter(o => groupContainer.contains(o.pillEl));
-        const groupAll = [...groupAllows, ...groupDenies];
+        const groupOthers = otherOptions.filter(o => groupContainer.contains(o.pillEl));
+        const hasRadioControl = rawGroupAllows.some(o => isRadioOrOptionEl(o.pillEl))
+          || groupDenies.some(o => isRadioOrOptionEl(o.pillEl))
+          || groupOthers.some(o => isRadioOrOptionEl(o.pillEl));
+        const groupAllows = (hasRadioControl ? rawGroupAllows.filter(o => !isCompanionConfirmEl(o, true)) : rawGroupAllows).sort(compareChoiceRank);
+        if (!groupAllows.length) continue;
+        const groupAll = [...groupAllows, ...groupDenies, ...groupOthers];
         const optionElSet = new Set(groupAll.map(o => o.pillEl));
+        const confirmButton = findCompanionConfirmButton(groupContainer, optionElSet, hasRadioControl, dialog);
         if (isDot && !dialog && dotGuard) {
           if (isDotChoiceCardAnswered(groupContainer, dotGuard.latestAssistantTurn, dotGuard.lastUserTurn, turnRoot, optionElSet)) continue;
         }
@@ -2279,6 +2407,8 @@ export async function pageAction(args) {
           if (!el || !el.isConnected || el.disabled || el.matches?.(':disabled')
               || isMdcDisabled(el)
               || el.closest('[inert], [aria-disabled="true"]')) return true;
+          const nestedRadio = el.tagName === 'LABEL' ? el.querySelector?.('input[type="radio"]') : null;
+          if (nestedRadio && (nestedRadio.disabled || nestedRadio.matches?.(':disabled'))) return true;
           if (el.getAttribute('aria-busy') === 'true' || el.getAttribute('data-loading') === 'true' || el.querySelector?.('.animate-spin')) return true;
           if (isElementPointerNone(el)) return true;
           return false;
@@ -2306,7 +2436,7 @@ export async function pageAction(args) {
         if (groupAll.some(isOptionDisabledOrBusy) || hasAsymmetricSvgCheckmark) continue;
         if (dialog && (!dialog.contains(groupContainer) || !groupAllows[0]?.isInteractive
           || groupAllows[0]?.info.priority === groupAllows[1]?.info.priority)) return null;
-        const standaloneDotPair = isDot && Boolean(pairedDeny)
+        const standaloneDotPair = isDot && (Boolean(pairedDeny) || (isToolContainer && groupOthers.length > 0))
           && !isInOverlay(groupContainer)
           && !groupContainer.closest?.(sidebarSelector)
           && !groupContainer.closest?.(excludedSelector)
@@ -2314,7 +2444,7 @@ export async function pageAction(args) {
           && extractOptionText(groupContainer, 4000).length > 0;
         if (groupContainer.closest?.(assistantOrDialogSelector) || standaloneDotPair) {
           const isDotChoice = isDot && !dialog && !isToolContainer && groupAllows[0]?.info.priority === 1;
-          const matchObj = { groupAllows, groupDenies, groupContainer, isDotChoice };
+          const matchObj = { groupAllows, groupDenies, groupOthers, groupContainer, isDotChoice, isToolContainer, hasRadioControl, confirmButton };
           if (!dialog && isCardInCooldownOrClicked(groupContainer, groupAllows[0]?.pillEl, isDotChoice)) {
             if (!deferredMatch) deferredMatch = { ...matchObj, isDeferred: true };
             continue;
@@ -2352,19 +2482,19 @@ export async function pageAction(args) {
         const compact = compactToolDialog(dlg);
         const match = evaluateRoots([dlg], dlg, null, compact === true);
         const tool = compact ?? isToolDialog(dlg);
-        if (match || tool || compact === false) rawDialogMatches.push({ dlg, match, tool });
+        if (match || tool || compact === false) rawDialogMatches.push({ dlg, match, tool, compactRejected: compact === false });
       }
       const dialogMatches = rawDialogMatches.filter(entry =>
         !rawDialogMatches.some(other => other !== entry && entry.dlg.contains(other.dlg) && (other.match || !entry.match))
       );
       if (dialogMatches.length === 1) {
-        const { dlg, match, tool } = dialogMatches[0];
+        const { dlg, match, tool, compactRejected } = dialogMatches[0];
         const overlappingBackdropModal = dialogs.some(other => other !== dlg
           && !other.contains(dlg) && !dlg.contains(other)
           && (other.getAttribute?.('aria-modal') === 'true' || other.tagName === 'DIALOG' || other.getAttribute?.('role') === 'alertdialog'));
         if (overlappingBackdropModal) return { modalPending: true, dialog: null };
         if (match && (args.autoAllow !== true || tool)) return match;
-        return { ...match, modalPending: true, dialog: dlg };
+        return { ...match, modalPending: true, dialog: dlg, compactRejected };
       }
       if (dialogMatches.length > 1) {
         return { modalPending: true, dialog: null };
@@ -2422,6 +2552,7 @@ export async function pageAction(args) {
       );
       for (let i = candidateButtons.length - 1; i >= 0 && standaloneRoots.length < 12; i--) {
         const el = candidateButtons[i];
+        if (lastUserTurn && isNodeStrictlyBefore(el, lastUserTurn)) break;
         const maxKids = el?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
         if (!el?.isConnected || el.disabled || el.getAttribute?.('aria-disabled') === 'true' || el.childElementCount > maxKids) continue;
         const rawTC = el.textContent;
@@ -2430,10 +2561,9 @@ export async function pageAction(args) {
         if (composer && (el === composer || composer.contains(el))) continue;
         const txt = (rawTC ? extractOptionText(el) : '') || el.getAttribute?.('aria-label')?.trim() || '';
         const txtInfo = classifyOptionText(txt);
-        const isAnchorOption = txtInfo && (txtInfo.kind === 'deny' || txtInfo.isRecommended);
+        const isAnchorOption = txtInfo && (txtInfo.kind === 'deny' || txtInfo.kind === 'other-choice' || txtInfo.isRecommended);
         if (!isAnchorOption) continue;
         if (el.closest?.(excludedSelector) || el.closest?.(sidebarSelector) || isInOverlay(el)) continue;
-        if (lastUserTurn && isNodeStrictlyBefore(el, lastUserTurn)) continue;
         if (!isActionableControl(el) || !visible(el, styleCache)) continue;
         let curr = el.parentElement;
         for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement; depth++, curr = curr.parentElement) {
@@ -2442,13 +2572,13 @@ export async function pageAction(args) {
           if (curr.querySelectorAll(allTurnRootSelector).length > 1) break;
           if (pageRoots.includes(curr) || pageRoots.some(r => r.contains(curr))
               || standaloneRoots.includes(curr) || standaloneRoots.some(r => r.contains(curr))) break;
-          const cardControls = curr.querySelectorAll('button, [role="button"], [role="option"], [role="radio"]');
+          const cardControls = curr.querySelectorAll('button, [role="button"], [role="option"], [role="radio"], input[type="radio"]');
           if (cardControls.length >= 2) {
             let otherActionableCount = 0;
             for (let k = 0; k < cardControls.length; k++) {
               const sibling = cardControls[k];
               if (sibling === el) continue;
-              const sRaw = sibling.textContent;
+              const sRaw = sibling.tagName === 'INPUT' ? '' : sibling.textContent;
               if (sRaw && sRaw.length > 180) continue;
               const sLabel = (sRaw ? extractOptionText(sibling) : '') || sibling.getAttribute?.('aria-label')?.trim() || '';
               if (!sLabel || chromeButtonPattern.test(sLabel) || !isActionableControl(sibling)) continue;
@@ -2456,7 +2586,24 @@ export async function pageAction(args) {
               break;
             }
             if (otherActionableCount > 0) {
-              standaloneRoots.unshift(curr);
+              // If Dot stacked Always allow / Allow for this conversation in a sibling row above Once + Deny, promote to the enclosing tool card.
+              let chosenRoot = curr;
+              if (!toolDialogPattern.test(extractOptionText(chosenRoot, 4000))) {
+                let outer = chosenRoot.parentElement;
+                for (let up = 0; up < 2 && outer && outer !== document.body && outer !== document.documentElement && outer.tagName !== 'MAIN'; up++, outer = outer.parentElement) {
+                  if (outer.closest?.(excludedSelector) || outer.closest?.(sidebarSelector) || isInOverlay(outer)) break;
+                  if (outer.querySelectorAll(allTurnRootSelector).length > 1) break;
+                  if ((outer.textContent || '').length > 4000) break;
+                  if (outer.querySelectorAll('button, [role="button"], [role="option"], [role="radio"], input[type="radio"]').length > 6) break;
+                  if (pageRoots.includes(outer) || pageRoots.some(r => r.contains(outer))
+                      || standaloneRoots.includes(outer) || standaloneRoots.some(r => r.contains(outer))) break;
+                  if (toolDialogPattern.test(extractOptionText(outer, 4000))) {
+                    chosenRoot = outer;
+                    break;
+                  }
+                }
+              }
+              standaloneRoots.unshift(chosenRoot);
               break;
             }
           }
@@ -2558,7 +2705,7 @@ export async function pageAction(args) {
 
           const denies = grp.items.filter(c => c.info?.kind === 'deny');
           const nonDenies = grp.items.filter(c => {
-            if (c.info?.kind === 'deny') return false;
+            if (c.info?.kind === 'deny' || c.info?.kind === 'other-choice') return false;
             const normalizedLabel = c.label.replace(recommendationSuffixPattern, '').trim();
             return !buttonDestructiveOrPaymentPattern.test(c.label)
               && !buttonDestructiveOrPaymentPattern.test(normalizedLabel)
@@ -2630,8 +2777,8 @@ export async function pageAction(args) {
 
   // Only count classified controls, never serialize labels or message content.
   const approvalCount = details => {
-    if (details.isDotChoice || !details.groupAllows) return {};
-    const optionCount = details.groupAllows.length + details.groupDenies.length;
+    if (!details || details.isDotChoice || !details.groupAllows) return {};
+    const optionCount = details.groupAllows.length + (details.groupDenies?.length || 0) + (details.groupOthers?.length || 0);
     return optionCount >= 2 && optionCount <= 4 ? { optionCount } : {};
   };
   const approvalWait = (details = findApprovalPrompt(), reason = null) => {
@@ -2644,45 +2791,193 @@ export async function pageAction(args) {
       surface, ...approvalCount(details), evidenceFlags: reason ? ['approval-card', reason] : ['approval-card'],
     });
   };
+  const detectLang = text => (/[\u4e00-\u9fff\u3400-\u4dbf]/u.test(String(text ?? '')) ? 'zh_CN'
+    : /[A-Za-z]{2,}\s+[A-Za-z]{2,}/.test(String(text ?? '')) ? 'en' : null);
+  const tryBuildUnclickableRoutineFallback = (scope, found = null) => {
+    if (!isDot || args.autoAllow !== true || args.autoAllowPromptFallback !== true || args.isTakeoverReply === true) return null;
+    if (found?.compactRejected === true) return null;
+    const styleCache = scope?.styleCache || new WeakMap();
+    const isInOverlay = scope?.isInOverlay || currentOverlayScope(styleCache);
+    const localScope = { styleCache, isInOverlay };
+    const excludedSel = userExcludedSelector + ', pre, code, blockquote, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
+    const routineTextOnlyToolPattern = /^(?:是否允许(?:我|dot|chatgpt)?(?:使用|调用|运行)(?:此|该)?工具|(?:may|can)\s+i\s+use\s+(?:the\s+)?tool)[?？]$/i;
+    const evaluateCandidate = (el, isModal) => {
+      if (!el?.isConnected || (!isModal && el.closest?.(excludedSel))) return null;
+      const txt = extractOptionText(el, 4000);
+      if (!txt) return null;
+      // Hard safety guards MUST run before routine matching and NEVER fall back to prompt authorization.
+      if (document.querySelector(captchaWidgetSelector)
+          || el.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
+          || strictCaptchaPattern.test(txt)) {
+        if (!isModal && !toolDialogPattern.test(txt) && !routineTextOnlyToolPattern.test(clean(txt))) return null;
+        metrics.observations.busy = true;
+        return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', {
+          surface: isModal ? 'modal' : 'inline-card', evidenceFlags: ['captcha-widget'],
+        });
+      }
+      if (isModal && (detectAuthOrLoginBlock(styleCache) || authTextPattern.test(txt))) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
+          surface: 'modal', evidenceFlags: ['oauth-text'],
+        });
+      }
+      if (isModal && (bindingConsentPattern.test(txt) || containerDestructiveOrPaymentPattern.test(txt) || decisionOtherAccountContextPattern.test(txt))) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到高风险操作、协议签署或非本人账号确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
+          surface: 'modal', evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
+      const isRoutineMatch = toolDialogPattern.test(txt) || routineTextOnlyToolPattern.test(clean(txt));
+      if (!isRoutineMatch) return null;
+      // Avoid triggering on quoted code blocks inside ordinary prose.
+      if (!isModal && el.querySelector?.('pre, blockquote')) {
+        const stripped = String(el.textContent || '').trim();
+        let nonQuoted = stripped;
+        for (const q of el.querySelectorAll('pre, blockquote')) {
+          const qt = q.textContent || '';
+          if (qt) nonQuoted = nonQuoted.replace(qt, ' ');
+        }
+        if (!toolDialogPattern.test(nonQuoted) && !routineTextOnlyToolPattern.test(clean(nonQuoted))) return null;
+      }
+      if (!isModal && (detectAuthOrLoginBlock(styleCache) || authTextPattern.test(txt))) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
+          surface: 'inline-card', evidenceFlags: ['oauth-text'],
+        });
+      }
+      if (!isModal && (bindingConsentPattern.test(txt) || containerDestructiveOrPaymentPattern.test(txt) || decisionOtherAccountContextPattern.test(txt))) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到高风险操作、协议签署或非本人账号确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
+          surface: 'inline-card', evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
+      const ctrlNodes = el.querySelectorAll?.('button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], input[type="radio"], label') || [];
+      let classifiedCount = 0;
+      for (let i = 0; i < ctrlNodes.length; i++) {
+        const c = ctrlNodes[i];
+        const lbl = extractOptionText(c, 120) || c.getAttribute?.('aria-label') || '';
+        if (!lbl) continue;
+        if (buttonDestructiveOrPaymentPattern.test(lbl) || highRiskActionOptionPattern.test(lbl)) {
+          metrics.observations.busy = true;
+          return result('blocked', '检测到高风险操作确认选项，已拦截并等待人工处理。', 'decision-blocked-safety', {
+            surface: isModal ? 'modal' : 'inline-card', evidenceFlags: ['approval-card', 'safety-guard'],
+          });
+        }
+        if (classifyOptionText(lbl)) classifiedCount++;
+      }
+      if (!isModal && classifiedCount < 2 && !routineTextOnlyToolPattern.test(clean(txt))
+          && !/[?？]|\b(?:please\s+(?:allow|approve|confirm)|requires?\s+(?:your\s+)?(?:permission|approval))\b|请(?:你|您)?(?:允许|确认|授权)|是否(?:允许|授权)|等待(?:你|您)?(?:允许|确认|授权)/i.test(txt)) {
+        return null;
+      }
+      const optionCount = classifiedCount >= 2 && classifiedCount <= 4 ? classifiedCount : undefined;
+      const turnEl = el.closest?.(allTurnRootSelector) || el;
+      const keyBase = messageKey(turnEl) || fnv1a32Hex(clean(txt).slice(0, 240));
+      const takeoverAssistantToken = `unclickable:${keyBase}`;
+      const surface = isModal ? 'modal'
+        : el.matches?.('article, [data-message-author-role], model-response') ? 'assistant-turn' : 'inline-card';
+      if (takeoverAssistantToken === args.lastTakeoverToken) {
+        return approvalWait(found || { groupContainer: el, modalPending: isModal }, 'approval-unclickable-sent');
+      }
+      metrics.observations.busy = true;
+      return {
+        ...result('blocked', '检测到无法通过页面点击完成的常规工具授权提示，准备尝试提示词授权。', 'approval-unclickable', {
+          surface,
+          ...(optionCount ? { optionCount } : {}),
+          evidenceFlags: ['approval-card', 'unclickable-routine'],
+        }),
+        takeoverAssistantToken,
+        takeoverLanguage: detectLang(txt),
+      };
+    };
 
-  const checkAndHandleApprovalPrompt = () => {
+    if (found?.dialog) {
+      return evaluateCandidate(found.dialog, true);
+    }
+    if (found?.groupContainer && !found.isDotChoice && found.isToolContainer) {
+      return evaluateCandidate(found.groupContainer, Boolean(found.groupContainer.closest?.(overlaySelector)));
+    }
+    const dialogs = document.querySelectorAll(overlaySelector);
+    for (let i = 0; i < dialogs.length; i++) {
+      const dlg = dialogs[i];
+      if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
+      const res = evaluateCandidate(dlg, true);
+      if (res) return res;
+    }
+    const lastUser = lastMessageNode('user', localScope);
+    const lastTurn = lastMessageNode('assistant', localScope);
+    if (lastTurn && !isInOverlay(lastTurn)) {
+      if (!lastUser || !isNodeStrictlyBefore(lastTurn, lastUser)) {
+        if (!hasAnsweredReplyIndicator(lastTurn, lastTurn, null, localScope)) {
+          const res = evaluateCandidate(lastTurn, false);
+          if (res) return res;
+        }
+      }
+    }
+    const feed = document.querySelector?.('main') || document.body;
+    const kids = feed?.children || [];
+    for (let i = kids.length - 1, checked = 0; i >= 0 && checked < 6; i--) {
+      const child = kids[i];
+      if (!child?.isConnected || child.matches?.(allTurnRootSelector) || child.closest?.(excludedSel) || isInOverlay(child)) continue;
+      if (child.querySelector?.(allTurnRootSelector)) continue;
+      if (lastUser && isNodeStrictlyBefore(child, lastUser)) break;
+      if ((child.textContent || '').length > 4000) continue;
+      if (!visible(child, styleCache)) continue;
+      checked++;
+      if (hasAnsweredReplyIndicator(child, child, null, localScope)) continue;
+      const res = evaluateCandidate(child, false);
+      if (res) return res;
+    }
+    return null;
+  };
+
+  const checkAndHandleApprovalPrompt = async (externalScope = null) => {
+    const scope = externalScope || (() => {
+      const styleCache = new WeakMap();
+      return { styleCache, isInOverlay: currentOverlayScope(styleCache) };
+    })();
     if (args.isTakeoverReply === true) {
-      if (detectCaptchaOr2FABlock()) {
+      if (detectCaptchaOr2FABlock(scope)) {
         metrics.observations.busy = true;
         return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: 'modal', evidenceFlags: ['captcha-widget'] });
       }
       return null;
     }
-    if ((isGemini || isClaude) && detectInlineAuthCard()) {
+    if ((isGemini || isClaude) && detectInlineAuthCard(scope.styleCache)) {
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'inline-card', evidenceFlags: ['oauth-text', 'inline-oauth'] });
     }
     if (args.autoAllow !== true) {
-      const handover = tryReturnBrowserControl();
+      const handover = tryReturnBrowserControl(scope);
       if (handover) return handover;
-      const pendingApproval = findApprovalPrompt();
+      const pendingApproval = findApprovalPrompt(scope);
       if (pendingApproval?.isDotChoice && isDot && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
-        const structured = findStructuredDecisionCandidate();
+        const structured = findStructuredDecisionCandidate(scope);
         if (structured && (!pendingApproval.groupContainer || structured.container === pendingApproval.groupContainer || structured.container.contains?.(pendingApproval.groupContainer) || pendingApproval.groupContainer.contains?.(structured.container))) {
           return null;
         }
       }
       return approvalWait(pendingApproval, 'auto-allow-off');
     }
-    if (detectAuthOrLoginBlock()) {
+    if (detectAuthOrLoginBlock(scope.styleCache)) {
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'modal', evidenceFlags: ['oauth-text'] });
     }
-    const found = findApprovalPrompt();
-    if (!found) return tryReturnBrowserControl();
+    const found = findApprovalPrompt(scope);
+    if (!found) {
+      return tryReturnBrowserControl(scope) || tryBuildUnclickableRoutineFallback(scope, null);
+    }
     if (found.isDotChoice && isDot && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
-      const structured = findStructuredDecisionCandidate();
+      const structured = findStructuredDecisionCandidate(scope);
       if (structured && (!found.groupContainer || structured.container === found.groupContainer || structured.container.contains?.(found.groupContainer) || found.groupContainer.contains?.(structured.container))) {
         return null;
       }
     }
-    if (found.modalPending) return (found.dialog && tryReturnBrowserControl(null, found.dialog)) || approvalWait(found, 'non-routine');
-    const { groupAllows, groupDenies, groupContainer, isDotChoice } = found;
+    if (found.modalPending) {
+      return (found.dialog && tryReturnBrowserControl(scope, found.dialog))
+        || tryBuildUnclickableRoutineFallback(scope, found)
+        || approvalWait(found, 'non-routine');
+    }
+    const { groupAllows, groupDenies, groupContainer, isDotChoice, confirmButton, hasRadioControl } = found;
     const target = groupAllows[0];
     const modal = groupContainer?.closest?.(overlaySelector);
     const resolveOuterTurn = node => {
@@ -2700,8 +2995,22 @@ export async function pageAction(args) {
     const containerText = extractOptionText(modal || groupContainer, 4000);
     const turnText = turnRoot && turnRoot !== (modal || groupContainer) ? extractOptionText(turnRoot, 4000) : containerText;
     const scopeText = `${containerText}\n${turnText}`;
-    if (bindingConsentPattern.test(containerText) || bindingConsentPattern.test(turnText)) return approvalWait(found, 'safety-guard');
+    if (bindingConsentPattern.test(containerText) || bindingConsentPattern.test(turnText)) {
+      if (args.autoAllowPromptFallback === true && isDot) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到需要签署协议或绑定条款确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
+          surface: modal ? 'modal' : 'inline-card', ...approvalCount(found), evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
+      return approvalWait(found, 'safety-guard');
+    }
     if (containerDestructiveOrPaymentPattern.test(containerText) || containerDestructiveOrPaymentPattern.test(turnText)) {
+      if (args.autoAllowPromptFallback === true && isDot) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到高风险删除或支付/扣款确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
+          surface: modal ? 'modal' : 'inline-card', ...approvalCount(found), evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
       return approvalWait(found, 'safety-guard');
     }
     const targetCore = target?.info?.core || '';
@@ -2715,16 +3024,18 @@ export async function pageAction(args) {
       : groupContainer?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     if (isAuthOption || authTextPattern.test(scopeText)) {
       if (isDot && args.autoAuthorizeTakeover === true) {
-        return tryReturnBrowserControl()
-          || checkTakeoverConversationPrompt(true)
-          || approvalWait(found, 'oauth-text');
+        return tryReturnBrowserControl(scope)
+          || checkTakeoverConversationPrompt(true, scope)
+          || (args.autoAllowPromptFallback === true
+            ? (metrics.observations.busy = true, result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: modal ? 'modal' : 'inline-card', evidenceFlags: ['oauth-text'] }))
+            : approvalWait(found, 'oauth-text'));
       }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: modal ? 'modal' : 'inline-card', evidenceFlags: ['oauth-text'] });
     }
     const isRoutineKind = ['always-allow', 'allow-once'].includes(target.info.kind)
       || (target.info.kind === 'allow' && (target.info.highConfidence || (isDot && groupDenies.length > 0) || isDotChoice));
-    const optionKind = /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)\b|^(?:本(?:会话|对话)|此(?:对话|会话|聊天))允许/i.test(targetCore)
+    const optionKind = /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in|during)\s+(?:the\s+rest\s+of\s+)?(?:this\s+)?(?:conversation|chat|session|thread)\b|^allow\s+this\s+(?:conversation|chat|session|thread)\b|^(?:在)?(?:本|此)(?:会话|对话|聊天|轮会话|次会话|次对话)(?:中)?允许|^允许(?:本|此)(?:会话|对话|聊天)/i.test(targetCore)
       ? 'allow-conversation' : (['always-allow', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in'].includes(target.info.kind) ? target.info.kind : 'other');
     if (modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found, 'non-routine');
     const scopeCaptchaEl = modal || turnRoot || groupContainer;
@@ -2737,11 +3048,17 @@ export async function pageAction(args) {
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: modal ? 'modal' : surface, evidenceFlags: ['captcha-widget'] });
     }
     if (captchaOr2FAPattern.test(turnText) || captchaOr2FAPattern.test(containerText)) {
-      return (isDot && args.autoAuthorizeTakeover === true ? checkTakeoverConversationPrompt(true) : null) || approvalWait(found, '2fa-text');
+      return (isDot && args.autoAuthorizeTakeover === true ? checkTakeoverConversationPrompt(true, scope) : null) || approvalWait(found, '2fa-text');
     }
     if (!isRoutineKind) {
+      const unclickable = tryBuildUnclickableRoutineFallback(scope, found);
+      if (unclickable) return unclickable;
       metrics.observations.busy = true;
       return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'non-routine'] });
+    }
+    if (!target.isInteractive) {
+      const unclickable = tryBuildUnclickableRoutineFallback(scope, found);
+      if (unclickable) return unclickable;
     }
     const nowMs = Date.now();
     const cardMap = (globalThis.__agentContinueAllowedCards ??= new WeakMap());
@@ -2767,7 +3084,7 @@ export async function pageAction(args) {
     const modalRetryState = (globalThis.__agentContinuePersistentModalState ??= new Map());
     const modalTextKey = modal ? clean(containerText).slice(0, 240) : '';
     const inlineClickSeq = globalThis.__agentContinueInlineAlwaysAllowCount || 0;
-    const currentTurnKey = assistantState().assistantToken || '';
+    const currentTurnKey = assistantState(scope).assistantToken || '';
     if (persistent) {
       const clicks = (globalThis.__agentContinuePersistentModalClicks ??= new WeakSet());
       if (clicks.has(modal || groupContainer) || clicks.has(target.pillEl)) {
@@ -2776,14 +3093,14 @@ export async function pageAction(args) {
           // A previously clicked node can reappear after an in-place replacement.
           if (prev && (prev.node === modal || prev.node === null)) prev.stuckOpen = true;
         }
-        return approvalWait(found, 'approval-repeated');
+        return tryBuildUnclickableRoutineFallback(scope, found) || approvalWait(found, 'approval-repeated');
       }
       if (modal) {
         const prev = modalRetryState.get(modalTextKey);
         // A same-text replacement can detach the clicked node before a rescan marks it stuck.
         if (prev && (prev.stuckOpen || prev.node === null) && !prev.sawClosed
             && prev.inlineClickSeq === inlineClickSeq && prev.turnKey === currentTurnKey) {
-          return approvalWait(found, 'approval-repeated');
+          return tryBuildUnclickableRoutineFallback(scope, found) || approvalWait(found, 'approval-repeated');
         }
       }
       clicks.add(modal || groupContainer);
@@ -2804,6 +3121,16 @@ export async function pageAction(args) {
       }
     } catch {}
     clickTargetDom(target.pillEl);
+    if (hasRadioControl && confirmButton && confirmButton.isConnected) {
+      if (enabled(confirmButton)) {
+        clickTargetDom(confirmButton);
+      } else {
+        await (args.extensionClock === true ? wait(30) : new Promise(resolve => setTimeout(resolve, 30)));
+        if (!revoked && samePage() && confirmButton.isConnected && enabled(confirmButton)) {
+          clickTargetDom(confirmButton);
+        }
+      }
+    }
     if (persistent && !modal) {
       globalThis.__agentContinueInlineAlwaysAllowCount = inlineClickSeq + 1;
     } else if (persistent && modal && modalTextKey) {
@@ -2821,29 +3148,29 @@ export async function pageAction(args) {
     return result('busy', '已自动确认常规工具权限，继续等待运行。', 'auto-allowed-prompt', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'allow-options'] });
   };
 
-  const initialApprovalOutcome = checkAndHandleApprovalPrompt();
+  const initialApprovalOutcome = await checkAndHandleApprovalPrompt(bootScope);
   if (initialApprovalOutcome) return initialApprovalOutcome;
-  const initialDecisionOutcome = checkAndHandleStructuredDecision();
+  const initialDecisionOutcome = checkAndHandleStructuredDecision(bootScope);
   if (initialDecisionOutcome) return initialDecisionOutcome;
-  const initialTakeoverOutcome = checkTakeoverConversationPrompt();
+  const initialTakeoverOutcome = checkTakeoverConversationPrompt(false, bootScope);
   if (initialTakeoverOutcome) return initialTakeoverOutcome;
-  const initialGenerationRecovery = checkAndHandleGenerationRecovery();
+  const initialGenerationRecovery = checkAndHandleGenerationRecovery(bootScope);
   if (initialGenerationRecovery) return initialGenerationRecovery;
 
-  if (busy()) return isDotPaused() ? pausedResult() : result('busy', 'Agent 仍在运行，稍后再次检查。', 'agent-busy');
-  if (!editable() && !(forceInterrupt && visibleMatches(stopSelector, composer).length === 1)) {
+  if (busy(bootScope)) return isDotPaused(bootScope) ? pausedResult() : result('busy', 'Agent 仍在运行，稍后再次检查。', 'agent-busy');
+  if (!editable() && !(forceInterrupt && visibleMatches(stopSelector, composer, bootScope.styleCache).length === 1)) {
     return result('blocked', '输入框当前不可编辑。');
   }
   if (hasAttachment() && (args.persistentDelivery !== true || args.mode !== 'send')) return protectedDraft('输入框有附件，本次不提交。');
 
-  const lastAssistant = lastMessageNode('assistant');
+  const lastAssistant = lastMessageNode('assistant', bootScope);
   if (lastAssistant && args.stopMarkers?.length) {
     const lines = turnTextOf(lastAssistant, 'assistant').split(/\r?\n/).map(line => line.trim());
     const terminal = (args.stopMarkers || []).find(marker => lines.includes(marker));
     if (terminal) return result('done', '最近一条回复命中你设置的停止标记。');
   }
-  if ((isGemini || isClaude) && !lastAssistant && !lastMessageNode('user')) {
-    const mainTextLen = (document.querySelector('main')?.innerText || '').trim().length;
+  if ((isGemini || isClaude) && !lastAssistant && !lastMessageNode('user', bootScope)) {
+    const mainTextLen = (document.querySelector('main')?.textContent || '').trim().length;
     if (mainTextLen > 200) metrics.observations.turnStructureMissing = true;
   }
 
@@ -3303,10 +3630,15 @@ export async function pageAction(args) {
           differences.push({ offset: end, actual: logicalActual.slice(actualExpected.length) });
         }
         actualExpected = logicalActual;
+        // Fast batched insertHTML writes can safely scale up to 4000 chars per round-trip to reduce renderer stalls.
+        if (usedBatch && !batchUnavailable && !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts
+            && !metrics.counters.chunkDifferences && chunkElapsed < 100 && chunkSize < 4000) {
+          chunkSize = Math.min(4000, chunkSize * 2);
+        }
         // Probe once after an isolated stall, never after rejection or a rewrite.
         const isolatedStall = prevSlowRate > 0 && chunkSize === 250 && metrics.counters.slowChunks === 1;
         const moderateBackoff = chunkSize >= 128 && chunkSize < 1000 && metrics.counters.slowChunks === 0;
-        if (!recoveryProbeUsed && !fixedOverheadDetected && (isolatedStall || moderateBackoff) &&
+        if (!usedBatch && !recoveryProbeUsed && !fixedOverheadDetected && (isolatedStall || moderateBackoff) &&
             !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts &&
             !metrics.counters.chunkDifferences && chunkElapsed < 200) {
           // Paragraph boundaries shorten writes. Require four full windows of confirmed text.
@@ -3315,7 +3647,7 @@ export async function pageAction(args) {
             recoveryProbeUsed = true;
             chunkSize = chunkSize === 128 ? 250 : chunkSize * 2;
           }
-        } else {
+        } else if (!usedBatch) {
           fastUnits = 0;
         }
         // If shrinking 8x didn't reduce latency, try one original-size write.
@@ -3356,7 +3688,7 @@ export async function pageAction(args) {
           await wait(50);
           // WAIT_RUN already checked the permit on extension-clock hosts.
           if (usedBatch && args.extensionClock !== true && !await stillAllowed()) return false;
-          await yieldFrame();
+          await yieldFrame(chunkElapsed >= 100);
           mutable();
           requireBatchTarget();
           let settled = readChunkDraft();
@@ -3724,7 +4056,7 @@ export async function pageAction(args) {
   try {
     if (!samePage() || !keepComposer()) return result('blocked', '页面已变化。');
     if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
-    const beforeInterruptApproval = checkAndHandleApprovalPrompt();
+    const beforeInterruptApproval = await checkAndHandleApprovalPrompt();
     if (beforeInterruptApproval) return beforeInterruptApproval;
     const beforeInterruptDecision = checkAndHandleStructuredDecision();
     if (beforeInterruptDecision) return beforeInterruptDecision;
@@ -3745,7 +4077,7 @@ export async function pageAction(args) {
 
     if (ranPreSendWork) {
       if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
-      const preCommitApprovalOutcome = checkAndHandleApprovalPrompt();
+      const preCommitApprovalOutcome = await checkAndHandleApprovalPrompt();
       if (preCommitApprovalOutcome) return preCommitApprovalOutcome;
       const preCommitDecisionOutcome = checkAndHandleStructuredDecision();
       if (preCommitDecisionOutcome) return preCommitDecisionOutcome;
@@ -4218,7 +4550,7 @@ export async function pageAction(args) {
   };
   try {
     const actionResult = await action();
-    metrics.reason = ['approval-required', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(actionResult.diagnosticCode)
+    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(actionResult.diagnosticCode)
       ? actionResult.diagnosticCode : resultReason(actionResult.status);
     const value = { ...actionResult, diagnosticProgress: diagnosticProgress() };
     if (invocation) {

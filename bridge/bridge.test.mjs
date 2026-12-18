@@ -2997,7 +2997,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '5.13.1-aaaaaaaaaaaa',
+    releaseId: '5.14.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3026,17 +3026,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '5.13.1-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '5.14.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.13.1');
-    assert.equal(extStatus.version, '5.13.1');
+    assert.equal(apiStatus.version, '5.14.0');
+    assert.equal(extStatus.version, '5.14.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.13.1');
+    assert.equal(extStatus.layers.L2_device.version, '5.14.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3084,9 +3084,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.13.1 markup
+    // /ui non-false-green guard and V5.14.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.13.1'));
+    assert.ok(uiHtml.includes('V5.14.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3626,7 +3626,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V5.13.1 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V5.14.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3636,7 +3636,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V5.13.1'));
+    assert.ok(uiHtml.includes('WINDOWS · V5.14.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -3778,4 +3778,53 @@ try {
     timeout: 15000,
   });
   assert.match(res, /TRAY_HYSTERESIS_OK/);
+});
+
+test('HEAD /mcp returns 405 with Allow header, tools/list keeps 26 tools with skyshot & batch schemas, and write_file accepts literal [Project] paths over HTTP', async t => {
+  const dir = makeTempDir('ac-mcp-gemini-');
+  const bridge = createStreamableHttpBridge({ dataDir: dir, port: 0, fullAccess: true, protectSensitivePaths: true });
+  t.after(async () => {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const { port } = await bridge.start();
+  const base = `http://127.0.0.1:${port}`;
+  const auth = { Authorization: `Bearer ${bridge.oauth.getStaticBearerToken()}` };
+
+  const headRes = await fetch(`${base}/mcp`, { method: 'HEAD' });
+  assert.equal(headRes.status, 405);
+  assert.equal(headRes.headers.get('allow'), 'GET, POST, DELETE, OPTIONS');
+
+  const listRes = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(listRes.status, 200);
+  const tools = (await listRes.json()).result.tools;
+  assert.equal(tools.length, 26);
+  const writeTool = tools.find(item => item.name === 'write_file');
+  assert.equal(writeTool.annotations.openWorldHint, false);
+  assert.equal(writeTool.annotations.destructiveHint, true);
+  assert.deepEqual(tools.find(item => item.name === 'desktop_ui_tree').inputSchema.properties.format, {
+    type: 'string',
+    enum: ['tree', 'skyshot'],
+  });
+  assert.equal(tools.find(item => item.name === 'desktop_mouse').inputSchema.properties.actions.maxItems, 8);
+
+  const targetFile = path.join(dir, '[Project]', 'sample-project', 'docs', 'review.md');
+  const writeRes = await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'write_file', arguments: { path: targetFile, content: 'ok-bracket-http\n' } },
+    }),
+  });
+  assert.equal(writeRes.status, 200);
+  const writeJson = await writeRes.json();
+  assert.equal(writeJson.result.isError, false);
+  assert.equal(fs.readFileSync(targetFile, 'utf8'), 'ok-bracket-http\n');
 });

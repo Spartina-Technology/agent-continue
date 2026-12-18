@@ -498,7 +498,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.13.1');
+  assert.equal(SERVER_VERSION, '5.14.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -539,7 +539,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.13.1');
+  assert.equal(discRes.serverInfo.version, '5.14.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -828,7 +828,7 @@ test('v5.12.1: desktop_browser_open exposes 13 Chrome/Edge/Firefox channels, kee
 test('CUA schemas keep TOOLS.length === 26 and expose additive properties on desktop_* tools', async () => {
   const { TOOLS, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
   assert.equal(TOOLS.length, 26);
-  assert.equal(SERVER_VERSION, '5.13.1');
+  assert.equal(SERVER_VERSION, '5.14.0');
 
   const shotTool = TOOLS.find(t => t.name === 'desktop_screenshot');
   assert.ok(shotTool);
@@ -1199,4 +1199,366 @@ test('desktop_mouse, desktop_keyboard, and desktop_focus_window validate bounds/
   assert.equal(focusRes.stateVerification.foregroundChanged, true);
   assert.equal(JSON.parse(calls[4].env.AC_CU_ARGS_JSON).verifyState, true);
   assert.match(calls[4].stdin, /Get-ForegroundSnapshot/);
+});
+
+test('write_file handles literal [Project] bracket paths and aligns local mutation openWorldHint', async t => {
+  const { createWindowsFullMcpRuntime, TOOLS } = await import('./windows-full-mcp.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-bracket-path-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const writeTool = TOOLS.find(tool => tool.name === 'write_file');
+  const editTool = TOOLS.find(tool => tool.name === 'edit_file');
+  const psTool = TOOLS.find(tool => tool.name === 'windows_powershell');
+  assert.equal(writeTool.annotations.openWorldHint, false);
+  assert.equal(writeTool.annotations.destructiveHint, true);
+  assert.equal(editTool.annotations.openWorldHint, false);
+  assert.equal(psTool.annotations.openWorldHint, true);
+  assert.match(writeTool.description, /literal path/i);
+  assert.match(writeTool.description, /\[brackets\]/i);
+
+  const policyFile = path.join(tmp, 'bridge-policy.json');
+  const auditFile = path.join(tmp, 'audit.jsonl');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true }), 'utf8');
+  const runtime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: true,
+    protectSensitivePaths: true,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+  });
+
+  const targetPath = path.join(tmp, '[Project]', 'sample-project', 'docs', 'gemini-review.md');
+  const writeReply = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: {
+      name: 'write_file',
+      arguments: { path: targetPath, content: '# Review\nLine A\n', mode: 'overwrite', createDirs: true },
+    },
+  });
+  assert.equal(writeReply.result.isError, false);
+  assert.equal(fs.readFileSync(targetPath, 'utf8'), '# Review\nLine A\n');
+
+  const editReply = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: {
+      name: 'edit_file',
+      arguments: { path: targetPath, edits: [{ target: 'Line A', replacement: 'Line B' }] },
+    },
+  });
+  assert.equal(editReply.result.isError, false);
+  assert.equal(fs.readFileSync(targetPath, 'utf8'), '# Review\nLine B\n');
+
+  const readReply = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'read_file', arguments: { path: targetPath } },
+  });
+  assert.equal(readReply.result.isError, false);
+  assert.equal(readReply.result.structuredContent.content, '# Review\nLine B\n');
+});
+
+test('desktop_ui_tree format=skyshot compacts tokens, redacts passwords, validates format, and desktop_screenshot/ui_tree emit recovery hints', async () => {
+  const { createWindowsFullMcpRuntime, formatUiTreeSkyshot, TOOLS } = await import('./windows-full-mcp.mjs');
+  const uiTool = TOOLS.find(t => t.name === 'desktop_ui_tree');
+  assert.deepEqual(uiTool.inputSchema.properties.format, { type: 'string', enum: ['tree', 'skyshot'] });
+
+  const sampleTree = {
+    ok: true,
+    hwnd: 4242,
+    windowTitle: 'Demo\nWindow "1"',
+    inspectedNodes: 6,
+    truncated: true,
+    tree: {
+      controlType: 'Window',
+      name: 'Demo Window',
+      automationId: '',
+      isEnabled: true,
+      isOffscreen: false,
+      isPassword: false,
+      bounds: { x: 0, y: 0, width: 1000, height: 800 },
+      children: [
+        {
+          controlType: 'Pane',
+          name: '',
+          automationId: '',
+          isEnabled: true,
+          isOffscreen: false,
+          isPassword: false,
+          bounds: { x: 0, y: 0, width: 1000, height: 800 },
+          children: [
+            {
+              controlType: 'Button',
+              name: 'Save\nNow',
+              automationId: 'btnSave',
+              isEnabled: true,
+              isOffscreen: false,
+              isPassword: false,
+              bounds: { x: 480, y: 490, width: 40, height: 20 },
+            },
+            {
+              controlType: 'Edit',
+              name: 'Secret',
+              automationId: 'txtPwd',
+              isEnabled: false,
+              isOffscreen: false,
+              isPassword: true,
+              value: 'should-never-leak',
+              bounds: { x: 100, y: 200, width: 200, height: 30 },
+            },
+            {
+              controlType: 'Edit',
+              name: 'Search',
+              automationId: 'txtQ',
+              isEnabled: true,
+              isOffscreen: true,
+              isPassword: false,
+              value: 'alpha\tbeta',
+              bounds: { x: 100, y: 50, width: 200, height: 30 },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const formatted = formatUiTreeSkyshot(sampleTree);
+  assert.equal(formatted.lines.length, 4);
+  assert.equal(formatted.text.includes('should-never-leak'), false);
+  assert.match(formatted.lines[0], /^\[1\] Window "Demo Window" \(500,400\)$/);
+  assert.match(formatted.lines[1], /^\[2\] Button "Save Now" id=btnSave \(500,500\)$/);
+  assert.match(formatted.lines[2], /^\[3\] Edit "Secret" id=txtPwd val="\[REDACTED_PASSWORD\]" \(200,215\) \[disabled\]$/);
+  assert.match(formatted.lines[3], /^\[4\] Edit "Search" id=txtQ val="alpha beta" \(200,65\) \[offscreen\]$/);
+  assert.ok(formatted.text.length < JSON.stringify(sampleTree, null, 2).length / 2);
+
+  const filtered = formatUiTreeSkyshot({
+    ok: true,
+    hwnd: 7,
+    windowTitle: 'Search',
+    inspectedNodes: 20,
+    truncated: false,
+    matches: [{ controlType: 'Pane', name: '', automationId: '', isEnabled: true, isOffscreen: false, isPassword: false, bounds: { x: 10, y: 20, width: 30, height: 40 } }],
+  });
+  assert.equal(filtered.lines.length, 1);
+  assert.equal(filtered.lines[0], '[1] Pane (25,40)');
+
+  const spawned = [];
+  function mockSpawn(file, args, opts) {
+    const rec = { file, args: [...args], env: { ...opts?.env }, stdin: '' };
+    spawned.push(rec);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', chunk => { rec.stdin += chunk.toString('utf8'); });
+    child.stdin.on('end', () => {
+      child.stdout.write(`AC_JSON:${JSON.stringify(sampleTree)}\n`);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({ fullAccess: true, platform: 'win32', spawn: mockSpawn });
+  const badFmt = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { format: 'xml' } },
+  });
+  assert.equal(badFmt.result.isError, true);
+  assert.match(badFmt.result.structuredContent.error, /format must be "tree" or "skyshot"/);
+  assert.equal(spawned.length, 0);
+
+  const skyRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, format: 'skyshot' } },
+  });
+  assert.equal(skyRes.result.isError, false);
+  assert.equal(skyRes.result.content.length, 1);
+  assert.match(skyRes.result.content[0].text, /\[2\] Button "Save Now" id=btnSave \(500,500\)/);
+  assert.equal(skyRes.result.structuredContent.format, 'skyshot');
+  assert.equal(skyRes.result.structuredContent.elementCount, 4);
+  assert.match(spawned[0].stdin, /FromHandle\(\$hw\)/);
+  assert.match(spawned[0].stdin, /desktop_list_windows/);
+});
+
+test('desktop_mouse action=batch keeps 26 tools, validates pre-spawn, enforces gui lock + live policy checks, and surfaces partial receipts on abort', async t => {
+  const { createWindowsFullMcpRuntime, validateDesktopMouseBatch, TOOLS } = await import('./windows-full-mcp.mjs');
+  assert.equal(TOOLS.length, 26);
+  const mouseTool = TOOLS.find(tool => tool.name === 'desktop_mouse');
+  assert.deepEqual(mouseTool.inputSchema.required, ['action']);
+  assert.ok(mouseTool.inputSchema.properties.action.enum.includes('batch'));
+  assert.equal(mouseTool.inputSchema.properties.actions.maxItems, 8);
+  assert.equal(mouseTool.inputSchema.properties.actions.minItems, 1);
+
+  for (const [badBatch, pattern] of [
+    [[], /1 to 8/],
+    [Array.from({ length: 9 }, () => ({ action: 'wait', ms: 0 })), /1 to 8/],
+    [[{ action: 'batch', actions: [] }], /unsupported property: actions/],
+    [[{ action: 'batch' }], /is invalid/],
+    [[{ action: 'click', extra: true }], /unsupported property/],
+    [[{ action: 'wait', ms: 3001 }], /0 and 3000/],
+    [[{ action: 'wait', ms: -1 }], /0 and 3000/],
+    [[{ action: 'type', text: '' }], /1\.\.4096/],
+    [[{ action: 'type', text: 'a'.repeat(4097) }], /1\.\.4096/],
+    [[{ action: 'key', key: 'unsupported_key' }], /Unsupported key name/],
+    [[{ action: 'hotkey', keys: [] }], /1\.\.6/],
+    [[{ action: 'click', x: 10, y: 20, target: { name: 'Save' } }], /Cannot combine target selector/],
+  ]) {
+    assert.throws(() => validateDesktopMouseBatch(badBatch), pattern);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-batch-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const policyFile = path.join(tmp, 'bridge-policy.json');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true }), 'utf8');
+
+  const calls = [];
+  let nextPayload = () => ({ ok: true });
+  function mockSpawn(file, args, opts) {
+    const rec = { file, args: [...args], env: { ...opts?.env }, stdin: '' };
+    calls.push(rec);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', chunk => { rec.stdin += chunk.toString('utf8'); });
+    child.stdin.on('end', () => {
+      child.stdout.write(`AC_JSON:${JSON.stringify(nextPayload(rec))}\n`);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    platform: 'win32',
+    policyFilePath: policyFile,
+    desktopGuiLockDir: tmp,
+    desktopGuiLockTimeoutMs: 80,
+    spawn: mockSpawn,
+  });
+
+  // Pre-spawn rejections
+  const mixErr = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'batch', x: 10, y: 20, actions: [{ action: 'wait', ms: 10 }] } },
+  });
+  assert.equal(mixErr.result.isError, true);
+  assert.match(mixErr.result.structuredContent.error, /Cannot combine action="batch" with top-level x/);
+
+  const wrongAct = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'click', actions: [{ action: 'wait', ms: 10 }] } },
+  });
+  assert.equal(wrongAct.result.isError, true);
+  assert.match(wrongAct.result.structuredContent.error, /only supported when action is "batch"/);
+  assert.equal(calls.length, 0);
+
+  // Lock contention stops batch before spawning
+  const lockPath = path.join(tmp, 'desktop-gui.lock');
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
+  const busyRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'batch', actions: [{ action: 'wait', ms: 5 }] } },
+  });
+  assert.equal(busyRes.result.isError, true);
+  assert.match(busyRes.result.structuredContent.error, /desktop_gui_busy/);
+  assert.equal(calls.length, 0);
+  fs.unlinkSync(lockPath);
+
+  // Successful multi-step batch uses single spawn, passes policyFilePath, and verifies live check
+  nextPayload = () => ({
+    ok: true,
+    action: 'batch',
+    requestedSteps: 3,
+    completedSteps: 3,
+    dispatchedEvents: 5,
+    cursor: { x: 500, y: 500 },
+    results: [
+      { index: 0, action: 'click', ok: true, dispatchedEvents: 3 },
+      { index: 1, action: 'wait', ok: true, dispatchedEvents: 0 },
+      { index: 2, action: 'key', ok: true, dispatchedEvents: 2 },
+    ],
+    stateVerification: {
+      before: { hwnd: 10, processName: 'app', titleSha256: 'a'.repeat(64) },
+      after: { hwnd: 10, processName: 'app', titleSha256: 'b'.repeat(64) },
+      foregroundChanged: false,
+    },
+  });
+  const okBatch = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: {
+      name: 'desktop_mouse',
+      arguments: {
+        action: 'batch',
+        verifyState: true,
+        actions: [
+          { action: 'click', x: 500, y: 500 },
+          { action: 'wait', ms: 20 },
+          { action: 'key', key: 'enter' },
+        ],
+      },
+    },
+  });
+  assert.equal(okBatch.result.isError, false);
+  assert.equal(calls.length, 1);
+  assert.equal(okBatch.result.structuredContent.completedSteps, 3);
+  assert.equal(okBatch.result.structuredContent.stateVerification.foregroundChanged, false);
+  const envArgs = JSON.parse(calls[0].env.AC_CU_ARGS_JSON);
+  assert.equal(envArgs.policyFilePath, policyFile);
+  assert.equal(envArgs.actions.length, 3);
+  assert.match(calls[0].stdin, /Test-PolicyAllowed/);
+  assert.match(calls[0].stdin, /Test-Path -LiteralPath/);
+
+  // Mid-batch abort surfaces isError: true with structured partial receipts
+  nextPayload = () => ({
+    ok: false,
+    action: 'batch',
+    requestedSteps: 2,
+    completedSteps: 1,
+    stoppedAtIndex: 1,
+    abortedReason: 'bridge_paused',
+    error: 'Bridge paused mid-batch (Kill Switch active).',
+    dispatchedEvents: 3,
+    cursor: { x: 500, y: 500 },
+    results: [{ index: 0, action: 'click', ok: true, dispatchedEvents: 3 }],
+    stateVerification: {
+      before: { hwnd: 10, processName: 'app', titleSha256: 'a'.repeat(64) },
+      after: { hwnd: 10, processName: 'app', titleSha256: 'a'.repeat(64) },
+      foregroundChanged: false,
+    },
+  });
+  const abortRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: {
+      name: 'desktop_mouse',
+      arguments: { action: 'batch', verifyState: true, actions: [{ action: 'click', x: 500, y: 500 }, { action: 'type', text: 'never' }] },
+    },
+  });
+  assert.equal(abortRes.result.isError, true);
+  assert.equal(abortRes.result.structuredContent.abortedReason, 'bridge_paused');
+  assert.equal(abortRes.result.structuredContent.completedSteps, 1);
+  assert.equal(abortRes.result.structuredContent.stoppedAtIndex, 1);
 });

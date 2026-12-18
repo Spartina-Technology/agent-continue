@@ -8,6 +8,8 @@ const t = createTranslator(runtimeCatalog);
 export const DELIVERY_BEHAVIOR_VERSION = 1;
 export const DEFAULT_TAKEOVER_REPLY_ZH = '允许使用当前任务范围内已获授权的工具。请继续执行并验证结果。若需要新增权限、人工登录、双因素认证或高风险不可逆操作，请说明阻塞原因，先推进其他独立步骤。';
 export const DEFAULT_TAKEOVER_REPLY_EN = 'You may use tools already authorized for this task. Continue and verify the result. If new permissions, manual sign-in, multi-factor authentication or a high-risk irreversible action is required, report the blocker and continue independent steps.';
+export const DEFAULT_APPROVAL_PROMPT_REPLY_ZH = '允许在已授权工作区范围内使用该常规工具，请继续。';
+export const DEFAULT_APPROVAL_PROMPT_REPLY_EN = 'Allow routine tool use within the approved workspace scope and continue.';
 
 export const DEFAULT_DECISION_POLICY = Object.freeze({
   enabled: false,
@@ -68,6 +70,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   keepAwake: false,
   waitForIdle: false,
   autoAllow: false,
+  autoAllowPromptFallback: false,
   autoAuthorizeTakeover: false,
   unlimitedTakeover: false,
   autoContinueGeneration: false,
@@ -236,7 +239,7 @@ export function readConfig(value = {}, { allowEmpty = false } = {}) {
   }
   if (!allowEmpty && ((mode === 'repeat' && !prompt.trim()) || (mode !== 'repeat' && !queue.length))) throw new Error(mode === 'repeat' ? t('请先输入或导入提示词。') : t('请先向队列添加提示词。'));
   const booleans = {};
-  for (const key of ['preventDiscard', 'keepAwake', 'waitForIdle', 'autoAllow', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'startImmediately', 'extensionPriority']) {
+  for (const key of ['preventDiscard', 'keepAwake', 'waitForIdle', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'startImmediately', 'extensionPriority']) {
     const item = value[key] ?? DEFAULT_CONFIG[key];
     if (typeof item !== 'boolean') throw new Error(t('开关设置必须为布尔值。'));
     // Keep validating the legacy key, but it can no longer disable delivery.
@@ -267,6 +270,11 @@ export function resolvedTakeoverPrompt(config, lang = 'zh_CN', contextText = '')
   if (custom) return config.takeoverReply;
   const effectiveLang = contextText ? inferPromptLanguage(contextText, lang) : lang;
   return effectiveLang === 'en' ? DEFAULT_TAKEOVER_REPLY_EN : DEFAULT_TAKEOVER_REPLY_ZH;
+}
+
+export function resolvedApprovalPromptReply(lang = 'zh_CN', contextText = '') {
+  const effectiveLang = contextText ? inferPromptLanguage(contextText, lang) : lang;
+  return effectiveLang === 'en' ? DEFAULT_APPROVAL_PROMPT_REPLY_EN : DEFAULT_APPROVAL_PROMPT_REPLY_ZH;
 }
 
 export function currentPrompt(job) {

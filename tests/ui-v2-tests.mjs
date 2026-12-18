@@ -1878,13 +1878,20 @@ try {
       assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Custom · Relaxed');
       assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'warn');
 
-      // Settings 1-click safe preset restores exact safe defaults.
+      // Settings 1-click safe preset restores exact safe defaults and enables routine auto-allow + chat fallback.
       await page.locator('#tab-settings').click();
       await page.locator('#enableSafeDecisionPreset').click();
       assert.equal(await page.locator('#policyAllowContinueDev').isChecked(), true);
       assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'ask');
       assert.equal(await page.locator('#policyBlockOtherAccount').isChecked(), true);
+      assert.equal(await page.locator('#autoAllow').isChecked(), true);
+      assert.equal(await page.locator('#autoAllowPromptFallback').isChecked(), true);
+      await page.locator('#autoAllowPromptFallback').uncheck();
+      assert.equal(await page.locator('#autoAllowPromptFallback').isChecked(), false);
+      await page.locator('#enableSafeDecisionPreset').click();
+      assert.equal(await page.locator('#autoAllowPromptFallback').isChecked(), true);
       await page.locator('#tab-task').click();
+      assert.equal(await page.locator('#taskAutoAllow').isChecked(), true);
       assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Safe on');
       assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'on');
 
@@ -1918,6 +1925,8 @@ try {
       await page.waitForFunction(() => document.querySelector('#enableSafeDecisionPreset')?.textContent === 'Enable safe Auto-Unblock preset');
       const policyCardCjk = await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('#decisionPolicyCard')?.innerText || ''));
       assert.equal(policyCardCjk, false, 'EN #decisionPolicyCard must contain zero CJK after switching back');
+      const promptFallbackCjk = await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('#autoAllowPromptFallback')?.closest('label')?.innerText || ''));
+      assert.equal(promptFallbackCjk, false, 'EN #autoAllowPromptFallback label must contain zero CJK after switching back');
       await page.locator('#theme').selectOption('dark');
       await page.locator('#tab-task').click();
       await assertLayout(page, false);
@@ -1945,6 +1954,7 @@ try {
       assert.equal(await uiDecisionBusy.page.locator('#taskAutoUnblockSafe').isDisabled(), true);
       await uiDecisionBusy.page.locator('#tab-settings').click();
       assert.equal(await uiDecisionBusy.page.locator('#enableSafeDecisionPreset').isDisabled(), true);
+      assert.equal(await uiDecisionBusy.page.locator('#autoAllowPromptFallback').isDisabled(), true);
       pass('Auto-Unblock Task toggle and safe preset button respect !canEdit() while task is running.');
     } finally { await uiDecisionBusy.context.close(); }
   }

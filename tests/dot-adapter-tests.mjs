@@ -1802,6 +1802,207 @@ try {
     assert.equal(outcome.diagnosticProgress.observations.sendEnabled, true);
     assert.deepEqual(await page.evaluate(() => [fixture.plusClicks, fixture.micClicks, fixture.sends]), [0, 0, 1]);
   });
+
+  await scenario('Dot 3-option stacked tool cards (EN and ZH, role=button, nested heading) select Always allow', async ({ page, args }) => {
+    for (const [label, heading, p0, p1, p2, expectClick, expectKind] of [
+      ['en-stacked', 'Allow Dot to use tool search_files?', 'Always allow', 'Allow once', 'Deny', 'Always allow', 'always-allow'],
+      ['zh-stacked', '是否允许调用工具 search_files？', '始终允许', '允许一次', '拒绝', '始终允许', 'always-allow'],
+      ['en-convo-role-btn', 'Tool permission: read_file', 'Allow for this conversation', 'Allow once', "Don't allow", 'Allow for this conversation', 'allow-conversation'],
+      ['zh-convo', '工具权限：读取文件', '在此会话中允许', '仅本次允许', '拒绝访问', '在此会话中允许', 'allow-conversation'],
+      ['option-prefix-and-other', 'Allow access to read_workspace?', 'Option 1: Always allow', 'Option 2: Allow once', 'Option 3: Other...', 'Option 1: Always allow', 'always-allow'],
+    ]) {
+      await page.evaluate(({ heading, p0, p1, p2 }) => {
+        document.querySelectorAll('.opt3-card').forEach(n => n.remove());
+        window.__opt3Clicks = [];
+        const card = document.createElement('section');
+        card.className = 'opt3-card';
+        const headerWrap = document.createElement('div');
+        const p = document.createElement('p');
+        p.textContent = heading;
+        headerWrap.append(p);
+        const topRow = document.createElement('div');
+        const topWrap = document.createElement('div');
+        const b0 = document.createElement('div');
+        b0.setAttribute('role', 'button');
+        b0.tabIndex = 0;
+        b0.textContent = p0;
+        b0.addEventListener('click', () => window.__opt3Clicks.push(p0));
+        topWrap.append(b0);
+        topRow.append(topWrap);
+        const bottomRow = document.createElement('div');
+        for (const text of [p1, p2]) {
+          const b = document.createElement('div');
+          b.setAttribute('role', 'button');
+          b.tabIndex = 0;
+          b.textContent = text;
+          b.addEventListener('click', () => window.__opt3Clicks.push(text));
+          bottomRow.append(b);
+        }
+        card.append(headerWrap, topRow, bottomRow);
+        (document.querySelector('main') || document.body).append(card);
+      }, { heading, p0, p1, p2 });
+      const res = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, runId: 'opt3-' + label });
+      assert.equal(res.diagnosticCode, 'auto-allowed-prompt', label + ': ' + JSON.stringify(res));
+      assert.equal(res.optionCount, 3, label + ' optionCount');
+      assert.equal(res.optionKind, expectKind, label + ' optionKind');
+      assert.deepEqual(await page.evaluate(() => window.__opt3Clicks), [expectClick], label + ' clicks');
+    }
+  });
+
+  await scenario('Dot 3-option radiogroup selects Always allow and clicks companion Confirm once enabled', async ({ page, args }) => {
+    await page.evaluate(() => {
+      window.__radioEvents = [];
+      const card = document.createElement('div');
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.innerHTML = '<h2>Allow Dot to use tool list_files?</h2>'
+        + '<div role="radiogroup">'
+        + '<label><input type="radio" name="perm" value="always"> Always allow</label>'
+        + '<label><input type="radio" name="perm" value="once"> Allow once</label>'
+        + '<label><input type="radio" name="perm" value="deny"> Deny</label>'
+        + '</div>'
+        + '<button type="button" id="radio-confirm" disabled>Confirm</button>';
+      const confirmBtn = card.querySelector('#radio-confirm');
+      card.querySelectorAll('input[type="radio"]').forEach(input => {
+        input.addEventListener('change', () => {
+          window.__radioEvents.push('radio:' + input.value);
+          setTimeout(() => { confirmBtn.disabled = false; }, 10);
+        });
+      });
+      confirmBtn.addEventListener('click', () => {
+        window.__radioEvents.push('confirm');
+        card.remove();
+      });
+      document.body.append(card);
+    });
+    const res = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, runId: 'opt3-radio' });
+    assert.equal(res.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(res));
+    assert.equal(res.optionCount, 3);
+    assert.equal(res.optionKind, 'always-allow');
+    assert.deepEqual(await page.evaluate(() => window.__radioEvents), ['radio:always', 'confirm']);
+  });
+
+  await scenario('Dot 4-option stacked routine tool card picks Always allow with optionCount 4', async ({ page, args }) => {
+    await page.evaluate(() => {
+      window.__opt4Clicks = [];
+      const card = document.createElement('section');
+      card.innerHTML = '<p>Allow Dot to use tool read_file?</p>'
+        + '<div><button type="button">Always allow</button><button type="button">Allow for this conversation</button></div>'
+        + '<div><button type="button">Allow once</button><button type="button">Deny</button></div>';
+      card.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => window.__opt4Clicks.push(btn.textContent));
+      });
+      (document.querySelector('main') || document.body).append(card);
+    });
+    const res = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, runId: 'opt4-card' });
+    assert.equal(res.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(res));
+    assert.equal(res.optionCount, 4);
+    assert.equal(res.optionKind, 'always-allow');
+    assert.deepEqual(await page.evaluate(() => window.__opt4Clicks), ['Always allow']);
+  });
+
+  await scenario('Dot unclickable routine tool prompt emits approval-unclickable only when opt-in fallback is enabled and deduplicates', async ({ page, args }) => {
+    await page.evaluate(() => {
+      window.__unclickClicks = 0;
+      const card = document.createElement('section');
+      card.id = 'unclickable-routine-card';
+      card.innerHTML = '<p>Allow Dot to use tool search_docs?</p>'
+        + '<button type="button" disabled>Always allow</button>'
+        + '<button type="button" disabled>Allow once</button>'
+        + '<button type="button" disabled>Deny</button>';
+      card.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__unclickClicks++));
+      (document.querySelector('main') || document.body).append(card);
+    });
+    const offRes = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAllowPromptFallback: false, runId: 'unclick-off' });
+    assert.notEqual(offRes.diagnosticCode, 'approval-unclickable');
+    const onRes = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAllowPromptFallback: true, runId: 'unclick-on' });
+    assert.equal(onRes.status, 'blocked', JSON.stringify(onRes));
+    assert.equal(onRes.diagnosticCode, 'approval-unclickable', JSON.stringify(onRes));
+    assert.equal(onRes.optionCount, 3);
+    assert.deepEqual(onRes.evidenceFlags, ['approval-card', 'unclickable-routine']);
+    assert.ok(onRes.takeoverAssistantToken?.startsWith('unclickable:'));
+    assert.equal(onRes.takeoverLanguage, 'en');
+    assert.equal(await page.evaluate(() => window.__unclickClicks), 0);
+    const dedupRes = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAllowPromptFallback: true, lastTakeoverToken: onRes.takeoverAssistantToken, runId: 'unclick-dedup' });
+    assert.notEqual(dedupRes.diagnosticCode, 'approval-unclickable');
+    assert.equal(dedupRes.diagnosticCode, 'approval-required');
+  });
+
+  await scenario('Hard-safety 3-option OAuth, CAPTCHA, destructive and binding-consent prompts stay blocked with 0 clicks even with autoAllowPromptFallback', async ({ page, args }) => {
+    for (const [label, html, expectedCode] of [
+      ['oauth-3opt', '<div role="dialog" aria-modal="true"><p>Sign in with Google to link your account?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'oauth-required'],
+      ['captcha-3opt', '<div role="dialog" aria-modal="true"><p>Please complete reCAPTCHA verification to use tool</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'captcha-required'],
+      ['destructive-3opt', '<div role="dialog" aria-modal="true"><p>Permanently delete your account and database?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'decision-blocked-safety'],
+      ['consent-3opt', '<div role="dialog" aria-modal="true"><p>Agree to Terms of Service and Privacy Policy?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'decision-blocked-safety'],
+    ]) {
+      await page.evaluate(markup => {
+        document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+        window.__safetyClicks = 0;
+        const wrap = document.createElement('div');
+        wrap.innerHTML = markup;
+        const dlg = wrap.firstElementChild;
+        dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__safetyClicks++));
+        document.body.append(dlg);
+      }, html);
+      const res = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAllowPromptFallback: true, runId: 'safety-' + label });
+      assert.equal(res.status, 'blocked', label + ': ' + JSON.stringify(res));
+      assert.equal(res.diagnosticCode, expectedCode, label + ': ' + JSON.stringify(res));
+      assert.equal(await page.evaluate(() => window.__safetyClicks), 0, label + ' must click 0 times');
+    }
+  });
+
+  await scenario('Heavy 1200-row Dot DOM keeps approval scan fast with zero innerText reflows and ramps multiline batches', async ({ page, args }) => {
+    await page.evaluate(() => {
+      const history = document.querySelector('#history') || document.querySelector('main') || document.body;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < 1200; i++) {
+        const row = document.createElement('article');
+        row.className = 'message-row' + (i % 2 === 0 ? ' self' : '');
+        row.dataset.messageId = 'acct~dot~Msg~hist-' + i;
+        const body = document.createElement('div');
+        body.className = 'message-body';
+        body.textContent = 'Historical turn ' + i;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = i % 3 === 0 ? 'Deny' : 'Copy';
+        body.append(btn);
+        row.append(body);
+        frag.append(row);
+      }
+      const lastUser = document.createElement('article');
+      lastUser.className = 'message-row self';
+      lastUser.dataset.messageId = 'acct~dot~Msg~latest-user';
+      const lastUserBody = document.createElement('div');
+      lastUserBody.className = 'message-body';
+      lastUserBody.textContent = 'Latest user prompt';
+      lastUser.append(lastUserBody);
+      frag.append(lastUser);
+      history.append(frag);
+
+      window.__innerTextReads = 0;
+      const origDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+      if (origDesc?.get) {
+        Object.defineProperty(HTMLElement.prototype, 'innerText', {
+          configurable: true,
+          get() { window.__innerTextReads++; return origDesc.get.call(this); },
+        });
+      }
+    });
+    const t0 = performance.now();
+    const checkRes = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAuthorizeTakeover: true, runId: 'heavy-scan' });
+    const scanMs = performance.now() - t0;
+    const innerTextReads = await page.evaluate(() => window.__innerTextReads);
+    assert.equal(checkRes.status, 'ready', JSON.stringify(checkRes));
+    assert.equal(innerTextReads, 0, 'approval/takeover scan must not trigger innerText forced reflows');
+    assert.ok(scanMs < 1500, `heavy 1200-button Dot scan must stay fast (<1500ms), got ${Math.round(scanMs)}ms`);
+    console.log('Heavy Dot scan benchmark', { scanMs: Math.round(scanMs), innerTextReads });
+    const bigText = Array.from({ length: 360 }, (_, n) => 'Line ' + n + ' ' + 'alpha beta '.repeat(8) + '\n').join('');
+    const sendRes = await page.evaluate(pageAction, { ...args, prompt: bigText, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'heavy-batch' });
+    assert.equal(sendRes.status, 'sent', JSON.stringify(sendRes));
+    assert.ok(sendRes.diagnosticProgress.counters.batchedChunks > 0);
+    assert.ok(sendRes.diagnosticProgress.counters.textChunks <= 20, 'batch ramp should keep 36KB prompt <= 20 chunks, got ' + sendRes.diagnosticProgress.counters.textChunks);
+    console.log('Heavy Dot batch benchmark', { textChunks: sendRes.diagnosticProgress.counters.textChunks, batchedChunks: sendRes.diagnosticProgress.counters.batchedChunks });
+  });
 } finally { await browser.close(); }
 console.log(`RESULT ${passed}/${passed + failed} Dot adapter scenarios passed`);
 process.exitCode = failed ? 1 : 0;

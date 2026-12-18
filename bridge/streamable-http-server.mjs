@@ -33,7 +33,7 @@ import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '5.13.1';
+const BRIDGE_VERSION = '5.14.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -2674,7 +2674,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.13.1</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.14.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2986,7 +2986,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.13.1',
+        eyebrow: '本地控制台 · V5.14.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -3074,7 +3074,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.13.1',
+        eyebrow: 'LOCAL CONSOLE · V5.14.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3687,7 +3687,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.13.1'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.14.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -5071,7 +5071,7 @@ export function createStreamableHttpBridge(options = {}) {
           message: `${req.method} /mcp -> 405`,
           detail: `accept=${sanitizeAuditString(String(req.headers.accept || ''), 64)}`,
         });
-        return sendJson(res, 405, { error: 'method_not_allowed' }, cors);
+        return sendJson(res, 405, { error: 'method_not_allowed' }, { ...cors, Allow: 'GET, POST, DELETE, OPTIONS' });
       }
 
       // Non-API fallback

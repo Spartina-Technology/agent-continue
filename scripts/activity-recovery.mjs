@@ -4,7 +4,7 @@ import {latency} from './activity-latency.mjs';
 
 // Describe the last observation, not the current platform permission or tool result.
 function lastApproval(logs) {
-  const reasons = ['approval-repeated', 'approval-settling', 'safety-guard', 'non-routine', 'auto-allow-off', 'oauth-text', '2fa-text', 'tool-question'];
+  const reasons = ['approval-repeated', 'approval-settling', 'safety-guard', 'non-routine', 'auto-allow-off', 'oauth-text', '2fa-text', 'tool-question', 'unclickable-routine'];
   const kinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow'];
   const item = logs.findLast(({diagnostic: d}) => Array.isArray(d?.evidence)
     && (d.evidence.includes('approval-card') || d.evidence.includes('tool-question')));

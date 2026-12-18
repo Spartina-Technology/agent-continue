@@ -14,6 +14,11 @@ test('approval evidence distinguishes a click from a wait without echoing labels
   assert.deepEqual(run([authWait]).lastRetainedApproval,{optionCount:2,clickAttempt:null,reason:'oauth-text'});
   const twoFaWait = row('busy',{code:'approval-required',optionCount:2,evidence:['approval-card','2fa-text']});
   assert.deepEqual(run([twoFaWait]).lastRetainedApproval,{optionCount:2,clickAttempt:null,reason:'2fa-text'});
+  const unclickableWait = row('busy',{code:'approval-unclickable',optionCount:3,evidence:['approval-card','unclickable-routine']});
+  assert.deepEqual(run([unclickableWait]).lastRetainedApproval,{optionCount:3,clickAttempt:null,reason:'unclickable-routine'});
+  const promptReply = row('takeover-replied',{code:'approval-prompt-replied',optionCount:3,evidence:['approval-card','unclickable-routine'],secret:'private'});
+  assert.deepEqual(run([promptReply]).lastRetainedApproval,{optionCount:3,clickAttempt:null,reason:'unclickable-routine'});
+  assert.doesNotMatch(JSON.stringify(run([promptReply])),/private/);
   const legacy = row('busy',{code:'approval-required',evidence:['approval-card']});
   assert.deepEqual(run([legacy]).lastRetainedApproval,{optionCount:null,clickAttempt:null,reason:null});
   const privateRow = row('auto-allowed',{...approval,optionKind:'private',optionCount:'private',evidence:['approval-card','private']});

@@ -295,6 +295,8 @@ export default {
   "策略结果：等待人工确认": "Policy: manual confirmation",
   "已开启 Auto-Unblock 决策策略。": "Auto-Unblock decision policy is enabled. ",
   "已开启 Auto-Unblock 安全预设：正式发布仍需询问，他人账号提交保持拦截。": "Safe Auto-Unblock preset enabled: production release stays Always ask, and other-account submit stays Blocked.",
+  "已开启 Auto-Unblock 安全预设：已启用常规自动允许与无法点击时的聊天授权回退，正式发布仍需询问，他人账号提交保持拦截。": "Safe Auto-Unblock preset enabled: routine auto-allow and unclickable chat-reply fallback are on; production release stays Always ask, and other-account submit stays Blocked.",
+  "已开启无法点击工具确认时的聊天授权回退。": "Unclickable tool prompt chat-reply fallback is enabled.",
   "已关闭 Auto-Unblock 决策策略。": "Auto-Unblock decision policy disabled.",
   "未开 · 卡片暂停": "Off · Cards pause",
   "常规工具自动允许已开启，但结构化决策 Auto-Unblock 仍关闭；遇到 Dot 2-4 项选择卡片会暂停等待。": "Routine auto-allow is on, but Auto-Unblock is off; structured 2-4 option Dot choice cards will pause.",
