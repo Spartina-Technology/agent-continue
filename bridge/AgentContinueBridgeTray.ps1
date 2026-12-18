@@ -1,6 +1,8 @@
 ﻿param(
   [int]$Port = 39140,
-  [string]$DataDir = (Join-Path $env:LOCALAPPDATA 'AgentContinueBridge')
+  [string]$DataDir = (Join-Path $env:LOCALAPPDATA 'AgentContinueBridge'),
+  [int]$PollTimeoutSec = 6,
+  [int]$OfflineFailureThreshold = 3
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -8,6 +10,10 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $script:trayLogPath = Join-Path $DataDir 'tray.log'
 $script:lastTrayStateKey = ''
+$script:consecutivePollFailures = 0
+$script:offlineThreshold = [Math]::Max(1, $OfflineFailureThreshold)
+$script:pollTimeoutSec = [Math]::Max(1, $PollTimeoutSec)
+$script:lastGetError = ''
 
 function Write-TrayLog {
   param(
@@ -25,7 +31,7 @@ function Write-TrayLog {
         [System.IO.File]::WriteAllText($script:trayLogPath, ($tail -join [Environment]::NewLine) + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
       }
     }
-    $cleanMsg = ($Message -replace '(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}', '$1 [REDACTED]' -replace '[\r\n]+', ' ').Trim()
+    $cleanMsg = ($Message -replace '(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}', '$1 [REDACTED]' -replace '(?i)(X-Bridge-Local-Token\s*[:=]\s*)[^\s,;]+', '$1[REDACTED]' -replace '[\r\n]+', ' ').Trim()
     $line = "$([DateTimeOffset]::Now.ToString('yyyy-MM-ddTHH:mm:ss.fffK')) [$Level] $cleanMsg"
     [System.IO.File]::AppendAllText($script:trayLogPath, $line + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
   } catch { }
@@ -57,15 +63,34 @@ function Get-LiveBridgePort {
 }
 
 function Invoke-BridgeApi {
-  param([string]$Method, [string]$Path)
+  param(
+    [string]$Method,
+    [string]$Path,
+    [int]$TimeoutSec = $script:pollTimeoutSec
+  )
   $token = Get-LocalToken
-  if (-not $token) { return $null }
+  if (-not $token) {
+    if ($Method -eq 'GET') {
+      $script:lastGetError = 'local-control-token missing'
+    } else {
+      Write-TrayLog "API $Method $Path skipped: local-control-token missing" 'WARN'
+    }
+    return $null
+  }
   $livePort = Get-LiveBridgePort
   try {
-    return Invoke-RestMethod -Method $Method -Uri ("http://127.0.0.1:$livePort$Path") -Headers @{ 'X-Bridge-Local-Token' = $token } -TimeoutSec 3
+    $res = Invoke-RestMethod -Method $Method -Uri ("http://127.0.0.1:$livePort$Path") -Headers @{ 'X-Bridge-Local-Token' = $token } -TimeoutSec $TimeoutSec
+    if ($Method -eq 'GET') {
+      $script:lastGetError = ''
+    }
+    return $res
   } catch {
     if ($Method -ne 'GET') {
       Write-TrayLog "API $Method $Path failed: $($_.Exception.Message)" 'WARN'
+    } else {
+      $errMsg = [string]$_.Exception.Message
+      if ($errMsg.Length -gt 140) { $errMsg = $errMsg.Substring(0, 140) }
+      $script:lastGetError = $errMsg
     }
     return $null
   }
@@ -123,19 +148,27 @@ $tray.ContextMenuStrip = $menu
 $script:lastStatus = $null
 
 function Update-TrayState {
-  $st = Invoke-BridgeApi -Method 'GET' -Path '/api/status'
-  $script:lastStatus = $st
+  $st = Invoke-BridgeApi -Method 'GET' -Path '/api/status' -TimeoutSec $script:pollTimeoutSec
   if ($null -eq $st) {
+    $script:consecutivePollFailures++
+    if ($script:consecutivePollFailures -lt $script:offlineThreshold) {
+      return
+    }
+    $script:lastStatus = $null
     $tray.Icon = $iconRed
     $tray.Text = 'Agent Continue Bridge: Offline'
     $statusItem.Text = 'Status: Offline (daemon not reachable)'
     $pauseItem.Enabled = $false
     if ($script:lastTrayStateKey -ne 'offline') {
       $script:lastTrayStateKey = 'offline'
-      Write-TrayLog "State transitioned to offline (Port=$(Get-LiveBridgePort))" 'WARN'
+      $errDetail = if ($script:lastGetError) { ", error=$($script:lastGetError)" } else { '' }
+      Write-TrayLog "State transitioned to offline (Port=$(Get-LiveBridgePort), failures=$($script:consecutivePollFailures)$errDetail)" 'WARN'
     }
     return
   }
+  $script:consecutivePollFailures = 0
+  $script:lastGetError = ''
+  $script:lastStatus = $st
   $pauseItem.Enabled = $true
   $l3Ready = $false
   if ($st.layers -and $st.layers.L3_transport -and $st.layers.L3_transport.anyChannelReady -eq $true) {

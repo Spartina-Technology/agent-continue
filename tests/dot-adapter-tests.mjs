@@ -1547,6 +1547,63 @@ try {
     assert.equal(outcome.status, 'blocked');
     assert.deepEqual(await page.evaluate(() => [fixture.inputs, fixture.sends]), [0, 0]);
   });
+  for (const decision of ['late-receipt', 'revoke']) {
+    await scenario('Long Dot receipt idle polling: ' + decision, async ({ page, args }) => {
+      await page.evaluate(decision => {
+        fixture.acknowledgement = 'delayed';
+        fixture.waits = [];
+        const authorize = chrome.runtime.sendMessage;
+        chrome.runtime.sendMessage = async message => {
+          if (message.type !== 'WAIT_RUN') return authorize(message);
+          if (fixture.sends && fixture.waits.push(message.delayMs) === 40) {
+            if (decision === 'revoke') fixture.allowed = false;
+            else appendMessage(fixture.sentTexts[0], 'acct~dot~Msg~late');
+          }
+          return { ok: true, allowed: fixture.allowed };
+        };
+      }, decision);
+      const result = await page.evaluate(pageAction, { ...args, persistentDelivery: true,
+        unlimitedReadiness: true, extensionClock: true });
+      const { waits, sends } = await page.evaluate(() => fixture);
+      assert.equal(result.status, decision === 'revoke' ? 'cancelled' : 'sent', result.diagnosticCode);
+      assert.equal(sends, 1);
+      assert.deepEqual(waits.slice(0, 36), Array(36).fill(180));
+      assert.deepEqual(waits.slice(36), Array(4).fill(1000));
+    });
+  }
+
+  await scenario('Long Dot history waits for a fresh receipt without revisiting every old row', async ({ page, args }) => {
+    await page.evaluate(() => {
+      fixture.acknowledgement = 'delayed';
+      fixture.rowLookups = 0;
+      fixture.oldReads = 0;
+      let old;
+      for (let i = 0; i < 1000; i++) old = appendMessage('Old message', 'acct~dot~Msg~old-' + i);
+      const childNodes = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes').get;
+      Object.defineProperty(old, 'childNodes', { get() {
+        if (fixture.sends) fixture.oldReads++;
+        return childNodes.call(this);
+      } });
+      const lookup = Element.prototype.querySelector;
+      Element.prototype.querySelector = function(selector) {
+        if (fixture.sends && selector === '.message-body') fixture.rowLookups++;
+        return lookup.call(this, selector);
+      };
+      document.querySelector('button[aria-label="Send"]').addEventListener('click', () => {
+        setTimeout(() => appendMessage(fixture.sentTexts[0], 'acct~dot~Msg~delayed'), 1000);
+      });
+    });
+    const outcome = await page.evaluate(pageAction, args);
+    const { sends, oldReads, rowLookups } = await page.evaluate(() => fixture);
+    const checks = outcome.diagnosticProgress.counters.receiptChecks;
+    console.log('Dot delayed receipt benchmark', { checks, rowLookups, oldReads });
+    assert.equal(outcome.status, 'sent');
+    assert.equal(sends, 1);
+    assert.ok(checks >= 2);
+    assert.equal(oldReads, 0);
+    assert.ok(rowLookups <= 3 * checks + 2, 'lookups should scale with checks, not total history size');
+  });
+
   await scenario('Multiline Dot batches keep literal text and bound native input fanout', async ({ page, args }) => {
     const text = Array.from({ length: 360 }, (_, n) =>
       '  Step ' + n + '  <img src=x onerror=bad()> &amp; &#10; <b>literal</b>\n\n' +

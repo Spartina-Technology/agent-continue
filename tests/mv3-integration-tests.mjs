@@ -796,6 +796,47 @@ try {
   assert.equal((await call(control, { type: 'PAUSE' })).ok, true);
   pass('Chromium reopens a replayed Pause checkpoint without enabling stale recovery; explicit Resume still works.');
 
+  const longDot = await newTestPage(context);
+  await longDot.goto('https://chatgpt.com/dots/mv3-long-history');
+  await longDot.evaluate(() => {
+    const history = document.querySelector('#history');
+    for (let i = 0; i < 1000; i++) {
+      const row = history.children[i % 2].cloneNode(true);
+      row.dataset.messageId = 'test-user~test-thread~prior-' + i;
+      history.append(row);
+    }
+    const input = document.querySelector('#editor');
+    input.style.whiteSpace = 'pre-wrap';
+    fixture.inputs = 0;
+    input.addEventListener('input', () => fixture.inputs++);
+    fixture.receiptDelayMs = 800;
+  });
+  const longTab = await workerTab(worker, longDot.url());
+  const longText = ('Offline | ' + 'line of text '.repeat(7) + '\n\n').repeat(350) + 'end';
+  await control.bringToFront();
+  await longDot.waitForFunction(() => document.hidden, null, { polling: 100, timeout: 5000 });
+  const longStarted = await call(control, { type: 'START', tabId: longTab.id,
+    config: { prompt: longText, sendMethod: 'ctrl-enter', startImmediately: false } });
+  assert.equal(longStarted.ok, true, longStarted.error);
+  const longSent = await call(control, { type: 'SEND_NOW' });
+  assert.equal(longSent.job?.sentCount, 1, longSent.error || longSent.job?.statusText);
+  const longResult = await longDot.evaluate(() => ({ ...fixture, hidden: document.hidden }));
+  assert.ok(longResult.hidden && longResult.sentTexts.length === 1 && longResult.sentTexts[0] === longText);
+  assert.deepEqual([longResult.keyboardSends, longResult.sendClicks], [1, 0]);
+  await control.waitForFunction(async () => {
+    const latest = (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics?.at(-1);
+    return latest?.state === 'sent' && latest.counters.batchedChunks > 0;
+  }, null, { timeout: 5000 });
+  const longTrace = (await state(control)).deliveryDiagnostics.at(-1);
+  assert.equal(longTrace.counters.dispatchAttempts, 1);
+  assert.equal(longTrace.counters.chunkInputEvents, longResult.inputs);
+  assert.equal(longTrace.counters.batchedChunks, longTrace.counters.textChunks);
+  assert.ok(longTrace.counters.receiptChecks > 1);
+  console.log('Hidden MV3 load', { inputs: longResult.inputs, checks: longTrace.counters.receiptChecks,
+    maxWriteMs: longTrace.timings.maxDomWriteMs, elapsedMs: longTrace.timings.elapsedMs });
+  assert.equal((await call(control, { type: 'PAUSE' })).ok, true);
+  pass('Hidden MV3 long-history Dot receives one full multiline turn and preserves its live diagnostic counters.');
+
   const packagedManifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
   if (packagedManifest.version_name?.includes(' Windows device preview (')) {
     assert.equal((await worker.evaluate(() => chrome.runtime.getManifest())).version_name, packagedManifest.version_name);

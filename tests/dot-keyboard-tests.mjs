@@ -1,6 +1,7 @@
 // Deterministic keyboard contracts, kept separate from the real ProseMirror
 // and MV3/hidden-tab integration checks. Every prompt here is synthetic.
 import assert from 'node:assert/strict';
+import { freemem } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -129,6 +130,61 @@ try {
     assert.equal(result.status,'ready',result.message);
     assert.deepEqual(await page.evaluate(()=>[fixture.keys.length,fixture.clicks,document.querySelector('[contenteditable]').textContent]),[0,0,'']);
   });
+  // Opt in explicitly: six independent renderers would skew timing on small CI runners.
+  if (process.env.TEST_DOT_LOAD === '1') {
+    assert.ok(freemem() >= 3 * 1024 ** 3, 'Defer six-page load test until at least 3 GiB are available');
+    const totals = [];
+    await Promise.all(Array.from({ length: 6 }, (_, index) =>
+      scenario('Concurrent Dot keyboard session ' + index, async (page, args) => {
+        await page.evaluate(() => {
+          chrome.runtime.id = 'offline-load';
+          fixture.delay = 650;
+          fixture.inputs = 0;
+          editor.addEventListener('input', () => fixture.inputs++);
+          const history = document.querySelector('#history');
+          for (let i = 0; i < 1000; i++) {
+            const row = history.children[i % 2].cloneNode(true);
+            row.dataset.messageId = 'test~dot~history-' + i;
+            history.append(row);
+          }
+          fixture.maxLongTaskMs = 0;
+          new PerformanceObserver(list => {
+            for (const entry of list.getEntries()) {
+              fixture.maxLongTaskMs = Math.max(fixture.maxLongTaskMs, entry.duration);
+            }
+          }).observe({ type: 'longtask' });
+        });
+        await page.addScriptTag({ path: path.join(root, 'content.js') });
+        for (let round = 1; round <= 3; round++) {
+          const runId = 'synthetic-' + index + '-' + round;
+          const text = (runId + ' | ' + 'long line '.repeat(9) + '\n\n').repeat(320) + 'end';
+          const result = await page.evaluate(pageAction, { ...args, runId, prompt: text,
+            persistentDelivery: true, runDeadline: Date.now() + 60000 });
+          const { counters, timings } = result.diagnosticProgress;
+          const receipt = await page.evaluate(() => {
+            const latest = document.querySelector('#history article:last-child .message-body');
+            const inputs = fixture.inputs;
+            fixture.inputs = 0;
+            return { inputs, text: latest.textContent, sends: fixture.submissions,
+              clicks: fixture.clicks, longMs: fixture.maxLongTaskMs };
+          });
+          assert.equal(result.status, 'sent', result.diagnosticCode);
+          assert.ok(receipt.text === text, 'wrong or incomplete receipt in ' + runId);
+          assert.equal(receipt.sends, round);
+          assert.equal(receipt.clicks, 0);
+          assert.equal(counters.dispatchAttempts, 1);
+          assert.ok(counters.batchedChunks > 0);
+          assert.equal(receipt.inputs, counters.textChunks);
+          totals.push({ inputs: receipt.inputs, writeMs: timings.maxDomWriteMs, longMs: receipt.longMs });
+        }
+      })));
+    console.log('Offline Dot load', {
+      turns: totals.length, inputs: totals.reduce((n, t) => n + t.inputs, 0),
+      longestWriteMs: Math.round(Math.max(0, ...totals.map(t => t.writeMs))),
+      longestTaskMs: Math.max(0, ...totals.map(t => t.longMs)),
+    });
+    assert.equal(totals.length, 18);
+  }
   console.log(`\n${passed}/${passed+failed} Dot keyboard scenarios passed.`);
   if(failed)process.exitCode=1;
 } finally {await browser.close();}

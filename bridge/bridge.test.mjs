@@ -2997,7 +2997,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '5.13.0-aaaaaaaaaaaa',
+    releaseId: '5.13.1-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3026,17 +3026,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '5.13.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '5.13.1-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.13.0');
-    assert.equal(extStatus.version, '5.13.0');
+    assert.equal(apiStatus.version, '5.13.1');
+    assert.equal(extStatus.version, '5.13.1');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.13.0');
+    assert.equal(extStatus.layers.L2_device.version, '5.13.1');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3084,9 +3084,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.13.0 markup
+    // /ui non-false-green guard and V5.13.1 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.13.0'));
+    assert.ok(uiHtml.includes('V5.13.1'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3626,7 +3626,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V5.13.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V5.13.1 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3636,7 +3636,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V5.13.0'));
+    assert.ok(uiHtml.includes('WINDOWS · V5.13.1'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -3645,4 +3645,137 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     fs.rmSync(dataDir, { recursive: true, force: true });
     fs.rmSync(profileDir, { recursive: true, force: true });
   }
+});
+
+test('formatHealDiagnosticDetail explains non-doctor heal_incomplete failures without hiding real failures', async () => {
+  const { formatHealDiagnosticDetail } = await import('./windows-bridge-cli.mjs');
+
+  assert.equal(
+    formatHealDiagnosticDetail({ ok: true, doctor: { detail: 'Official doctor: 12 PASS, 0 FAIL, 3 SKIP.' } }),
+    'Official doctor: 12 PASS, 0 FAIL, 3 SKIP.',
+  );
+
+  const pollRetryDetail = formatHealDiagnosticDetail({
+    ok: false,
+    pollRetrying: true,
+    tunnelReady: false,
+    mcpHealth: 'not_observed',
+    doctor: { ok: true, failed: 0, failedIds: [], detail: 'Official doctor: 12 PASS, 0 FAIL, 3 SKIP.' },
+    steps: [
+      { id: 'env', status: 'pass' },
+      { id: 'binary', status: 'pass' },
+      { id: 'profile', status: 'pass' },
+      { id: 'persistence', status: 'pass' },
+      { id: 'mcp', status: 'pass' },
+      { id: 'doctor', status: 'warn' },
+    ],
+  });
+  assert.match(pollRetryDetail, /warn=doctor/);
+  assert.match(pollRetryDetail, /poll=retrying/);
+  assert.match(pollRetryDetail, /steps=5ok\/0fail\/1warn/);
+  assert.match(pollRetryDetail, /Official doctor: 12 PASS, 0 FAIL, 3 SKIP\./);
+  assert.ok(pollRetryDetail.length <= 200);
+
+  const multiFailDetail = formatHealDiagnosticDetail({
+    ok: false,
+    tunnelReady: false,
+    mcpHealth: 'unreachable',
+    doctor: { ok: false, failed: 1, failedIds: ['control_plane'], detail: 'Official doctor: 11 PASS, 1 FAIL, 3 SKIP.' },
+    steps: [
+      { id: 'env', status: 'pass' },
+      { id: 'mcp', status: 'fail' },
+      { id: 'profile', status: 'action_needed' },
+      { id: 'doctor', status: 'fail' },
+    ],
+  });
+  assert.match(multiFailDetail, /failed=mcp,profile:action,doctor/);
+  assert.match(multiFailDetail, /doctorFail=control_plane/);
+  assert.match(multiFailDetail, /tunnel=not_ready\(unreachable\)/);
+  assert.match(multiFailDetail, /steps=1ok\/2fail\/0warn\/1act/);
+  assert.ok(multiFailDetail.length <= 200);
+});
+
+test('AgentContinueBridgeTray.ps1 parses cleanly and applies 3-failure offline hysteresis', { skip: process.platform !== 'win32' }, () => {
+  const trayPath = fileURLToPath(new URL('./AgentContinueBridgeTray.ps1', import.meta.url));
+  const traySrc = fs.readFileSync(trayPath, 'utf8');
+  assert.match(traySrc, /\[int\]\$PollTimeoutSec\s*=\s*6/);
+  assert.match(traySrc, /\[int\]\$OfflineFailureThreshold\s*=\s*3/);
+  assert.match(traySrc, /\$script:consecutivePollFailures/);
+  assert.ok(!traySrc.includes('\r\n'), 'AgentContinueBridgeTray.ps1 must stay LF-only');
+
+  const psScript = `
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:AC_TRAY_PATH, [ref]$tokens, [ref]$errors)
+if ($errors -and $errors.Count -gt 0) {
+  throw ($errors | ForEach-Object { $_.Message }) -join '; '
+}
+$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('ac-tray-hyst-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+try {
+  $DataDir = $tmpDir
+  $Port = 39140
+  $PollTimeoutSec = 6
+  $OfflineFailureThreshold = 3
+  $script:trayLogPath = Join-Path $tmpDir 'tray.log'
+  $script:lastTrayStateKey = ''
+  $script:consecutivePollFailures = 0
+  $script:offlineThreshold = 3
+  $script:pollTimeoutSec = 6
+  $script:lastGetError = ''
+  $script:lastStatus = $null
+  $script:mockCalls = 0
+  $script:mockQueue = @()
+  $iconGreen = 'green'; $iconAmber = 'amber'; $iconRed = 'red'
+  $tray = [pscustomobject]@{ Icon = 'init'; Text = 'init' }
+  $statusItem = [pscustomobject]@{ Text = 'init' }
+  $pauseItem = [pscustomobject]@{ Enabled = $true; Text = 'init' }
+  foreach ($fnName in @('Write-TrayLog', 'Get-LocalToken', 'Get-LiveBridgePort', 'Invoke-BridgeApi', 'Update-TrayState')) {
+    $fnAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $fnName }, $true)
+    if (-not $fnAst) { throw "Missing function $fnName" }
+    . ([scriptblock]::Create($fnAst.Extent.Text))
+  }
+  Set-Content -LiteralPath (Join-Path $tmpDir 'local-control-token.txt') -Value 'tok-test' -NoNewline
+  function Invoke-RestMethod {
+    param($Method, $Uri, $Headers, $TimeoutSec)
+    if ($TimeoutSec -ne 6) { throw "Unexpected TimeoutSec=$TimeoutSec" }
+    $script:mockCalls++
+    $next = $script:mockQueue[$script:mockCalls - 1]
+    if ($next -eq 'FAIL') { throw 'The operation has timed out. X-Bridge-Local-Token: supersecret123 Bearer abcdefghij' }
+    return $next
+  }
+  $okObj = [pscustomobject]@{ tunnelMode = 'openai'; security = [pscustomobject]@{ paused = $false }; layers = [pscustomobject]@{ L3_transport = [pscustomobject]@{ anyChannelReady = $true } }; capabilities = [pscustomobject]@{ activeTools = 26 } }
+  $script:mockQueue = @($okObj, 'FAIL', 'FAIL', $okObj, 'FAIL', 'FAIL', 'FAIL', 'FAIL', $okObj)
+  Update-TrayState
+  if ($tray.Icon -ne 'green' -or $script:consecutivePollFailures -ne 0) { throw 'Expected online after poll 1' }
+  Update-TrayState
+  Update-TrayState
+  if ($tray.Icon -ne 'green' -or $script:consecutivePollFailures -ne 2 -or $null -eq $script:lastStatus) { throw 'Expected online preserved on 2 transient failures' }
+  Update-TrayState
+  if ($tray.Icon -ne 'green' -or $script:consecutivePollFailures -ne 0) { throw 'Expected counter reset on recovery' }
+  Update-TrayState
+  Update-TrayState
+  if ($tray.Icon -ne 'green' -or $script:consecutivePollFailures -ne 2) { throw 'Expected online preserved after reset + 2 failures' }
+  Update-TrayState
+  if ($tray.Icon -ne 'red' -or $tray.Text -ne 'Agent Continue Bridge: Offline' -or $script:lastTrayStateKey -ne 'offline' -or $null -ne $script:lastStatus) { throw 'Expected offline on 3rd consecutive failure' }
+  Update-TrayState
+  Update-TrayState
+  if ($tray.Icon -ne 'green' -or $script:consecutivePollFailures -ne 0) { throw 'Expected recovery to online' }
+  $logLines = @(Get-Content -LiteralPath $script:trayLogPath)
+  $offlineLines = @($logLines | Where-Object { $_ -match 'transitioned to offline' })
+  if ($offlineLines.Count -ne 1) { throw "Expected exactly 1 offline WARN line, got $($offlineLines.Count)" }
+  if (($logLines -join \"\`n\") -match 'supersecret123|abcdefghij') { throw 'Secret leaked into tray.log' }
+  Write-Output 'TRAY_HYSTERESIS_OK'
+} finally {
+  Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+`;
+  const res = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', psScript], {
+    env: { ...process.env, AC_TRAY_PATH: trayPath },
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 15000,
+  });
+  assert.match(res, /TRAY_HYSTERESIS_OK/);
 });

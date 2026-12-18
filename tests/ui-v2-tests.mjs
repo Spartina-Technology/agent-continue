@@ -1842,6 +1842,113 @@ try {
     await uiAuto.context.close();
   }
   {
+    const uiDecision = await createPage({ full: false, uiLanguage: 'en' });
+    const { page } = uiDecision;
+    try {
+      // Fail-closed default and warning when autoAllow is ON while Auto-Unblock is OFF.
+      assert.equal(await page.locator('#taskAutoUnblockSafe').isChecked(), false);
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Off');
+      assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'off');
+      await page.locator('#taskAutoAllow').check();
+      assert.equal(await page.locator('#taskAutoUnblockSafe').isChecked(), false);
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Off · Cards pause');
+      assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'warn');
+
+      // Enabling Task-tab safe toggle turns on safe preset and syncs to Settings.
+      await page.locator('#taskAutoUnblockSafe').check();
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Safe on');
+      assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'on');
+      await page.locator('#tab-settings').click();
+      assert.equal(await page.locator('#decisionPolicyEnabled').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowLocalFallback').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowContinueInvestigation').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowContinueDev').isChecked(), true);
+      assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'ask');
+      assert.equal(await page.locator('#policyBlockOtherAccount').isChecked(), true);
+
+      // Custom sub-rules sync back to Task-tab status pill.
+      await page.locator('#policyAllowContinueDev').uncheck();
+      await page.locator('#tab-task').click();
+      assert.equal(await page.locator('#taskAutoUnblockSafe').isChecked(), true);
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Custom on');
+      assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'custom');
+      await page.locator('#tab-settings').click();
+      await page.locator('#policyReleasePolicy').selectOption('allow-after-verified');
+      await page.locator('#tab-task').click();
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Custom · Relaxed');
+      assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'warn');
+
+      // Settings 1-click safe preset restores exact safe defaults.
+      await page.locator('#tab-settings').click();
+      await page.locator('#enableSafeDecisionPreset').click();
+      assert.equal(await page.locator('#policyAllowContinueDev').isChecked(), true);
+      assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'ask');
+      assert.equal(await page.locator('#policyBlockOtherAccount').isChecked(), true);
+      await page.locator('#tab-task').click();
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Safe on');
+      assert.equal(await page.locator('#taskAutoUnblockState').getAttribute('data-tone'), 'on');
+
+      // Unchecking Task-tab toggle disables decisionPolicy.enabled only.
+      await page.locator('#taskAutoUnblockSafe').uncheck();
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Off · Cards pause');
+      await page.locator('#tab-settings').click();
+      assert.equal(await page.locator('#decisionPolicyEnabled').isChecked(), false);
+      assert.equal(await page.locator('#policyAllowLocalFallback').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowContinueInvestigation').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowContinueDev').isChecked(), true);
+
+      // enableUnlimitedMode leaves decisionPolicy.enabled untouched.
+      await page.locator('#enableUnlimitedMode').click();
+      assert.equal(await page.locator('#decisionPolicyEnabled').isChecked(), false);
+      assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'ask');
+      assert.equal(await page.locator('#policyBlockOtherAccount').isChecked(), true);
+      await page.waitForFunction(() => __uiMock.configWrites.some(c =>
+        c.unlimitedTakeover === true && c.decisionPolicy?.enabled === false
+        && c.decisionPolicy?.releasePolicy === 'ask' && c.decisionPolicy?.blockOtherAccountSubmit === true));
+
+      // Language switch (zh_CN & back to en) + light/dark + popup/narrow overflow check.
+      await page.locator('#language').selectOption('zh_CN');
+      await page.waitForFunction(() => document.querySelector('#enableSafeDecisionPreset')?.textContent.includes('安全预设'));
+      await page.locator('#tab-task').click();
+      await page.waitForFunction(() => document.querySelector('#taskAutoUnblockState')?.textContent === '未开 · 卡片暂停');
+      assert.match(await page.locator('.decision-quick-row').innerText(), /安全推进结构化 Dot 决策/);
+      await assertLayout(page, false);
+      await page.locator('#tab-settings').click();
+      await page.locator('#language').selectOption('en');
+      await page.waitForFunction(() => document.querySelector('#enableSafeDecisionPreset')?.textContent === 'Enable safe Auto-Unblock preset');
+      const policyCardCjk = await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('#decisionPolicyCard')?.innerText || ''));
+      assert.equal(policyCardCjk, false, 'EN #decisionPolicyCard must contain zero CJK after switching back');
+      await page.locator('#theme').selectOption('dark');
+      await page.locator('#tab-task').click();
+      await assertLayout(page, false);
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Off · Cards pause');
+      const quickRowCjk = await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('.decision-quick-row')?.innerText || ''));
+      assert.equal(quickRowCjk, false, 'EN .decision-quick-row must contain zero CJK after switching back');
+      assert.deepEqual(uiDecision.errors, []);
+      pass('Auto-Unblock Task toggle, warning pill, Settings safe preset, bidirectional sync, zh_CN/en & dark popup layout.');
+    } finally { await uiDecision.context.close(); }
+    const uiDecisionFull = await createPage({ full: true, uiLanguage: 'en' });
+    try {
+      await uiDecisionFull.page.locator('#taskAutoAllow').check();
+      for (const vp of [{ width: 380, height: 700 }, { width: 1280, height: 820 }]) {
+        await uiDecisionFull.page.setViewportSize(vp);
+        await uiDecisionFull.page.locator('#tab-task').click();
+        assert.equal(await uiDecisionFull.page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)), 0, `Task overflow at ${vp.width}x${vp.height}`);
+        await uiDecisionFull.page.locator('#tab-settings').click();
+        assert.equal(await uiDecisionFull.page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)), 0, `Settings overflow at ${vp.width}x${vp.height}`);
+      }
+      assert.deepEqual(uiDecisionFull.errors, []);
+      pass('Auto-Unblock Task row and Settings safe preset have 0px overflow at 380x700 and 1280x820.');
+    } finally { await uiDecisionFull.context.close(); }
+    const uiDecisionBusy = await createPage({ full: false, enabled: true, uiLanguage: 'en' });
+    try {
+      assert.equal(await uiDecisionBusy.page.locator('#taskAutoUnblockSafe').isDisabled(), true);
+      await uiDecisionBusy.page.locator('#tab-settings').click();
+      assert.equal(await uiDecisionBusy.page.locator('#enableSafeDecisionPreset').isDisabled(), true);
+      pass('Auto-Unblock Task toggle and safe preset button respect !canEdit() while task is running.');
+    } finally { await uiDecisionBusy.context.close(); }
+  }
+  {
     const desync = await createPage({ full: true });
     const { page } = desync;
     try {

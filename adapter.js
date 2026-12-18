@@ -2717,7 +2717,7 @@ export async function pageAction(args) {
       if (isDot && args.autoAuthorizeTakeover === true) {
         return tryReturnBrowserControl()
           || checkTakeoverConversationPrompt(true)
-          || approvalWait(found);
+          || approvalWait(found, 'oauth-text');
       }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: modal ? 'modal' : 'inline-card', evidenceFlags: ['oauth-text'] });
@@ -2726,7 +2726,7 @@ export async function pageAction(args) {
       || (target.info.kind === 'allow' && (target.info.highConfidence || (isDot && groupDenies.length > 0) || isDotChoice));
     const optionKind = /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)\b|^(?:本(?:会话|对话)|此(?:对话|会话|聊天))允许/i.test(targetCore)
       ? 'allow-conversation' : (['always-allow', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in'].includes(target.info.kind) ? target.info.kind : 'other');
-    if (modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found);
+    if (modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found, 'non-routine');
     const scopeCaptchaEl = modal || turnRoot || groupContainer;
     const hasLiveWidgetOrInput = Boolean(
       document.querySelector(captchaWidgetSelector)
@@ -2737,7 +2737,7 @@ export async function pageAction(args) {
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: modal ? 'modal' : surface, evidenceFlags: ['captcha-widget'] });
     }
     if (captchaOr2FAPattern.test(turnText) || captchaOr2FAPattern.test(containerText)) {
-      return (isDot && args.autoAuthorizeTakeover === true ? checkTakeoverConversationPrompt(true) : null) || approvalWait(found);
+      return (isDot && args.autoAuthorizeTakeover === true ? checkTakeoverConversationPrompt(true) : null) || approvalWait(found, '2fa-text');
     }
     if (!isRoutineKind) {
       metrics.observations.busy = true;
@@ -2761,7 +2761,7 @@ export async function pageAction(args) {
       || groupContainer.getAttribute('data-agent-continue-choice-clicked') === '1'
       || target.pillEl.getAttribute('data-agent-continue-choice-clicked') === '1'
     )) {
-      return approvalWait(found);
+      return approvalWait(found, 'approval-repeated');
     }
     const persistent = optionKind === 'always-allow';
     const modalRetryState = (globalThis.__agentContinuePersistentModalState ??= new Map());
@@ -2851,7 +2851,8 @@ export async function pageAction(args) {
     return result('ready', '已识别输入框；发送按钮可能在输入文字后出现。自检未填写或发送消息。');
   }
   if (args.mode !== 'send' || !clean(args.prompt)) return result('blocked', '没有可发送的文字。');
-  const beforeMessages = new Set();
+  // Keep membership for remounted rows without pinning detached message trees.
+  const beforeMessages = new WeakSet();
   const beforeKeys = new Set();
   let beforeUserCount = 0;
   const rememberVisibleHistory = (externalScope = null) => {
@@ -3670,19 +3671,19 @@ export async function pageAction(args) {
       if (revoked) return result('cancelled', '已暂停，本次未提交。');
       if (!samePage()) return result('unknown', '提交后会话地址变化，无法确认结果；请检查后再继续。');
       if (manualPending && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
-      const currentUserNodes = messageNodes('user');
-      const last = currentUserNodes.at(-1) || null;
-      const lastKey = messageKey(last, currentUserNodes.length > 0 ? currentUserNodes.length - 1 : null, 'user');
+      // Dot keys never depend on the turn index. Avoid walking every historical
+      // row or reading the old prompt again while waiting for the new receipt.
+      const currentUserNodes = isDot ? null : messageNodes('user');
+      const last = isDot ? lastMessageNode('user') : currentUserNodes.at(-1) || null;
+      const lastKey = messageKey(last, currentUserNodes?.length ? currentUserNodes.length - 1 : null, 'user');
       const modernReceipt = !isDot && !isGemini && !isClaude && last?.getAttribute('data-chatgpt-search-unit-key')?.endsWith(':user');
-      let receiptText = last ? plainDraft(last, true, last) : null;
-      if (receiptText === null && last) {
-        receiptText = turnTextOf(last, 'user');
-      }
       const newReceipt = last && (!modernReceipt || modernMessageKey(last)) && !beforeMessages.has(last)
         && (!lastKey || !beforeKeys.has(lastKey))
         && (!manualPending || Boolean(lastKey) || ((isGemini || isClaude) && currentUserNodes.length > beforeUserCount));
+      const receiptText = newReceipt ? (plainDraft(last, true, last) ?? turnTextOf(last, 'user')) : null;
       const expectedText = manualPending ? prompt : preparedText;
-      const matched = matchesReceipt(receiptText, expectedText) || matchesReceipt(receiptText, prompt);
+      const matched = newReceipt && (matchesReceipt(receiptText, expectedText)
+        || (expectedText !== prompt && matchesReceipt(receiptText, prompt)));
 
       if (newReceipt && receiptText !== null && matched) {
         metrics.observations.receiptFound = true;
@@ -3696,8 +3697,13 @@ export async function pageAction(args) {
       }
       if (manualPending && newReceipt && receiptText !== null && clean(receiptText) && !matched) return result('unknown', '手动提交内容与本轮提示词不同；请检查会话。');
       if (submitted && newReceipt && receiptText !== null && clean(receiptText) && !matched) return result('unknown', '新消息与配置的提示词不同；已暂停，请检查会话后再继续。', 'receipt-mismatch');
+      // Follow normal delivery promptly. Once the original turn has been
+      // unchanged for 36 waits, use the worker's interruptible one-second
+      // wait. A new, still hydrating row gets the fast cadence again.
+      const receiptDelay = isDot && args.unlimitedReadiness === true && !newReceipt &&
+        metrics.counters.receiptChecks > 36 ? 1000 : 180;
       try {
-        await wait(180);
+        await wait(receiptDelay);
       } catch (error) {
         if (args.unlimitedReadiness !== true) throw error;
         if (revoked) return result('cancelled', '已暂停，本次未提交。');
@@ -3709,7 +3715,7 @@ export async function pageAction(args) {
           if (checked?.ok === true && checked.allowed === false) return result('cancelled', '本次执行已取消。');
           if (checked?.allowed === true) grantedDeadline(checked.runDeadline);
         } catch { metrics.counters.transportErrors++; /* Keep observing this receipt; Pause revocation still wins. */ }
-        await new Promise(resolve => setTimeout(resolve, 180));
+        await new Promise(resolve => setTimeout(resolve, receiptDelay));
       }
     }
     return result('unknown', manualPending ? '手动提交结果未确认，本周期不重复发送。' : useKeyboardOnly ? '已发送 Ctrl+Enter，但未确认新消息；本周期不追加点击或重复按键。' : '已点击发送，但未确认新消息；本周期不立即重试。');

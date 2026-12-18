@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.13.1] - 2026-12-18
+
+### Fixed & Improved
+- **Dot Receipt Polling Performance & Recovery (`adapter.js`, `scripts/activity-recovery.mjs`)**:
+  - Replaced `Set` with `WeakSet` for `beforeMessages` so detached message trees are not retained, added O(1) `lastMessageNode('user')` receipt lookup on Dot (computing `receiptText` / `matchesReceipt` only when `newReceipt` is true), and introduced an interruptible `1000ms` backoff after 36 unchanged receipt checks while keeping `180ms` fast cadence for new/hydrating rows.
+  - Added `lastDeliveryAwaitingReceipt` and `check-original-receipt` next-step classification in `scripts/activity-recovery.mjs`.
+- **Safe Auto-Unblock UX & Retained Approval Diagnostics (`popup.html`, `popup.css`, `popup.js`, `i18n-html.js`, `i18n-popup.js`, `adapter.js`, `scripts/activity-recovery.mjs`)**:
+  - Added a compact Task-tab safe Auto-Unblock toggle (`#taskAutoUnblockSafe` + `#taskAutoUnblockState` status pill with `autoAllow` warning tone `Off · Cards pause`), a Settings 1-click safe preset button (`#enableSafeDecisionPreset`), and clarifying `#enableUnlimitedMode` copy without changing fail-closed defaults or safety guards.
+  - Tagged previously untagged `approvalWait()` paths with allowlisted reasons (`oauth-text`, `non-routine`, `2fa-text`, `approval-repeated`) and surfaced `oauth-text` / `2fa-text` in `lastRetainedApproval`.
+- **Tray Stability, Self-Heal Diagnostics & Desktop MCP Hints (`bridge/AgentContinueBridgeTray.ps1`, `bridge/windows-bridge-cli.mjs`, `native/desktop-commander/windows-full-mcp.mjs`, `native/bootstrap/payload/windows-full-mcp.mjs`)**:
+  - Added `-PollTimeoutSec 6` and 3-strike offline hysteresis (`-OfflineFailureThreshold 3`) plus `X-Bridge-Local-Token` redaction and error capture in `AgentContinueBridgeTray.ps1`.
+  - Added `formatHealDiagnosticDetail()` in `windows-bridge-cli.mjs` for actionable `heal_incomplete` logs covering failing/warning step counts, `doctorFail`, poll/tunnel state, pause/hold, and needs.
+  - Added `"Call desktop_list_windows to refresh window handles."` hints to stale-window errors across desktop window, focus, and UI Automation helpers in `windows-full-mcp.mjs` (and rebuilt the flat MCP payload).
+
 ## [5.13.0] - 2026-12-17
 
 ### Added & Hardened

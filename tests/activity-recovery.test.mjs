@@ -10,6 +10,10 @@ test('approval evidence distinguishes a click from a wait without echoing labels
   assert.deepEqual(run([click]).lastRetainedApproval,{optionCount:3,clickAttempt:'always-allow',reason:null});
   const wait = row('busy',{...approval,code:'approval-required',evidence:['approval-card','approval-repeated']});
   assert.deepEqual(run([click,wait]).lastRetainedApproval,{optionCount:3,clickAttempt:null,reason:'approval-repeated'});
+  const authWait = row('busy',{code:'approval-required',optionCount:2,evidence:['approval-card','oauth-text']});
+  assert.deepEqual(run([authWait]).lastRetainedApproval,{optionCount:2,clickAttempt:null,reason:'oauth-text'});
+  const twoFaWait = row('busy',{code:'approval-required',optionCount:2,evidence:['approval-card','2fa-text']});
+  assert.deepEqual(run([twoFaWait]).lastRetainedApproval,{optionCount:2,clickAttempt:null,reason:'2fa-text'});
   const legacy = row('busy',{code:'approval-required',evidence:['approval-card']});
   assert.deepEqual(run([legacy]).lastRetainedApproval,{optionCount:null,clickAttempt:null,reason:null});
   const privateRow = row('auto-allowed',{...approval,optionKind:'private',optionCount:'private',evidence:['approval-card','private']});
@@ -47,4 +51,14 @@ test('only sends after latest restore count, missing boundary is unknown',()=>{
   assert.equal(run([restore,sent]).slowSentEvents,1);
   assert.equal(run([restore,sent],[{state:'running',stage:'prepare'}]).next,'check-existing-attempt');
   assert.equal(run([row('paused',{enabled:false})]).next,'preserve-pause');
+});
+test('an earlier send never settles a newer attempt waiting for a receipt',()=>{
+  const logs = [row('browser-restored',{enabled:true}),row('sent',{enabled:true})];
+  const deliveries = [{state:'sent',reason:'receipt-confirmed'},{state:'running',stage:'receipt'}];
+  const result = run(logs, deliveries);
+  assert.equal(result.afterRestoreSends,1);
+  assert.equal(result.lastDeliveryAwaitingReceipt,true);
+  assert.equal(result.next,'check-original-receipt');
+  assert.equal(run([...logs,row('paused',{enabled:false})],deliveries).next,'preserve-pause');
+  assert.equal(run(logs,[{state:'running',stage:'readiness'}]).next,'check-existing-attempt');
 });

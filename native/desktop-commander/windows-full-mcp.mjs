@@ -19,7 +19,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.13.0';
+export const SERVER_VERSION = '5.13.1';
 export const DESKTOP_BROWSER_CHANNELS = Object.freeze([
   'default',
   'chrome',
@@ -2501,7 +2501,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       const rectPs = [
         '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
         '$hw = [IntPtr][int64]$p.hwnd',
-        'if (-not [ACWindowWin32]::IsWindow($hw)) { throw "Target window hwnd does not exist." }',
+        'if (-not [ACWindowWin32]::IsWindow($hw)) { throw "Target window hwnd does not exist. Call desktop_list_windows to refresh window handles." }',
         '$r = New-Object ACWindowWin32+RECT',
         'if (-not [ACWindowWin32]::GetWindowRect($hw, [ref]$r)) { throw "GetWindowRect failed for hwnd." }',
         '$w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top',
@@ -2675,7 +2675,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '    if ($okTitle -and $okProc) { $target = $hw; break }',
       '  }',
       '}',
-      'if ($target -eq [IntPtr]::Zero) { throw "No matching desktop window found." }',
+      'if ($target -eq [IntPtr]::Zero) { throw "No matching desktop window found. Call desktop_list_windows to refresh window handles." }',
       '$focused = [ACFocusWin32]::FocusWindow($target, [bool]$p.restore)',
       '$r = New-Object ACFocusWin32+RECT; [void][ACFocusWin32]::GetWindowRect($target, [ref]$r)',
       '[uint32]$fpid = 0; [void][ACFocusWin32]::GetWindowThreadProcessId($target, [ref]$fpid)',
@@ -2707,7 +2707,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       'Add-Type -AssemblyName UIAutomationClient',
       'Add-Type -AssemblyName UIAutomationTypes',
       '$hw = if ($null -ne $p.hwnd) { [IntPtr][int64]$p.hwnd } else { [ACWindowWin32]::GetForegroundWindow() }',
-      'if ($hw -eq [IntPtr]::Zero -or -not [ACWindowWin32]::IsWindow($hw)) { throw "Target window is unavailable for UI Automation." }',
+      'if ($hw -eq [IntPtr]::Zero -or -not [ACWindowWin32]::IsWindow($hw)) { throw "Target window is unavailable for UI Automation. Call desktop_list_windows to refresh window handles." }',
       '$root = [System.Windows.Automation.AutomationElement]::FromHandle($hw)',
       '$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
       '$state = @{ count = 0; matches = (New-Object System.Collections.ArrayList) }',
@@ -2877,7 +2877,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  Add-Type -AssemblyName UIAutomationTypes',
       '  $t = $p.target',
       '  $hw = if ($null -ne $t.hwnd) { [IntPtr][int64]$t.hwnd } else { [ACInputWin32]::GetForegroundWindow() }',
-      '  if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { throw "Target window is unavailable for UI Automation." }',
+      '  if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { throw "Target window is unavailable for UI Automation. Call desktop_list_windows to refresh window handles." }',
       '  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hw)',
       '  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
       '  $wantIdx = [int]$t.index',

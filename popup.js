@@ -30,6 +30,22 @@ const DEFAULT_DECISION_POLICY_FALLBACK = Object.freeze({
   releasePolicy: 'ask',
   blockOtherAccountSubmit: true,
 });
+const SAFE_DECISION_POLICY_PRESET = Object.freeze({
+  enabled: true,
+  allowLocalFallback: true,
+  allowContinueInvestigation: true,
+  allowContinueDev: true,
+  releasePolicy: 'ask',
+  blockOtherAccountSubmit: true,
+});
+function isSafeDecisionPolicyPreset(policy) {
+  return policy.enabled === true
+    && policy.allowLocalFallback === true
+    && policy.allowContinueInvestigation === true
+    && policy.allowContinueDev === true
+    && policy.releasePolicy === 'ask'
+    && policy.blockOtherAccountSubmit === true;
+}
 const TASK_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/;
 const AGENT_RUNTIME_STATES_SET = new Set([
   'idle', 'working', 'waiting-decision', 'waiting-approval', 'waiting-takeover',
@@ -1067,13 +1083,38 @@ function paint(job) {
   $('taskCorrelationId')?.setAttribute('aria-invalid', isValidTaskId(taskId) ? 'false' : 'true');
   for (const [id, value] of Object.entries({ preventDiscard: config.preventDiscard, keepAwake: config.keepAwake,
     startImmediately: config.startImmediately, waitForIdle: config.waitForIdle, autoAllow: config.autoAllow, taskAutoAllow: config.autoAllow, autoAuthorizeTakeover: config.autoAuthorizeTakeover, taskAutoAuthorizeTakeover: config.autoAuthorizeTakeover, unlimitedTakeover: config.unlimitedTakeover, autoContinueGeneration: config.autoContinueGeneration, quietEnabled: config.quietHours.enabled,
-    decisionPolicyEnabled: policy.enabled, policyAllowLocalFallback: policy.allowLocalFallback, policyAllowContinueInvestigation: policy.allowContinueInvestigation, policyAllowContinueDev: policy.allowContinueDev, policyBlockOtherAccount: policy.blockOtherAccountSubmit })) $(id).checked = !!value;
+    decisionPolicyEnabled: policy.enabled, taskAutoUnblockSafe: policy.enabled, policyAllowLocalFallback: policy.allowLocalFallback, policyAllowContinueInvestigation: policy.allowContinueInvestigation, policyAllowContinueDev: policy.allowContinueDev, policyBlockOtherAccount: policy.blockOtherAccountSubmit })) $(id).checked = !!value;
+  const safePresetActive = isSafeDecisionPolicyPreset(policy);
+  const taskUnblockStateEl = $('taskAutoUnblockState');
+  if (taskUnblockStateEl) {
+    if (!policy.enabled && config.autoAllow) {
+      taskUnblockStateEl.textContent = t('未开 · 卡片暂停');
+      taskUnblockStateEl.dataset.tone = 'warn';
+      taskUnblockStateEl.title = t('常规工具自动允许已开启，但结构化决策 Auto-Unblock 仍关闭；遇到 Dot 2-4 项选择卡片会暂停等待。');
+    } else if (!policy.enabled) {
+      taskUnblockStateEl.textContent = t('已关闭');
+      taskUnblockStateEl.dataset.tone = 'off';
+      taskUnblockStateEl.title = t('结构化 Dot 决策卡片默认暂停等待人工选择。');
+    } else if (safePresetActive) {
+      taskUnblockStateEl.textContent = t('安全预设已开');
+      taskUnblockStateEl.dataset.tone = 'on';
+      taskUnblockStateEl.title = t('已开启本地替代、排查与开发重试；正式发布仍需询问，他人账号提交保持拦截。');
+    } else if (policy.releasePolicy !== 'ask' || !policy.blockOtherAccountSubmit) {
+      taskUnblockStateEl.textContent = t('自定义 · 含放宽');
+      taskUnblockStateEl.dataset.tone = 'warn';
+      taskUnblockStateEl.title = t('当前决策策略与安全预设不同（发布策略或跨账号保护已调整）。');
+    } else {
+      taskUnblockStateEl.textContent = t('自定义已开');
+      taskUnblockStateEl.dataset.tone = 'custom';
+      taskUnblockStateEl.title = t('已按自定义子规则开启 Auto-Unblock（正式发布仍需询问，他人账号提交保持拦截）。');
+    }
+  }
   $('start').hidden = enabled || activating; $('start').disabled = !loaded || busy;
   $('pause').hidden = !enabled && !activating; $('pause').disabled = false;
   $('resume').hidden = enabled || activating || !job; $('resume').disabled = !loaded || busy;
   $('check').disabled = !loaded || busy; $('sendNow').disabled = busy || !enabled;
   $('targetSelect').disabled = !loaded || busy || enabled;
-  for (const id of [...configFields, 'taskAutoAllow', 'taskAutoAuthorizeTakeover', 'enableUnlimitedMode', 'keepAwake', 'encoding', 'queueName', 'queueText', 'templateName', 'templateSelect', 'manualSubmissionSequence']) $(id).disabled = !canEdit();
+  for (const id of [...configFields, 'taskAutoAllow', 'taskAutoAuthorizeTakeover', 'taskAutoUnblockSafe', 'enableSafeDecisionPreset', 'enableUnlimitedMode', 'keepAwake', 'encoding', 'queueName', 'queueText', 'templateName', 'templateSelect', 'manualSubmissionSequence']) $(id).disabled = !canEdit();
   $('prompt').readOnly = enabled || busy; $('prompt').disabled = !loaded;
   $('togglePrompt').disabled = !loaded || importing;
   for (const id of editableButtons) $(id).disabled = !canEdit();
@@ -1666,6 +1707,29 @@ for (const [taskId, settingsId] of [['taskAutoAllow', 'autoAllow'], ['taskAutoAu
     onConfigurationInput();
   });
 }
+function applySafeDecisionPolicyPreset() {
+  if (!canEdit()) return;
+  $('decisionPolicyEnabled').checked = SAFE_DECISION_POLICY_PRESET.enabled;
+  $('policyAllowLocalFallback').checked = SAFE_DECISION_POLICY_PRESET.allowLocalFallback;
+  $('policyAllowContinueInvestigation').checked = SAFE_DECISION_POLICY_PRESET.allowContinueInvestigation;
+  $('policyAllowContinueDev').checked = SAFE_DECISION_POLICY_PRESET.allowContinueDev;
+  $('policyReleasePolicy').value = SAFE_DECISION_POLICY_PRESET.releasePolicy;
+  $('policyBlockOtherAccount').checked = SAFE_DECISION_POLICY_PRESET.blockOtherAccountSubmit;
+  if ($('taskAutoUnblockSafe')) $('taskAutoUnblockSafe').checked = true;
+  onConfigurationInput();
+  if (!showingTaskIdError) tell(t('已开启 Auto-Unblock 安全预设：正式发布仍需询问，他人账号提交保持拦截。'));
+}
+$('taskAutoUnblockSafe')?.addEventListener('change', () => {
+  if (!canEdit()) return;
+  if ($('taskAutoUnblockSafe').checked) {
+    applySafeDecisionPolicyPreset();
+    return;
+  }
+  $('decisionPolicyEnabled').checked = false;
+  onConfigurationInput();
+  if (!showingTaskIdError) tell(t('已关闭 Auto-Unblock 决策策略。'));
+});
+$('enableSafeDecisionPreset')?.addEventListener('click', applySafeDecisionPolicyPreset);
 $('enableUnlimitedMode').addEventListener('click', () => {
   if (!canEdit()) return;
   $('maxSends').value = '0';

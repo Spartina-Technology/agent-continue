@@ -778,25 +778,25 @@ export function inspectBrowserFleet(options = {}) {
           id: 'firefox-release', family: 'firefox', channel: 'Release',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.0-firefox.zip -> manifest.json) or signed .xpi',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.1-firefox.zip -> manifest.json) or signed .xpi',
         },
         {
           id: 'firefox-beta', family: 'firefox', channel: 'Beta',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.1-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.1-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.13.1-firefox.zip -> manifest.json)',
         },
       ]
     : [];
@@ -1585,7 +1585,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
           category: 'heal',
           code: repairRes?.ok ? `${source}.healed` : `${source}.heal_incomplete`,
           message: repairRes?.summary || 'Background self-heal completed.',
-          detail: repairRes?.doctor?.detail || '',
+          detail: formatHealDiagnosticDetail(repairRes),
         });
       } else if (source === 'boot') {
         eventLog.record({
@@ -1744,6 +1744,41 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     try { await instanceFence.release(); } catch { /* ignore */ }
     throw startupErr;
   }
+}
+
+export function formatHealDiagnosticDetail(repairRes) {
+  const doctorDetail = sanitizeAuditString(repairRes?.doctor?.detail || '', 120);
+  if (repairRes?.ok) return sanitizeAuditString(repairRes?.doctor?.detail || '', 200);
+  const steps = Array.isArray(repairRes?.steps) ? repairRes.steps : [];
+  const counts = { pass: 0, fail: 0, warn: 0, action: 0 };
+  const failing = [];
+  const warnings = [];
+  for (const step of steps) {
+    const id = String(step?.id || '').trim();
+    const status = String(step?.status || '').toLowerCase();
+    if (status === 'pass' || status === 'fixed') counts.pass += 1;
+    else if (status === 'fail') { counts.fail += 1; if (id) failing.push(id); }
+    else if (status === 'action_needed') { counts.action += 1; if (id) failing.push(`${id}:action`); }
+    else if (status === 'warn') { counts.warn += 1; if (id) warnings.push(id); }
+  }
+  const parts = [];
+  if (failing.length) parts.push(`failed=${failing.join(',')}`);
+  if (warnings.length) parts.push(`warn=${warnings.join(',')}`);
+  const failedIds = Array.isArray(repairRes?.doctor?.failedIds)
+    ? repairRes.doctor.failedIds.map(id => String(id || '').trim()).filter(Boolean)
+    : [];
+  if (failedIds.length) parts.push(`doctorFail=${failedIds.join(',')}`);
+  if (repairRes?.pollOverdue) parts.push('poll=overdue');
+  else if (repairRes?.pollRetrying) parts.push('poll=retrying');
+  else if (repairRes?.tunnelReady === false) parts.push(`tunnel=not_ready(${repairRes?.mcpHealth || 'unknown'})`);
+  if (repairRes?.paused) parts.push('paused=true');
+  if (repairRes?.profileHold) parts.push(`hold=${repairRes.profileHold}`);
+  if (Array.isArray(repairRes?.needs) && repairRes.needs.length) parts.push(`needs=${repairRes.needs.join(',')}`);
+  if (steps.length) {
+    parts.push(`steps=${counts.pass}ok/${counts.fail}fail/${counts.warn}warn${counts.action ? `/${counts.action}act` : ''}`);
+  }
+  if (doctorDetail) parts.push(doctorDetail);
+  return sanitizeAuditString(parts.join(' | '), 200);
 }
 
 // Windows can pass an 8.3 alias in argv while ESM resolves the long path.

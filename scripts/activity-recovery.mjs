@@ -4,7 +4,7 @@ import {latency} from './activity-latency.mjs';
 
 // Describe the last observation, not the current platform permission or tool result.
 function lastApproval(logs) {
-  const reasons = ['approval-repeated', 'approval-settling', 'safety-guard', 'non-routine', 'auto-allow-off', 'tool-question'];
+  const reasons = ['approval-repeated', 'approval-settling', 'safety-guard', 'non-routine', 'auto-allow-off', 'oauth-text', '2fa-text', 'tool-question'];
   const kinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow'];
   const item = logs.findLast(({diagnostic: d}) => Array.isArray(d?.evidence)
     && (d.evidence.includes('approval-card') || d.evidence.includes('tool-question')));
@@ -43,6 +43,7 @@ export function recovery(report) {
   const pending = job?.enabled === false && job.unknownCount > 0;
   const latest = deliveries.at(-1);
   const preparing = latest?.state === 'running' && latest.stage === 'prepare';
+  const awaitingReceipt = latest?.state === 'running' && latest.stage === 'receipt';
   return {
     sentEvents, retainedConfirmed: confirmed,
     lastBridgeReportedHealthy: bridge ? bridge.diagnostic?.code === 'bridge-healthy' : null,
@@ -52,10 +53,13 @@ export function recovery(report) {
     retainedApprovalBlocks: deliveries.filter(x => x.state === 'blocked' && x.reason === 'approval-required').length,
     lastRetainedApproval: lastApproval(logs),
     lastDeliveryPreparing: preparing,
+    lastDeliveryAwaitingReceipt: awaitingReceipt,
     lastEditorCost: editorCost(latest),
     slowSentEvents: logs.filter(x => x.event === 'sent' && x.diagnostic?.durationMs > 600000).length,
     next: pending ? 'verify-original-before-resume' : job?.enabled === false ? 'preserve-pause'
-      : preparing ? 'check-existing-attempt' : after?.some(x => x.event === 'sent') ? 'send-observed' : 'not-verified'
+      : awaitingReceipt ? 'check-original-receipt'
+      : latest?.state === 'running' ? 'check-existing-attempt'
+      : after?.some(x => x.event === 'sent') ? 'send-observed' : 'not-verified'
   };
 }
 
