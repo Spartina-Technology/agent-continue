@@ -321,6 +321,45 @@ test('Strict SSRF policy blocks metadata/unspecified/multicast/credentials/publi
   assert.ok(redirFed.getStatus().upstreams[0].lastError);
 });
 
+test('stateless MCP: never replay a 404 or report accepted, empty or mismatched replies as deliveries', async t => {
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{ id: 'cloud', url: 'https://service.example/mcp', enabled: true, allowPublicHttps: true }],
+  });
+  for (const [scenario, code] of [
+    [404, 'upstream_http_404'], [202, 'upstream_missing_reply'], [204, 'upstream_missing_reply'],
+    ['wrong-id', 'upstream_invalid_jsonrpc'], ['wrong-sse', 'upstream_invalid_sse_response'],
+    ['missing-content', 'upstream_invalid_tool_result'], ['ok', null],
+  ]) {
+    const calls = [];
+    const fed = createUpstreamMcpFederation({
+      dataDir,
+      lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+      fetchImpl: async (_url, init) => {
+        const { id, method } = JSON.parse(init.body);
+        const reply = result => Response.json({ jsonrpc: '2.0', id, result });
+        if (method === 'initialize') return reply({ protocolVersion: '2025-11-25', capabilities: {} });
+        if (method === 'notifications/initialized') return new Response(null, { status: 202 });
+        if (method === 'tools/list') return reply({ tools: [{ name: 'submit' }] });
+        calls.push(init.headers['X-Agent-Continue-TaskId']);
+        if (typeof scenario === 'number') return new Response(null, { status: scenario });
+        const result = { content: [{ type: 'text', text: 'receipt' }] };
+        const wrong = { jsonrpc: '2.0', id: id + 1, result };
+        if (scenario === 'wrong-id') return Response.json(wrong);
+        if (scenario === 'wrong-sse') return new Response('data: ' + JSON.stringify(wrong) + '\n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+        return reply(scenario === 'missing-content' ? {} : result);
+      },
+    });
+    const invoke = () => fed.callTool('cloud__submit', {}, { taskId: 'job-1' });
+    if (code) await assert.rejects(invoke, { code }, String(scenario));
+    else assert.equal((await invoke()).content[0].text, 'receipt');
+    assert.deepEqual(calls, ['job-1'], String(scenario));
+  }
+});
+
 test('Bearer env auth, SSE + JSON frames, 404 session re-init, taskId propagation, and secret-free status', async t => {
   const secretToken = 'synthetic-upstream-bearer-fixture-999';
   let seenTaskHeaders = [];

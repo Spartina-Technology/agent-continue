@@ -335,10 +335,6 @@ function pickJsonRpcReply(messages, expectedId) {
       return msg;
     }
   }
-  if (messages.length === 1 && isPlainObject(messages[0]) &&
-      (Object.hasOwn(messages[0], 'result') || Object.hasOwn(messages[0], 'error'))) {
-    return messages[0];
-  }
   return null;
 }
 
@@ -821,20 +817,23 @@ export function createUpstreamMcpFederation({
       throw createFedError(err?.name === 'TimeoutError' ? 'upstream_timeout' : 'upstream_fetch_failed', token ? raw.split(token).join('[REDACTED]') : raw);
     }
 
-    const nextSessionId = res.headers?.get?.('mcp-session-id');
-    if (typeof nextSessionId === 'string' && nextSessionId.trim()) {
-      upState.sessionId = nextSessionId.trim();
-    }
-
-    if (res.status === 404) {
+    // Stateless services have no expired session. Replaying their 404 may duplicate work.
+    if (res.status === 404 && headers['Mcp-Session-Id'] && expectResponse) {
       return { status: 404, sessionExpired: true, reply: null };
     }
     if (!res.ok) {
       throw createFedError(`upstream_http_${res.status}`, `Upstream returned HTTP ${res.status}.`);
     }
 
-    if (!expectResponse || res.status === 202 || res.status === 204) {
+    const nextSessionId = res.headers?.get?.('mcp-session-id');
+    if (bodyObj.method === 'initialize' && typeof nextSessionId === 'string' && nextSessionId.trim()) {
+      upState.sessionId = nextSessionId.trim();
+    }
+    if (!expectResponse) {
       return { status: res.status, sessionExpired: false, reply: null };
+    }
+    if (res.status === 202 || res.status === 204) {
+      throw createFedError('upstream_missing_reply', 'No JSON-RPC receipt. Check task status before resubmitting.');
     }
 
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
@@ -1107,12 +1106,13 @@ export function createUpstreamMcpFederation({
         taskId: validTaskId,
       });
 
+      const rawResult = reply?.result;
+      if (!isPlainObject(rawResult) || !Array.isArray(rawResult.content)
+          || (Object.hasOwn(rawResult, 'isError') && typeof rawResult.isError !== 'boolean')) {
+        throw createFedError('upstream_invalid_tool_result', 'Invalid tool receipt. Check task status before resubmitting.');
+      }
       recordBreakerSuccess(upState);
-
-      const rawResult = isPlainObject(reply?.result) ? reply.result : {};
-      const content = Array.isArray(rawResult.content)
-        ? sanitizePlainJson(rawResult.content)
-        : [{ type: 'text', text: '' }];
+      const content = sanitizePlainJson(rawResult.content);
       const out = {
         content,
         ...(typeof rawResult.isError === 'boolean' ? { isError: rawResult.isError } : {}),
