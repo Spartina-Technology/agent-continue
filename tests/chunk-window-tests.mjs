@@ -40,6 +40,16 @@ const simulate = new Script('(delays, counters, lengthFor = size => size) => { c
   block('const isolatedStall =', 'if (offset < logicalValue.length)') +
   'return chunkSize; }); }').runInNewContext();
 const delays = [600, 600, 600, 90, 90, 90, 90, 600, 90, 90, 90, 90];
+const flat = Array(6).fill(600);
+assert.deepEqual([...simulate(flat, {slowChunks:0})], [500,250,128,128,128,1000]);
+assert.equal(simulate([...flat,...flat], {slowChunks:0}).at(-1),1000);
+assert.equal(simulate([...flat,900,...flat], {slowChunks:0}).at(-1),128);
+assert.equal(simulate([...flat,2500], {slowChunks:0}).at(-1),250);
+assert.equal(simulate([1500,...flat], {slowChunks:0}).at(-1),128);
+assert.equal(simulate(flat, {slowChunks:0}, n => n / 2).at(-1),128);
+for (const key of ['chunkRestarts','chunkDifferences','rejectedChunks']) {
+  assert.equal(simulate(flat, {slowChunks:0,[key]:1}).at(-1),128);
+}
 for (const [initial, reduced] of [[[600], 500], [[600, 600], 250]]) {
   const fast = Array(4).fill(90);
   const sequence = [...initial, ...fast, 600, ...fast];

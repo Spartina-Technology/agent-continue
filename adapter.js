@@ -3108,6 +3108,9 @@ export async function pageAction(args) {
       let expectedPrepared = '';
       let differences = [];
       let prevSlowRate = 0;
+      let largeWriteMs = 0;
+      let flatWrites = 0;
+      let flatProbeLimit = 0;
       let fixedOverheadDetected = false;
       let fastUnits = 0;
       let recoveryProbeUsed = false;
@@ -3212,7 +3215,22 @@ export async function pageAction(args) {
         } else {
           fastUnits = 0;
         }
-        if (chunkElapsed >= 2000) {
+        // If shrinking 8x didn't reduce latency, try one original-size write.
+        const cleanWindow = !recoveryProbeUsed && !fixedOverheadDetected &&
+          !metrics.counters.slowChunks && !metrics.counters.rejectedChunks &&
+          !metrics.counters.chunkRestarts && !metrics.counters.chunkDifferences;
+        if (cleanWindow && chunk.length >= 900 && chunkElapsed >= 500 && chunkElapsed < 2000) {
+          largeWriteMs = chunkElapsed;
+        }
+        flatWrites = cleanWindow && largeWriteMs && chunkSize === 128 && chunk.length >= 120 &&
+          chunkElapsed >= Math.max(500, largeWriteMs * 0.85) && chunkElapsed < 2000 ? flatWrites + 1 : 0;
+        if (flatProbeLimit && (chunkElapsed > flatProbeLimit || metrics.counters.chunkDifferences ||
+            metrics.counters.chunkRestarts || metrics.counters.rejectedChunks)) flatProbeLimit = 0;
+        if (flatWrites >= 3) {
+          recoveryProbeUsed = true;
+          flatProbeLimit = Math.min(1999, chunkElapsed * 1.25);
+          chunkSize = 1000;
+        } else if (chunkElapsed >= 2000) {
           metrics.counters.slowChunks++;
           const rate = chunkElapsed / Math.max(1, chunk.length);
           if (!fixedOverheadDetected) {
@@ -3228,7 +3246,7 @@ export async function pageAction(args) {
               prevSlowRate = rate;
             }
           }
-        } else if (chunkElapsed >= 500 && !fixedOverheadDetected) {
+        } else if (chunkElapsed >= 500 && !fixedOverheadDetected && !flatProbeLimit) {
           chunkSize = Math.min(chunkSize, Math.max(128, Math.floor(chunkSize / 2)));
         }
         if (offset < logicalValue.length) {
