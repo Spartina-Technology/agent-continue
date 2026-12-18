@@ -2105,7 +2105,25 @@ export async function pageAction(args) {
       }
     };
 
-    const evaluateRoots = (roots, dialog = null, dotGuard = null) => {
+    const semanticSelector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], a, label, input[type="button"], input[type="submit"]';
+    // A short title alone says nothing about the requested scope. Only accept
+    // this compact Dot layout for named diagnostics with the full choice set.
+    const compactToolDialog = dialog => {
+      if (!isDot || !dialog) return null;
+      const heading = dialog.querySelector(':scope > :is(h1,h2,h3,[role="heading"])');
+      if (!heading || !/^(使用工具|use tool)[?？]?$/i.test(clean(heading.textContent)) || !visible(heading, styleCache)) return null;
+      const tools = dialog.querySelectorAll('code, [data-testid="tool-name"]');
+      if (tools.length !== 1 || !/^(echo|stat_file|windows_status)$/.test(clean(tools[0].textContent))
+          || !visible(tools[0], styleCache) || dialog.querySelector('input, textarea, select, [contenteditable="true"]')) return false;
+      const controls = [...dialog.querySelectorAll(semanticSelector)];
+      if (controls.length !== 3 || !controls.every(el => el.matches('button:enabled')
+          && !el.closest('[aria-disabled="true"], [inert]') && visible(el, styleCache))) return false;
+      const labels = controls.map(el => clean(extractOptionText(el)).toLowerCase());
+      return labels.some(label => /^(always allow|始终允许|总是允许)$/.test(label))
+        && labels.some(label => /^(allow once|仅允许一次|允许一次)$/.test(label))
+        && labels.some(label => /^(deny|拒绝|不允许)$/.test(label));
+    };
+    const evaluateRoots = (roots, dialog = null, dotGuard = null, compact = false) => {
       const rawMatched = [];
       const seenVisited = new Set();
       for (const root of roots) scanRoot(root, dialog, rawMatched, seenVisited);
@@ -2115,7 +2133,6 @@ export async function pageAction(args) {
       const leafItems = rawMatched.filter(item =>
         !rawMatched.some(other => other.el !== item.el && item.el.contains(other.el) && other.info.kind === item.info.kind)
       );
-      const semanticSelector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], a, label, input[type="button"], input[type="submit"]';
       const options = [];
       const seenPills = new Set();
       for (const leaf of leafItems) {
@@ -2155,6 +2172,7 @@ export async function pageAction(args) {
       const allowOptions = options.filter(o => o.info.priority > 0 && (!dialog ? (!o.info.choiceOnly || isDot) : !o.info.choiceOnly));
       const denyOptions = options.filter(o => o.info.kind === 'deny');
       if (!allowOptions.length) return null;
+      if (compact && (allowOptions.length !== 2 || denyOptions.length !== 1)) return null;
       if (dialog) {
         const highestPriority = allowOptions.reduce((highest, option) => Math.max(highest, option.info.priority), 0);
         if (allowOptions.filter(o => o.isInteractive && o.info.priority === highestPriority).length > 1) return null;
@@ -2205,6 +2223,7 @@ export async function pageAction(args) {
           }
         }
         if (!groupContainer) continue;
+        if (compact) groupContainer = dialog;
         // Dot can wrap Once + Deny in a row below the persistent option.
         const outer = groupContainer.parentElement;
         if (isDot && pairedDeny && allowOpt.info.kind === 'allow-once'
@@ -2330,9 +2349,10 @@ export async function pageAction(args) {
     if (dialogs.length) {
       const rawDialogMatches = [];
       for (const dlg of dialogs) {
-        const match = evaluateRoots([dlg], dlg);
-        const tool = isToolDialog(dlg);
-        if (match || tool) rawDialogMatches.push({ dlg, match, tool });
+        const compact = compactToolDialog(dlg);
+        const match = evaluateRoots([dlg], dlg, null, compact === true);
+        const tool = compact ?? isToolDialog(dlg);
+        if (match || tool || compact === false) rawDialogMatches.push({ dlg, match, tool });
       }
       const dialogMatches = rawDialogMatches.filter(entry =>
         !rawDialogMatches.some(other => other !== entry && entry.dlg.contains(other.dlg) && (other.match || !entry.match))
@@ -2344,7 +2364,7 @@ export async function pageAction(args) {
           && (other.getAttribute?.('aria-modal') === 'true' || other.tagName === 'DIALOG' || other.getAttribute?.('role') === 'alertdialog'));
         if (overlappingBackdropModal) return { modalPending: true, dialog: null };
         if (match && (args.autoAllow !== true || tool)) return match;
-        return { modalPending: true, dialog: dlg };
+        return { ...match, modalPending: true, dialog: dlg };
       }
       if (dialogMatches.length > 1) {
         return { modalPending: true, dialog: null };
@@ -2661,7 +2681,7 @@ export async function pageAction(args) {
         return null;
       }
     }
-    if (found.modalPending) return (found.dialog && tryReturnBrowserControl(null, found.dialog)) || approvalWait(found);
+    if (found.modalPending) return (found.dialog && tryReturnBrowserControl(null, found.dialog)) || approvalWait(found, 'non-routine');
     const { groupAllows, groupDenies, groupContainer, isDotChoice } = found;
     const target = groupAllows[0];
     const modal = groupContainer?.closest?.(overlaySelector);

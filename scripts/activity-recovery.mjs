@@ -2,6 +2,22 @@ import {readFileSync, statSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {latency} from './activity-latency.mjs';
 
+// Describe the last observation, not the current platform permission or tool result.
+function lastApproval(logs) {
+  const reasons = ['approval-repeated', 'approval-settling', 'safety-guard', 'non-routine', 'auto-allow-off', 'tool-question'];
+  const kinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow'];
+  const item = logs.findLast(({diagnostic: d}) => Array.isArray(d?.evidence)
+    && (d.evidence.includes('approval-card') || d.evidence.includes('tool-question')));
+  if (!item) return null;
+  const d = item.diagnostic;
+  const clicked = item.event === 'auto-allowed' && d.code === 'auto-allowed-prompt';
+  return {
+    optionCount: [2, 3, 4].includes(d.optionCount) ? d.optionCount : null,
+    clickAttempt: clicked && kinds.includes(d.optionKind) ? d.optionKind : null,
+    reason: reasons.find(reason => d.evidence.includes(reason)) ?? null,
+  };
+}
+
 // Never join relative timestamps across exports or expose identifiers from the input.
 export function recovery(report) {
   const {sentEvents, confirmed} = latency(report);
@@ -21,6 +37,7 @@ export function recovery(report) {
     afterRestoreSends: after?.filter(x => x.event === 'sent').length ?? null,
     pausedWithUnknownResult: pending,
     retainedApprovalBlocks: deliveries.filter(x => x.state === 'blocked' && x.reason === 'approval-required').length,
+    lastRetainedApproval: lastApproval(logs),
     lastDeliveryPreparing: preparing,
     slowSentEvents: logs.filter(x => x.event === 'sent' && x.diagnostic?.durationMs > 600000).length,
     next: pending ? 'verify-original-before-resume' : job?.enabled === false ? 'preserve-pause'

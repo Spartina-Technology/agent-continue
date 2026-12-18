@@ -1845,6 +1845,44 @@ document.querySelector('button[aria-label="Send"]').addEventListener('click', ()
       runId: 'live-fix-run', runDeadline: Date.now() + 20000, stopMarkers: [],
     };
 
+    for (const [name, title, buttons, expected] of [
+      ['stat_file', '使用工具', ['始终允许', '允许一次', '拒绝'], '始终允许'],
+      ['echo', 'Use tool', ['Always allow', 'Allow once', 'Deny'], 'Always allow'],
+      ['write_file', '使用工具', ['始终允许', '允许一次', '拒绝'], null],
+      ['', '使用工具', ['始终允许', '允许一次', '拒绝'], null],
+      ['stat_file', '使用工具', ['始终允许', '换个项目', '拒绝'], null],
+    ]) {
+      await page.evaluate(({ name, title, buttons }) => {
+        const dlg = document.createElement('div');
+        dlg.setAttribute('role', 'dialog');
+        dlg.innerHTML = '<h2></h2><code></code><button></button><div><button></button><button></button></div>';
+        dlg.querySelector('h2').textContent = title;
+        dlg.querySelector('code').textContent = name;
+        window.shortClicks = [];
+        dlg.querySelectorAll('button').forEach((el, i) => {
+          el.textContent = buttons[i];
+          el.onclick = () => window.shortClicks.push(el.textContent);
+        });
+        document.body.append(dlg);
+      }, { name, title, buttons });
+      const check = () => page.evaluate(pageAction, { ...base, mode: 'check' });
+      const probe = await page.evaluate(pageAction, { ...base, mode: 'check', autoAllow: false });
+      assert.equal(probe.diagnosticCode, 'approval-required');
+      if (expected) {
+        await page.locator('[role="dialog"] button').first().evaluate(el => { el.disabled = true; });
+        assert.equal((await check()).diagnosticCode, 'approval-required');
+        await page.locator('[role="dialog"] button').first().evaluate(el => { el.disabled = false; });
+      }
+      assert.deepEqual(await page.evaluate(() => window.shortClicks), []);
+      const outcome = await check();
+      assert.equal(outcome.diagnosticCode, expected ? 'auto-allowed-prompt' : 'approval-required', name);
+      if (expected) assert.equal(outcome.optionCount, 3);
+      await check();
+      assert.deepEqual(await page.evaluate(() => window.shortClicks), expected ? [expected] : []);
+      await page.locator('[role="dialog"]').evaluate(el => el.remove());
+      await check();
+    }
+
     // 1. Benign non-tool [role="dialog"] without aria-modal="true" (exact live trace pattern: role-dialog + composer-present)
     // must NOT stall autoAllow: true with approval-required; message must send cleanly.
     await page.evaluate(() => {
