@@ -1229,7 +1229,10 @@ export async function pageAction(args) {
         return null;
       }
       const bodyText = stripClosedSignInLines(textOf(last));
-      if (bodyText && takeoverRequestPattern.test(bodyText)) {
+      const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|may i use (?:the )?tool|can i use (?:the )?tool)[?？]$/i.test(clean(bodyText))
+        && !last.querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], pre, code, blockquote')
+        && !document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]');
+      if (bodyText && (takeoverRequestPattern.test(bodyText) || toolQuestion)) {
         const assistantToken = messageKey(last) || clean(bodyText).slice(-120);
         if (assistantToken && assistantToken !== args.lastTakeoverToken) {
           metrics.observations.busy = true;
@@ -2202,6 +2205,22 @@ export async function pageAction(args) {
           }
         }
         if (!groupContainer) continue;
+        // Dot can wrap Once + Deny in a row below the persistent option.
+        const outer = groupContainer.parentElement;
+        if (isDot && pairedDeny && allowOpt.info.kind === 'allow-once'
+            && outer?.matches('section, div, [role="dialog"]')
+            && !outer.querySelector(allTurnRootSelector)
+            && groupContainer.contains(pairedDeny.pillEl)
+            && groupContainer.querySelectorAll('button').length === 2
+            && outer.querySelectorAll(semanticSelector).length === 3
+            && [...outer.childNodes].some(node => (node.nodeType === 3 || node.matches?.('p, h2, h3, span'))
+              && toolDialogPattern.test(node.textContent || ''))) {
+          const persistent = allowOptions.find(o => o.pillEl.parentElement === outer
+            && o.pillEl.matches('button') && /^(always allow|始终允许|总是允许)$/i.test(o.info.core));
+          if (persistent && allowOpt.pillEl.matches('button') && pairedDeny.pillEl.matches('button')
+              && /^(allow once|仅允许一次|允许一次)$/i.test(allowOpt.info.core)
+              && /^(deny|拒绝|不允许)$/i.test(pairedDeny.info.core)) groupContainer = outer;
+        }
         const turnRoot = resolveSafeTurnRoot(groupContainer);
         const groupAllows = allowOptions.filter(o => groupContainer.contains(o.pillEl)).sort(compareChoiceRank);
         const groupDenies = denyOptions.filter(o => groupContainer.contains(o.pillEl));
@@ -2576,7 +2595,10 @@ export async function pageAction(args) {
 
     const dotGuard = isDot ? { latestAssistantTurn, lastUserTurn } : null;
     const evalMatch = pageRoots.length ? evaluateRoots(pageRoots, null, dotGuard) : null;
-    const choiceMatch = (!evalMatch || evalMatch.isDeferred) ? findDotChoicePrompt() : null;
+    // A nested Once/Deny row is not a second choice while Always is settling.
+    const settlingTool = evalMatch?.isDeferred && evalMatch.groupAllows?.[0]?.info.kind === 'always-allow'
+      && evalMatch.groupAllows.some(option => option.info.kind === 'allow-once');
+    const choiceMatch = (!evalMatch || (evalMatch.isDeferred && !settlingTool)) ? findDotChoicePrompt() : null;
     const pageMatch = (evalMatch && !evalMatch.isDeferred)
       ? evalMatch
       : (choiceMatch && !choiceMatch.isDeferred ? choiceMatch : (evalMatch || choiceMatch));

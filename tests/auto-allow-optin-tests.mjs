@@ -75,6 +75,38 @@ test('adapter handles opt-in routine allow, OAuth pause, Dot handover/takeover, 
     sendMethod: 'button', runId: 'run-optin-1', runDeadline: Date.now() + 12000, stopMarkers: [],
   };
   try {
+    {
+      const ctx = await browser.newContext();
+      await ctx.route('**/*', route => route.fulfill({ contentType: 'text/html', body: baseHtml }));
+      const page = await ctx.newPage();
+      await page.goto(url);
+      await page.locator('article:not(.self) .message-body').evaluate(el => {
+        el.innerHTML = '<section>Allow Dot to use tool read_file?<button>Always allow</button><div><button>Allow once</button><button>Deny</button></div></section>';
+        window.clicked = [];
+        el.onclick = e => window.clicked.push(e.target.textContent);
+      });
+      const result = await page.evaluate(pageAction, { ...baseArgs, autoAllow: true });
+      assert.deepEqual(await page.evaluate(() => window.clicked), ['Always allow'], result.diagnosticCode);
+      await page.evaluate(pageAction, { ...baseArgs, autoAllow: true });
+      assert.deepEqual(await page.evaluate(() => window.clicked), ['Always allow']);
+      await page.reload();
+      await page.locator('article:not(.self) .message-body').evaluate(el => {
+        el.innerHTML = '<section><p>允许 Dot 使用工具？</p><button>始终允许</button><div><button>允许一次</button><button>拒绝</button></div></section>';
+        window.clicked = [];
+        el.onclick = e => window.clicked.push(e.target.textContent);
+      });
+      await page.evaluate(pageAction, { ...baseArgs, autoAllow: true });
+      assert.deepEqual(await page.evaluate(() => window.clicked), ['始终允许']);
+      await page.reload();
+      await page.locator('article:not(.self) .message-body').evaluate(el => { el.textContent = '是否允许我使用工具？'; });
+      const opts = { ...baseArgs, mode: 'check', detectTakeover: true, autoAuthorizeTakeover: true };
+      assert.notEqual((await page.evaluate(pageAction, { ...opts, autoAuthorizeTakeover: false })).diagnosticCode, 'takeover-needed');
+      const reply = await page.evaluate(pageAction, opts);
+      assert.equal(reply.diagnosticCode, 'takeover-needed');
+      assert.ok(reply.takeoverAssistantToken);
+      assert.notEqual((await page.evaluate(pageAction, { ...opts, lastTakeoverToken: reply.takeoverAssistantToken })).diagnosticCode, 'takeover-needed');
+      await ctx.close();
+    }
     // 1. Routine approval card with autoAllow: true
     {
       const ctx = await browser.newContext();
