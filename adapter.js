@@ -1229,17 +1229,17 @@ export async function pageAction(args) {
         return null;
       }
       const bodyText = stripClosedSignInLines(textOf(last));
-      const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|may i use (?:the )?tool|can i use (?:the )?tool)[?？]$/i.test(clean(bodyText))
-        && !last.querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], pre, code, blockquote')
-        && !document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]');
-      if (bodyText && (takeoverRequestPattern.test(bodyText) || toolQuestion)) {
-        const assistantToken = messageKey(last) || clean(bodyText).slice(-120);
+      const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(clean(bodyText));
+      if (toolQuestion && ((last.closest('article.message-row') || last).querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], [role="menuitem"], pre, code, blockquote')
+          || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
+      if (bodyText && (toolQuestion || takeoverRequestPattern.test(bodyText))) {
+        const assistantToken = messageKey(last) || (toolQuestion ? 'tool:' + fnv1a32Hex(clean(bodyText)) : clean(bodyText).slice(-120));
         if (assistantToken && assistantToken !== args.lastTakeoverToken) {
           metrics.observations.busy = true;
           return {
             ...result('busy', '检测到 Dot 请求接管或登录授权确认，准备自动发送授权回复。', 'takeover-needed', {
               surface: 'assistant-turn',
-              evidenceFlags: ['takeover-phrase'],
+              evidenceFlags: toolQuestion ? ['takeover-phrase', 'tool-question'] : ['takeover-phrase'],
             }),
             takeoverAssistantToken: assistantToken,
             takeoverLanguage: detectTakeoverLang(bodyText),
@@ -2608,13 +2608,21 @@ export async function pageAction(args) {
     return pageMatch;
   };
 
-  const approvalWait = (details = findApprovalPrompt()) => {
+  // Only count classified controls, never serialize labels or message content.
+  const approvalCount = details => {
+    if (details.isDotChoice || !details.groupAllows) return {};
+    const optionCount = details.groupAllows.length + details.groupDenies.length;
+    return optionCount >= 2 && optionCount <= 4 ? { optionCount } : {};
+  };
+  const approvalWait = (details = findApprovalPrompt(), reason = null) => {
     if (!details) return null;
     const container = details.groupContainer;
     const surface = details.modalPending || container?.closest?.(overlaySelector) ? 'modal'
       : container?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     metrics.observations.busy = true;
-    return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface, evidenceFlags: ['approval-card'] });
+    return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', {
+      surface, ...approvalCount(details), evidenceFlags: reason ? ['approval-card', reason] : ['approval-card'],
+    });
   };
 
   const checkAndHandleApprovalPrompt = () => {
@@ -2639,7 +2647,7 @@ export async function pageAction(args) {
           return null;
         }
       }
-      return approvalWait(pendingApproval);
+      return approvalWait(pendingApproval, 'auto-allow-off');
     }
     if (detectAuthOrLoginBlock()) {
       metrics.observations.busy = true;
@@ -2672,9 +2680,9 @@ export async function pageAction(args) {
     const containerText = extractOptionText(modal || groupContainer, 4000);
     const turnText = turnRoot && turnRoot !== (modal || groupContainer) ? extractOptionText(turnRoot, 4000) : containerText;
     const scopeText = `${containerText}\n${turnText}`;
-    if (bindingConsentPattern.test(containerText) || bindingConsentPattern.test(turnText)) return approvalWait(found);
+    if (bindingConsentPattern.test(containerText) || bindingConsentPattern.test(turnText)) return approvalWait(found, 'safety-guard');
     if (containerDestructiveOrPaymentPattern.test(containerText) || containerDestructiveOrPaymentPattern.test(turnText)) {
-      return approvalWait(found);
+      return approvalWait(found, 'safety-guard');
     }
     const targetCore = target?.info?.core || '';
     const isRoutineAuthorizeAction = routineNonAuthAuthorizePattern.test(targetCore) && !oauthKeywordPattern.test(targetCore);
@@ -2713,7 +2721,7 @@ export async function pageAction(args) {
     }
     if (!isRoutineKind) {
       metrics.observations.busy = true;
-      return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface, optionKind, evidenceFlags: ['approval-card'] });
+      return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'non-routine'] });
     }
     const nowMs = Date.now();
     const cardMap = (globalThis.__agentContinueAllowedCards ??= new WeakMap());
@@ -2724,7 +2732,7 @@ export async function pageAction(args) {
     );
     if (lastClickedAt > 0 && nowMs - lastClickedAt < 4000) {
       metrics.observations.busy = true;
-      return result('busy', '已提交许可，等待页面更新。', 'agent-busy', { surface, optionKind, evidenceFlags: ['approval-card', 'allow-options'] });
+      return result('busy', '已提交许可，等待页面更新。', 'agent-busy', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'allow-options', 'approval-settling'] });
     }
     const choiceClicks = isDotChoice ? (globalThis.__agentContinueChoiceCardClicks ??= new WeakSet()) : null;
     if (isDotChoice && (
@@ -2748,14 +2756,14 @@ export async function pageAction(args) {
           // A previously clicked node can reappear after an in-place replacement.
           if (prev && (prev.node === modal || prev.node === null)) prev.stuckOpen = true;
         }
-        return approvalWait(found);
+        return approvalWait(found, 'approval-repeated');
       }
       if (modal) {
         const prev = modalRetryState.get(modalTextKey);
         // A same-text replacement can detach the clicked node before a rescan marks it stuck.
         if (prev && (prev.stuckOpen || prev.node === null) && !prev.sawClosed
             && prev.inlineClickSeq === inlineClickSeq && prev.turnKey === currentTurnKey) {
-          return approvalWait(found);
+          return approvalWait(found, 'approval-repeated');
         }
       }
       clicks.add(modal || groupContainer);
@@ -2790,7 +2798,7 @@ export async function pageAction(args) {
       });
     }
     metrics.observations.busy = true;
-    return result('busy', '已自动确认常规工具权限，继续等待运行。', 'auto-allowed-prompt', { surface, optionKind, evidenceFlags: ['approval-card', 'allow-options'] });
+    return result('busy', '已自动确认常规工具权限，继续等待运行。', 'auto-allowed-prompt', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'allow-options'] });
   };
 
   const initialApprovalOutcome = checkAndHandleApprovalPrompt();

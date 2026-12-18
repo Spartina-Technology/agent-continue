@@ -822,7 +822,10 @@
     const text = stripClosedSignInLines(rawText).trim();
     if (!text) return null;
     const boundedText = text.length > 32768 ? text.slice(-32768) : text;
-    if (!takeoverRequestPattern.test(boundedText)) return null;
+    const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(text);
+    if (toolQuestion && (last.querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], [role="menuitem"], pre, code, blockquote')
+        || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
+    if (!toolQuestion && !takeoverRequestPattern.test(boundedText)) return null;
     const lastUserTurn = getLastUserTurn(overlayRoots);
     if (lastUserTurn && typeof body.compareDocumentPosition === 'function' && typeof Node !== 'undefined'
         && (body.compareDocumentPosition(lastUserTurn) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))) {
@@ -837,7 +840,7 @@
       || last.getAttribute?.('data-testid')
       || last.getAttribute?.('id');
     return {
-      token: msgId || boundedText.slice(-120).replace(/\s+/g, ' ').trim(),
+      token: msgId || (toolQuestion ? 'tool:' + fnv1a32Hex(text) : boundedText.slice(-120).replace(/\s+/g, ' ').trim()),
       isModal: false,
     };
   }

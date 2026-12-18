@@ -739,7 +739,7 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
   const surfaces = ['modal', 'inline-card', 'assistant-turn', 'page', 'composer'];
   const optionKinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other'];
-  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress'];
+  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated'];
   const requestTypes = ['none', 'tool-approval', 'takeover-handover', 'alternative-choice', 'fallback-tool', 'continue-investigation', 'continue-dev', 'test-fix-retry', 'release-decision', 'account-mismatch', 'ambiguous-decision', 'oauth-or-login', 'captcha-or-2fa'];
   const policyOutcomes = ['none', 'matched-click', 'blocked-policy-disabled', 'blocked-release-bundled', 'blocked-other-account', 'blocked-safety-guard', 'blocked-ambiguous', 'blocked-no-rule-match', 'still-blocked'];
   const detail = diagnostic && codes.includes(diagnostic.code)
@@ -2151,6 +2151,7 @@ async function start(configInput, version, tabId, expectedUrl) {
     if (awaitingApproval) await recordActivityEvent('busy', t('目标页面请求权限确认；请在页面中决定。'),
       jobLogContext(job, null, {
         code: 'approval-required', trigger: 'user',
+        ...(Number.isSafeInteger(result.optionCount) ? { optionCount: result.optionCount } : {}),
         ...(typeof result.surface === 'string' ? { surface: result.surface } : {}),
         ...(typeof result.optionKind === 'string' ? { optionKind: result.optionKind } : {}),
         ...(Array.isArray(result.evidenceFlags) ? { evidence: result.evidenceFlags } : {}),
@@ -3713,6 +3714,9 @@ async function handlePagePromptObserved(sender, mode, payload = null) {
         statusText: t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。') };
       await setJob(next);
       await syncAlarm(next);
+      if (current.lastDiagnosticCode !== 'approval-required') {
+        await recordActivityEvent('busy', next.statusText, obsDiag('approval-required'));
+      }
       await updateBadge(next);
       return { ok: true, handled: true, ...(mode === 'approval' ? { approvalAction: false } : {}), ...(mode === 'decision' ? { decisionHandled: false } : {}) };
     }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DEFAULT_CONFIG, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, DEFAULT_TAKEOVER_REPLY_EN, DEFAULT_TAKEOVER_REPLY_ZH } from '../config.js';
 import { pageAction } from '../adapter.js';
+import { buildActivityExport } from '../activity-export.js';
 import { setLanguage } from '../i18n.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,9 +86,16 @@ test('adapter handles opt-in routine allow, OAuth pause, Dot handover/takeover, 
         window.clicked = [];
         el.onclick = e => window.clicked.push(e.target.textContent);
       });
+      const probe = await page.evaluate(pageAction, { ...baseArgs, mode: 'check', autoAllow: false });
+      assert.equal(probe.optionCount, 3);
+      assert.ok(probe.evidenceFlags.includes('auto-allow-off'));
+      assert.equal(probe.optionKind, undefined, 'unselected options are not a click receipt');
       const result = await page.evaluate(pageAction, { ...baseArgs, autoAllow: true });
       assert.deepEqual(await page.evaluate(() => window.clicked), ['Always allow'], result.diagnosticCode);
-      await page.evaluate(pageAction, { ...baseArgs, autoAllow: true });
+      assert.equal(result.optionKind, 'always-allow');
+      assert.equal(result.optionCount, 3);
+      const settling = await page.evaluate(pageAction, { ...baseArgs, autoAllow: true });
+      assert.ok(settling.evidenceFlags.includes('approval-settling'));
       assert.deepEqual(await page.evaluate(() => window.clicked), ['Always allow']);
       await page.reload();
       await page.locator('article:not(.self) .message-body').evaluate(el => {
@@ -105,6 +113,34 @@ test('adapter handles opt-in routine allow, OAuth pause, Dot handover/takeover, 
       assert.equal(reply.diagnosticCode, 'takeover-needed');
       assert.ok(reply.takeoverAssistantToken);
       assert.notEqual((await page.evaluate(pageAction, { ...opts, lastTakeoverToken: reply.takeoverAssistantToken })).diagnosticCode, 'takeover-needed');
+      const body = page.locator('article:not(.self) .message-body');
+      await body.evaluate(el => { el.innerHTML = '<blockquote>是否允许我使用工具？</blockquote>'; });
+      assert.notEqual((await page.evaluate(pageAction, opts)).diagnosticCode, 'takeover-needed');
+      await body.evaluate(el => {
+        el.closest('article').removeAttribute('data-message-id');
+        el.textContent = 'May I use the tool?';
+      });
+      const content = fs.readFileSync(path.join(root, 'content.js'), 'utf8');
+      await page.evaluate(src => {
+        window.toolEvents = [];
+        window.chrome = { runtime: {
+          id: 'ext-test-id', connect: () => ({ onDisconnect: { addListener() {} } }),
+          onMessage: { addListener() {} },
+          sendMessage: async msg => {
+            if (msg.type === 'TAKEOVER_PROMPT_OBSERVED') window.toolEvents.push(msg);
+            return { ok: true, handled: true };
+          },
+        } };
+        new Function(src)();
+      }, content);
+      await page.waitForFunction(() => window.toolEvents.length, null, { timeout: 3000 });
+      const events = await page.evaluate(() => window.toolEvents);
+      assert.equal(events.length, 1);
+      assert.equal(JSON.stringify(events).includes('May I use'), false);
+      const detected = await page.evaluate(pageAction, opts);
+      assert.equal(detected.diagnosticCode, 'takeover-needed');
+      assert.equal(events[0].assistantToken, detected.takeoverAssistantToken);
+      assert.match(detected.takeoverAssistantToken, /^tool:[0-9a-f]{8}$/);
       await ctx.close();
     }
     // 1. Routine approval card with autoAllow: true
@@ -1219,8 +1255,21 @@ test('background Revision 10 observer trigger, transient retries, single-ping se
   assert.equal(startAp.ok, true);
   probeHandler = async () => ({ status: 'busy', diagnosticCode: 'auto-allowed-prompt', optionKind: 'allow', surface: 'inline-card', assistantToken: 'acct~dot~Msg~ap1', assistantCount: 3 });
   assert.deepEqual(await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender), { ok: true, handled: true, approvalAction: true });
-  probeHandler = async () => ({ status: 'busy', diagnosticCode: 'approval-required', surface: 'inline-card', assistantToken: 'acct~dot~Msg~ap2', assistantCount: 3 });
+  probeHandler = async () => ({ status: 'busy', diagnosticCode: 'approval-required', surface: 'inline-card', assistantToken: 'acct~dot~Msg~ap2', assistantCount: 3,
+    optionCount: 3, evidenceFlags: ['approval-card', 'approval-repeated', 'private page text'] });
   assert.deepEqual(await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender), { ok: true, handled: true, approvalAction: false });
+  const waiting = state.local.logs.at(-1).diagnostic;
+  assert.equal(waiting.code, 'approval-required');
+  assert.equal(waiting.trigger, 'observer');
+  assert.equal(waiting.optionCount, 3);
+  assert.deepEqual(waiting.evidence, ['approval-card', 'approval-repeated']);
+  const exportedWaiting = buildActivityExport({ logs: state.local.logs }).logs.at(-1).diagnostic;
+  assert.equal(exportedWaiting.optionCount, 3);
+  assert.deepEqual(exportedWaiting.evidence, waiting.evidence);
+  const countWaiting = () => state.local.logs.filter(e => e.diagnostic?.code === 'approval-required').length;
+  const count = countWaiting();
+  await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender);
+  assert.equal(countWaiting(), count);
   probeHandler = async () => ({ status: 'ready', assistantToken: 'acct~dot~Msg~ap3', assistantCount: 3 });
   assert.deepEqual(await msg({ type: 'ROUTINE_APPROVAL_OBSERVED' }, pageSender), { ok: true, handled: true, approvalAction: false });
   probeHandler = async () => ({ status: 'busy', diagnosticCode: 'approval-required', assistantToken: 'acct~dot~Msg~ap4', assistantCount: 3 });
