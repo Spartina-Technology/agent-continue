@@ -51,7 +51,7 @@ export async function pageAction(args) {
   const metrics = {
     stage: 'page', reason: 'starting', method: 'none',
     counters: Object.fromEntries(['pageAdmissions', 'modelWrites', 'domWrites', 'textChunks', 'slowChunks', 'rejectedChunks', 'chunkRestarts', 'prefixRewriteRestarts', 'chunkSettlementRestarts', 'chunkUnserializableChecks', 'chunkUnserializableRestarts', 'chunkUnserializableRecoveries', 'chunkDifferences', 'insertedBlankSeparators', 'fillCalls', 'readinessChecks',
-      'authorizationChecks', 'grantRequests', 'grantReadbacks', 'retiredReadbacks', 'dispatchAttempts',
+      'authorizationChecks', 'grantRequests', 'grantReadbacks', 'retiredReadbacks', 'dispatchAttempts', 'batchedChunks', 'chunkInputEvents',
       'receiptChecks', 'manualIntents', 'attachmentsRemoved', 'transportErrors', 'leaseRenewals', 'documentChanges', 'emptyComposerRecoveries'].map(name => [name, name === 'pageAdmissions' ? 1 : 0])),
     timings: { modelWriteMs: 0, domWriteMs: 0, maxModelWriteMs: 0, maxDomWriteMs: 0, serializationMs: 0, maxSerializationMs: 0, elapsedMs: 0, stageElapsedMs: 0 },
     observations: { hidden: false, sendPresent: false, sendEnabled: false, composerPresent: false, busy: false, manualPending: false },
@@ -2952,7 +2952,15 @@ export async function pageAction(args) {
   };
 
   const normalizeRenderedPayload = value => normalizeLineEndings(value).replace(/\u00a0/g, ' ');
+  let batchedPayload = null;
+  let batchUnavailable = false;
+  let batchUnconfirmed = false;
   const payloadMatches = () => {
+    if (batchedPayload !== null) {
+      const rendered = plainDraft(editor, true);
+      if (rendered == null || normalizeLineEndings(rendered) !== batchedPayload) throw chunkMismatch;
+      return true;
+    }
     if (editor instanceof HTMLTextAreaElement) {
       return normalizeLineEndings(editor.value) === preparedText;
     }
@@ -3157,6 +3165,21 @@ export async function pageAction(args) {
       let actualExpected = '';
       let expectedPrepared = '';
       let differences = [];
+      // Chromium insertText can notify the host synchronously for every line.
+      // Batch only plain Dot markdown roots that preserve literal newlines.
+      const batchEditor = isDot && args.persistentDelivery === true && !batchUnavailable &&
+        editor.matches('[contenteditable="true"]:is([data-composer-markdown], [data-composer-input] [role="textbox"]):not(.ProseMirror):not(.ql-editor):not([data-slate-editor]):not([data-lexical-editor])') &&
+        !editor.querySelector('[contenteditable="false"]') &&
+        ['pre', 'pre-wrap', 'break-spaces'].includes(getComputedStyle(editor).whiteSpace) &&
+        logicalValue.includes('\n') ? document.createElement('span') : null;
+      let usedBatch = false;
+      const requireBatchTarget = () => {
+        if (batchEditor && (document.activeElement !== editor || selection.rangeCount !== 1 ||
+            !editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode))) {
+          batchUnconfirmed = true;
+          throw unconfirmedChunk;
+        }
+      };
       let prevSlowRate = 0;
       let largeWriteMs = 0;
       let flatWrites = 0;
@@ -3187,16 +3210,44 @@ export async function pageAction(args) {
         const next = logicalValue.charCodeAt(end);
         if (end < logicalValue.length && prior >= 0xd800 && prior <= 0xdbff && next >= 0xdc00 && next <= 0xdfff)
           end = end - 1 > offset ? end - 1 : end + 1;
-        const chunk = logicalValue.slice(offset, end);
+        let chunk = logicalValue.slice(offset, end);
         let inputObserved = false;
-        const observeInput = () => { inputObserved = true; };
+        const observeInput = () => { inputObserved = true; metrics.counters.chunkInputEvents++; };
+        if (batchEditor && !batchUnavailable && end < logicalValue.length && chunk.endsWith('\n')) {
+          // Chromium inserts the next edit before a terminal newline. Carry
+          // that separator forward instead of changing paragraph order.
+          const body = chunk.replace(/\n+$/, '');
+          if (body) { chunk = body; end = offset + body.length; }
+        }
         let accepted;
         const chunkStarted = performance.now();
         editor.addEventListener('input', observeInput, { capture: true });
         try {
           // Reassert the initial replacement; later chunks keep their verified caret.
           if (offset === 0 && args.persistentDelivery === true) selectContents();
-          accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
+          requireBatchTarget();
+          if (batchEditor && !batchUnavailable && chunk.includes('\n')) {
+            // Serialize a detached text node only. No prompt markup is
+            // interpreted, and no clipboard or paste event is involved.
+            batchEditor.textContent = chunk;
+            const escaped = batchEditor.innerHTML;
+            try { accepted = write('domWrites', () => document.execCommand('insertHTML', false, escaped)); }
+            catch { accepted = false; }
+            if (accepted && inputObserved) {
+              usedBatch = true;
+              metrics.counters.batchedChunks++;
+            } else if (!accepted && !inputObserved && sameComposer() &&
+                plainDraft(editor, true) === (offset ? actualExpected : previousPlainText)) {
+              batchUnavailable = true;
+              if (!mayWrite() || revoked || !samePage() || !withinDeadline() || !editable()) return false;
+              if (hasAttachment()) throw chunkAttachment;
+              requireBatchTarget();
+            } else {
+              batchUnconfirmed = true;
+              throw unconfirmedChunk;
+            }
+          }
+          if (!accepted) accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
         } finally {
           editor.removeEventListener('input', observeInput, { capture: true });
         }
@@ -3207,6 +3258,7 @@ export async function pageAction(args) {
         expectedPrepared += chunk;
         const expected = expectedPrepared;
         let actual = readChunkDraft();
+        if (usedBatch && (actual === null || normalizeLineEndings(actual) !== expected)) throw chunkMismatch;
         if (actual === null) {
           if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
             metrics.counters.chunkUnserializableRestarts++;
@@ -3301,9 +3353,13 @@ export async function pageAction(args) {
         }
         if (offset < logicalValue.length) {
           await wait(50);
+          // WAIT_RUN already checked the permit on extension-clock hosts.
+          if (usedBatch && args.extensionClock !== true && !await stillAllowed()) return false;
           await yieldFrame();
           mutable();
+          requireBatchTarget();
           let settled = readChunkDraft();
+          if (usedBatch && (settled === null || normalizeLineEndings(settled) !== expected)) throw chunkMismatch;
           if (settled === null) {
             if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
               metrics.counters.chunkUnserializableRestarts++;
@@ -3376,6 +3432,7 @@ export async function pageAction(args) {
       }
       if (!differences.length && actualExpected === expectedPrepared) {
         preparedText = expectedPrepared;
+        if (usedBatch) batchedPayload = expectedPrepared;
         return { status: 'exact' };
       }
       if (!actualExpected || !actualExpected.trim()) {
@@ -3439,10 +3496,11 @@ export async function pageAction(args) {
           throw chunkMismatch;
         }
         catch (error) {
+          if (metrics.counters.batchedChunks || batchUnconfirmed) throw error;
           if (![chunkMismatch, unconfirmedChunk].includes(error) || args.persistentDelivery !== true || args.unlimitedReadiness !== true) throw error;
           if (++restartCount > 2) {
             if (args.persistentDelivery === true) {
-              const currentDraft = readChunkDraft() ?? clean(textOf(editor));
+              const currentDraft = plainDraft(editor, true) ?? clean(textOf(editor));
               if (currentDraft && currentDraft.trim()) {
                 preparedText = normalizeLineEndings(currentDraft);
                 return true;
@@ -3782,6 +3840,7 @@ export async function pageAction(args) {
 
     const accepted = await fill(prompt);
     mutable();
+    if (revoked) return result('cancelled', '本次执行已取消。');
     progress('readiness', 'prepared');
     const readyPayload = () => payloadMatches();
     inserted = Boolean(accepted);

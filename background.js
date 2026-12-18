@@ -65,6 +65,7 @@ let bridgeClearEpoch = 0;
 const DRAFT_CLEAR_MARKER = 'draftClearPending';
 const ACTIVATION_MARKER = 'pendingActivationRun';
 const PAUSE_MARKER = 'mostRecentPausedRun';
+const DOM_INVOCATION = 'activeDomInvocation';
 const DRAFT_VERSION_KEY = 'draftVersion';
 const UNKNOWN_RECOVERY_VERSION = 1;
 const RETRY_MS = 60_000;
@@ -585,7 +586,9 @@ function pageProgress(pending, progress, source) {
       || (group === 'counters' && !Number.isSafeInteger(value)) || ['elapsedMs', 'stageElapsedMs'].includes(name)) continue;
     const prior = seen[group][name] || 0;
     if (value >= prior) {
-      patch[group][name] = name.startsWith('max') || name === 'manualIntents' ? Math.max(pending.trace[group][name] || 0, value)
+      // Reattached page counters include work already observed by the previous worker.
+      const cumulative = pending.delivery?.resumeInvocation || name.startsWith('max') || name === 'manualIntents';
+      patch[group][name] = cumulative ? Math.max(pending.trace[group][name] || 0, value)
         : Math.min(Number.MAX_SAFE_INTEGER, (pending.trace[group][name] || 0) + (value - prior));
       seen[group][name] = value;
     }
@@ -706,7 +709,7 @@ async function setJob(job) {
   if (job) {
     // Session state is the cancellation authority. Persistent state is only a
     // recovery plan; tab IDs from a previous browser session are never trusted.
-    await chrome.storage.session.set({ job });
+    await chrome.storage.session.set(job.phase === 'sending' ? { job } : { job, [DOM_INVOCATION]: null });
     try { await chrome.storage.local.set({ resumeJob: job }); }
     catch (error) {
       if (job.enabled) throw error;
@@ -722,7 +725,7 @@ async function setJob(job) {
       if ((await chrome.storage.local.get('resumeJob')).resumeJob) throw error;
     }
   } else {
-    await chrome.storage.session.remove('job');
+    await chrome.storage.session.remove(['job', DOM_INVOCATION]);
     await chrome.storage.local.remove('resumeJob');
   }
 }
@@ -1545,18 +1548,20 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
   let resultChannel = 'none';
   let pending;
   const approvalProbe = args.mode === 'check' && args.requireApprovalRun === true;
-  const resultToken = args.mode === 'send' || approvalProbe ? token() : null;
+  const rejoin = delivery?.resumeInvocation;
+  const resultToken = rejoin?.resultToken ?? (args.mode === 'send' || approvalProbe ? token() : null);
   let redundantResult;
   if (resultToken) {
     args = { ...args, resultToken };
     redundantResult = new Promise(resolve => {
-      pending = { runId: args.runId, resultToken, tabId, url: args.expectedUrl, stage: 'page', leaseRenewals: 0, delivery,
+      pending = { runId: args.runId, resultToken, tabId, url: args.expectedUrl, stage: rejoin ? trace?.stage ?? 'prepare' : 'page', leaseRenewals: 0, delivery,
         approvalProbe, ...(approvalProbe && args.approvalDocumentId ? { documentId: args.approvalDocumentId } : {}),
         ...(delivery?.mainCommitAdmitted ? { documentId: delivery.commitDocumentId } : {}),
+        ...(rejoin ? { documentId: rejoin.documentId } : {}),
         trace: traceEpoch === diagnosticEpoch ? trace : null, diagnosticEpoch: traceEpoch,
         resolve: value => { if (!settled && resultChannel === 'none') resultChannel = 'extension-message'; resolve(value); } };
       pendingPageResults.set(resultToken, pending);
-      deliveryProgress(pending, { reason: 'starting' });
+      if (!rejoin) deliveryProgress(pending, { reason: 'starting' });
     });
   }
   const executionDiagnostic = () => pending ? { stage: pending.stage, resultChannel, leaseRenewals: pending.leaseRenewals } : {};
@@ -1590,6 +1595,8 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       return true;
     };
     const runner = async () => {
+      // An old token is an observation handle, never permission to inject pageAction again.
+      if (rejoin) return redundantResult;
       // Keep run authorization in the extension context; never replay a send in another world.
       if (args.mode === 'send' && args.runId) {
         try {
@@ -1643,6 +1650,13 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
           const current = await transact(getJob);
           if (settled || !current?.enabled || current.phase !== 'sending' || current.runId !== args.runId
             || current.tabId !== tabId || current.url !== args.expectedUrl) return;
+          if (rejoin) {
+            const tab = await chrome.tabs.get(tabId).catch(() => null);
+            if (!tab || tab.discarded || normalizeUrl(tab.url) !== args.expectedUrl) {
+              pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
+              return;
+            }
+          }
           // Diagnose replacement using the current top frame, read-only. Every
           // actual page admission and MAIN mutation stays on its pinned document.
           let admissionTimer;
@@ -1652,6 +1666,10 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
             new Promise(resolve => { admissionTimer = setTimeout(() => resolve(null), 5000); }),
           ]).finally(() => clearTimeout(admissionTimer));
           const frame = frames?.find(item => item.frameId === 0);
+          if (rejoin && frame && (frame.documentId !== rejoin.documentId || frame.result?.state === 'absent')) {
+            pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
+            return;
+          }
           if (settled || !frame || !['absent', 'running', 'settled'].includes(frame.result?.state)) return;
           if ((!pending.documentId || pending.documentId === frame.documentId) && frame.result.state === 'settled'
             && ['sent', 'manual-sent'].includes(frame.result.result?.status) && (!pending.closed || pending.pauseWriting)) {
@@ -1685,7 +1703,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               void receivePageResult({ runId: pending.runId, resultToken, result: frame.result.result },
                 { id: chrome.runtime.id, tab: { id: tabId, url: pending.url }, frameId: 0, documentId: pending.documentId, url: pending.url }).catch(() => undefined);
             } else pending.resolve(frame.result.result);
-          } else if (frame.result.state === 'absent' && !admissionOutstanding) {
+          } else if (!rejoin && frame.result.state === 'absent' && !admissionOutstanding) {
             // The same token is atomically deduplicated inside pageAction. Even
             // an original queued request arriving later can only join it.
             admissionOutstanding = true;
@@ -1706,7 +1724,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
           if (!settled) recoveryTimer = setTimeout(recoverAdmission, 2000);
         }
       };
-      recoveryTimer = setTimeout(recoverAdmission, 2000);
+      recoveryTimer = setTimeout(recoverAdmission, rejoin ? 0 : 2000);
     }
 
     const observedResult = await Promise.race([
@@ -2503,6 +2521,19 @@ async function commitRun(message, sender) {
         pending.stage = 'prepare';
         pending.ownsModelStages = false;
         if (pending.delivery?.retired.length) pending.delivery.successorDispatchPossible = true;
+        // Only a single, pinned ISOLATED invocation can outlive the worker.
+        // MAIN never submitted, and no replaced document can own an earlier receipt.
+        if (pending.documentId && pending.delivery && !pending.delivery.retired.length
+          && !pending.delivery.mainCommitAdmitted && !pending.manualSubmission) {
+          await transact(async () => {
+            if (!evidenceMatchesJob(pending, await getJob())) return;
+            await chrome.storage.session.set({ [DOM_INVOCATION]: {
+              runId: pending.runId, resultToken: pending.resultToken, tabId: pending.tabId, documentId: pending.documentId,
+              sequence: pending.trace?.sequence, startedAt: pending.trace?.startedAt,
+            } });
+          }).catch(() => undefined);
+          if (!await allowed()) return { ok: false, code: 'cancelled' };
+        }
       }
       return { ok: true, supported: false, dispatched: false };
     }
@@ -3003,6 +3034,9 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
       break;
     }
   }
+  return settleSendLifecycle(snapshot, version, delivery, trace, traceEpoch, result);
+}
+async function settleSendLifecycle(snapshot, version, delivery, trace, traceEpoch, result) {
   const updatedTrace = trace ? updateDeliveryTrace(trace, {
     state: ['sent', 'manual-sent', 'cancelled', 'unknown', 'blocked', 'error'].includes(result?.status) ? result.status : 'blocked',
     reason: result?.status === 'sent' ? (snapshot.runKind === 'takeover-reply' ? 'takeover-replied' : 'receipt-confirmed')
@@ -3203,6 +3237,15 @@ async function initializePrivatePreset() {
     await chrome.storage.local.set({ config: { ...DEFAULT_CONFIG, prompt: text, promptSource: 'private-file' }, privatePresetImported: true });
   } catch { /* User can still import through the local file picker. */ }
 }
+async function rejoinDomInvocation(job, resumeInvocation, trace) {
+  const delivery = { version: intentVersion, runId: job.runId, retired: [], resumeInvocation };
+  const traceEpoch = diagnosticEpoch;
+  const result = await executePage({ mode: 'send', expectedUrl: job.url, runId: job.runId, deferTraceFlush: true },
+    job.tabId, job.runDeadline, trace, traceEpoch, delivery)
+    .catch(() => ({ status: 'unknown', diagnosticCode: 'execution-exception' }));
+  return settleSendLifecycle(job, delivery.version, delivery, trace, traceEpoch, result);
+}
+
 async function initialize() {
   await initializeLanguage();
   await initializeDraftVersion();
@@ -3255,7 +3298,24 @@ async function initialize() {
     }
     // Older workers could return to idle on tab loss without clearing a manual intent.
     const orphanedManual = job?.enabled && job.phase === 'idle' && job.manualSubmissionPending === true;
-    if (job?.phase === 'sending' || orphanedManual) {
+    let resumeInvocation = null;
+    if (hadSessionJob && job?.enabled && job.phase === 'sending' && ['send', 'takeover-reply'].includes(job.runKind)
+      && saved?.enabled && saved.phase === 'sending' && saved.id === job.id && saved.runId === job.runId
+      && saved.tabId === job.tabId && saved.url === job.url && !saved.manualSubmissionPending
+      && job.preDispatch === false && job.editorCommitRunId === job.runId && !job.manualSubmissionPending
+      && !recoverPause && !activationRun && Number.isInteger(job.tabId)) {
+      const handle = (await chrome.storage.session.get(DOM_INVOCATION).catch(() => ({})))[DOM_INVOCATION];
+      if (handle && handle.runId === job.runId && handle.tabId === job.tabId
+        && typeof handle.documentId === 'string' && handle.documentId
+        && typeof handle.resultToken === 'string' && handle.resultToken) {
+        resumeInvocation = handle;
+        job = { ...job, runDeadline: Date.now() + EXECUTION_MS,
+          statusText: t('后台已恢复，正在核对原页面的发送进度，不会重新发送。') };
+        await recordActivityEvent('interrupted', job.statusText,
+          jobLogContext(job, null, { code: 'worker-interrupted', trigger: 'initialize' }));
+      }
+    }
+    if (!resumeInvocation && (job?.phase === 'sending' || orphanedManual)) {
       if (!orphanedManual && job.runKind === 'approval-check') {
         job = { ...job, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, runId: token(), runDeadline: null,
           nextAt: job.enabled ? Math.max(job.nextAt || 0, Date.now() + RETRY_MS) : null };
@@ -3284,7 +3344,7 @@ async function initialize() {
     }
     if (job) {
       const deadlines = [job.submissionFenceUntil, saved?.submissionFenceUntil,
-        hasInterruptedSubmission(saved) ? saved.runDeadline : null]
+        !resumeInvocation && hasInterruptedSubmission(saved) ? saved.runDeadline : null]
         .filter(value => Number.isFinite(value) && value > Date.now());
       if (deadlines.length) job = { ...job, submissionFenceUntil: Math.max(...deadlines) };
     }
@@ -3360,6 +3420,18 @@ async function initialize() {
       }
     }
     await updateBadge(job);
+    // Register the pending receiver before initialize releases queued page messages.
+    if (resumeInvocation) {
+      // History can be cleared independently. Never rebuild a deleted trace from the handle.
+      const read = await raceWithTimeout(chrome.storage.local.get('deliveryDiagnostics'));
+      const traces = read.value?.deliveryDiagnostics;
+      const trace = Array.isArray(traces) ? sanitizeDeliveryDiagnostics(traces.find(item =>
+        item?.sequence === resumeInvocation.sequence && item?.startedAt === resumeInvocation.startedAt && item?.state === 'running')) : null;
+      void rejoinDomInvocation(job, resumeInvocation, trace).catch(() => {
+        // A failed settlement must not leave a sending job with no owner.
+        void finishRound(job, { status: 'unknown', diagnosticCode: 'execution-exception' }).catch(() => undefined);
+      });
+    }
     if (job?.enabled && Number.isInteger(job.tabId)) pingDialogObserver(job.tabId, true, job.url);
   });
 }

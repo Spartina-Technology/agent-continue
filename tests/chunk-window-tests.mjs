@@ -143,7 +143,8 @@ await yieldFrame();
 assert.equal(frames.size + timers.size, 0);
 
 const writeChunk = new Script('(editor, selectContents, write) => {' +
-  'const offset = 0, args = {persistentDelivery:true}, chunk = "sample";' +
+  'const offset = 0, args = {persistentDelivery:true}, batchEditor = null, chunk = "sample";' +
+  block('const requireBatchTarget =', 'let prevSlowRate =') +
   block('let inputObserved = false;', 'const chunkElapsed =') + '}').runInNewContext({ performance });
 const listeners = new Set();
 const editor = {

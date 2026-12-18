@@ -593,6 +593,20 @@ function policyOutcomeLabel(policyOutcome, fallbackState = '') {
   if (fallbackState === 'verifying-recovery') return t('策略结果：正在验证恢复进度');
   return t('策略结果：等待人工确认');
 }
+function currentSendChip(job, now) {
+  if (!job?.enabled || job.phase !== 'sending' || !['send', 'takeover-reply'].includes(job.runKind)
+      || !Number.isFinite(job.lastRunAt)) return null;
+  const last = deliveryDiagnostics.at(-1);
+  const trace = last?.state === 'running' && last.startedAt >= job.lastRunAt && last.updatedAt <= now
+    ? sanitizeDeliveryDiagnostics(last) : null;
+  if (now - (trace?.updatedAt ?? job.lastRunAt) >= 30000) return [t('页面：等待进度更新'), 'attention'];
+  if (trace?.stage === 'receipt') return [t('页面：等待发送回执'), 'running'];
+  if (trace?.stage === 'prepare') {
+    const slow = trace.timings.maxDomWriteMs >= 2000;
+    return slow ? [t('页面：输入框写入缓慢'), 'attention'] : [t('页面：正在填写'), 'running'];
+  }
+  return [t('页面：检查中'), 'running'];
+}
 function renderCountdown() {
   const config = displayedConfig();
   let seconds = Math.max(0, Math.ceil((latestJob?.enabled && latestJob.nextAt ? latestJob.nextAt - Date.now() : config.intervalMinutes * 60_000) / 1000));
@@ -602,6 +616,7 @@ function renderCountdown() {
   if (!Number.isFinite(seconds)) seconds = 1200;
   $('countdown').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   $('countdownLabel').textContent = latestJob?.phase === 'sending' ? t('正在检查 / 发送') : latestJob?.awaitingReply ? t('等待回复结束') : latestJob?.enabled ? t('下一次检查') : t('设定的发送间隔');
+  if (latestJob?.phase === 'sending') renderAgentChip(latestJob, resolveAgentStatus(latestJob));
   const waitEl = $('decisionWaitText');
   const bannerEl = $('agentDecisionBanner');
   if (waitEl && bannerEl && !bannerEl.hidden) {
@@ -970,6 +985,14 @@ function agentStateChipInfo(state) {
   };
   return Object.hasOwn(labels, state) ? labels[state] : [t('Agent：状态未知'), 'attention'];
 }
+function renderAgentChip(job, agentStatus) {
+  const agentEl = $('agentStateText');
+  if (!agentEl) return;
+  const stage = ['working', 'idle', 'unknown'].includes(agentStatus.state) && currentSendChip(job, Date.now());
+  const [label, tone] = stage || agentStateChipInfo(agentStatus.state);
+  if (agentEl.textContent !== label) agentEl.textContent = label;
+  if (agentEl.dataset.tone !== tone) agentEl.dataset.tone = tone;
+}
 function renderDualStatus(job, agentStatus = resolveAgentStatus(job)) {
   const enabled = job?.enabled === true;
   const schedEl = $('schedulerStateText');
@@ -977,12 +1000,7 @@ function renderDualStatus(job, agentStatus = resolveAgentStatus(job)) {
     schedEl.textContent = enabled ? t('调度器：运行中') : job ? t('调度器：已暂停') : t('调度器：未开始');
     schedEl.dataset.tone = enabled ? 'running' : job ? 'paused' : 'idle';
   }
-  const agentEl = $('agentStateText');
-  if (agentEl) {
-    const [label, tone] = agentStateChipInfo(agentStatus.state);
-    agentEl.textContent = label;
-    agentEl.dataset.tone = tone;
-  }
+  renderAgentChip(job, agentStatus);
   const bannerEl = $('agentDecisionBanner');
   if (bannerEl) {
     const showBanner = BANNER_AGENT_STATES.has(agentStatus.state);

@@ -17,6 +17,18 @@ test('approval evidence distinguishes a click from a wait without echoing labels
   assert.equal(run([]).lastRetainedApproval,null);
 });
 
+test('editor costs distinguish legacy missing metrics from zero, never echo input fields',()=>{
+  const sample = {state:'running',stage:'prepare',counters:{textChunks:37,dispatchAttempts:0},
+    timings:{elapsedMs:785085,domWriteMs:723505.5,maxDomWriteMs:56078.4}};
+  assert.deepEqual(run([],[sample]).lastEditorCost,{chunks:37,batched:null,inputEvents:null,
+    writeMs:723506,longestWriteMs:56078,elapsedMs:785085,dispatchAttempts:0});
+  Object.assign(sample.counters,{batchedChunks:37,chunkInputEvents:37,secret:'private'});
+  assert.equal(run([],[sample]).lastEditorCost.inputEvents,37);
+  Object.assign(sample.counters,{batchedChunks:'private',chunkInputEvents:-1});
+  assert.doesNotMatch(JSON.stringify(run([],[sample])),/private/);
+  assert.equal(run([],[sample]).lastEditorCost.inputEvents,null);
+});
+
 test('healthy bridge and stale prepare do not mask unknown paused send',()=>{
   const result=run([row('interrupted',{enabled:false,unknownCount:1}),
     row('browser-restored',{enabled:false,unknownCount:1}),

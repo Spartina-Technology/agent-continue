@@ -8,6 +8,7 @@ const root = path.resolve(process.env.EXTENSION_ROOT || path.dirname(here));
 const { setLanguage } = await import(pathToFileURL(path.join(root, 'i18n.js')));
 const { DEFAULT_CONFIG, inQuietHours, readConfig } = await import(pathToFileURL(path.join(root, 'config.js')));
 const { buildActivityExport } = await import(pathToFileURL(path.join(root, 'activity-export.js')));
+const { createDeliveryTrace, updateDeliveryTrace } = await import(pathToFileURL(path.join(root, 'delivery-diagnostics.js')));
 const originalUrl = 'https://chatgpt.com/c/synthetic-original';
 const otherUrl = 'https://chatgpt.com/c/synthetic-other';
 const alarmName = 'agent-continue-heartbeat';
@@ -101,6 +102,7 @@ async function harness(seed = {}) {
     scripting: {
       async executeScript(request) {
         state.injections.push(request);
+        if (seed.readInvocation && request.func.name === 'pageInvocationState') return seed.readInvocation(request);
         return [{ frameId: 0, result: await h.pageResult(request.args[0], request.target.tabId) }];
       },
     },
@@ -5567,6 +5569,117 @@ for (const runKind of ['send', 'takeover-reply']) for (const manualSubmissionPen
       await h.tick({ due: false });
       assert.equal(h.sends().length, 0);
     }
+  });
+}
+
+async function interruptedDomFill() {
+  const h = await harness();
+  await h.start();
+  let snapshot;
+  h.pageResult = async args => {
+    if (args.phase === 'prepare') return { supported: false, dispatched: false, code: 'unsupported-view' };
+    assert.equal(args.mode, 'send');
+    const sender = { ...h.sender(), documentId: 'original-document' };
+    const response = await h.message({ type: 'COMMIT_RUN', runId: args.runId, receiptBoundaryToken: crypto.randomUUID() }, sender);
+    assert.equal(response.supported, false);
+    snapshot = copy({ session: h.state.session, local: h.state.local, runId: args.runId, resultToken: args.resultToken });
+    return { status: 'cancelled' }; // release the fixture worker after taking its crash image
+  };
+  await h.message({ type: 'SEND_NOW' });
+  assert.ok(snapshot);
+  assert.equal(JSON.stringify(snapshot.local).includes(snapshot.resultToken), false);
+  return snapshot;
+}
+
+await scenario('Worker restart rejoins only the live isolated fill; heartbeat and duplicate receipt never send again', async () => {
+  const snapshot = await interruptedDomFill();
+  const h = await harness({ ...snapshot, readInvocation: () => [
+    { frameId: 0, documentId: 'original-document', result: { state: 'running' } },
+  ] });
+  await until(() => h.state.injections.length, 'original invocation observation');
+  const read = h.state.injections[0];
+  assert.equal(read.func.name, 'pageInvocationState');
+  assert.equal(read.world, 'ISOLATED');
+  assert.deepEqual(read.args, [{ runId: snapshot.runId, resultToken: snapshot.resultToken }]);
+  const sender = { ...h.sender(), documentId: 'original-document' };
+  const check = { type: 'CHECK_RUN', runId: snapshot.runId };
+  assert.equal((await h.message(check, sender)).allowed, true);
+  assert.equal((await h.message(check, { ...sender, documentId: 'other' })).allowed, false);
+  await h.tick({ due: false });
+  assert.equal((await h.message({ type: 'SEND_NOW' })).ok, false);
+  const receipt = { type: 'PAGE_RESULT', runId: snapshot.runId, resultToken: snapshot.resultToken, result: { status: 'sent' } };
+  assert.equal((await h.message(receipt, { ...sender, documentId: 'other' })).ok, false);
+  assert.equal((await h.message(receipt, sender)).ok, true);
+  assert.equal((await h.message(receipt, sender)).ok, false);
+  assert.equal(h.state.session.job.enabled, true);
+  assert.equal(h.state.session.job.sentCount, 1);
+  assert.equal(h.state.local.resumeJob.sentCount, 1);
+  assert.equal(h.sends().length, 0);
+  assert.ok(!h.state.session.activeDomInvocation);
+  assert.deepEqual(h.state.local.deliveryDiagnostics ?? [], [], 'no resurrected history');
+});
+
+await scenario('Isolated worker reattachment preserves the one trace and does not count the same chunks twice', async () => {
+  const snapshot = await interruptedDomFill();
+  const { sequence, startedAt } = snapshot.session.activeDomInvocation;
+  snapshot.local.deliveryDiagnostics = [updateDeliveryTrace(createDeliveryTrace(sequence, startedAt), {
+    stage: 'prepare', counters: { domWrites: 12, textChunks: 12 },
+  })];
+  const h = await harness({ ...snapshot, readInvocation: () => [{
+    frameId: 0, documentId: 'original-document', result: { state: 'settled', result: {
+      status: 'sent', diagnosticProgress: { stage: 'receipt', counters: { domWrites: 13, textChunks: 13, dispatchAttempts: 1 } },
+    } },
+  }] });
+  await until(() => h.state.local.deliveryDiagnostics[0]?.state === 'sent', 'trace settlement');
+  const [trace] = h.state.local.deliveryDiagnostics;
+  assert.equal(h.state.local.deliveryDiagnostics.length, 1);
+  assert.equal(trace.sequence, sequence);
+  assert.equal(trace.stage, 'receipt');
+  assert.equal(trace.counters.domWrites, 13);
+  assert.equal(trace.counters.textChunks, 13);
+  assert.equal(trace.counters.dispatchAttempts, 1);
+  assert.equal(trace.resultChannel, 'page-readback');
+  assert.equal(h.sends().length, 0);
+});
+
+await scenario('Isolated worker reattachment still honors Pause during readback', async () => {
+  const snapshot = await interruptedDomFill();
+  const pending = deferred();
+  const h = await harness({ ...snapshot, readInvocation: () => pending.promise });
+  await until(() => h.state.injections.length, 'original invocation observation');
+  assert.equal((await h.message({ type: 'PAUSE' })).ok, true);
+  pending.resolve([{ frameId: 0, documentId: 'original-document', result: { state: 'running' } }]);
+  await delay(10);
+  assert.equal((await h.message({ type: 'CHECK_RUN', runId: snapshot.runId },
+    { ...h.sender(), documentId: 'original-document' })).allowed, false);
+  assert.equal(h.state.session.job.enabled, false);
+  assert.ok(!h.state.session.activeDomInvocation);
+  assert.equal(h.sends().length, 0);
+});
+
+for (const outcome of ['settled', 'replaced', 'absent', 'manual', 'pause', 'cold', 'stale', 'stale-handle', 'storage-error', 'stale-backup']) {
+  await scenario(`Isolated worker reattachment: ${outcome} cannot replay a submission`, async () => {
+    const snapshot = await interruptedDomFill();
+    if (outcome === 'manual') snapshot.session.job.manualSubmissionPending = true;
+    if (outcome === 'pause') snapshot.local.mostRecentPausedRun = snapshot.runId;
+    if (outcome === 'cold') snapshot.session = {};
+    if (outcome === 'stale') snapshot.session.job.runId = crypto.randomUUID();
+    if (outcome === 'stale-handle') snapshot.session.activeDomInvocation.tabId++;
+    if (outcome === 'stale-backup') snapshot.local.resumeJob.runId = crypto.randomUUID();
+    if (outcome === 'storage-error') snapshot.beforeStorageGet = (area, key) => {
+      if (area === 'session' && key === 'activeDomInvocation') throw new Error('unavailable');
+    };
+    const h = await harness({ ...snapshot, readInvocation: () => [{
+      frameId: 0, documentId: outcome === 'replaced' ? 'other' : 'original-document',
+      result: outcome === 'absent' ? { state: 'absent' } : { state: 'settled', result: { status: 'sent' } },
+    }] });
+    await until(() => h.state.session.job.phase === 'idle', 'interrupted settlement');
+    const accepted = outcome === 'settled';
+    assert.equal(h.state.session.job.enabled, accepted);
+    assert.equal(h.state.session.job.sentCount, accepted ? 1 : 0);
+    assert.equal(h.state.session.job.unknownCount, accepted ? 0 : 1);
+    assert.equal(h.state.injections.length, ['settled', 'replaced', 'absent'].includes(outcome) ? 1 : 0);
+    assert.equal(h.sends().length, 0);
   });
 }
 

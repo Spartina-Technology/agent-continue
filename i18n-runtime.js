@@ -237,6 +237,7 @@ export default {
   '接管回复提示词含 NUL 或无效 Unicode 代理项，已暂停，请先修正。': 'Takeover reply text contains NUL or invalid Unicode surrogates; paused until fixed.',
   '本轮检查已取消，一分钟后再试，任务仍保持启用。': 'This check was cancelled; retrying in one minute while the task stays enabled.',
   '发送启动前后台中断；任务保持启用并自动恢复。': 'Background interrupted before dispatching to the page; keeping task enabled and recovering automatically.',
+  '后台已恢复，正在核对原页面的发送进度，不会重新发送。': 'Background restored. Checking the original submission without resending.',
   '已重新连接原目标页面；准备继续定时检查。': 'Reconnected to the original target page; ready to resume scheduled checks.',
   '本机连接器配对凭据已失效，请重新配对。': 'Local connector pairing credential expired or revoked; please re-pair.',
   '本机连接器暂不可达。': 'Local connector unreachable.',

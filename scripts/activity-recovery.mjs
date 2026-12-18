@@ -19,6 +19,19 @@ function lastApproval(logs) {
 }
 
 // Never join relative timestamps across exports or expose identifiers from the input.
+function editorCost(delivery) {
+  if (!delivery?.timings || !delivery.counters) return null;
+  const ms = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? Math.round(value) : null;
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const c = delivery.counters;
+  const t = delivery.timings;
+  return {
+    chunks: count(c.textChunks), batched: count(c.batchedChunks), inputEvents: count(c.chunkInputEvents),
+    writeMs: ms(t.domWriteMs), longestWriteMs: ms(t.maxDomWriteMs), elapsedMs: ms(t.elapsedMs),
+    dispatchAttempts: count(c.dispatchAttempts),
+  };
+}
+
 export function recovery(report) {
   const {sentEvents, confirmed} = latency(report);
   const {logs, deliveries} = report;
@@ -39,6 +52,7 @@ export function recovery(report) {
     retainedApprovalBlocks: deliveries.filter(x => x.state === 'blocked' && x.reason === 'approval-required').length,
     lastRetainedApproval: lastApproval(logs),
     lastDeliveryPreparing: preparing,
+    lastEditorCost: editorCost(latest),
     slowSentEvents: logs.filter(x => x.event === 'sent' && x.diagnostic?.durationMs > 600000).length,
     next: pending ? 'verify-original-before-resume' : job?.enabled === false ? 'preserve-pause'
       : preparing ? 'check-existing-attempt' : after?.some(x => x.event === 'sent') ? 'send-observed' : 'not-verified'

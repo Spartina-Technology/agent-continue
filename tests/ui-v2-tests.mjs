@@ -382,6 +382,32 @@ async function assertLateDraftReplies() {
 }
 
 try {
+  {
+    const { page, context, errors } = await createPage({ enabled: true, uiLanguage: 'zh_CN' });
+    try {
+      const showStage = async (stage, age, expected, state = 'working') => {
+        await page.evaluate(({ stage, age, state }) => {
+          const m = __uiMock;
+          const now = Date.now();
+          const oldValue = m.job;
+          m.job = { ...m.job, phase: 'sending', runKind: 'send', lastRunAt: now - 60000, agentStatus: { state } };
+          m.deliveryDiagnostics = [{ sequence: 1, state: 'running', stage, startedAt: now - 59000,
+            updatedAt: now - age, timings: { maxDomWriteMs: 56078 } }];
+          for (const listener of m.listeners) {
+            listener({ deliveryDiagnostics: { newValue: m.deliveryDiagnostics } }, 'local');
+            listener({ job: { oldValue, newValue: m.job } }, 'session');
+          }
+        }, { stage, age, state });
+        assert.equal(await page.locator('#agentStateText').textContent(), expected);
+      };
+      await showStage('prepare', 0, '页面：输入框写入缓慢');
+      await showStage('prepare', 31000, '页面：等待进度更新');
+      await showStage('receipt', 0, '页面：等待发送回执');
+      await showStage('prepare', 0, 'Agent：等待权限', 'waiting-approval');
+      assert.deepEqual(errors, []);
+      pass('Active send distinguishes slow edits, stale progress and receipts without hiding approval.');
+    } finally { await context.close(); }
+  }
   await assertLateDraftReplies();
   if (process.env.TEST_CLEAR_CONFIG_REPLY_ONLY === '1') {
     console.log(`\n${checks.length}/${checks.length} UI/config checks passed.`);

@@ -1547,6 +1547,71 @@ try {
     assert.equal(outcome.status, 'blocked');
     assert.deepEqual(await page.evaluate(() => [fixture.inputs, fixture.sends]), [0, 0]);
   });
+  await scenario('Multiline Dot batches keep literal text and bound native input fanout', async ({ page, args }) => {
+    const text = Array.from({ length: 360 }, (_, n) =>
+      '  Step ' + n + '  <img src=x onerror=bad()> &amp; &#10; <b>literal</b>\n\n' +
+      '  ' + String.fromCodePoint(0x1f4ca) + '\t https://example.invalid/' + n + '  \n'
+    ).join('\n');
+    await page.evaluate(() => {
+      fixture.rich = false;
+      const input = document.querySelector('[data-composer-markdown]');
+      input.addEventListener('input', () => { fixture.rich ||= !!input.querySelector('img, b, script, iframe'); });
+      input.addEventListener('paste', () => { fixture.clipboardCalls++; });
+    });
+    const result = await page.evaluate(pageAction, { ...args, prompt: text.replaceAll('\n', '\r\n'),
+      persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000 });
+    const actual = await page.evaluate(() => fixture);
+    const { textChunks, dispatchAttempts } = result.diagnosticProgress.counters;
+    console.log('Dot multiline benchmark', { units: text.length, textChunks, inputEvents: actual.inputs,
+      writeMs: Math.round(result.diagnosticProgress.timings.domWriteMs), maxWriteMs: Math.round(result.diagnosticProgress.timings.maxDomWriteMs) });
+    assert.equal(result.status, 'sent', result.diagnosticCode);
+    assert.equal(actual.rich, false);
+    assert.equal(actual.clipboardCalls, 0);
+    assert.equal(actual.sends, 1);
+    assert.equal(dispatchAttempts, 1);
+    assert.ok(actual.sentTexts[0] === text, 'every character, including literal markup and trailing newlines, must survive');
+    assert.ok(textChunks > 1 && textChunks <= 50);
+    assert.ok(actual.inputs <= textChunks + 1, 'one editor input per chunk, not per line');
+    assert.equal(result.diagnosticProgress.counters.chunkInputEvents, actual.inputs);
+    assert.equal(result.diagnosticProgress.counters.batchedChunks, textChunks);
+  });
+
+  for (const behavior of ['unsupported', 'focus-moved', 'rewrite', 'attachment', 'revoke', 'missing-ack']) {
+    await scenario('Multiline Dot guards: ' + behavior, async ({ page, args }) => {
+      const text = 'Alpha & Bravo\n\n  plain text\n'.repeat(120);
+      await page.evaluate(behavior => {
+        const input = document.querySelector('[data-composer-markdown]');
+        const native = document.execCommand.bind(document);
+        fixture.batches = 0;
+        document.execCommand = (method, ui, value) => {
+          if (method !== 'insertHTML') return native(method, ui, value);
+          fixture.batches++;
+          if (behavior === 'unsupported') return false;
+          if (behavior === 'focus-moved') {
+            const other = document.createElement('textarea');
+            other.id = 'other-input';
+            document.body.append(other);
+            other.focus();
+            return false;
+          }
+          const ok = native(method, ui, value);
+          if (behavior === 'rewrite') input.textContent = 'unexpected replacement';
+          if (behavior === 'attachment') document.querySelector('#attachment-slot').innerHTML = '<button data-testid="attachment">file</button>';
+          if (behavior === 'revoke') fixture.allowed = false;
+          return behavior === 'missing-ack' ? false : ok;
+        };
+      }, behavior);
+      const result = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true });
+      const actual = await page.evaluate(() => fixture);
+      assert.equal(actual.batches, 1);
+      if (behavior === 'focus-moved') assert.equal(await page.inputValue('#other-input'), '');
+      assert.equal(actual.sends, behavior === 'unsupported' ? 1 : 0, JSON.stringify(result.diagnosticProgress));
+      if (behavior === 'unsupported') assert.ok(actual.sentTexts[0] === text);
+      if (behavior === 'rewrite') assert.equal(result.diagnosticCode, 'chunk-mismatch');
+      if (behavior === 'missing-ack') assert.equal(result.diagnosticCode, 'chunk-unconfirmed');
+    });
+  }
+
   await scenario('Long Dot WYSIWYG markdown prompts with HR rules and links chunk without stalling', async ({ page, args }) => {
     const longMarkdownPrompt = Array.from({ length: 14 }, (_, i) =>
       `Paragraph ${i + 1}: Inspect [repo ${i + 1}](https://example.invalid/${i + 1}) carefully.\n----`
