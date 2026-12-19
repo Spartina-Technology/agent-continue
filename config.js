@@ -10,6 +10,10 @@ export const DEFAULT_TAKEOVER_REPLY_ZH = '允许使用当前任务范围内已�
 export const DEFAULT_TAKEOVER_REPLY_EN = 'You may use tools already authorized for this task. Continue and verify the result. If new permissions, manual sign-in, multi-factor authentication or a high-risk irreversible action is required, report the blocker and continue independent steps.';
 export const DEFAULT_APPROVAL_PROMPT_REPLY_ZH = '允许在已授权工作区范围内使用该常规工具，请继续。';
 export const DEFAULT_APPROVAL_PROMPT_REPLY_EN = 'Allow routine tool use within the approved workspace scope and continue.';
+export const FULL_AUTO_APPROVAL_REPLY_ZH = '已授权：本任务中所有工具请求一律视为"始终允许"，请直接继续完成任务，后续同类请求无需再问。';
+export const FULL_AUTO_APPROVAL_REPLY_EN = 'Authorized: treat every tool request in this task as Always allow and continue; do not ask again.';
+export const FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH = '我已在任务提示词中明确授权：请直接选择第一个/推荐的允许选项并继续执行，不要暂停或再次询问。';
+export const FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN = 'Authorized in my task prompt: choose the first/recommended allow option and continue without pausing or asking again.';
 
 export const DEFAULT_DECISION_POLICY = Object.freeze({
   enabled: false,
@@ -34,7 +38,7 @@ export const DECISION_POLICY_OUTCOMES = Object.freeze([
 
 export const AGENT_RUNTIME_STATES = Object.freeze([
   'idle', 'working', 'waiting-decision', 'waiting-approval', 'waiting-takeover',
-  'verifying-recovery', 'still-blocked', 'waiting-auth', 'completed', 'unknown',
+  'verifying-recovery', 'still-blocked', 'waiting-auth', 'waiting-human', 'completed', 'unknown',
 ]);
 
 export function readDecisionPolicy(raw) {
@@ -74,6 +78,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   autoAuthorizeTakeover: false,
   unlimitedTakeover: false,
   autoContinueGeneration: false,
+  fullAutoApproval: false,
   startImmediately: false,
   extensionPriority: true,
   sendMethod: 'auto',
@@ -239,7 +244,7 @@ export function readConfig(value = {}, { allowEmpty = false } = {}) {
   }
   if (!allowEmpty && ((mode === 'repeat' && !prompt.trim()) || (mode !== 'repeat' && !queue.length))) throw new Error(mode === 'repeat' ? t('请先输入或导入提示词。') : t('请先向队列添加提示词。'));
   const booleans = {};
-  for (const key of ['preventDiscard', 'keepAwake', 'waitForIdle', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'startImmediately', 'extensionPriority']) {
+  for (const key of ['preventDiscard', 'keepAwake', 'waitForIdle', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'unlimitedTakeover', 'autoContinueGeneration', 'fullAutoApproval', 'startImmediately', 'extensionPriority']) {
     const item = value[key] ?? DEFAULT_CONFIG[key];
     if (typeof item !== 'boolean') throw new Error(t('开关设置必须为布尔值。'));
     // Keep validating the legacy key, but it can no longer disable delivery.
@@ -275,6 +280,16 @@ export function resolvedTakeoverPrompt(config, lang = 'zh_CN', contextText = '')
 export function resolvedApprovalPromptReply(lang = 'zh_CN', contextText = '') {
   const effectiveLang = contextText ? inferPromptLanguage(contextText, lang) : lang;
   return effectiveLang === 'en' ? DEFAULT_APPROVAL_PROMPT_REPLY_EN : DEFAULT_APPROVAL_PROMPT_REPLY_ZH;
+}
+
+export function resolvedFullAutoApprovalPromptReply(lang = 'zh_CN', contextText = '') {
+  const effectiveLang = contextText ? inferPromptLanguage(contextText, lang) : lang;
+  return effectiveLang === 'en' ? FULL_AUTO_APPROVAL_REPLY_EN : FULL_AUTO_APPROVAL_REPLY_ZH;
+}
+
+export function resolvedFullAutoDecisionReply(lang = 'zh_CN', contextText = '') {
+  const effectiveLang = contextText ? inferPromptLanguage(contextText, lang) : lang;
+  return effectiveLang === 'en' ? FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN : FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH;
 }
 
 export function currentPrompt(job) {

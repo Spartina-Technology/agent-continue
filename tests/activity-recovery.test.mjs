@@ -67,3 +67,14 @@ test('an earlier send never settles a newer attempt waiting for a receipt',()=>{
   assert.equal(run([...logs,row('paused',{enabled:false})],deliveries).next,'preserve-pause');
   assert.equal(run(logs,[{state:'running',stage:'readiness'}]).next,'check-existing-attempt');
 });
+
+test('pagePerf sanitizes bounded safe integer fields only and drops unknown keys',()=>{
+  const valid = { longTasks: 2, maxLongTaskMs: 140, scanCount: 19, scanMsMax: 45, scanMsP95: 32, extra: 'PRIVATE_NOISE' };
+  const result = recovery({ version: 7, format: 'agent-continue-activity', logs: [], deliveries: [], pagePerf: valid });
+  assert.deepEqual(result.pagePerf, { longTasks: 2, maxLongTaskMs: 140, scanCount: 19, scanMsMax: 45, scanMsP95: 32 });
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_NOISE/);
+  assert.equal(recovery({ version: 7, format: 'agent-continue-activity', logs: [], deliveries: [] }).pagePerf, null);
+  assert.equal(recovery({ version: 7, format: 'agent-continue-activity', logs: [], deliveries: [], pagePerf: { ...valid, scanMsMax: -1 } }).pagePerf, null);
+  assert.equal(recovery({ version: 7, format: 'agent-continue-activity', logs: [], deliveries: [], pagePerf: { ...valid, longTasks: 1.5 } }).pagePerf, null);
+  assert.equal(recovery({ version: 7, format: 'agent-continue-activity', logs: [], deliveries: [], pagePerf: { longTasks: 1 } }).pagePerf, null);
+});

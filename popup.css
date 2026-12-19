@@ -712,6 +712,27 @@ body[data-theme="dark"] .hero-art-tag {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.full-auto-row {
+  margin-top: 6px;
+  padding: 4px 7px;
+  min-width: 0;
+  border-radius: 5px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+body:not(.full) .schedule-card .full-auto-row {
+  margin-top: 4px;
+  padding: 3px 6px;
+}
+.full-auto-row .check-line,
+body:not(.full) .schedule-card .full-auto-row .check-line {
+  margin-top: 0;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
 .decision-quick-row {
   display: flex;
   flex-wrap: wrap;

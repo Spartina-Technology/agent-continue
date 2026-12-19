@@ -1904,20 +1904,26 @@ try {
       assert.equal(await page.locator('#policyAllowContinueInvestigation').isChecked(), true);
       assert.equal(await page.locator('#policyAllowContinueDev').isChecked(), true);
 
-      // enableUnlimitedMode leaves decisionPolicy.enabled untouched.
+      // enableUnlimitedMode (v5.15.0 decision B) enables fullAutoApproval, autoAllowPromptFallback, and Auto-Unblock policy (preserving blockOtherAccountSubmit).
       await page.locator('#enableUnlimitedMode').click();
-      assert.equal(await page.locator('#decisionPolicyEnabled').isChecked(), false);
-      assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'ask');
+      assert.equal(await page.locator('#taskFullAutoApproval').isChecked(), true);
+      assert.equal(await page.locator('#autoAllowPromptFallback').isChecked(), true);
+      assert.equal(await page.locator('#decisionPolicyEnabled').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowLocalFallback').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowContinueInvestigation').isChecked(), true);
+      assert.equal(await page.locator('#policyAllowContinueDev').isChecked(), true);
+      assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'allow-after-verified');
       assert.equal(await page.locator('#policyBlockOtherAccount').isChecked(), true);
       await page.waitForFunction(() => __uiMock.configWrites.some(c =>
-        c.unlimitedTakeover === true && c.decisionPolicy?.enabled === false
-        && c.decisionPolicy?.releasePolicy === 'ask' && c.decisionPolicy?.blockOtherAccountSubmit === true));
+        c.unlimitedTakeover === true && c.fullAutoApproval === true && c.autoAllowPromptFallback === true
+        && c.decisionPolicy?.enabled === true
+        && c.decisionPolicy?.releasePolicy === 'allow-after-verified' && c.decisionPolicy?.blockOtherAccountSubmit === true));
 
       // Language switch (zh_CN & back to en) + light/dark + popup/narrow overflow check.
       await page.locator('#language').selectOption('zh_CN');
       await page.waitForFunction(() => document.querySelector('#enableSafeDecisionPreset')?.textContent.includes('安全预设'));
       await page.locator('#tab-task').click();
-      await page.waitForFunction(() => document.querySelector('#taskAutoUnblockState')?.textContent === '未开 · 卡片暂停');
+      await page.waitForFunction(() => document.querySelector('#taskAutoUnblockState')?.textContent === '自定义 · 含放宽');
       assert.match(await page.locator('.decision-quick-row').innerText(), /安全推进结构化 Dot 决策/);
       await assertLayout(page, false);
       await page.locator('#tab-settings').click();
@@ -1930,7 +1936,7 @@ try {
       await page.locator('#theme').selectOption('dark');
       await page.locator('#tab-task').click();
       await assertLayout(page, false);
-      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Off · Cards pause');
+      assert.equal(await page.locator('#taskAutoUnblockState').textContent(), 'Custom · Relaxed');
       const quickRowCjk = await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('.decision-quick-row')?.innerText || ''));
       assert.equal(quickRowCjk, false, 'EN .decision-quick-row must contain zero CJK after switching back');
       assert.deepEqual(uiDecision.errors, []);
@@ -2121,6 +2127,69 @@ try {
       assert.ok((await page.locator('#connectStatusDot').getAttribute('class')).includes('ok'));
       pass('Popup reports Workers transport readiness without claiming a verified client call.');
     } finally { await workersFull.context.close(); }
+  }
+  {
+    const uiFullAuto = await createPage({ full: false, uiLanguage: 'en' });
+    const { page } = uiFullAuto;
+    try {
+      assert.equal(await page.locator('#taskFullAutoApproval').isChecked(), false);
+      assert.equal(await page.locator('.full-auto-row').textContent().then(s => s.trim()),
+        'Full auto-approval (prompt-authorized · always allow · never pause)');
+      assert.equal(await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('.full-auto-row')?.innerText || '')), false);
+
+      // Preserve existing policyBlockOtherAccount = false when turning fullAutoApproval ON.
+      await page.locator('#tab-settings').click();
+      await page.locator('#policyBlockOtherAccount').uncheck();
+      await page.locator('#tab-task').click();
+      await page.locator('#taskFullAutoApproval').check();
+      await page.waitForFunction(() => __uiMock.configWrites.some(c =>
+        c.fullAutoApproval === true && c.autoAllow === true && c.autoAuthorizeTakeover === true
+        && c.unlimitedTakeover === true && c.autoAllowPromptFallback === true && c.autoContinueGeneration === true
+        && c.decisionPolicy?.enabled === true && c.decisionPolicy?.allowLocalFallback === true
+        && c.decisionPolicy?.allowContinueInvestigation === true && c.decisionPolicy?.allowContinueDev === true
+        && c.decisionPolicy?.releasePolicy === 'allow-after-verified' && c.decisionPolicy?.blockOtherAccountSubmit === false));
+      assert.equal(await page.locator('#taskAutoAllow').isChecked(), true);
+      assert.equal(await page.locator('#taskAutoAuthorizeTakeover').isChecked(), true);
+      assert.equal(await page.locator('#taskAutoUnblockSafe').isChecked(), true);
+      await page.locator('#tab-settings').click();
+      assert.equal(await page.locator('#unlimitedTakeover').isChecked(), true);
+      assert.equal(await page.locator('#autoAllowPromptFallback').isChecked(), true);
+      assert.equal(await page.locator('#autoContinueGeneration').isChecked(), true);
+      assert.equal(await page.locator('#policyReleasePolicy').inputValue(), 'allow-after-verified');
+      assert.equal(await page.locator('#policyBlockOtherAccount').isChecked(), false);
+      assert.equal(await page.evaluate(() => /[\u4e00-\u9fff]/.test(document.querySelector('#enableUnlimitedMode')?.nextElementSibling?.textContent || '')), false);
+
+      // Unchecking sets fullAutoApproval back to false cleanly.
+      await page.locator('#tab-task').click();
+      await page.locator('#taskFullAutoApproval').uncheck();
+      await page.waitForFunction(() => {
+        const last = __uiMock.configWrites.at(-1);
+        return last && last.fullAutoApproval === false;
+      });
+
+      // zh_CN label + light/dark + 0px overflow.
+      await page.locator('#tab-settings').click();
+      await page.locator('#language').selectOption('zh_CN');
+      await page.locator('#tab-task').click();
+      await page.waitForFunction(() => document.querySelector('.full-auto-row')?.textContent.includes('全自动授权接管'));
+      assert.equal(await page.locator('.full-auto-row').textContent().then(s => s.trim()),
+        '全自动授权接管（提示词已授权 · 无限同意 · 永不暂停）');
+      await assertLayout(page, false);
+      await page.locator('#tab-settings').click();
+      await page.locator('#theme').selectOption('dark');
+      await page.locator('#tab-task').click();
+      await assertLayout(page, false);
+      await page.locator('#tab-settings').click();
+      await page.locator('#language').selectOption('en');
+      await page.locator('#tab-task').click();
+      await page.waitForFunction(() => document.querySelector('.full-auto-row')?.textContent.includes('Full auto-approval'));
+      pass('Task tab #taskFullAutoApproval toggles preset, preserves blockOtherAccountSubmit, switches EN/ZH, dark/light, with 0px overflow.');
+    } finally { await uiFullAuto.context.close(); }
+    const busyFullAuto = await createPage({ full: false, enabled: true, uiLanguage: 'en' });
+    try {
+      assert.equal(await busyFullAuto.page.locator('#taskFullAutoApproval').isDisabled(), true, '#taskFullAutoApproval must be disabled while running');
+      pass('Task tab #taskFullAutoApproval respects !canEdit() while task is running.');
+    } finally { await busyFullAuto.context.close(); }
   }
   console.log(`\n${checks.length}/${checks.length} UI v2 scenarios passed.`);
 } finally { await browser.close(); }

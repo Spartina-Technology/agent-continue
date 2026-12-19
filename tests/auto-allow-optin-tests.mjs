@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { DEFAULT_CONFIG, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, DEFAULT_TAKEOVER_REPLY_EN, DEFAULT_TAKEOVER_REPLY_ZH, DEFAULT_APPROVAL_PROMPT_REPLY_EN, DEFAULT_APPROVAL_PROMPT_REPLY_ZH } from '../config.js';
+import { DEFAULT_CONFIG, AGENT_RUNTIME_STATES, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, resolvedFullAutoApprovalPromptReply, resolvedFullAutoDecisionReply, DEFAULT_TAKEOVER_REPLY_EN, DEFAULT_TAKEOVER_REPLY_ZH, DEFAULT_APPROVAL_PROMPT_REPLY_EN, DEFAULT_APPROVAL_PROMPT_REPLY_ZH, FULL_AUTO_APPROVAL_REPLY_EN, FULL_AUTO_APPROVAL_REPLY_ZH, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH } from '../config.js';
 import { pageAction } from '../adapter.js';
 import { buildActivityExport } from '../activity-export.js';
 import { setLanguage } from '../i18n.js';
@@ -2971,4 +2971,207 @@ test('content.js skips MutationObserver walks while scanTimer is pending and avo
   assert.equal(innerTextReads, 0, 'ordinary Dot turns must not trigger innerText layout reflows');
   assert.equal(controlQueryCalls, 1, 'allControlsSelector must be queried only once per scan tick');
   assert.ok(queryCalls <= 7, `expected <= 7 querySelectorAll calls per scan, got ${queryCalls}`);
+});
+
+test('fullAutoApproval defaults false, never pauses on holds/caps/unknown/startup, replies to unclickable and still-blocked, keeps real pauses, and handles PAGE_PERF_SAMPLE', async () => {
+  assert.equal(DEFAULT_CONFIG.fullAutoApproval, false);
+  assert.equal(DEFAULT_CONFIG.autoAllow, false);
+  assert.equal(DEFAULT_CONFIG.autoAllowPromptFallback, false);
+  assert.equal(DEFAULT_CONFIG.autoAuthorizeTakeover, false);
+  assert.equal(DEFAULT_CONFIG.unlimitedTakeover, false);
+  assert.equal(DEFAULT_CONFIG.autoContinueGeneration, false);
+  assert.equal(DEFAULT_CONFIG.decisionPolicy.enabled, false);
+  assert.ok(AGENT_RUNTIME_STATES.includes('waiting-human'));
+  assert.equal(readConfig({ prompt: 'Run' }).fullAutoApproval, false);
+  assert.equal(readConfig({ prompt: 'Run', fullAutoApproval: true }).fullAutoApproval, true);
+  assert.throws(() => readConfig({ prompt: 'Run', fullAutoApproval: 'yes' }));
+  assert.equal(resolvedFullAutoApprovalPromptReply('zh_CN'), FULL_AUTO_APPROVAL_REPLY_ZH);
+  assert.equal(resolvedFullAutoApprovalPromptReply('en'), FULL_AUTO_APPROVAL_REPLY_EN);
+  assert.equal(resolvedFullAutoDecisionReply('zh_CN'), FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH);
+  assert.equal(resolvedFullAutoDecisionReply('en'), FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN);
+  assert.equal(/[\u4e00-\u9fff]/.test(FULL_AUTO_APPROVAL_REPLY_EN), false);
+  assert.equal(/[\u4e00-\u9fff]/.test(FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN), false);
+
+  const exported = buildActivityExport({
+    now: 1_760_000_000_000,
+    logs: [{ at: 1_759_999_999_000, event: 'held-human-only', message: 'SECRET', diagnostic: { code: 'hold-human-only', fullAutoApproval: true, decisionFingerprint: 'abcd1234' } }],
+    pagePerf: { longTasks: 3, maxLongTaskMs: 120, scanCount: 25, scanMsMax: 44, scanMsP95: 30, secret: 'NOPE' },
+  });
+  assert.equal(exported.logs[0].event, 'held-human-only');
+  assert.equal(exported.logs[0].diagnostic.code, 'hold-human-only');
+  assert.equal(exported.logs[0].diagnostic.fullAutoApproval, true);
+  assert.deepEqual(exported.pagePerf, { longTasks: 3, maxLongTaskMs: 120, scanCount: 25, scanMsMax: 44, scanMsP95: 30 });
+  assert.doesNotMatch(JSON.stringify(exported), /SECRET|NOPE/);
+
+  const url = 'https://chatgpt.com/dots/home';
+  const listeners = { onMessage: [], onAlarm: [], onRemoved: [], onUpdated: [], onStartup: [], onCommand: [], onInstalled: [], onConnect: [] };
+  const state = {
+    session: {},
+    local: {},
+    alarms: new Map(),
+    tabs: new Map([
+      [11, { id: 11, url, title: 'Your dot', status: 'complete', active: true, autoDiscardable: true }],
+      [12, { id: 12, url: 'https://chatgpt.com/dots/other', title: 'Other dot', status: 'complete', active: false, autoDiscardable: true }],
+    ]),
+    probeArgs: [],
+    sendArgs: [],
+  };
+  let probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~f1', assistantCount: 1 });
+  let sendHandler = async () => ({ status: 'sent', assistantToken: 'acct~dot~Msg~f2', assistantCount: 2, identity: 'acct~dot' });
+  const copy = v => v === undefined ? undefined : structuredClone(v);
+  const mkArea = area => ({
+    async get(k) { return Object.fromEntries((Array.isArray(k) ? k : [k]).map(key => [key, copy(state[area][key])])); },
+    async set(v) { Object.assign(state[area], copy(v)); },
+    async remove(k) { for (const key of Array.isArray(k) ? k : [k]) delete state[area][key]; },
+    async setAccessLevel() {},
+  });
+  globalThis.chrome = {
+    storage: { session: mkArea('session'), local: mkArea('local') },
+    action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {} },
+    alarms: { async get(n) { return state.alarms.get(n); }, async clear(n) { return state.alarms.delete(n); }, async create(n, v) { state.alarms.set(n, { name: n, ...v }); }, onAlarm: { addListener: fn => listeners.onAlarm.push(fn) } },
+    permissions: { async contains() { return false; } },
+    power: { requestKeepAwake() {}, releaseKeepAwake() {} },
+    tabs: {
+      async query(q = {}) { return [...state.tabs.values()].filter(t => !q.url || t.url.startsWith('https://chatgpt.com/')).map(copy); },
+      async get(id) { if (!state.tabs.has(id)) throw new Error('missing'); return copy(state.tabs.get(id)); },
+      async sendMessage() { return {}; },
+      async update(id, upd) { Object.assign(state.tabs.get(id), upd); return copy(state.tabs.get(id)); },
+      onRemoved: { addListener: fn => listeners.onRemoved.push(fn) },
+      onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
+    },
+    scripting: {
+      async executeScript(req) {
+        const arg = req.args?.[0];
+        if (arg?.mode === 'check') {
+          state.probeArgs.push(arg);
+          return [{ frameId: 0, result: await probeHandler(arg) }];
+        }
+        state.sendArgs.push(arg);
+        return [{ frameId: 0, result: await sendHandler(arg) }];
+      },
+    },
+    runtime: {
+      id: 'ext-fullauto-id',
+      getURL: p => 'chrome-extension://ext-fullauto-id/' + p,
+      onMessage: { addListener: fn => listeners.onMessage.push(fn) },
+      onStartup: { addListener: fn => listeners.onStartup.push(fn) },
+      onInstalled: { addListener: fn => listeners.onInstalled.push(fn) },
+      onConnect: { addListener: fn => listeners.onConnect.push(fn) },
+      async sendMessage() {},
+    },
+    commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
+  };
+  await setLanguage('en');
+  // Seed an unresolved enabled job with fullAutoApproval: true before importing worker to verify startup keeps it enabled.
+  state.local.resumeJob = {
+    ...DEFAULT_CONFIG,
+    fullAutoApproval: true,
+    id: 'job-startup-fullauto',
+    runId: 'run-old',
+    enabled: true,
+    phase: 'idle',
+    url,
+    tabId: 11,
+    prompt: 'Keep going',
+    lastResult: 'unknown',
+    unknownCount: 2,
+    nextAt: Date.now() + 60_000,
+    unknownRecoveryVersion: 0,
+  };
+  await import(pathToFileURL(path.join(root, 'background.js')).href + '?fullauto-test=1');
+  const panel = { id: 'ext-fullauto-id', url: 'chrome-extension://ext-fullauto-id/popup.html' };
+  const pageSender = { id: 'ext-fullauto-id', tab: copy(state.tabs.get(11)), frameId: 0, url };
+  const otherSender = { id: 'ext-fullauto-id', tab: copy(state.tabs.get(12)), frameId: 0, url: 'https://chatgpt.com/dots/other' };
+  const msg = (m, s = panel) => new Promise(resolve => listeners.onMessage[0](m, s, resolve));
+
+  const initState = await msg({ type: 'GET_STATE' });
+  assert.equal(initState.ok, true);
+  assert.equal(initState.job.enabled, true, 'startup unresolved disable must be skipped when fullAutoApproval is true');
+
+  // Start fresh with fullAutoApproval: true (even with autoAllowPromptFallback: false).
+  probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~s0', assistantCount: 1 });
+  await msg({ type: 'START', tabId: 11, targetUrl: url, config: { prompt: 'Keep going', intervalMinutes: 10, fullAutoApproval: true, autoAllowPromptFallback: false } });
+  assert.equal(state.session.job.enabled, true);
+
+  // hold-human-only, oauth-required, captcha-required, decision-blocked-safety keep enabled: true + waiting-human + dedup held-human-only.
+  for (const [status, code, fp] of [
+    ['busy', 'hold-human-only', '1111aaaa'],
+    ['blocked', 'oauth-required', '2222bbbb'],
+    ['blocked', 'captcha-required', '3333cccc'],
+    ['blocked', 'decision-blocked-safety', '4444dddd'],
+  ]) {
+    state.local.logs = [];
+    sendHandler = async () => ({ status, retryable: false, diagnosticCode: code, decisionFingerprint: fp, diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } });
+    await msg({ type: 'SEND_NOW' });
+    assert.equal(state.session.job.enabled, true, `${code} must keep enabled in fullAutoApproval`);
+    assert.equal(state.session.job.agentStatus.state, 'waiting-human', `${code} must set waiting-human`);
+    assert.ok(state.session.job.nextAt > Date.now() + 9 * 60_000, `${code} must schedule next normal interval`);
+    assert.equal(state.local.logs.filter(l => l.event === 'held-human-only').length, 1);
+    await msg({ type: 'SEND_NOW' });
+    assert.equal(state.local.logs.filter(l => l.event === 'held-human-only').length, 1, `${code} must deduplicate held-human-only per fingerprint`);
+  }
+
+  // unknown send increments unknownCount, does NOT mark needsAttention, stays enabled: true.
+  const beforeUnknown = state.session.job.unknownCount || 0;
+  sendHandler = async () => ({ status: 'unknown', diagnosticCode: 'receipt-ambiguous' });
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.session.job.enabled, true);
+  assert.equal(state.session.job.needsAttention, false);
+  assert.equal(state.session.job.unknownCount, beforeUnknown + 1);
+  assert.ok(state.session.job.nextAt > Date.now() + 9 * 60_000);
+
+  // approval-unclickable replies WITHOUT autoAllowPromptFallback using fullAutoApproval reply text, skipping 3-reply cap.
+  state.sendArgs = [];
+  let seq = 0;
+  sendHandler = async args => {
+    assert.equal(args.fullAutoApproval, true);
+    seq++;
+    if (args.isTakeoverReply) return { status: 'sent', assistantToken: `fa-cap-${seq}`, assistantCount: seq, identity: 'acct~dot' };
+    return { status: 'blocked', retryable: false, diagnosticCode: 'approval-unclickable', takeoverAssistantToken: `fa-cap-${seq}`, takeoverLanguage: 'en', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+  };
+  for (let i = 0; i < 4; i++) await msg({ type: 'SEND_NOW' });
+  assert.equal(state.session.job.enabled, true, 'fullAutoApproval must never pause on 3-reply cap');
+  assert.equal(state.session.job.consecutiveTakeoverReplies, 4);
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).at(-1).prompt, FULL_AUTO_APPROVAL_REPLY_EN);
+
+  // decision-still-blocked sends one prompt reply per fingerprint (EN prompt -> EN reply, deduped, then ZH prompt -> ZH reply).
+  state.sendArgs = [];
+  sendHandler = async args => {
+    if (args.isTakeoverReply) return { status: 'sent', assistantToken: 'dec-r1', assistantCount: 10, identity: 'acct~dot' };
+    return { status: 'blocked', retryable: false, diagnosticCode: 'decision-still-blocked', decisionFingerprint: 'deadbeef', takeoverLanguage: 'en', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+  };
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).length, 1);
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply)[0].prompt, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN);
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).length, 1, 'decision-still-blocked must deduplicate per fingerprint');
+  probeHandler = async () => ({ status: 'ready', identity: 'acct~dot', assistantToken: 'acct~dot~Msg~zh', assistantCount: 1 });
+  await msg({ type: 'START', tabId: 11, targetUrl: url, config: { prompt: '继续推进', intervalMinutes: 10, fullAutoApproval: true } });
+  state.sendArgs = [];
+  sendHandler = async args => {
+    if (args.isTakeoverReply) return { status: 'sent', assistantToken: 'dec-zh1', assistantCount: 11, identity: 'acct~dot' };
+    return { status: 'blocked', retryable: false, diagnosticCode: 'decision-still-blocked', decisionFingerprint: 'cafebabe', takeoverLanguage: 'zh_CN', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+  };
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).length, 1);
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply)[0].prompt, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH);
+
+  // PAGE_PERF_SAMPLE accepts valid sample from bound tab only, ignores arbitrary keys, rejects invalid/wrong tab.
+  assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15, extra: 'DROP_ME' }, otherSender)).ok, false);
+  assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: -1, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15 }, pageSender)).ok, false);
+  assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15, extra: 'DROP_ME' }, pageSender)).ok, true);
+  assert.deepEqual(state.session.job.pagePerf, { longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15 });
+  assert.equal(Object.hasOwn(state.session.job.pagePerf, 'extra'), false);
+
+  // Real pauses still pause: stop marker ('done'), maxSends, user PAUSE.
+  sendHandler = async () => ({ status: 'done', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } });
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.session.job.enabled, false, 'stop marker must still pause in fullAutoApproval');
+  await msg({ type: 'START', tabId: 11, targetUrl: url, config: { prompt: 'Keep going', maxSends: 1, fullAutoApproval: true } });
+  sendHandler = async () => ({ status: 'sent', assistantToken: 'm1', assistantCount: 1, identity: 'acct~dot' });
+  await msg({ type: 'SEND_NOW' });
+  assert.equal(state.session.job.enabled, false, 'maxSends must still pause in fullAutoApproval');
+  await msg({ type: 'START', tabId: 11, targetUrl: url, config: { prompt: 'Keep going', fullAutoApproval: true } });
+  await msg({ type: 'PAUSE' });
+  assert.equal(state.session.job.enabled, false, 'user PAUSE must still pause in fullAutoApproval');
 });

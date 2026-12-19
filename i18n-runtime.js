@@ -271,4 +271,11 @@ export default {
   '检测到 Agent 已恢复生成。': 'Detected that the Agent resumed generating.',
   '已观测到 Agent 恢复后产生新进展。': 'Observed new Agent progress after recovery.',
   '低风险决策已生效，Agent 已恢复推进。': 'Low-risk decision took effect and the Agent resumed progress.',
+  '检测到仅限人工处理的步骤（如验证码、登录、密码、支付或法务确认）；任务保持启用，将在下一周期重试。': 'Human-only step detected (e.g., CAPTCHA, sign-in, password, payment, or legal consent); keeping task enabled and retrying on the next interval.',
+  '检测到需要手动登录或 OAuth 授权的弹窗；任务保持启用，将在下一周期重试。': 'Manual sign-in or OAuth consent dialog detected; keeping task enabled and retrying on the next interval.',
+  '检测到需要人工完成人机验证或密码/验证码；任务保持启用，将在下一周期重试。': 'CAPTCHA, password, or verification code detected; keeping task enabled and retrying on the next interval.',
+  '检测到仅限人工确认的安全步骤；任务保持启用，将在下一周期重试。': 'Human-only safety step detected; keeping task enabled and retrying on the next interval.',
+  '检测到决策卡仍处于阻塞状态，准备发送提示词授权回复。': 'Decision card remains blocked; preparing prompt-authorized reply.',
+  '检测到无法点击的工具授权请求，准备发送全自动始终允许回复。': 'Unclickable tool request detected; preparing full auto-approval Always allow reply.',
+  '检测到会话过期，任务保持启用，将在下一周期重试。': 'Session expired; keeping task enabled and retrying on the next interval.',
 };

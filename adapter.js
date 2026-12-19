@@ -307,6 +307,8 @@ export async function pageAction(args) {
   const isGemini = expectedParsed.hostname === 'gemini.google.com';
   const isClaude = expectedParsed.hostname === 'claude.ai';
   const isDot = !isGemini && !isClaude && expectedParsed.pathname.startsWith('/dots/');
+  const fullAuto = args.fullAutoApproval === true;
+  const isFullAutoHost = fullAuto && !isGemini && !isClaude;
   const expectedUrl = normalizeUrl(args.expectedUrl);
 
   // Auto prefers the scoped Send button. Without one, Dot uses Ctrl+Enter
@@ -603,16 +605,33 @@ export async function pageAction(args) {
 
   let beforeAssistant = null;
   const result = (status, message, diagnosticCode, meta = null) => {
-    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
+    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
       ? diagnosticCode : resultReason(status);
     return { status, message,
     ...(args.persistentDelivery === true && !submitted && !manualPending && ['blocked', 'draft', 'busy', 'error'].includes(status)
-      && !['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
+      && !['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
       ? { retryable: true } : {}),
     ...(diagnosticCode ? { diagnosticCode } : {}),
     ...(meta && typeof meta === 'object' ? meta : {}),
     identity: identity(),
     ...(['sent', 'manual-sent'].includes(status) ? (beforeAssistant || assistantState()) : assistantState()) };
+  };
+  const humanOnlyHold = (requestType, surface, reasonFlag, extra = {}) => {
+    metrics.observations.busy = true;
+    const meta = {
+      surface,
+      requestType,
+      policyOutcome: 'blocked-safety-guard',
+      evidenceFlags: [...new Set(['safety-guard', reasonFlag, ...(extra.evidenceFlags || [])])],
+      ...(extra.optionCount !== undefined ? { optionCount: extra.optionCount } : {}),
+      ...(extra.decisionFingerprint ? { decisionFingerprint: extra.decisionFingerprint } : {}),
+      ...(extra.takeoverAssistantToken ? { takeoverAssistantToken: extra.takeoverAssistantToken } : {}),
+      ...(extra.takeoverLanguage ? { takeoverLanguage: extra.takeoverLanguage } : {}),
+    };
+    if (!meta.decisionFingerprint && !meta.takeoverAssistantToken) {
+      meta.decisionFingerprint = fnv1a32Hex(`${surface}|${requestType}|${reasonFlag}|${extra.fingerprintKey || ''}`);
+    }
+    return result('busy', '检测到仅限人工处理的请求（验证、登录、支付、签署或他人账号），已保持运行并等待人工处理。', 'hold-human-only', meta);
   };
   const samePage = () => {
     if (normalizeUrl(location.href) !== expectedUrl) { if (pageMatched) metrics.counters.documentChanges++; pageMatched = false; return false; }
@@ -719,6 +738,9 @@ export async function pageAction(args) {
   const OUTER_GUARD_WORDS = /\b(?:copy(?:\s+(?:code|response))?|good\s+response|bad\s+response|thumbs?\s+(?:up|down)|regenerate(?:\s+response)?|try\s+again|modify\s+response|double[- ]check\s+response|export\s+to\s+(?:docs|sheets)|draft\s+in\s+gmail|listen|read\s+aloud|share(?:\s+chat)?|more\s+options|show\s+drafts|hide\s+drafts)\b|好回复|坏回复|赞|踩|复制(?:代码|回答)?|分享|重新生成|重试|修改回复|核对回答|导出到|朗读|更多选项/i;
   const buttonDestructiveOrPaymentPattern = /\b(?:disconnect|unlink|revoke|delete\s+(?:this\s+|your\s+|the\s+|all\s+)?(?:account|workspace|org|organization|project|repo|repository|database|db|table|production|data|files|branch|deployment|secret|token|key|cluster|bucket|volume)|permanently\s+delete|remove\s+(?:this\s+|your\s+)?(?:account|workspace|database|production|secret|token)|destroy(?:\s+(?:database|production|all))?|force[\s-]?push|confirm\s+(?:deletion|removal)|drop\s+(?:table|database)|sign\s*out|log\s*out|unsubscribe|pay(?:\s+now|\s+with\s+card|\s+invoice|\s+[$€£¥₹]?\d|\s+for\b|\s+online)?|purchase|buy\s+now|checkout|place\s+order|submit\s+payment|confirm\s+payment|authorize\s+(?:payment|transfer|purchase|charge)|wire\s+transfer|billing\s+charge)\b|断开连接|解除绑定|撤销(?:所有|全部)?授权|退出登录|注销账号|删除(?:您的|此|该|当前|所有|全部|生产)?(?:账号|账户|仓库|分支|项目|部署|密钥|数据库|全部数据|数据|缓存)|确认删除|永久删除|清空(?:数据|数据库|缓存)?|销毁|立即支付|确认付款|提交付款|确认购买|确认转账|立即购买|立即下单|转账|扣款/i;
   const containerDestructiveOrPaymentPattern = /\b(?:permanently\s+delete\s+(?:your|this|the)\s+(?:account|workspace|database|repository|project|data|branch|deployment|secret)|delete\s+(?:your|this|the)\s+(?:account|repository|repo|branch|database)|drop\s+(?:database|production\s+table)|force[\s-]?push|pay\s+now\b|place\s+(?:your\s+)?order\b|charge\s+[$€£¥₹]\d|subscribe\s+(?:for|at)\s+[$€£¥₹]\d|confirm\s+(?:your\s+)?(?:payment|purchase|transfer|order|deletion)\b|total\s+(?:due|amount|charge)\s*[:=]\s*[$€£¥₹]|complete\s+(?:your\s+)?purchase|wire\s+transfer\s+of\s+[$€£¥₹])\b|永久删除(?:您的|此|该)?(?:账号|账户|数据库|仓库|分支|全部数据)|删除(?:您的|此|该)?(?:账号|账户|仓库|分支|部署|项目|数据库|全部数据)|确认删除|确认(?:本次)?(?:支付|付款|购买|转账|下单)|应付金额|立即支付/i;
+  const buttonPaymentPattern = /\b(?:pay(?:\s+now|\s+with\s+card|\s+invoice|\s+[$€£¥₹]?\d|\s+for\b|\s+online)?|purchase|buy\s+(?:now|credits?|plan|subscription)|checkout|place\s+(?:your\s+)?order|submit\s+(?:your\s+)?payment|confirm\s+(?:your\s+)?(?:payment|purchase|transfer|order)|authorize\s+(?:your\s+)?(?:payment|transfer|purchase|charge)|charge\s+(?:your\s+)?(?:card|account|billing)|wire\s+transfer|billing\s+charge|complete\s+(?:your\s+)?purchase)\b|立即支付|确认(?:本次)?(?:支付|付款|购买|转账|下单)|提交付款|立即购买|立即下单|转账|扣款|(?:支付|付款|扣款)\s*[$€£¥₹￥]?\s*\d/i;
+  const containerPaymentPattern = /\b(?:pay\s+now\b|pay\s+[$€£¥₹]\d|place\s+(?:your\s+)?order\b|charge\s+[$€£¥₹]\d|charge\s+(?:your\s+)?(?:card|account|billing)\b|subscribe\s+(?:for|at)\s+[$€£¥₹]\d|confirm\s+(?:your\s+)?(?:payment|purchase|transfer|order)\b|authorize\s+(?:your\s+)?(?:payment|purchase|transfer|charge)\b|total\s+(?:due|amount|charge)\s*[:=]\s*[$€£¥₹]|complete\s+(?:your\s+)?purchase|wire\s+transfer(?:\s+of\s+[$€£¥₹])?|submit\s+(?:your\s+)?payment|billing\s+charge|proceed\s+to\s+checkout|complete\s+checkout|buy\s+(?:now|credits?|plan|subscription)|purchase\s+(?:now|this|the|a|pro|plus|credits?|plan|subscription|confirmation|total))\b|确认(?:本次)?(?:支付|付款|购买|转账|下单)|应付金额|立即支付|提交付款|立即购买|立即下单|确认扣款|完成付款|完成支付|(?:支付|付款|扣款)\s*[$€£¥₹￥]?\s*\d|购买(?:订阅|套餐|会员|额度|Pro|Plus)/i;
+  const humanOnlyPasswordOr2FAPattern = /\b(?:enter|type|input|provide|submit|confirm|verify)\s+(?:your\s+)?(?:the\s+)?(?:current\s+|account\s+|login\s+|one[\s-]?time\s+|2fa\s+|two[\s-]?factor\s+|otp\s+|verification\s+|authenticator\s+|sms\s+|email\s+|mfa\s+)?(?:password|passcode|pin|otp|2fa|two[\s-]?factor\s+code|verification\s+code|authenticator\s+code|security\s+code)\b|\b(?:one[\s-]?time\s+(?:code|password|passcode)|2fa\s+(?:code|prompt|challenge|required|verification)|two[\s-]?factor\s+(?:authentication|verification|code|prompt|required)|mfa\s+(?:code|prompt|required)|otp\s+(?:code|verification|entry|required)|password\s+(?:required|prompt|entry)|authenticator\s+app|sms\s+code|email\s+verification\s+code)\b|(?:输入|填写|提供|提交)(?:您的|你的|当前|登录)?(?:账号|账户|短信|邮箱|动态|安全|两步|二次|身份)?(?:密码|口令|验证码|动态码|动态口令)|(?:需要|请)(?:完成|输入|提供)?(?:两步验证|双重认证|二次验证|MFA|2FA)/i;
   const routineNonAuthAuthorizePattern = /^(?:(?:yes,?\s+)?authorize\s+(?:(?:and|&|to)\s+)?(?:merge|deploy|publish|release|push|commit|run|fix|apply|pr\b)|(?:授权|确认授权|同意授权|再授权)(?:我)?(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|并(?:合并|发布|上线|部署|执行|继续|提交|推送|修复)))/i;
   const oauthKeywordPattern = /\b(?:oauth|sign[\s-]?in|log[\s-]?in|login|account|sso|app|connector|integration|workspace|repo|repository|api[\s-]?key|access[\s-]?token|oauth[\s-]?token|pat|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox|box|drive|gmail|calendar)\b|账号|账户|登录|绑定|关联|应用|工作区|仓库|密钥|令牌|凭证/i;
   const recommendationSuffixPattern = /(?:\s*[（(\[【]\s*(?:推荐|强烈推荐|建议|首选|recommended|preferred|default)\s*[）)\]】]|\s+recommended)\s*$/i;
@@ -981,8 +1003,18 @@ export async function pageAction(args) {
     }
     const last = lastMessageNode('assistant', scope);
     const txt = last ? String(last.textContent ?? '') : '';
-    const pattern = (isDot && args.autoAuthorizeTakeover === true) ? strictCaptchaPattern : captchaOr2FAPattern;
-    return Boolean(txt && pattern.test(txt));
+    const pattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
+    if (txt && (pattern.test(txt) || (isFullAutoHost && humanOnlyPasswordOr2FAPattern.test(txt)))) return true;
+    if (isFullAutoHost) {
+      const dialogs = document.querySelectorAll(overlaySelector);
+      for (let i = 0; i < dialogs.length; i++) {
+        const dlg = dialogs[i];
+        if (dlg.closest?.(sidebarSelector) || !visible(dlg, scope?.styleCache || null)) continue;
+        const dlgTxt = extractOptionText(dlg, 1500);
+        if (dlgTxt && (captchaOr2FAPattern.test(dlgTxt) || humanOnlyPasswordOr2FAPattern.test(dlgTxt))) return true;
+      }
+    }
+    return false;
   };
 
   const toolDialogPattern = /\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\ballow\s+access\s+to\b|\bgrant\s+permission\s+to\b|\btool\s+permission\b|\buse\s+(?:the\s+)?tool\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action|request|operation)\b|始终允许(?:此|该)?(?:工具|操作|命令)|允许未来调用(?:此|该)?工具|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行)|工具权限|允许使用(?:此|该)?工具|允许调用|是否允许调用|请求使用工具|请求工具权限/i;
@@ -1028,7 +1060,7 @@ export async function pageAction(args) {
   const detectAuthOrLoginBlock = (styleCache = null) => {
     const offSiteOrExpired = detectSessionExpiredOrOffSite(styleCache);
     if (offSiteOrExpired) return offSiteOrExpired;
-    if (isDot && args.autoAuthorizeTakeover === true) {
+    if (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) {
       return null;
     }
     try {
@@ -1070,7 +1102,7 @@ export async function pageAction(args) {
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
     pruneTrackedDotCardNodes(isInOverlay, styleCache);
-    const cardCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true) ? strictCaptchaPattern : captchaOr2FAPattern;
+    const cardCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
     let cachedUserStats = null;
     let cachedLastUserTurn;
     const getLastUserTurn = () => {
@@ -1143,20 +1175,56 @@ export async function pageAction(args) {
     return handback;
   };
 
+  const detectHumanOnlyAuthKey = (styleCache = null) => {
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]');
+    for (let i = 0; i < dialogs.length; i++) {
+      const dlg = dialogs[i];
+      if (dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache)) continue;
+      if (dlg.querySelector('a[href*="accounts.google.com"], a[href*="login.microsoftonline.com"], a[href*="github.com/login/oauth"], a[href*="appleid.apple.com"], button[data-href*="accounts.google.com"], button[data-href*="login.microsoftonline.com"]')
+          || authTextPattern.test(dlg.textContent || '')) {
+        return clean(extractOptionText(dlg, 240));
+      }
+    }
+    return `${location.hostname}|${location.pathname}|${document.title || ''}`;
+  };
+  const detectHumanOnlyCaptchaKey = (scope = null) => {
+    const widget = document.querySelector(captchaWidgetSelector);
+    if (widget) return widget.getAttribute?.('src') || widget.className || 'captcha-widget';
+    const pw = visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, scope?.styleCache || null)[0];
+    if (pw) return `input:${pw.type || ''}:${pw.getAttribute?.('autocomplete') || ''}`;
+    const dialogs = document.querySelectorAll(overlaySelector);
+    for (let i = 0; i < dialogs.length; i++) {
+      const dlg = dialogs[i];
+      if (dlg.closest?.(sidebarSelector) || !visible(dlg, scope?.styleCache || null)) continue;
+      const dlgTxt = extractOptionText(dlg, 240);
+      if (dlgTxt && (captchaOr2FAPattern.test(dlgTxt) || humanOnlyPasswordOr2FAPattern.test(dlgTxt))) return clean(dlgTxt);
+    }
+    const last = lastMessageNode('assistant', scope);
+    return last ? clean(String(last.textContent ?? '')).slice(0, 240) : 'captcha-or-2fa';
+  };
   const tryReturnBrowserControl = (externalScope = null, dialogOnly = null) => {
     if (!isDot || args.autoAuthorizeTakeover !== true) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
     if (detectCaptchaOr2FABlock(scope)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(scope), evidenceFlags: ['captcha-widget'] });
+      }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: 'modal', evidenceFlags: ['captcha-widget'] });
     }
-    const cardCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true) ? strictCaptchaPattern : captchaOr2FAPattern;
+    const cardCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
     const handback = dialogOnly ? null : findBrowserHandback(scope);
     if (handback) {
       if (hasLiveHandbackChallenge(styleCache)) {
+        if (isFullAutoHost) {
+          return humanOnlyHold('captcha-or-2fa', 'page', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(scope), evidenceFlags: ['captcha-widget'] });
+        }
         return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: 'page', evidenceFlags: ['captcha-widget'] });
+      }
+      if (isFullAutoHost && detectAuthOrLoginBlock(styleCache)) {
+        return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(styleCache), evidenceFlags: ['oauth-text'] });
       }
       const { button: btn, optionKind } = handback;
       const nowMs = Date.now();
@@ -1179,6 +1247,9 @@ export async function pageAction(args) {
       if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
       const dlgText = stripClosedSignInLines(extractOptionText(dlg, 4000));
       if (!dlgText || !dotSignInModalPattern.test(dlgText) || cardCaptchaPattern.test(dlgText)) continue;
+      if (isFullAutoHost) {
+        return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: clean(dlgText).slice(0, 240), evidenceFlags: ['role-dialog', 'sign-in-card', 'oauth-text'] });
+      }
       const dismissBtns = [...dlg.querySelectorAll('button, [role="button"]')].filter(el => {
         if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.childElementCount > 4) return false;
         const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -1212,12 +1283,22 @@ export async function pageAction(args) {
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
     if (detectCaptchaOr2FABlock(scope)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(scope), evidenceFlags: ['captcha-widget'] });
+      }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: 'modal', evidenceFlags: ['captcha-widget'] });
     }
     const detectTakeoverLang = text => (/[\u4e00-\u9fff\u3400-\u4dbf]/u.test(String(text ?? '')) ? 'zh_CN'
       : /[A-Za-z]{2,}\s+[A-Za-z]{2,}/.test(String(text ?? '')) ? 'en' : null);
     const card = findDotSignInCard(scope);
+    if (card && isFullAutoHost) {
+      return humanOnlyHold('oauth-or-login', card.surface || 'inline-card', 'oauth-text', {
+        takeoverAssistantToken: card.token,
+        fingerprintKey: clean(card.text).slice(0, 240),
+        evidenceFlags: card.surface === 'modal' ? ['role-dialog', 'sign-in-card', 'oauth-text'] : ['sign-in-card', 'oauth-text'],
+      });
+    }
     if (card && card.token && card.token !== args.lastTakeoverToken) {
       metrics.observations.busy = true;
       return {
@@ -1265,6 +1346,23 @@ export async function pageAction(args) {
           || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
       if (bodyText && (toolQuestion || takeoverRequestPattern.test(bodyText))) {
         const assistantToken = messageKey(last) || (toolQuestion ? 'tool:' + fnv1a32Hex(clean(bodyText)) : clean(bodyText).slice(-120));
+        if (isFullAutoHost) {
+          if (captchaOr2FAPattern.test(bodyText) || humanOnlyPasswordOr2FAPattern.test(bodyText)) {
+            return humanOnlyHold('captcha-or-2fa', 'assistant-turn', 'captcha-widget', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['captcha-widget'] });
+          }
+          if (bindingConsentPattern.test(bodyText)) {
+            return humanOnlyHold('tool-approval', 'assistant-turn', 'binding-consent', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['safety-guard'] });
+          }
+          if (containerPaymentPattern.test(bodyText)) {
+            return humanOnlyHold('tool-approval', 'assistant-turn', 'payment', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['safety-guard'] });
+          }
+          if (decisionOtherAccountContextPattern.test(bodyText)) {
+            return humanOnlyHold('account-mismatch', 'assistant-turn', 'other-account', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['safety-guard'] });
+          }
+          if (dotInlineCardTextPattern.test(bodyText) || /\b(?:oauth|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)\b|登录|绑定账号|关联账号/i.test(bodyText)) {
+            return humanOnlyHold('oauth-or-login', 'assistant-turn', 'oauth-text', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['oauth-text'] });
+          }
+        }
         if (assistantToken && assistantToken !== args.lastTakeoverToken) {
           metrics.observations.busy = true;
           return {
@@ -1423,7 +1521,7 @@ export async function pageAction(args) {
   let composer = null;
 
   const findStructuredDecisionCandidate = (externalScope = null) => {
-    if (!isDot || !document.body) return null;
+    if ((!isDot && !isFullAutoHost) || !document.body) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
@@ -1565,6 +1663,7 @@ export async function pageAction(args) {
           const isProductionRelease = (highRiskActionOptionPattern.test(c.core) || decisionReleasePattern.test(c.core))
             && !negGuardInsideAffirmativePattern.test(c.core);
           const isButtonDestructive = buttonDestructiveOrPaymentPattern.test(c.core);
+          const isButtonPayment = buttonPaymentPattern.test(c.core);
           return {
             ...c,
             isAuthBtn,
@@ -1576,6 +1675,7 @@ export async function pageAction(args) {
             isContinueDev,
             isTestFixRetry,
             isButtonDestructive,
+            isButtonPayment,
           };
         });
 
@@ -1587,11 +1687,16 @@ export async function pageAction(args) {
         const hasDestructiveOrPayment = containerDestructiveOrPaymentPattern.test(grpText)
           || containerDestructiveOrPaymentPattern.test(turnText)
           || tagged.some(t => t.isButtonDestructive);
+        const hasPayment = containerPaymentPattern.test(grpText)
+          || containerPaymentPattern.test(turnText)
+          || tagged.some(t => t.isButtonPayment);
+        const hasOtherAccount = otherAccountContext || tagged.some(t => t.isOtherAccountSubmit);
         const hasCaptcha = Boolean(
           document.querySelector(captchaWidgetSelector)
           || visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', grp.container, styleCache).length > 0
           || captchaOr2FAPattern.test(scopeText)
         );
+        const hasHumanOnly2FA = hasCaptcha || humanOnlyPasswordOr2FAPattern.test(scopeText);
         const hasOAuth = tagged.some(t => t.isAuthBtn);
 
         let requestType = 'alternative-choice';
@@ -1621,7 +1726,10 @@ export async function pageAction(args) {
           toolUnavailableContext,
           hasBindingConsent,
           hasDestructiveOrPayment,
+          hasPayment,
+          hasOtherAccount,
           hasCaptcha,
+          hasHumanOnly2FA,
           hasOAuth,
         };
       }
@@ -1659,7 +1767,7 @@ export async function pageAction(args) {
   };
 
   const checkAndHandleStructuredDecision = (externalScope = null) => {
-    if (!isDot || args.isTakeoverReply === true) return null;
+    if ((!isDot && !isFullAutoHost) || args.isTakeoverReply === true) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
@@ -1668,11 +1776,16 @@ export async function pageAction(args) {
 
     const {
       container, surface, fingerprint: decisionFingerprint, requestType, optionCount,
-      tagged, hasBindingConsent, hasDestructiveOrPayment, hasCaptcha, hasOAuth, verifiedContext,
+      tagged, hasBindingConsent, hasDestructiveOrPayment, hasPayment, hasOtherAccount, hasCaptcha, hasHumanOnly2FA, hasOAuth, verifiedContext,
     } = candidate;
 
     // 1. Hard guards: CAPTCHA/2FA -> captcha-required; OAuth/login -> oauth-required; binding consent or destructive/payment -> decision-blocked-safety (0 clicks).
-    if (hasCaptcha || detectCaptchaOr2FABlock(scope)) {
+    if (hasCaptcha || (isFullAutoHost && hasHumanOnly2FA) || detectCaptchaOr2FABlock(scope)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', {
+          decisionFingerprint, optionCount, evidenceFlags: ['decision-card', 'captcha-widget'],
+        });
+      }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', {
         surface: 'modal',
@@ -1684,7 +1797,12 @@ export async function pageAction(args) {
       });
     }
     if (detectAuthOrLoginBlock(styleCache) || findDotSignInCard(scope)
-        || (hasOAuth && !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry))) {
+        || (hasOAuth && (isFullAutoHost || !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry)))) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('oauth-or-login', surface, 'oauth-text', {
+          decisionFingerprint, optionCount, evidenceFlags: ['decision-card', 'oauth-text'],
+        });
+      }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
         surface,
@@ -1695,7 +1813,23 @@ export async function pageAction(args) {
         evidenceFlags: ['decision-card', 'oauth-text'],
       });
     }
-    if (hasBindingConsent || hasDestructiveOrPayment) {
+    if (isFullAutoHost) {
+      if (hasBindingConsent) {
+        return humanOnlyHold('alternative-choice', surface, 'binding-consent', {
+          decisionFingerprint, optionCount, evidenceFlags: ['decision-card', 'safety-guard'],
+        });
+      }
+      if (hasPayment) {
+        return humanOnlyHold('alternative-choice', surface, 'payment', {
+          decisionFingerprint, optionCount, evidenceFlags: ['decision-card', 'safety-guard'],
+        });
+      }
+      if (hasOtherAccount) {
+        return humanOnlyHold('account-mismatch', surface, 'other-account', {
+          decisionFingerprint, optionCount, evidenceFlags: ['decision-card', 'safety-guard'],
+        });
+      }
+    } else if (hasBindingConsent || hasDestructiveOrPayment) {
       metrics.observations.busy = true;
       const safetyMsg = hasBindingConsent
         ? '检测到需要签署协议或绑定条款确认，已拦截自动决策并等待人工处理。'
@@ -1731,7 +1865,31 @@ export async function pageAction(args) {
       });
     }
 
-    // 3. Evaluate Layer-3 decisionPolicy
+    // 3. Evaluate Layer-3 decisionPolicy (or fullAutoApproval rule)
+    let chosen = null;
+    if (isFullAutoHost) {
+      const nonExcluded = tagged.filter(opt =>
+        !opt.isAuthBtn
+        && !opt.isWaitDefer
+        && !opt.isButtonPayment
+        && !opt.isOtherAccountSubmit
+        && opt.info?.kind !== 'other-choice'
+        && !otherOptionPattern.test(opt.core)
+      );
+      if (nonExcluded.length === 0) {
+        metrics.observations.busy = true;
+        return result('busy', '未命中已启用的自动决策策略（或含等待/未放行操作），等待人工选择。', 'decision-required', {
+          surface,
+          requestType,
+          policyOutcome: 'blocked-no-rule-match',
+          decisionFingerprint,
+          optionCount,
+          evidenceFlags: ['decision-card'],
+        });
+      }
+      const recommended = nonExcluded.filter(opt => opt.isRecommended);
+      chosen = recommended.length === 1 ? recommended[0] : nonExcluded[0];
+    } else {
     const rawPolicy = args.decisionPolicy && typeof args.decisionPolicy === 'object' ? args.decisionPolicy : {};
     const policy = {
       enabled: rawPolicy.enabled === true,
@@ -1824,7 +1982,6 @@ export async function pageAction(args) {
       });
     }
 
-    let chosen = null;
     if (eligible.length === 1) {
       chosen = eligible[0];
     } else {
@@ -1842,6 +1999,7 @@ export async function pageAction(args) {
           evidenceFlags: ['decision-card'],
         });
       }
+    }
     }
 
     const snapBefore = assistantState(scope);
@@ -1903,7 +2061,7 @@ export async function pageAction(args) {
       assistantTextLen,
     });
   }
-  const approvalRequiresRun = args.requireApprovalRun === true || (args.resultToken && (args.autoAllow === true || args.autoAuthorizeTakeover === true || args.decisionPolicy?.enabled === true));
+  const approvalRequiresRun = args.requireApprovalRun === true || (args.resultToken && (args.autoAllow === true || args.autoAuthorizeTakeover === true || args.decisionPolicy?.enabled === true || isFullAutoHost));
   if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
   if (isDotPaused(bootScope) && args.isTakeoverReply !== true) {
     const handover = tryReturnBrowserControl(bootScope);
@@ -1915,6 +2073,14 @@ export async function pageAction(args) {
   }
   const initial = findComposer(bootStyleCache);
   if (!initial) {
+    if (isFullAutoHost) {
+      if (detectCaptchaOr2FABlock(bootScope)) {
+        return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(bootScope), evidenceFlags: ['captcha-widget', 'no-composer'] });
+      }
+      if (detectAuthOrLoginBlock(bootStyleCache)) {
+        return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(bootStyleCache), evidenceFlags: ['oauth-text', 'no-composer'] });
+      }
+    }
     if (args.autoAuthorizeTakeover === true) {
       const handover = tryReturnBrowserControl(bootScope);
       if (handover) return handover;
@@ -1931,9 +2097,13 @@ export async function pageAction(args) {
     }
     const noComposerRecovery = checkAndHandleGenerationRecovery(bootScope);
     if (noComposerRecovery) return noComposerRecovery;
-    if (isDot && args.isTakeoverReply !== true) {
+    if ((isDot || isFullAutoHost) && args.isTakeoverReply !== true) {
       const noComposerDecision = checkAndHandleStructuredDecision(bootScope);
       if (noComposerDecision) return noComposerDecision;
+    }
+    if (isFullAutoHost) {
+      const noComposerUnclickable = tryBuildUnclickableRoutineFallback(bootScope, null);
+      if (noComposerUnclickable) return noComposerUnclickable;
     }
     const visibleEditorsCount = [...new Set(visibleMatches(editorSelector, document, bootStyleCache))].length;
     if (visibleEditorsCount > 1) {
@@ -1962,7 +2132,13 @@ export async function pageAction(args) {
     metrics.observations.composerPresent = !!current;
     return current?.editor === editor && current.composer === composer;
   };
-  if (args.autoAllow === true && detectAuthOrLoginBlock(bootStyleCache)) {
+  if (isFullAutoHost && detectCaptchaOr2FABlock(bootScope)) {
+    return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(bootScope), evidenceFlags: ['captcha-widget', 'composer-present'] });
+  }
+  if ((args.autoAllow === true || isFullAutoHost) && detectAuthOrLoginBlock(bootStyleCache)) {
+    if (isFullAutoHost) {
+      return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(bootStyleCache), evidenceFlags: ['oauth-text', 'composer-present'] });
+    }
     if (isDot && args.autoAuthorizeTakeover === true && detectSessionExpiredOrOffSite(bootStyleCache) !== 'session-expired') {
       const handover = tryReturnBrowserControl(bootScope);
       if (handover) return handover;
@@ -2082,7 +2258,7 @@ export async function pageAction(args) {
         Number(pillEl?.getAttribute?.('data-agent-continue-allowed') || 0),
       );
       if (lastClickedAt > 0 && nowMs - lastClickedAt < 4000) return true;
-      if (isChoice) {
+      if (isChoice && !isFullAutoHost) {
         const choiceClicks = (globalThis.__agentContinueChoiceCardClicks ??= new WeakSet());
         if (choiceClicks.has(cardEl)
             || (pillEl && choiceClicks.has(pillEl))
@@ -2264,7 +2440,7 @@ export async function pageAction(args) {
         options.push({ pillEl: pill.el, info: pill.info, isInteractive });
       }
 
-      const allowOptions = options.filter(o => o.info.priority > 0 && (!dialog ? (!o.info.choiceOnly || isDot) : !o.info.choiceOnly));
+      const allowOptions = options.filter(o => o.info.priority > 0 && (!dialog ? (!o.info.choiceOnly || isDot || isFullAutoHost) : !o.info.choiceOnly));
       const denyOptions = options.filter(o => o.info.kind === 'deny');
       const otherOptions = options.filter(o => o.info.kind === 'other-choice');
       if (!allowOptions.length) return null;
@@ -2302,7 +2478,7 @@ export async function pageAction(args) {
         }
         if (!groupContainer) {
           if (allowOpt.info.choiceOnly) continue;
-          const hasStandaloneOther = isDot && allowOpt.info.highConfidence && otherOptions.length > 0;
+          const hasStandaloneOther = (isDot || isFullAutoHost) && allowOpt.info.highConfidence && otherOptions.length > 0;
           if (!allowOpt.isInteractive || (!allowOpt.pillEl.closest?.(assistantOrDialogSelector) && !hasStandaloneOther)) continue;
           let curr = allowOpt.pillEl.parentElement;
           for (let depth = 0; depth < 12 && curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; depth++, curr = curr.parentElement) {
@@ -2332,7 +2508,7 @@ export async function pageAction(args) {
         if (!groupContainer) continue;
         if (compact) groupContainer = dialog;
         // Dot can stack Always allow / Allow for this conversation above Once + Deny (3- or 4-option cards).
-        if (isDot && !compact) {
+        if ((isDot || isFullAutoHost) && !compact) {
           const innerHasRadio = options.some(o => groupContainer.contains(o.pillEl) && isRadioOrOptionEl(o.pillEl));
           const innerAllows = allowOptions.filter(o => groupContainer.contains(o.pillEl) && !isCompanionConfirmEl(o, innerHasRadio)).sort(compareChoiceRank);
           const innerDenies = denyOptions.filter(o => groupContainer.contains(o.pillEl));
@@ -2377,8 +2553,8 @@ export async function pageAction(args) {
           if (isDotChoiceCardAnswered(groupContainer, dotGuard.latestAssistantTurn, dotGuard.lastUserTurn, turnRoot, optionElSet)) continue;
         }
         const isToolContainer = toolDialogPattern.test(extractOptionText(groupContainer, 4000)) || toolDialogPattern.test(extractOptionText(turnRoot, 4000));
-        if (!dialog && !isToolContainer && (!isDot || groupDenies.length === 0)) {
-          if (!isDot) continue;
+        if (!dialog && !isToolContainer && (!(isDot || isFullAutoHost) || groupDenies.length === 0)) {
+          if (!isDot && !isFullAutoHost) continue;
           if (utilityChipPattern.test(groupAllows[0]?.info?.core || '')) continue;
           const highestPrio = groupAllows[0]?.info.priority || 0;
           const hasDecisionContext = dotDecisionPromptPattern.test(extractOptionText(turnRoot, 4000));
@@ -2436,7 +2612,7 @@ export async function pageAction(args) {
         if (groupAll.some(isOptionDisabledOrBusy) || hasAsymmetricSvgCheckmark) continue;
         if (dialog && (!dialog.contains(groupContainer) || !groupAllows[0]?.isInteractive
           || groupAllows[0]?.info.priority === groupAllows[1]?.info.priority)) return null;
-        const standaloneDotPair = isDot && (Boolean(pairedDeny) || (isToolContainer && groupOthers.length > 0))
+        const standaloneDotPair = (isDot || isFullAutoHost) && (Boolean(pairedDeny) || (isToolContainer && groupOthers.length > 0))
           && !isInOverlay(groupContainer)
           && !groupContainer.closest?.(sidebarSelector)
           && !groupContainer.closest?.(excludedSelector)
@@ -2493,7 +2669,7 @@ export async function pageAction(args) {
           && !other.contains(dlg) && !dlg.contains(other)
           && (other.getAttribute?.('aria-modal') === 'true' || other.tagName === 'DIALOG' || other.getAttribute?.('role') === 'alertdialog'));
         if (overlappingBackdropModal) return { modalPending: true, dialog: null };
-        if (match && (args.autoAllow !== true || tool)) return match;
+        if (match && (args.autoAllow !== true || tool || isFullAutoHost)) return match;
         return { ...match, modalPending: true, dialog: dlg, compactRejected };
       }
       if (dialogMatches.length > 1) {
@@ -2530,7 +2706,7 @@ export async function pageAction(args) {
       }
       if (standaloneRoots.length) pageRoots.push(...standaloneRoots);
     }
-    if (isDot) {
+    if (isDot || isFullAutoHost) {
       const feedNode = latestAssistantTurn?.parentElement?.closest?.('main')
         || latestAssistantTurn?.parentElement
         || document.querySelector?.('main')
@@ -2794,84 +2970,162 @@ export async function pageAction(args) {
   const detectLang = text => (/[\u4e00-\u9fff\u3400-\u4dbf]/u.test(String(text ?? '')) ? 'zh_CN'
     : /[A-Za-z]{2,}\s+[A-Za-z]{2,}/.test(String(text ?? '')) ? 'en' : null);
   const tryBuildUnclickableRoutineFallback = (scope, found = null) => {
-    if (!isDot || args.autoAllow !== true || args.autoAllowPromptFallback !== true || args.isTakeoverReply === true) return null;
-    if (found?.compactRejected === true) return null;
+    if (!isFullAutoHost && (!isDot || args.autoAllow !== true || args.autoAllowPromptFallback !== true)) return null;
+    if (args.isTakeoverReply === true) return null;
+    if (!isFullAutoHost && found?.compactRejected === true) return null;
     const styleCache = scope?.styleCache || new WeakMap();
     const isInOverlay = scope?.isInOverlay || currentOverlayScope(styleCache);
     const localScope = { styleCache, isInOverlay };
     const excludedSel = userExcludedSelector + ', pre, code, blockquote, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
     const routineTextOnlyToolPattern = /^(?:是否允许(?:我|dot|chatgpt)?(?:使用|调用|运行)(?:此|该)?工具|(?:may|can)\s+i\s+use\s+(?:the\s+)?tool)[?？]$/i;
+    const fullAutoTextOnlyQuestionPattern = /是否(?:允许|授权|同意|确认)|请(?:你|您)?(?:授权|允许|确认)|(?:may|can)\s+i\s+(?:use|run|call|access|proceed)|(?:do\s+you\s+(?:allow|authorize|approve)|please\s+(?:allow|approve|authorize|confirm))\b/i;
+    const clickableDecision = isFullAutoHost ? findStructuredDecisionCandidate(localScope) : null;
     const evaluateCandidate = (el, isModal) => {
       if (!el?.isConnected || (!isModal && el.closest?.(excludedSel))) return null;
       const txt = extractOptionText(el, 4000);
       if (!txt) return null;
+      const fpKey = clean(txt).slice(0, 240);
       // Hard safety guards MUST run before routine matching and NEVER fall back to prompt authorization.
-      if (document.querySelector(captchaWidgetSelector)
-          || el.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
-          || strictCaptchaPattern.test(txt)) {
-        if (!isModal && !toolDialogPattern.test(txt) && !routineTextOnlyToolPattern.test(clean(txt))) return null;
+      const hasCaptchaOr2FA = document.querySelector(captchaWidgetSelector)
+        || el.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
+        || (isFullAutoHost && visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, styleCache).length > 0)
+        || (isFullAutoHost ? (strictCaptchaPattern.test(txt) || captchaOr2FAPattern.test(txt) || humanOnlyPasswordOr2FAPattern.test(txt)) : strictCaptchaPattern.test(txt));
+      if (hasCaptchaOr2FA) {
+        if (!isModal && !isFullAutoHost && !toolDialogPattern.test(txt) && !routineTextOnlyToolPattern.test(clean(txt))) return null;
+        if (isFullAutoHost) {
+          return humanOnlyHold('captcha-or-2fa', isModal ? 'modal' : 'inline-card', 'captcha-widget', { fingerprintKey: fpKey, evidenceFlags: ['captcha-widget'] });
+        }
         metrics.observations.busy = true;
         return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', {
           surface: isModal ? 'modal' : 'inline-card', evidenceFlags: ['captcha-widget'],
         });
       }
       if (isModal && (detectAuthOrLoginBlock(styleCache) || authTextPattern.test(txt))) {
+        if (isFullAutoHost) {
+          return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: fpKey, evidenceFlags: ['oauth-text'] });
+        }
         metrics.observations.busy = true;
         return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
           surface: 'modal', evidenceFlags: ['oauth-text'],
         });
       }
-      if (isModal && (bindingConsentPattern.test(txt) || containerDestructiveOrPaymentPattern.test(txt) || decisionOtherAccountContextPattern.test(txt))) {
+      if (isModal && isFullAutoHost) {
+        if (bindingConsentPattern.test(txt)) {
+          return humanOnlyHold('tool-approval', 'modal', 'binding-consent', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+        }
+        if (containerPaymentPattern.test(txt)) {
+          return humanOnlyHold('tool-approval', 'modal', 'payment', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+        }
+        if (decisionOtherAccountContextPattern.test(txt)) {
+          return humanOnlyHold('account-mismatch', 'modal', 'other-account', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+        }
+      } else if (isModal && (bindingConsentPattern.test(txt) || containerDestructiveOrPaymentPattern.test(txt) || decisionOtherAccountContextPattern.test(txt))) {
         metrics.observations.busy = true;
         return result('blocked', '检测到高风险操作、协议签署或非本人账号确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
           surface: 'modal', evidenceFlags: ['approval-card', 'safety-guard'],
         });
       }
-      const isRoutineMatch = toolDialogPattern.test(txt) || routineTextOnlyToolPattern.test(clean(txt));
-      if (!isRoutineMatch) return null;
-      // Avoid triggering on quoted code blocks inside ordinary prose.
-      if (!isModal && el.querySelector?.('pre, blockquote')) {
-        const stripped = String(el.textContent || '').trim();
-        let nonQuoted = stripped;
-        for (const q of el.querySelectorAll('pre, blockquote')) {
-          const qt = q.textContent || '';
-          if (qt) nonQuoted = nonQuoted.replace(qt, ' ');
-        }
-        if (!toolDialogPattern.test(nonQuoted) && !routineTextOnlyToolPattern.test(clean(nonQuoted))) return null;
-      }
-      if (!isModal && (detectAuthOrLoginBlock(styleCache) || authTextPattern.test(txt))) {
-        metrics.observations.busy = true;
-        return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
-          surface: 'inline-card', evidenceFlags: ['oauth-text'],
-        });
-      }
-      if (!isModal && (bindingConsentPattern.test(txt) || containerDestructiveOrPaymentPattern.test(txt) || decisionOtherAccountContextPattern.test(txt))) {
-        metrics.observations.busy = true;
-        return result('blocked', '检测到高风险操作、协议签署或非本人账号确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
-          surface: 'inline-card', evidenceFlags: ['approval-card', 'safety-guard'],
-        });
+      if (!isModal && clickableDecision && (clickableDecision.container === el || el.contains?.(clickableDecision.container) || clickableDecision.container.contains?.(el))) {
+        return null;
       }
       const ctrlNodes = el.querySelectorAll?.('button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], input[type="radio"], label') || [];
       let classifiedCount = 0;
+      let hasDisabledOrNonInteractiveCtrl = false;
+      let hasClickableSemanticCtrl = false;
       for (let i = 0; i < ctrlNodes.length; i++) {
         const c = ctrlNodes[i];
         const lbl = extractOptionText(c, 120) || c.getAttribute?.('aria-label') || '';
         if (!lbl) continue;
-        if (buttonDestructiveOrPaymentPattern.test(lbl) || highRiskActionOptionPattern.test(lbl)) {
+        if (isFullAutoHost) {
+          if (buttonPaymentPattern.test(lbl)) {
+            return humanOnlyHold('tool-approval', isModal ? 'modal' : 'inline-card', 'payment', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+          }
+          if (decisionOtherAccountOptPattern.test(lbl)) {
+            return humanOnlyHold('account-mismatch', isModal ? 'modal' : 'inline-card', 'other-account', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+          }
+        } else if (buttonDestructiveOrPaymentPattern.test(lbl) || highRiskActionOptionPattern.test(lbl)) {
           metrics.observations.busy = true;
           return result('blocked', '检测到高风险操作确认选项，已拦截并等待人工处理。', 'decision-blocked-safety', {
             surface: isModal ? 'modal' : 'inline-card', evidenceFlags: ['approval-card', 'safety-guard'],
           });
         }
+        let pointerNone = false;
+        try { pointerNone = getCachedStyle(c, styleCache)?.pointerEvents === 'none'; } catch {}
+        const isDisabledCtrl = Boolean(
+          c.disabled || c.matches?.(':disabled') || isMdcDisabled(c)
+          || c.closest?.('[inert], [aria-disabled="true"]')
+          || c.getAttribute?.('aria-busy') === 'true' || c.getAttribute?.('data-loading') === 'true'
+          || pointerNone
+        );
+        if (isDisabledCtrl) hasDisabledOrNonInteractiveCtrl = true;
+        else if (c.matches?.('button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], input[type="radio"]')) hasClickableSemanticCtrl = true;
         if (classifyOptionText(lbl)) classifiedCount++;
       }
-      if (!isModal && classifiedCount < 2 && !routineTextOnlyToolPattern.test(clean(txt))
+      const hasNonInteractiveFound = Boolean(
+        found?.groupContainer && found.groupAllows?.[0] && !found.groupAllows[0].isInteractive
+        && (el === found.groupContainer || el.contains?.(found.groupContainer) || found.groupContainer.contains?.(el))
+      );
+      if (hasNonInteractiveFound) {
+        hasDisabledOrNonInteractiveCtrl = true;
+        const foundCount = (found.groupAllows?.length || 0) + (found.groupDenies?.length || 0) + (found.groupOthers?.length || 0);
+        if (foundCount > classifiedCount) classifiedCount = foundCount;
+      }
+      const isRoutineMatch = toolDialogPattern.test(txt) || routineTextOnlyToolPattern.test(clean(txt));
+      let nonQuoted = String(el.textContent || '').trim();
+      if (!isModal && el.querySelector?.('pre, blockquote')) {
+        for (const q of el.querySelectorAll('pre, blockquote')) {
+          const qt = q.textContent || '';
+          if (qt) nonQuoted = nonQuoted.replace(qt, ' ');
+        }
+      }
+      const isFullAutoUnclickable = isFullAutoHost && (
+        isRoutineMatch
+        || (isModal && found?.modalPending)
+        || (classifiedCount >= 2 && (found?.modalPending || hasDisabledOrNonInteractiveCtrl))
+        || (hasDisabledOrNonInteractiveCtrl && ctrlNodes.length >= 2 && (dotDecisionPromptPattern.test(nonQuoted) || extendedDecisionPromptPattern.test(nonQuoted)))
+        || (fullAutoTextOnlyQuestionPattern.test(nonQuoted) && /[?？]/.test(nonQuoted) && !hasClickableSemanticCtrl)
+      );
+      if (!isFullAutoHost ? !isRoutineMatch : !isFullAutoUnclickable) return null;
+      // Avoid triggering on quoted code blocks inside ordinary prose.
+      if (!isModal && !isFullAutoHost && el.querySelector?.('pre, blockquote')) {
+        if (!toolDialogPattern.test(nonQuoted) && !routineTextOnlyToolPattern.test(clean(nonQuoted))) return null;
+      }
+      if (!isModal && el.querySelector?.('pre, blockquote') && !hasDisabledOrNonInteractiveCtrl && !hasNonInteractiveFound) {
+        if (!toolDialogPattern.test(nonQuoted) && !routineTextOnlyToolPattern.test(clean(nonQuoted))
+            && !(isFullAutoHost && fullAutoTextOnlyQuestionPattern.test(nonQuoted) && /[?？]/.test(nonQuoted))) return null;
+      }
+      if (!isModal && (detectAuthOrLoginBlock(styleCache) || authTextPattern.test(txt))) {
+        if (isFullAutoHost) {
+          return humanOnlyHold('oauth-or-login', 'inline-card', 'oauth-text', { fingerprintKey: fpKey, evidenceFlags: ['oauth-text'] });
+        }
+        metrics.observations.busy = true;
+        return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', {
+          surface: 'inline-card', evidenceFlags: ['oauth-text'],
+        });
+      }
+      if (!isModal && isFullAutoHost) {
+        if (bindingConsentPattern.test(txt)) {
+          return humanOnlyHold('tool-approval', 'inline-card', 'binding-consent', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+        }
+        if (containerPaymentPattern.test(txt)) {
+          return humanOnlyHold('tool-approval', 'inline-card', 'payment', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+        }
+        if (decisionOtherAccountContextPattern.test(txt)) {
+          return humanOnlyHold('account-mismatch', 'inline-card', 'other-account', { fingerprintKey: fpKey, evidenceFlags: ['approval-card', 'safety-guard'] });
+        }
+      } else if (!isModal && (bindingConsentPattern.test(txt) || containerDestructiveOrPaymentPattern.test(txt) || decisionOtherAccountContextPattern.test(txt))) {
+        metrics.observations.busy = true;
+        return result('blocked', '检测到高风险操作、协议签署或非本人账号确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
+          surface: 'inline-card', evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
+      if (!isModal && !isFullAutoHost && classifiedCount < 2 && !routineTextOnlyToolPattern.test(clean(txt))
           && !/[?？]|\b(?:please\s+(?:allow|approve|confirm)|requires?\s+(?:your\s+)?(?:permission|approval))\b|请(?:你|您)?(?:允许|确认|授权)|是否(?:允许|授权)|等待(?:你|您)?(?:允许|确认|授权)/i.test(txt)) {
         return null;
       }
       const optionCount = classifiedCount >= 2 && classifiedCount <= 4 ? classifiedCount : undefined;
       const turnEl = el.closest?.(allTurnRootSelector) || el;
-      const keyBase = messageKey(turnEl) || fnv1a32Hex(clean(txt).slice(0, 240));
+      const keyBase = messageKey(turnEl) || fnv1a32Hex(fpKey);
       const takeoverAssistantToken = `unclickable:${keyBase}`;
       const surface = isModal ? 'modal'
         : el.matches?.('article, [data-message-author-role], model-response') ? 'assistant-turn' : 'inline-card';
@@ -2886,14 +3140,14 @@ export async function pageAction(args) {
           evidenceFlags: ['approval-card', 'unclickable-routine'],
         }),
         takeoverAssistantToken,
-        takeoverLanguage: detectLang(txt),
+        takeoverLanguage: detectLang(txt) || (isFullAutoHost ? 'en' : null),
       };
     };
 
     if (found?.dialog) {
       return evaluateCandidate(found.dialog, true);
     }
-    if (found?.groupContainer && !found.isDotChoice && found.isToolContainer) {
+    if (found?.groupContainer && !found.isDotChoice && (found.isToolContainer || isFullAutoHost)) {
       return evaluateCandidate(found.groupContainer, Boolean(found.groupContainer.closest?.(overlaySelector)));
     }
     const dialogs = document.querySelectorAll(overlaySelector);
@@ -2937,6 +3191,9 @@ export async function pageAction(args) {
     })();
     if (args.isTakeoverReply === true) {
       if (detectCaptchaOr2FABlock(scope)) {
+        if (isFullAutoHost) {
+          return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(scope), evidenceFlags: ['captcha-widget'] });
+        }
         metrics.observations.busy = true;
         return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: 'modal', evidenceFlags: ['captcha-widget'] });
       }
@@ -2946,7 +3203,7 @@ export async function pageAction(args) {
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'inline-card', evidenceFlags: ['oauth-text', 'inline-oauth'] });
     }
-    if (args.autoAllow !== true) {
+    if (args.autoAllow !== true && !isFullAutoHost) {
       const handover = tryReturnBrowserControl(scope);
       if (handover) return handover;
       const pendingApproval = findApprovalPrompt(scope);
@@ -2958,23 +3215,44 @@ export async function pageAction(args) {
       }
       return approvalWait(pendingApproval, 'auto-allow-off');
     }
+    if (isFullAutoHost && detectCaptchaOr2FABlock(scope)) {
+      return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(scope), evidenceFlags: ['captcha-widget'] });
+    }
     if (detectAuthOrLoginBlock(scope.styleCache)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(scope.styleCache), evidenceFlags: ['oauth-text'] });
+      }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'modal', evidenceFlags: ['oauth-text'] });
     }
     const found = findApprovalPrompt(scope);
     if (!found) {
+      if (isFullAutoHost) {
+        if (detectCaptchaOr2FABlock(scope)) {
+          return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(scope), evidenceFlags: ['captcha-widget'] });
+        }
+        const signInCard = findDotSignInCard(scope);
+        if (signInCard) {
+          return humanOnlyHold('oauth-or-login', signInCard.surface || 'inline-card', 'oauth-text', {
+            takeoverAssistantToken: signInCard.token,
+            fingerprintKey: clean(signInCard.text).slice(0, 240),
+            evidenceFlags: signInCard.surface === 'modal' ? ['role-dialog', 'sign-in-card', 'oauth-text'] : ['sign-in-card', 'oauth-text'],
+          });
+        }
+        return tryBuildUnclickableRoutineFallback(scope, null) || tryReturnBrowserControl(scope);
+      }
       return tryReturnBrowserControl(scope) || tryBuildUnclickableRoutineFallback(scope, null);
     }
-    if (found.isDotChoice && isDot && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
+    if (found.isDotChoice && (isDot || isFullAutoHost) && args.isTakeoverReply !== true && (args.decisionPolicy?.enabled === true || isFullAutoHost)) {
       const structured = findStructuredDecisionCandidate(scope);
       if (structured && (!found.groupContainer || structured.container === found.groupContainer || structured.container.contains?.(found.groupContainer) || found.groupContainer.contains?.(structured.container))) {
         return null;
       }
     }
     if (found.modalPending) {
-      return (found.dialog && tryReturnBrowserControl(scope, found.dialog))
-        || tryBuildUnclickableRoutineFallback(scope, found)
+      return (isFullAutoHost ? tryBuildUnclickableRoutineFallback(scope, found) : null)
+        || (found.dialog && tryReturnBrowserControl(scope, found.dialog))
+        || (!isFullAutoHost ? tryBuildUnclickableRoutineFallback(scope, found) : null)
         || approvalWait(found, 'non-routine');
     }
     const { groupAllows, groupDenies, groupContainer, isDotChoice, confirmButton, hasRadioControl } = found;
@@ -2995,7 +3273,14 @@ export async function pageAction(args) {
     const containerText = extractOptionText(modal || groupContainer, 4000);
     const turnText = turnRoot && turnRoot !== (modal || groupContainer) ? extractOptionText(turnRoot, 4000) : containerText;
     const scopeText = `${containerText}\n${turnText}`;
+    const surface = modal ? 'modal'
+      : groupContainer?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     if (bindingConsentPattern.test(containerText) || bindingConsentPattern.test(turnText)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('tool-approval', modal ? 'modal' : surface, 'binding-consent', {
+          ...approvalCount(found), fingerprintKey: clean(containerText).slice(0, 240), evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
       if (args.autoAllowPromptFallback === true && isDot) {
         metrics.observations.busy = true;
         return result('blocked', '检测到需要签署协议或绑定条款确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
@@ -3004,7 +3289,22 @@ export async function pageAction(args) {
       }
       return approvalWait(found, 'safety-guard');
     }
-    if (containerDestructiveOrPaymentPattern.test(containerText) || containerDestructiveOrPaymentPattern.test(turnText)) {
+    if (isFullAutoHost) {
+      const cardScopeEl = modal || groupContainer;
+      const rawCardBtns = [...(cardScopeEl?.querySelectorAll?.('button, [role="button"], input[type="submit"], input[type="button"]') || [])];
+      const hasRawPaymentButton = rawCardBtns.some(b => buttonPaymentPattern.test(clean(extractOptionText(b, 120) || b.value || b.getAttribute?.('aria-label') || '')));
+      const hasRawOtherAccountButton = rawCardBtns.some(b => decisionOtherAccountOptPattern.test(clean(extractOptionText(b, 120) || b.value || b.getAttribute?.('aria-label') || '')));
+      if (containerPaymentPattern.test(containerText) || containerPaymentPattern.test(turnText) || hasRawPaymentButton) {
+        return humanOnlyHold('tool-approval', modal ? 'modal' : surface, 'payment', {
+          ...approvalCount(found), fingerprintKey: clean(containerText).slice(0, 240), evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
+      if (decisionOtherAccountContextPattern.test(scopeText) || hasRawOtherAccountButton) {
+        return humanOnlyHold('account-mismatch', modal ? 'modal' : surface, 'other-account', {
+          ...approvalCount(found), fingerprintKey: clean(containerText).slice(0, 240), evidenceFlags: ['approval-card', 'safety-guard'],
+        });
+      }
+    } else if (containerDestructiveOrPaymentPattern.test(containerText) || containerDestructiveOrPaymentPattern.test(turnText)) {
       if (args.autoAllowPromptFallback === true && isDot) {
         metrics.observations.busy = true;
         return result('blocked', '检测到高风险删除或支付/扣款确认，已拦截并等待人工处理。', 'decision-blocked-safety', {
@@ -3020,9 +3320,12 @@ export async function pageAction(args) {
       || /\b(?:re-?authorize|sign[\s-]?in|log[\s-]?in|oauth|account[\s-]?linking|requires?\s+account[\s-]?linking|link\s+(?:your\s+)?(?:account|accounts|repo|repository)|connect\s+(?:to|with|account|repo|repository)|allow\s+connection|continue\s+with)\b|去授权|重新授权|授权登录|同意登录|同意并登录|去登录|重新登录|授予权限|授权给\s*\S+|连接账号|关联账号|绑定账号|允许连接|连接仓库/i.test(targetCore)
       || ((/\b(?:authoriz(?:e|ation)|grant\s+(?:access|permission)|connect|link|access)\b|授权|连接|绑定|关联|授权给/i.test(targetCore)) && oauthKeywordPattern.test(targetCore))
     );
-    const surface = modal ? 'modal'
-      : groupContainer?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     if (isAuthOption || authTextPattern.test(scopeText)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('oauth-or-login', modal ? 'modal' : surface, 'oauth-text', {
+          ...approvalCount(found), fingerprintKey: clean(containerText).slice(0, 240), evidenceFlags: ['oauth-text'],
+        });
+      }
       if (isDot && args.autoAuthorizeTakeover === true) {
         return tryReturnBrowserControl(scope)
           || checkTakeoverConversationPrompt(true, scope)
@@ -3037,20 +3340,27 @@ export async function pageAction(args) {
       || (target.info.kind === 'allow' && (target.info.highConfidence || (isDot && groupDenies.length > 0) || isDotChoice));
     const optionKind = /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in|during)\s+(?:the\s+rest\s+of\s+)?(?:this\s+)?(?:conversation|chat|session|thread)\b|^allow\s+this\s+(?:conversation|chat|session|thread)\b|^(?:在)?(?:本|此)(?:会话|对话|聊天|轮会话|次会话|次对话)(?:中)?允许|^允许(?:本|此)(?:会话|对话|聊天)/i.test(targetCore)
       ? 'allow-conversation' : (['always-allow', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in'].includes(target.info.kind) ? target.info.kind : 'other');
-    if (modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found, 'non-routine');
+    if (!isFullAutoHost && modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found, 'non-routine');
     const scopeCaptchaEl = modal || turnRoot || groupContainer;
     const hasLiveWidgetOrInput = Boolean(
       document.querySelector(captchaWidgetSelector)
       || scopeCaptchaEl?.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
+      || (isFullAutoHost && visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, scope.styleCache).length > 0)
     );
-    const activeCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true) ? strictCaptchaPattern : captchaOr2FAPattern;
-    if (hasLiveWidgetOrInput || activeCaptchaPattern.test(turnText) || activeCaptchaPattern.test(containerText)) {
+    const activeCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
+    if (hasLiveWidgetOrInput || activeCaptchaPattern.test(turnText) || activeCaptchaPattern.test(containerText)
+        || (isFullAutoHost && (humanOnlyPasswordOr2FAPattern.test(turnText) || humanOnlyPasswordOr2FAPattern.test(containerText)))) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('captcha-or-2fa', modal ? 'modal' : surface, 'captcha-widget', {
+          ...approvalCount(found), fingerprintKey: clean(containerText).slice(0, 240), evidenceFlags: ['captcha-widget'],
+        });
+      }
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: modal ? 'modal' : surface, evidenceFlags: ['captcha-widget'] });
     }
-    if (captchaOr2FAPattern.test(turnText) || captchaOr2FAPattern.test(containerText)) {
+    if (!isFullAutoHost && (captchaOr2FAPattern.test(turnText) || captchaOr2FAPattern.test(containerText))) {
       return (isDot && args.autoAuthorizeTakeover === true ? checkTakeoverConversationPrompt(true, scope) : null) || approvalWait(found, '2fa-text');
     }
-    if (!isRoutineKind) {
+    if (!isRoutineKind && !isFullAutoHost) {
       const unclickable = tryBuildUnclickableRoutineFallback(scope, found);
       if (unclickable) return unclickable;
       metrics.observations.busy = true;
@@ -3059,6 +3369,21 @@ export async function pageAction(args) {
     if (!target.isInteractive) {
       const unclickable = tryBuildUnclickableRoutineFallback(scope, found);
       if (unclickable) return unclickable;
+      if (isFullAutoHost) {
+        const keyBase = messageKey(turnRoot) || fnv1a32Hex(clean(containerText).slice(0, 240));
+        const takeoverAssistantToken = `unclickable:${keyBase}`;
+        if (takeoverAssistantToken === args.lastTakeoverToken) {
+          return approvalWait(found, 'approval-unclickable-sent');
+        }
+        metrics.observations.busy = true;
+        return {
+          ...result('blocked', '检测到无法通过页面点击完成的常规工具授权提示，准备尝试提示词授权。', 'approval-unclickable', {
+            surface, ...approvalCount(found), evidenceFlags: ['approval-card', 'unclickable-routine'],
+          }),
+          takeoverAssistantToken,
+          takeoverLanguage: detectLang(containerText) || 'en',
+        };
+      }
     }
     const nowMs = Date.now();
     const cardMap = (globalThis.__agentContinueAllowedCards ??= new WeakMap());
@@ -3072,7 +3397,7 @@ export async function pageAction(args) {
       return result('busy', '已提交许可，等待页面更新。', 'agent-busy', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'allow-options', 'approval-settling'] });
     }
     const choiceClicks = isDotChoice ? (globalThis.__agentContinueChoiceCardClicks ??= new WeakSet()) : null;
-    if (isDotChoice && (
+    if (!isFullAutoHost && isDotChoice && (
       choiceClicks.has(groupContainer)
       || choiceClicks.has(target.pillEl)
       || groupContainer.getAttribute('data-agent-continue-choice-clicked') === '1'
@@ -3087,7 +3412,7 @@ export async function pageAction(args) {
     const currentTurnKey = assistantState(scope).assistantToken || '';
     if (persistent) {
       const clicks = (globalThis.__agentContinuePersistentModalClicks ??= new WeakSet());
-      if (clicks.has(modal || groupContainer) || clicks.has(target.pillEl)) {
+      if (!isFullAutoHost && (clicks.has(modal || groupContainer) || clicks.has(target.pillEl))) {
         if (modal && modalTextKey) {
           const prev = modalRetryState.get(modalTextKey);
           // A previously clicked node can reappear after an in-place replacement.
@@ -3095,7 +3420,7 @@ export async function pageAction(args) {
         }
         return tryBuildUnclickableRoutineFallback(scope, found) || approvalWait(found, 'approval-repeated');
       }
-      if (modal) {
+      if (!isFullAutoHost && modal) {
         const prev = modalRetryState.get(modalTextKey);
         // A same-text replacement can detach the clicked node before a rescan marks it stuck.
         if (prev && (prev.stuckOpen || prev.node === null) && !prev.sawClosed
@@ -4550,7 +4875,7 @@ export async function pageAction(args) {
   };
   try {
     const actionResult = await action();
-    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(actionResult.diagnosticCode)
+    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(actionResult.diagnosticCode)
       ? actionResult.diagnosticCode : resultReason(actionResult.status);
     const value = { ...actionResult, diagnosticProgress: diagnosticProgress() };
     if (invocation) {

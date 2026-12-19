@@ -254,3 +254,126 @@ test('worker waits without dispatching and rejects stale approval messages', asy
   assert.equal((await sendMsg({ type: 'DIALOG_EXCEPTION', kind: 'oauth-popup' }, bound)).ok, true);
   assert.equal((await sendMsg({ type: 'GET_STATE' })).job.enabled, false);
 });
+
+test('ChatGPT fullAutoApproval clicks non-routine/4-opt/radio/decision cards, emits approval-unclickable, and holds human-only with 0 clicks', async () => {
+  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
+  try {
+    const context = await browser.newContext();
+    await context.route('**/*', route => route.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><html><body>
+      <main id="chat"></main>
+      <form data-chatgpt-composer><textarea id="prompt-textarea"></textarea><button type="button" data-testid="send-button">Send</button></form>
+      </body></html>` }));
+    const page = await context.newPage();
+    await page.goto(chatUrl);
+    const base = { expectedUrl: chatUrl, mode: 'check', sendMethod: 'auto', prompt, stopMarkers: [] };
+
+    // Non-routine ChatGPT modal -> flag off stays approval-required, flag on clicks Always allow
+    await page.evaluate(() => {
+      window.__cgClicks = [];
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      dlg.innerHTML = '<p>Authorize ChatGPT to use the selected workspace</p><button id="a">Always allow</button><button id="o">Allow once</button><button id="d">Deny</button>';
+      dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__cgClicks.push(b.textContent)));
+      document.body.append(dlg);
+    });
+    assert.equal((await page.evaluate(pageAction, { ...base, fullAutoApproval: false })).diagnosticCode, 'approval-required');
+    assert.deepEqual(await page.evaluate(() => window.__cgClicks), []);
+    const cgAllow = await page.evaluate(pageAction, { ...base, fullAutoApproval: true, autoAllow: true });
+    assert.equal(cgAllow.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(cgAllow));
+    assert.equal(cgAllow.optionCount, 3);
+    assert.equal(cgAllow.optionKind, 'always-allow');
+    assert.deepEqual(await page.evaluate(() => window.__cgClicks), ['Always allow']);
+
+    // 4-option ChatGPT tool card -> Always allow
+    await page.evaluate(() => {
+      document.querySelector('[role="dialog"]').remove();
+      window.__cg4Clicks = [];
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      dlg.innerHTML = '<p>Allow ChatGPT to delete stale branch?</p><button>Always allow</button><button>Allow for this conversation</button><button>Allow once</button><button>Deny</button>';
+      dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__cg4Clicks.push(b.textContent)));
+      document.body.append(dlg);
+    });
+    const cg4 = await page.evaluate(pageAction, { ...base, fullAutoApproval: true, autoAllow: true });
+    assert.equal(cg4.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(cg4));
+    assert.equal(cg4.optionCount, 4);
+    assert.deepEqual(await page.evaluate(() => window.__cg4Clicks), ['Always allow']);
+
+    // Radio + Confirm on ChatGPT
+    await page.evaluate(() => {
+      document.querySelector('[role="dialog"]').remove();
+      window.__cgRadio = [];
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      dlg.innerHTML = '<p>Allow ChatGPT to run deploy_check?</p><div role="radiogroup">'
+        + '<label><input type="radio" name="p" value="always"> Always allow</label>'
+        + '<label><input type="radio" name="p" value="once"> Allow once</label>'
+        + '<label><input type="radio" name="p" value="deny"> Deny</label></div>'
+        + '<button type="button" id="c" disabled>Confirm</button>';
+      const c = dlg.querySelector('#c');
+      dlg.querySelectorAll('input[type="radio"]').forEach(r => r.addEventListener('change', () => {
+        window.__cgRadio.push(r.value);
+        setTimeout(() => { c.disabled = false; }, 10);
+      }));
+      c.addEventListener('click', () => { window.__cgRadio.push('confirm'); dlg.remove(); });
+      document.body.append(dlg);
+    });
+    const cgRadio = await page.evaluate(pageAction, { ...base, fullAutoApproval: true });
+    assert.equal(cgRadio.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(cgRadio));
+    assert.deepEqual(await page.evaluate(() => window.__cgRadio), ['always', 'confirm']);
+
+    // ChatGPT decision card -> first non-deny/wait/defer/other + release-bundled allowed
+    await page.evaluate(() => {
+      window.__cgDec = [];
+      document.getElementById('chat').innerHTML = '<article data-message-author-role="user" data-message-id="cg-u1">Ship check</article>'
+        + '<article data-message-author-role="assistant" data-message-id="cg-a1"><p>Which option should I choose?</p>'
+        + '<div><button type="button">Wait for review</button><button type="button">Other...</button><button type="button">Deploy to production now</button><button type="button">Keep draft</button></div></article>';
+      document.querySelectorAll('#chat button').forEach(b => b.addEventListener('click', () => window.__cgDec.push(b.textContent)));
+    });
+    const cgDec = await page.evaluate(pageAction, { ...base, fullAutoApproval: true });
+    assert.equal(cgDec.diagnosticCode, 'decision-policy-acted', JSON.stringify(cgDec));
+    assert.deepEqual(await page.evaluate(() => window.__cgDec), ['Deploy to production now']);
+
+    // ChatGPT unclickable card -> approval-unclickable with token & language
+    await page.evaluate(() => {
+      document.getElementById('chat').innerHTML = '<article data-message-author-role="user" data-message-id="cg-u2">Check</article>'
+        + '<article data-message-author-role="assistant" data-message-id="cg-a2"><p>Allow ChatGPT to run custom_tool?</p>'
+        + '<button disabled>Always allow</button><button disabled>Deny</button></article>';
+    });
+    const cgUnclick = await page.evaluate(pageAction, { ...base, fullAutoApproval: true, autoAllowPromptFallback: false });
+    assert.equal(cgUnclick.status, 'blocked', JSON.stringify(cgUnclick));
+    assert.equal(cgUnclick.diagnosticCode, 'approval-unclickable', JSON.stringify(cgUnclick));
+    assert.ok(cgUnclick.takeoverAssistantToken?.startsWith('unclickable:'));
+    assert.equal(cgUnclick.takeoverLanguage, 'en');
+
+    // ChatGPT human-only categories -> hold-human-only with 0 clicks
+    for (const [label, html, expectType] of [
+      ['oauth', '<div role="dialog" aria-modal="true"><p>Sign in to your account to continue</p><button>Authorize</button></div>', 'oauth-or-login'],
+      ['captcha', '<div role="dialog" aria-modal="true"><p>Please verify you are human (Turnstile)</p><button>Always allow</button><button>Deny</button></div>', 'captcha-or-2fa'],
+      ['password', '<div role="dialog" aria-modal="true"><p>Enter password to unlock</p><input type="password" /><button>Always allow</button><button>Deny</button></div>', 'captcha-or-2fa'],
+      ['payment', '<div role="dialog" aria-modal="true"><p>Complete your purchase ($20.00)</p><button>Pay $20</button><button>Cancel</button></div>', 'tool-approval'],
+      ['consent', '<div role="dialog" aria-modal="true"><p>Please sign this agreement. Electronic signature required.</p><button>Always allow</button><button>Deny</button></div>', 'tool-approval'],
+      ['other-account', '<div role="dialog" aria-modal="true"><p>Signed in as someone else\'s account. Submit anyway?</p><button>Always allow</button><button>Deny</button></div>', 'account-mismatch'],
+    ]) {
+      await page.evaluate(markup => {
+        document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+        document.getElementById('chat').innerHTML = '';
+        window.__cgHoClicks = 0;
+        const wrap = document.createElement('div');
+        wrap.innerHTML = markup;
+        const dlg = wrap.firstElementChild;
+        dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__cgHoClicks++));
+        document.body.append(dlg);
+      }, html);
+      const res = await page.evaluate(pageAction, { ...base, fullAutoApproval: true, autoAllow: true });
+      assert.equal(res.status, 'busy', label + ': ' + JSON.stringify(res));
+      assert.equal(res.diagnosticCode, 'hold-human-only', label + ': ' + JSON.stringify(res));
+      assert.equal(res.requestType, expectType, label + ': ' + JSON.stringify(res));
+      assert.ok(res.decisionFingerprint, label + ' fingerprint');
+      assert.equal(await page.evaluate(() => window.__cgHoClicks), 0, label + ' must click 0 times');
+    }
+  } finally { await browser.close(); }
+});

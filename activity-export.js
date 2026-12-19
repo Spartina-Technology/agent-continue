@@ -10,7 +10,7 @@ const EVENTS = new Set([
   'reply-complete', 'limit-reached', 'queue-complete', 'marker-reached',
   'target-closed', 'quiet', 'skipped', 'done', 'stopped', 'browser-restored',
   'interrupted', 'cancelled', 'ready', 'replaced', 'scheduler-error', 'timing-diagnostics', 'auto-allowed', 'takeover-replied', 'exception-detected', 'bridge-heal',
-  'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked',
+  'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'held-human-only',
 ]);
 const DIAGNOSTICS = new Set([
   'adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft',
@@ -25,7 +25,7 @@ const DIAGNOSTICS = new Set([
   'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge',
   'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused',
   'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety',
-  'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked',
+  'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only',
 ]);
 const TARGET_KINDS = new Set(['dot', 'chatgpt', 'gemini', 'claude']);
 const RUN_KINDS = new Set(['send', 'takeover-reply', 'reply-check', 'approval-check', 'check']);
@@ -36,7 +36,7 @@ const REQUEST_TYPES = new Set(DECISION_REQUEST_TYPES);
 const POLICY_OUTCOMES = new Set(DECISION_POLICY_OUTCOMES);
 const EVIDENCE_FLAGS = new Set(['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'multiple-composers', 'composer-present', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine']);
 const BOUNDED_DIAG_COUNTS = ['sentCount', 'manualSentCount', 'unknownCount', 'consecutiveTakeoverReplies', 'suppressedCount', 'domWrites', 'textChunks'];
-const BOUNDED_DIAG_FLAGS = ['enabled', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'tabBound', 'composerPresent', 'manualReply'];
+const BOUNDED_DIAG_FLAGS = ['enabled', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'fullAutoApproval', 'tabBound', 'composerPresent', 'manualReply'];
 
 const validTime = value => Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000;
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -182,6 +182,18 @@ function sanitizeSummary(raw, includeTimestamps, origin) {
   return summary;
 }
 
+const PAGE_PERF_KEYS = ['longTasks', 'maxLongTaskMs', 'scanCount', 'scanMsMax', 'scanMsP95'];
+function sanitizePagePerf(raw) {
+  if (!record(raw)) return null;
+  const output = {};
+  for (const key of PAGE_PERF_KEYS) {
+    const val = own(raw, key);
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    output[key] = Math.min(100_000_000, val);
+  }
+  return output;
+}
+
 function sanitizeEnvironment(raw) {
   if (!record(raw)) return null;
   const output = {};
@@ -233,6 +245,7 @@ export function buildActivityExport(options = {}) {
   const diagnosticsHealth = own(input, 'diagnosticsHealth');
   const extensionVersion = own(input, 'extensionVersion');
   const environment = sanitizeEnvironment(own(input, 'environment'));
+  const pagePerf = sanitizePagePerf(own(input, 'pagePerf'));
   const clock = own(input, 'now');
   const timestamps = own(input, 'includeTimestamps');
   const now = clock === undefined ? Date.now() : clock;
@@ -306,6 +319,7 @@ export function buildActivityExport(options = {}) {
     } : {}),
     ...(summary ? { summary } : {}),
     ...(nativeBridge ? { nativeBridge } : {}),
+    ...(pagePerf ? { pagePerf } : {}),
     coverage,
     diagnosticsHealth: {
       writeFailures: Number.isSafeInteger(writeFailures) && writeFailures >= 0 ? writeFailures : 0,

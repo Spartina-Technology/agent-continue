@@ -32,6 +32,19 @@ function editorCost(delivery) {
   };
 }
 
+const PAGE_PERF_KEYS = ['longTasks', 'maxLongTaskMs', 'scanCount', 'scanMsMax', 'scanMsP95'];
+function sanitizePagePerf(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const key of PAGE_PERF_KEYS) {
+    const desc = Object.getOwnPropertyDescriptor(raw, key);
+    const val = desc?.value;
+    if (!Number.isSafeInteger(val) || val < 0) return null;
+    out[key] = Math.min(100_000_000, val);
+  }
+  return out;
+}
+
 export function recovery(report) {
   const {sentEvents, confirmed} = latency(report);
   const {logs, deliveries} = report;
@@ -55,6 +68,7 @@ export function recovery(report) {
     lastDeliveryPreparing: preparing,
     lastDeliveryAwaitingReceipt: awaitingReceipt,
     lastEditorCost: editorCost(latest),
+    pagePerf: sanitizePagePerf(report.pagePerf),
     slowSentEvents: logs.filter(x => x.event === 'sent' && x.diagnostic?.durationMs > 600000).length,
     next: pending ? 'verify-original-before-resume' : job?.enabled === false ? 'preserve-pause'
       : awaitingReceipt ? 'check-original-receipt'

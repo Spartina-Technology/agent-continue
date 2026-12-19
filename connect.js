@@ -21,7 +21,7 @@ export function reportedDesktopScope(status) {
 export const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 export const BRIDGE_HOST_PATTERN = DEFAULT_BRIDGE_HOST_PATTERN;
 // Pin the bootstrapper and its payload to one release, including the CMD fallback.
-const BRIDGE_RELEASE = '5.14.0';
+const BRIDGE_RELEASE = '5.15.0';
 const BRIDGE_ASSETS = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v' + BRIDGE_RELEASE + '/';
 export const BRIDGE_ZIP_URL = BRIDGE_ASSETS + 'agent-continue-windows-bridge.zip';
 export const INSTALL_PS1_URL = BRIDGE_ASSETS + 'install-bridge.ps1';

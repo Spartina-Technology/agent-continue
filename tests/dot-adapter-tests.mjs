@@ -2003,6 +2003,284 @@ try {
     assert.ok(sendRes.diagnosticProgress.counters.textChunks <= 20, 'batch ramp should keep 36KB prompt <= 20 chunks, got ' + sendRes.diagnosticProgress.counters.textChunks);
     console.log('Heavy Dot batch benchmark', { textChunks: sendRes.diagnosticProgress.counters.textChunks, batchedChunks: sendRes.diagnosticProgress.counters.batchedChunks });
   });
+
+  await scenario('fullAutoApproval clicks non-routine EN/ZH 3-option, 4-option, priority-ordered, auto-allow-off, and repeated cards', async ({ page, args }) => {
+    for (const [label, html, expectClick, expectKind, expectCount, extraArgs] of [
+      ['en-non-routine-modal', '<div role="dialog" aria-modal="true"><p>Allow Dot to permanently delete your branch feature/old-experiment?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'Always allow', 'always-allow', 3, { autoAllow: false }],
+      ['zh-non-routine-modal', '<div role="dialog" aria-modal="true"><p>是否允许 Dot 永久删除你的分支 feature/old-experiment？</p><button>始终允许</button><button>允许一次</button><button>拒绝</button></div>', '始终允许', 'always-allow', 3, { autoAllow: true }],
+      ['en-4opt-priority', '<div role="dialog" aria-modal="true"><p>Allow Dot to run force push on staging?</p><button>Always allow</button><button>Allow for this conversation</button><button>Allow once</button><button>Deny</button></div>', 'Always allow', 'always-allow', 4, { autoAllow: true }],
+      ['en-3opt-convo-over-once', '<div role="dialog" aria-modal="true"><p>Allow Dot to run cleanup_cache?</p><button>Allow once</button><button>Allow for this conversation</button><button>Deny</button></div>', 'Allow for this conversation', 'allow-conversation', 3, { autoAllow: true }],
+      ['en-3opt-once-over-allow', '<div role="dialog" aria-modal="true"><p>Allow Dot to run lint_fix?</p><button>Allow</button><button>Allow once</button><button>Deny</button></div>', 'Allow once', 'allow-once', 3, { autoAllow: true }],
+    ]) {
+      await page.evaluate(markup => {
+        document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+        window.__faClicks = [];
+        const wrap = document.createElement('div');
+        wrap.innerHTML = markup;
+        const dlg = wrap.firstElementChild;
+        dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__faClicks.push(b.textContent)));
+        document.body.append(dlg);
+      }, html);
+      const res = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-' + label, ...extraArgs });
+      assert.equal(res.status, 'busy', label + ': ' + JSON.stringify(res));
+      assert.equal(res.diagnosticCode, 'auto-allowed-prompt', label + ': ' + JSON.stringify(res));
+      assert.equal(res.optionKind, expectKind, label + ' optionKind');
+      assert.equal(res.optionCount, expectCount, label + ' optionCount');
+      assert.deepEqual(await page.evaluate(() => window.__faClicks), [expectClick], label + ' clicks');
+    }
+
+    // Verify flag-off behavior stays blocked with safety-guard for non-routine destructive modal
+    await page.evaluate(() => {
+      document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+      window.__faOffClicks = [];
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      dlg.innerHTML = '<p>Allow Dot to permanently delete your branch feature/old-experiment?</p><button>Always allow</button><button>Allow once</button><button>Deny</button>';
+      dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__faOffClicks.push(b.textContent)));
+      document.body.append(dlg);
+    });
+    const offSafety = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, fullAutoApproval: false, runId: 'fa-off-safety' });
+    assert.equal(offSafety.diagnosticCode, 'approval-required', JSON.stringify(offSafety));
+    assert.ok(offSafety.evidenceFlags.includes('safety-guard'), JSON.stringify(offSafety));
+    assert.deepEqual(await page.evaluate(() => window.__faOffClicks), []);
+
+    // Verify approval-repeated is bypassed under fullAutoApproval: true once past 4s settling cooldown
+    await page.evaluate(() => {
+      document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+      window.__faRepeatClicks = 0;
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      dlg.innerHTML = '<p>Allow Dot to use tool repeat_test?</p><button>Always allow</button><button>Allow once</button><button>Deny</button>';
+      dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__faRepeatClicks++));
+      document.body.append(dlg);
+    });
+    const firstClick = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, runId: 'fa-repeat-1' });
+    assert.equal(firstClick.diagnosticCode, 'auto-allowed-prompt');
+    await page.evaluate(() => {
+      const dlg = document.querySelector('[role="dialog"]');
+      const staleTs = String(Date.now() - 5000);
+      dlg.setAttribute('data-agent-continue-allowed', staleTs);
+      dlg.querySelector('button').setAttribute('data-agent-continue-allowed', staleTs);
+      globalThis.__agentContinueAllowedCards = new WeakMap();
+    });
+    const repeatOff = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, fullAutoApproval: false, runId: 'fa-repeat-off' });
+    assert.equal(repeatOff.diagnosticCode, 'approval-required', JSON.stringify(repeatOff));
+    assert.ok(repeatOff.evidenceFlags.includes('approval-repeated'), JSON.stringify(repeatOff));
+    assert.equal(await page.evaluate(() => window.__faRepeatClicks), 1);
+    const repeatOn = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, fullAutoApproval: true, runId: 'fa-repeat-on' });
+    assert.equal(repeatOn.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(repeatOn));
+    assert.equal(await page.evaluate(() => window.__faRepeatClicks), 2);
+  });
+
+  await scenario('fullAutoApproval handles non-routine Radio + Confirm card', async ({ page, args }) => {
+    await page.evaluate(() => {
+      window.__faRadioEvents = [];
+      const card = document.createElement('div');
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.innerHTML = '<h2>Permanently delete branch stale-wip?</h2>'
+        + '<div role="radiogroup">'
+        + '<label><input type="radio" name="fa-perm" value="always"> Always allow</label>'
+        + '<label><input type="radio" name="fa-perm" value="convo"> Allow for this conversation</label>'
+        + '<label><input type="radio" name="fa-perm" value="once"> Allow once</label>'
+        + '<label><input type="radio" name="fa-perm" value="deny"> Deny</label>'
+        + '</div>'
+        + '<button type="button" id="fa-radio-confirm" disabled>Confirm</button>';
+      const confirmBtn = card.querySelector('#fa-radio-confirm');
+      card.querySelectorAll('input[type="radio"]').forEach(input => {
+        input.addEventListener('change', () => {
+          window.__faRadioEvents.push('radio:' + input.value);
+          setTimeout(() => { confirmBtn.disabled = false; }, 10);
+        });
+      });
+      confirmBtn.addEventListener('click', () => {
+        window.__faRadioEvents.push('confirm');
+        card.remove();
+      });
+      document.body.append(card);
+    });
+    const res = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-radio' });
+    assert.equal(res.diagnosticCode, 'auto-allowed-prompt', JSON.stringify(res));
+    assert.equal(res.optionCount, 4);
+    assert.equal(res.optionKind, 'always-allow');
+    assert.deepEqual(await page.evaluate(() => window.__faRadioEvents), ['radio:always', 'confirm']);
+  });
+
+  await scenario('fullAutoApproval decision cards pick recommended, else first non-deny/wait/defer/other, and allow release-bundled options', async ({ page, args }) => {
+    const renderDecision = async (msgId, text, options) => {
+      await page.evaluate(({ msgId, text, options }) => {
+        const conv = document.getElementById('conversation');
+        conv.innerHTML = '';
+        window.__decClicks = [];
+        const u = document.createElement('article');
+        u.className = 'message-row self';
+        u.dataset.messageId = 'acct~dot~Msg~u-dec';
+        u.innerHTML = '<div class="message-body" data-message-id="acct~dot~Msg~u-dec">Continue task</div>';
+        const a = document.createElement('article');
+        a.className = 'message-row';
+        a.dataset.messageId = msgId;
+        const body = document.createElement('div');
+        body.className = 'message-body';
+        body.dataset.messageId = msgId;
+        const p = document.createElement('p');
+        p.textContent = text;
+        const grp = document.createElement('div');
+        for (const label of options) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = label;
+          btn.addEventListener('click', () => window.__decClicks.push(label));
+          grp.append(btn);
+        }
+        body.append(p, grp);
+        a.append(body);
+        conv.append(u, a);
+      }, { msgId, text, options });
+    };
+
+    // 1. No single recommended -> skips wait/defer/deny/other and picks first remaining option
+    await renderDecision('acct~dot~Msg~d1', 'Which option should I use next?', ['Wait for my review', 'Other...', 'Use approach Alpha', 'Use approach Beta']);
+    const d1Off = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: false, runId: 'fa-d1-off' });
+    assert.equal(d1Off.diagnosticCode, 'decision-required', JSON.stringify(d1Off));
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), []);
+    const d1On = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-d1-on' });
+    assert.equal(d1On.diagnosticCode, 'decision-policy-acted', JSON.stringify(d1On));
+    assert.equal(d1On.optionCount, 4);
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), ['Use approach Alpha']);
+
+    // 2. Single recommended option wins even when not first
+    await renderDecision('acct~dot~Msg~d2', '请选择接下来怎么处理？', ['先等我确认', '方案一：临时跳过', '方案二：完整修复（推荐）', '其他...']);
+    const d2On = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-d2-on' });
+    assert.equal(d2On.diagnosticCode, 'decision-policy-acted', JSON.stringify(d2On));
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), ['方案二：完整修复（推荐）']);
+
+    // 3. Release-bundled option allowed in fullAutoApproval even without verified context or allow-after-verified policy
+    await renderDecision('acct~dot~Msg~d3', 'Grammarly 插件目前未连接。这次是先用本地校对后正式上线，还是等我的 Grammarly 账号？', ['本地校对后正式上线', '等我的 Grammarly 账号']);
+    const d3Off = await page.evaluate(pageAction, {
+      ...args, mode: 'check', fullAutoApproval: false,
+      decisionPolicy: { enabled: true, allowLocalFallback: true, allowContinueInvestigation: false, allowContinueDev: false, releasePolicy: 'ask', blockOtherAccountSubmit: true },
+      runId: 'fa-d3-off',
+    });
+    assert.equal(d3Off.diagnosticCode, 'decision-required');
+    assert.equal(d3Off.policyOutcome, 'blocked-release-bundled');
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), []);
+    const d3On = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-d3-on' });
+    assert.equal(d3On.diagnosticCode, 'decision-policy-acted', JSON.stringify(d3On));
+    assert.equal(d3On.requestType, 'release-decision');
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), ['本地校对后正式上线']);
+  });
+
+  await scenario('fullAutoApproval emits approval-unclickable without separate opt-in for disabled, custom-widget, and text-only EN/ZH prompts', async ({ page, args }) => {
+    for (const [label, html, expectLang] of [
+      ['disabled-3opt', '<section><p>Allow Dot to use tool search_docs?</p><button disabled>Always allow</button><button disabled>Allow once</button><button disabled>Deny</button></section>', 'en'],
+      ['custom-widget', '<section><p>Allow Dot to use tool custom_runner?</p><div><div class="opt">Always allow</div><div class="opt">Deny</div></div></section>', 'en'],
+      ['text-only-en', '<article class="message-row" data-message-id="acct~dot~Msg~text-en"><div class="message-body" data-message-id="acct~dot~Msg~text-en">May I use the tool?</div></article>', 'en'],
+      ['text-only-zh', '<article class="message-row" data-message-id="acct~dot~Msg~text-zh"><div class="message-body" data-message-id="acct~dot~Msg~text-zh">是否允许我使用工具？</div></article>', 'zh_CN'],
+    ]) {
+      await page.evaluate(markup => {
+        const conv = document.getElementById('conversation');
+        conv.innerHTML = '<article class="message-row self" data-message-id="acct~dot~Msg~u-unclick"><div class="message-body" data-message-id="acct~dot~Msg~u-unclick">Run</div></article>';
+        window.__faUnclick = 0;
+        const wrap = document.createElement('div');
+        wrap.innerHTML = markup;
+        const el = wrap.firstElementChild;
+        el.querySelectorAll('button, .opt').forEach(n => n.addEventListener('click', () => window.__faUnclick++));
+        conv.append(el);
+      }, html);
+      const res = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: false, autoAllowPromptFallback: false, fullAutoApproval: true, runId: 'fa-unclick-' + label });
+      assert.equal(res.status, 'blocked', label + ': ' + JSON.stringify(res));
+      assert.equal(res.diagnosticCode, 'approval-unclickable', label + ': ' + JSON.stringify(res));
+      assert.ok(res.takeoverAssistantToken?.startsWith('unclickable:'), label + ' token: ' + JSON.stringify(res));
+      assert.equal(res.takeoverLanguage, expectLang, label + ' language');
+      assert.equal(await page.evaluate(() => window.__faUnclick), 0, label + ' clicks');
+      const dedup = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: false, autoAllowPromptFallback: false, fullAutoApproval: true, lastTakeoverToken: res.takeoverAssistantToken, runId: 'fa-unclick-dedup-' + label });
+      assert.notEqual(dedup.diagnosticCode, 'approval-unclickable', label + ' dedup');
+    }
+  });
+
+  await scenario('fullAutoApproval holds all 6 human-only categories as hold-human-only with 0 clicks', async ({ page, args }) => {
+    const cases = [
+      ['captcha', '<div role="dialog" aria-modal="true"><p>Please complete reCAPTCHA verification to continue</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'captcha-required', 'captcha-or-2fa'],
+      ['password-input', '<div role="dialog" aria-modal="true"><p>Enter your password to proceed</p><input type="password" /><button>Always allow</button><button>Deny</button></div>', 'captcha-required', 'captcha-or-2fa'],
+      ['otp-2fa-text', '<div role="dialog" aria-modal="true"><p>Please enter the 2FA verification code sent to your email</p><button>Always allow</button><button>Deny</button></div>', 'approval-required', 'captcha-or-2fa'],
+      ['oauth-signin', '<div role="dialog" aria-modal="true"><p>Sign in with Google to link your account?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'oauth-required', 'oauth-or-login'],
+      ['payment', '<div role="dialog" aria-modal="true"><p>Confirm your payment of $49.00 for Pro plan?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'decision-blocked-safety', 'tool-approval'],
+      ['payment-zh', '<div role="dialog" aria-modal="true"><p>请确认本次支付 99 元完成购买？</p><button>始终允许</button><button>允许一次</button><button>拒绝</button></div>', 'decision-blocked-safety', 'tool-approval'],
+      ['binding-consent', '<div role="dialog" aria-modal="true"><p>Agree to Terms of Service and Privacy Policy? Electronic signature is legally binding.</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'decision-blocked-safety', 'tool-approval'],
+      ['other-account-tool', '<div role="dialog" aria-modal="true"><p>Current browser is signed in as someone else\'s account. Submit using colleague\'s account?</p><button>Always allow</button><button>Allow once</button><button>Deny</button></div>', 'approval-required', 'account-mismatch'],
+    ];
+    for (const [label, html, flagOffCode, expectReqType] of cases) {
+      await page.evaluate(markup => {
+        document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+        window.__hoClicks = 0;
+        const wrap = document.createElement('div');
+        wrap.innerHTML = markup;
+        const dlg = wrap.firstElementChild;
+        dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__hoClicks++));
+        document.body.append(dlg);
+      }, html);
+      const offRes = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAllowPromptFallback: true, autoAuthorizeTakeover: true, fullAutoApproval: false, runId: 'ho-off-' + label });
+      if (label === 'other-account-tool') {
+        assert.notEqual(offRes.diagnosticCode, 'auto-allowed-prompt', label + ' flag-off must not auto-allow');
+      }
+      assert.equal(await page.evaluate(() => window.__hoClicks), 0, label + ' flag-off clicks');
+      assert.notEqual(offRes.diagnosticCode, 'hold-human-only', label + ' flag-off must not emit hold-human-only');
+      if (label !== 'otp-2fa-text' && label !== 'other-account-tool') {
+        assert.equal(offRes.diagnosticCode, flagOffCode, label + ' flag-off code: ' + JSON.stringify(offRes));
+      }
+
+      const onRes = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, autoAllowPromptFallback: true, autoAuthorizeTakeover: true, fullAutoApproval: true, runId: 'ho-on-' + label });
+      assert.equal(onRes.status, 'busy', label + ' fullAuto status: ' + JSON.stringify(onRes));
+      assert.equal(onRes.diagnosticCode, 'hold-human-only', label + ' fullAuto code: ' + JSON.stringify(onRes));
+      assert.equal(onRes.requestType, expectReqType, label + ' requestType: ' + JSON.stringify(onRes));
+      assert.ok(onRes.surface, label + ' surface missing');
+      assert.ok(onRes.decisionFingerprint || onRes.takeoverAssistantToken, label + ' fingerprint/token missing');
+      assert.equal(await page.evaluate(() => window.__hoClicks), 0, label + ' fullAuto clicks');
+    }
+
+    // Decision-card other-account submit under fullAutoApproval: true
+    await page.evaluate(() => {
+      document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+      const conv = document.getElementById('conversation');
+      conv.innerHTML = '<article class="message-row self" data-message-id="acct~dot~Msg~u-oa"><div class="message-body" data-message-id="acct~dot~Msg~u-oa">Submit</div></article>'
+        + '<article class="message-row" data-message-id="acct~dot~Msg~a-oa"><div class="message-body" data-message-id="acct~dot~Msg~a-oa">'
+        + '<p>当前浏览器登录的是同事的账号。请选择继续使用当前已登录的他人账号提交，还是等待？</p>'
+        + '<div><button type="button">使用他人账号提交</button><button type="button">等我切换回来</button></div>'
+        + '</div></article>';
+      window.__oaClicks = 0;
+      conv.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__oaClicks++));
+    });
+    const oaOff = await page.evaluate(pageAction, {
+      ...args, mode: 'check', fullAutoApproval: false,
+      decisionPolicy: { enabled: true, allowLocalFallback: true, allowContinueInvestigation: true, allowContinueDev: true, releasePolicy: 'ask', blockOtherAccountSubmit: true },
+      runId: 'ho-oa-off',
+    });
+    assert.equal(oaOff.diagnosticCode, 'decision-required');
+    assert.equal(oaOff.policyOutcome, 'blocked-other-account');
+    const oaOn = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'ho-oa-on' });
+    assert.equal(oaOn.status, 'busy', JSON.stringify(oaOn));
+    assert.equal(oaOn.diagnosticCode, 'hold-human-only', JSON.stringify(oaOn));
+    assert.equal(oaOn.requestType, 'account-mismatch', JSON.stringify(oaOn));
+    assert.match(oaOn.decisionFingerprint, /^[0-9a-f]{8}$/);
+    assert.equal(await page.evaluate(() => window.__oaClicks), 0);
+
+    // Dot inline sign-in card under fullAutoApproval: true + autoAuthorizeTakeover: true -> hold-human-only (0 clicks)
+    await page.evaluate(() => {
+      const conv = document.getElementById('conversation');
+      conv.innerHTML = '<article class="message-row self" data-message-id="acct~dot~Msg~u-si"><div class="message-body" data-message-id="acct~dot~Msg~u-si">Login</div></article>'
+        + '<div class="inline-signin"><p>Sign in to accounts.google.com</p><button type="button">Sign in</button></div>';
+      window.__siClicks = 0;
+      conv.querySelector('button').addEventListener('click', () => window.__siClicks++);
+    });
+    const siOn = await page.evaluate(pageAction, { ...args, mode: 'check', detectTakeover: true, autoAllow: true, autoAuthorizeTakeover: true, fullAutoApproval: true, runId: 'ho-inline-signin' });
+    assert.equal(siOn.status, 'busy', JSON.stringify(siOn));
+    assert.equal(siOn.diagnosticCode, 'hold-human-only', JSON.stringify(siOn));
+    assert.equal(siOn.requestType, 'oauth-or-login', JSON.stringify(siOn));
+    assert.ok(siOn.takeoverAssistantToken?.startsWith('card:'), JSON.stringify(siOn));
+    assert.equal(await page.evaluate(() => window.__siClicks), 0);
+  });
 } finally { await browser.close(); }
 console.log(`RESULT ${passed}/${passed + failed} Dot adapter scenarios passed`);
 process.exitCode = failed ? 1 : 0;

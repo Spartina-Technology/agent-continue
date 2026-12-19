@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.15.0] - 2026-12-18
+
+### Added & Fixed
+- **Opt-In `fullAutoApproval` Mode & Never-Pause Human-Only Holds (`config.js`, `adapter.js`, `background.js`, `popup.html`, `popup.js`, `i18n-*.js`, `activity-export.js`)**:
+  - Added fail-closed `fullAutoApproval: false` in `DEFAULT_CONFIG` (leaving `DEFAULT_DECISION_POLICY` and `autoAllow` `false`) with `#taskFullAutoApproval` and `applyFullAutoApprovalControls()` wiring in `#enableUnlimitedMode`, preserving `policyBlockOtherAccount`.
+  - Kept non-negotiable human-only steps (CAPTCHA, password/2FA, OAuth/sign-in, payment, binding legal consent, and other-account submit) at 0 clicks via `waiting-human` / `held-human-only` / `hold-human-only` diagnostics while keeping the task enabled instead of pausing.
+  - Added `FULL_AUTO_APPROVAL_REPLY_{ZH,EN}`, `FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_{ZH,EN}`, unclickable routine tool fallback, and `fullAutoApproval` unlimited takeover dedup (`tests/approval-boundary-tests.mjs`, `tests/auto-allow-optin-tests.mjs`, `tests/dot-adapter-tests.mjs`, `tests/execution-timeout-tests.mjs`, `tests/ui-v2-tests.mjs`).
+- **Bounded `PAGE_PERF_SAMPLE` Telemetry & `pagehide` Cleanup (`content.js`, `background.js`, `activity-export.js`, `scripts/activity-recovery.mjs`, `tests/page-perf-sample-tests.mjs`)**:
+  - Added `longtask` `PerformanceObserver` aggregation (`longTasks`, `maxLongTaskMs`) and a 64-sample rolling scan buffer (`scanCount`, `scanMsMax`, `scanMsP95`) emitted via `PAGE_PERF_SAMPLE` at most once per 60s without `setInterval`, degrading gracefully when `PerformanceObserver` is unavailable and tearing down observers/timers/listeners on `pagehide`.
+  - Added allowlisted `pagePerf` sanitization in `activity-export.js` and `scripts/activity-recovery.mjs` (non-negative safe integers capped at `100_000_000`).
+- **Version Parity & Flat MCP Payload Sync (`manifest.json`, `package*.json`, `bridge/*`, `native/desktop-commander/windows-full-mcp.mjs`, `native/bootstrap/payload/windows-full-mcp.mjs`, `docs/*`)**:
+  - Bumped extension, Bridge, `SERVER_VERSION`, flat MCP compatibility payload (`prepareCompatibilityPayload()`), public site builder, Draw.io SVGs, and docs to `5.15.0`.
+
 ## [5.14.0] - 2026-12-18
 
 ### Added & Fixed
