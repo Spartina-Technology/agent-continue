@@ -89,6 +89,7 @@ function fixture(options) {
       }
     });
     if(!options.noOwner)pm.dom.editor={view:pm};
+    if(options.pmViewDescView&&pm.dom.pmViewDesc)pm.dom.pmViewDesc.view=pm;
     const reset=()=>{
       pm.dispatch(pm.state.tr.replaceWith(0,pm.state.doc.content.size,doc('PAGE_CONTROLLED_RESET').content));
       pm.dom.innerHTML='<p>PAGE_CONTROLLED_RESET</p>';
@@ -205,13 +206,19 @@ try {
           event.preventDefault();
         });
       }, token);
-      assert.equal((await commit(page, { ...persistent, phase: 'prepare' })).code, 'prepared');
+      const prepared = await commit(page, { ...persistent, phase: 'prepare' });
+      assert.equal(prepared.code, 'prepared');
+      assert.equal(prepared.diagnosticProgress.observations.modelCommitKind, 'tiptap');
       await page.waitForFunction(() => fixture.resets === 1);
       const before = await inspect(page);
       assert.equal(before.model, 'PAGE_CONTROLLED_RESET');
       assert.equal((await commit(page, { ...persistent, phase: 'prepare' })).code, 'prepared');
-      assert.equal((await commit(page, { ...persistent, phase: 'observe' })).code, 'ready');
-      assert.equal((await commit(page, { ...persistent, phase: 'commit' })).dispatched, true);
+      const observedReady = await commit(page, { ...persistent, phase: 'observe' });
+      assert.equal(observedReady.code, 'ready');
+      assert.equal(observedReady.diagnosticProgress.observations.modelCommitKind, 'tiptap');
+      const committed = await commit(page, { ...persistent, phase: 'commit' });
+      assert.equal(committed.dispatched, true);
+      assert.equal(committed.diagnosticProgress.observations.modelCommitKind, 'tiptap');
       assert.equal((await commit(page, { ...persistent, phase: 'commit' })).code, 'already-dispatched');
       const observed = await inspect(page);
       assert.equal(observed.updates, before.updates, 'No extension model rewrite after delayed restoration');
@@ -360,6 +367,44 @@ try {
       submittedOnce(submitted);
       assert.equal(submitted.updates, 1, 'An unchanged prepared model is not rewritten before clicking');
       assert.deepEqual(submitted.keys, []);
+    });
+  await scenario('wrapper-attached pmViewDesc.view runs prepare, observe, and commit on real ProseMirror with modelCommitKind=prosemirror',
+    { dot: true, noOwner: true, pmViewDescView: true, sendActivationDelayMs: 50 }, async (page, args) => {
+      const token = '22222222-2222-4222-8222-222222222222';
+      const tracked = { ...args, sendMethod: 'auto', receiptBoundaryToken: token };
+      await page.evaluate(token => {
+        document.addEventListener('agent-continue-receipt-' + token, event => event.preventDefault());
+      }, token);
+      const prepared = await commit(page, { ...tracked, phase: 'prepare' });
+      assert.equal(prepared.code, 'prepared');
+      assert.equal(prepared.supported, true);
+      assert.equal(prepared.dispatched, false);
+      assert.equal(prepared.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+      await page.waitForFunction(() => !document.querySelector('#send').disabled, null, { timeout: 3000 });
+      const ready = await commit(page, { ...tracked, phase: 'observe' });
+      assert.equal(ready.code, 'ready');
+      assert.equal(ready.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+      const committed = await commit(page, { ...tracked, phase: 'commit' });
+      assert.equal(committed.code, 'dispatched');
+      assert.equal(committed.method, 'button');
+      assert.equal(committed.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+      const observed = await inspect(page);
+      submittedOnce(observed);
+      assert.equal(observed.updates, 1);
+    });
+  await scenario('stock ProseMirror without editor or pmViewDesc.view fails closed with modelCommitKind=unsupported',
+    { dot: true, noOwner: true }, async (page, args) => {
+      const token = '33333333-3333-4333-8333-333333333333';
+      assert.equal(await page.evaluate(() => Boolean(window.pm.dom.pmViewDesc) && window.pm.dom.pmViewDesc.view === undefined), true);
+      const result = await commit(page, { ...args, receiptBoundaryToken: token });
+      assert.equal(result.supported, false);
+      assert.equal(result.dispatched, false);
+      assert.equal(result.code, 'unsupported-view');
+      assert.equal(result.modelCommitKind, 'unsupported');
+      assert.equal(result.diagnosticProgress.observations.modelCommitKind, 'unsupported');
+      const observed = await inspect(page);
+      assert.deepEqual([observed.updates, observed.clicks, observed.commands, observed.submits], [0, 0, 0, 0]);
+      assert.deepEqual(observed.events, []);
     });
   await scenario('actually hidden browser tab sends once without changing foreground text or selection',
     { dot: true }, async (page, args) => {

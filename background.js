@@ -2618,7 +2618,8 @@ async function commitRun(message, sender) {
           if (value?.diagnosticProgress) pageProgress(pending, value.diagnosticProgress, 'main');
           deliveryProgress(pending, { reason: value?.code ?? 'result-missing',
             observations: { ...(typeof value?.hasSend === 'boolean' ? { sendPresent: value.hasSend } : {}),
-              sendEnabled: value?.code === 'ready' } });
+              sendEnabled: value?.code === 'ready',
+              ...(typeof value?.modelCommitKind === 'string' ? { modelCommitKind: value.modelCommitKind } : {}) } });
         } catch (error) {
           deliveryCounter(pending, 'transportErrors');
           deliveryProgress(pending, { reason: 'transport-rejected' });

@@ -9,7 +9,7 @@
 <br/>
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
-[![Source version 5.15.0](https://img.shields.io/badge/Source_Version-v5.15.0-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Source version 5.16.0](https://img.shields.io/badge/Source_Version-v5.16.0-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 [![Chrome · Edge · Firefox](https://img.shields.io/badge/Browsers-Chrome_%C2%B7_Edge_%C2%B7_Firefox-002FA7?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)
 [![Channels](https://img.shields.io/badge/AI_Channels-ChatGPT_%C2%B7_Gemini_%C2%B7_Claude_%C2%B7_CLI-047857?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md)
@@ -40,7 +40,7 @@
 ---
 
 > [!TIP]
-> **v5.15.0 is a source candidate.** The [latest public release](https://github.com/Spartina-Technology/agent-continue/releases/latest) may differ. Check an existing installation before reinstalling or resetting a connection.
+> **v5.16.0 is a source candidate.** The [latest public release](https://github.com/Spartina-Technology/agent-continue/releases/latest) may differ. Check an existing installation before reinstalling or resetting a connection.
 >
 > On the connection page, choose **Verify client read**. Confirm one restricted directory in the local Bridge. Ask the intended client to read the temporary file once and check its returned marker locally. Test ChatGPT and Dot separately. If the action is unavailable, check the running release, authorization and workspace first. [Procedure and limits](https://github.com/Spartina-Technology/agent-continue/blob/de70374f89cab12c6014c33f793272cd78ce9f98/bridge/README.md#workspace-read-check)
 
@@ -81,7 +81,7 @@ Check the installed Agent Continue Windows Bridge without installing software or
 ## Dual-Product Architecture
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v5.15.0 — End-to-End Architecture & Unified Security Gate" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v5.16.0 — End-to-End Architecture & Unified Security Gate" width="100%"/>
 </p>
 
 <p align="center">
@@ -119,7 +119,7 @@ Agent Continue deliberately builds strictly on **standard official protocols and
 
 | Capability | Product A · Chrome Web Store Pure | Product B · Standalone Windows Bridge | GitHub Full Edition |
 | --- | :---: | :---: | :---: |
-| **Target Package** | `agent-continue-5.15.0-cws-store.zip` / `agent-continue-5.15.0-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-5.15.0.zip` |
+| **Target Package** | `agent-continue-5.16.0-cws-store.zip` / `agent-continue-5.16.0-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-5.16.0.zip` |
 | **ChatGPT, Your Dot & Optional Gemini/Claude Scheduler** | ✅ | — *(OS Daemon)* | ✅ |
 | **Local PDF / DOCX / Markdown / HTML Import** | ✅ | — | ✅ |
 | **`nativeMessaging` Permission** | ❌ Zero *(CWS Pure)* | ❌ Zero *(No Browser Needed)* | Optional |
@@ -142,7 +142,7 @@ Open **Agent Continue** in Chrome or Edge (fresh installs open [`connect.html`](
 3. **Verify the client.** Connect in the intended workspace. Match a fresh result from each client against the local receipt. A ready tunnel is not a client receipt. [Other clients](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md).
 
 ### 1. Install the Scheduler Extension (Chrome / Edge / Firefox)
-- Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)**, or check **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** for the matching version first. Candidate artifact names: `agent-continue-5.15.0.zip`, `agent-continue-5.15.0-cws-store.zip`, `agent-continue-5.15.0-firefox.zip`, and the Windows Bridge assets (`agent-continue-windows-bridge.zip`, `install-bridge.ps1`, `SHA256SUMS`). Follow [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md).
+- Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)**, or check **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** for the matching version first. Candidate artifact names: `agent-continue-5.16.0.zip`, `agent-continue-5.16.0-cws-store.zip`, `agent-continue-5.16.0-firefox.zip`, and the Windows Bridge assets (`agent-continue-windows-bridge.zip`, `install-bridge.ps1`, `SHA256SUMS`). Follow [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md).
 - Open any ChatGPT or Your Dot tab on `chatgpt.com` (or click **Grant Gemini / Claude access** in the extension to bind existing `/app/<id>` or `/chat/<id>` conversations), enter a prompt (or import local PDF/DOCX/MD), bind the target, and start. Pause anytime with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd>.
 
 ### 2. Zero-Git One-Command Windows + OpenSSH MCP Bridge (OpenAI Official Default)
@@ -271,7 +271,7 @@ Generates `agent-continue-windows-private-chatgpt.zip` containing `.codex-plugin
 | Optional `power` | Prevent system idle sleep when explicitly enabled |
 | Optional `nativeMessaging` *(GitHub Full Edition only; stripped from CWS Pure)* | Contact the separately installed local bridge for bounded status and lifecycle controls |
 
-- **Release & Version Boundaries**: Source version, GitHub Releases, package version (`5.15.0`), Chrome Web Store review, and installed browser extension versions are tracked separately. The historical v2.2.1 release remains scheduler-only with historical schema 3 diagnostics; current builds use **schema 7**.
+- **Release & Version Boundaries**: Source version, GitHub Releases, package version (`5.16.0`), Chrome Web Store review, and installed browser extension versions are tracked separately. The historical v2.2.1 release remains scheduler-only with historical schema 3 diagnostics; current builds use **schema 7**.
 - **Diagnostic Exports (`schema 7`)**: Manual JSON exports omit prompts, chat text, paths, keys, and raw exceptions, using relative millisecond timings by default (`Include exact timestamps` is opt-in only on the support page). A `timing-probe` diagnostic can retain `kind`, `status`, numeric `durationMs` / `firstMs`, and boolean `hidden`, `ok`, and `allowed` values. Exporting never uploads data automatically.
 - **Windows Telemetry & Records**: Pinned Desktop Commander dependencies disable upstream telemetry via `telemetryEnabled: false` and `DESKTOP_COMMANDER_DISABLE_TELEMETRY=1`. Review full data handling boundaries in [`PRIVACY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md), [`VALIDATION.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/VALIDATION.md), and [`RUNTIME-ACCEPTANCE.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/RUNTIME-ACCEPTANCE.md).
 

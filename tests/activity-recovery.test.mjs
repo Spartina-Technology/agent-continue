@@ -30,12 +30,44 @@ test('editor costs distinguish legacy missing metrics from zero, never echo inpu
   const sample = {state:'running',stage:'prepare',counters:{textChunks:37,dispatchAttempts:0},
     timings:{elapsedMs:785085,domWriteMs:723505.5,maxDomWriteMs:56078.4}};
   assert.deepEqual(run([],[sample]).lastEditorCost,{chunks:37,batched:null,inputEvents:null,
-    writeMs:723506,longestWriteMs:56078,elapsedMs:785085,dispatchAttempts:0});
+    writeMs:723506,longestWriteMs:56078,elapsedMs:785085,dispatchAttempts:0,
+    batchMode:null,batchSkipReason:null,modelCommitKind:null});
   Object.assign(sample.counters,{batchedChunks:37,chunkInputEvents:37,secret:'private'});
   assert.equal(run([],[sample]).lastEditorCost.inputEvents,37);
   Object.assign(sample.counters,{batchedChunks:'private',chunkInputEvents:-1});
   assert.doesNotMatch(JSON.stringify(run([],[sample])),/private/);
   assert.equal(run([],[sample]).lastEditorCost.inputEvents,null);
+
+  const validObs = {batchMode:'br-html',batchSkipReason:'mismatch-fallback',modelCommitKind:'unsupported',extra:'private'};
+  const withValid = run([],[{...sample,observations:validObs}]);
+  assert.equal(withValid.lastEditorCost.batchMode,'br-html');
+  assert.equal(withValid.lastEditorCost.batchSkipReason,'mismatch-fallback');
+  assert.equal(withValid.lastEditorCost.modelCommitKind,'unsupported');
+  assert.doesNotMatch(JSON.stringify(withValid),/private/);
+
+  for (const batchMode of ['none','pre-html','br-html']) assert.equal(run([],[{...sample,observations:{batchMode}}]).lastEditorCost.batchMode,batchMode);
+  for (const batchSkipReason of ['none','not-dot','no-newlines','nested-ce-false','block-root','exec-rejected','mismatch-fallback']) {
+    assert.equal(run([],[{...sample,observations:{batchSkipReason}}]).lastEditorCost.batchSkipReason,batchSkipReason);
+  }
+  for (const modelCommitKind of ['tiptap','prosemirror','unsupported']) {
+    assert.equal(run([],[{...sample,observations:{modelCommitKind}}]).lastEditorCost.modelCommitKind,modelCommitKind);
+  }
+
+  const badStr = 'private-' + 'x'.repeat(512);
+  for (const bad of ['',badStr,'arbitrary',true,123,null,undefined,{toString:()=>'pre-html'}]) {
+    const res = run([],[{...sample,observations:{batchMode:bad,batchSkipReason:bad,modelCommitKind:bad}}]);
+    assert.equal(res.lastEditorCost.batchMode,null);
+    assert.equal(res.lastEditorCost.batchSkipReason,null);
+    assert.equal(res.lastEditorCost.modelCommitKind,null);
+    assert.doesNotMatch(JSON.stringify(res),/private-/);
+  }
+  const hostile = {};
+  Object.defineProperty(hostile,'batchMode',{get(){throw new Error('boom');}});
+  Object.setPrototypeOf(hostile,{batchSkipReason:'not-dot',modelCommitKind:'tiptap'});
+  const hostileRes = run([],[{...sample,observations:hostile}]);
+  assert.equal(hostileRes.lastEditorCost.batchMode,null);
+  assert.equal(hostileRes.lastEditorCost.batchSkipReason,null);
+  assert.equal(hostileRes.lastEditorCost.modelCommitKind,null);
 });
 
 test('healthy bridge and stale prepare do not mask unknown paused send',()=>{

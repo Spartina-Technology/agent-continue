@@ -183,6 +183,50 @@ test('sanitization recursively drops malicious fields, values, prototypes and ac
   assert.equal(sanitizeDeliveryDiagnostics(inherited), null);
 });
 
+test('bounded write-path enum observations round trip and drop invalid values fail-closed', () => {
+  const base = createDeliveryTrace(1, now);
+  const batchModes = ['none', 'pre-html', 'br-html'];
+  const batchSkipReasons = ['none', 'not-dot', 'no-newlines', 'nested-ce-false', 'block-root', 'exec-rejected', 'mismatch-fallback'];
+  const modelCommitKinds = ['tiptap', 'prosemirror', 'unsupported'];
+  for (const batchMode of batchModes) {
+    assert.equal(sanitizeDeliveryDiagnostics({ ...base, observations: { batchMode } }).observations.batchMode, batchMode);
+    assert.equal(updateDeliveryTrace(base, { observations: { batchMode } }, now + 1).observations.batchMode, batchMode);
+  }
+  for (const batchSkipReason of batchSkipReasons) {
+    assert.equal(sanitizeDeliveryDiagnostics({ ...base, observations: { batchSkipReason } }).observations.batchSkipReason, batchSkipReason);
+    assert.equal(updateDeliveryTrace(base, { observations: { batchSkipReason } }, now + 1).observations.batchSkipReason, batchSkipReason);
+  }
+  for (const modelCommitKind of modelCommitKinds) {
+    assert.equal(sanitizeDeliveryDiagnostics({ ...base, observations: { modelCommitKind } }).observations.modelCommitKind, modelCommitKind);
+    assert.equal(updateDeliveryTrace(base, { observations: { modelCommitKind } }, now + 1).observations.modelCommitKind, modelCommitKind);
+  }
+  const combined = updateDeliveryTrace(base, {
+    observations: { hidden: true, batchMode: 'br-html', batchSkipReason: 'mismatch-fallback', modelCommitKind: 'unsupported' },
+  }, now + 2);
+  const preserved = updateDeliveryTrace(combined, {
+    observations: { hidden: false, batchMode: 'x'.repeat(256), batchSkipReason: secret, modelCommitKind: 'arbitrary' },
+  }, now + 3);
+  assert.deepEqual(preserved.observations, {
+    hidden: false, batchMode: 'br-html', batchSkipReason: 'mismatch-fallback', modelCommitKind: 'unsupported',
+  });
+  const exported = exportActivity({ deliveries: [preserved] });
+  assert.deepEqual(exported.deliveries[0].observations, preserved.observations);
+  assert.equal(JSON.stringify(exported).includes(secret), false);
+
+  const longBad = 'z'.repeat(1024);
+  for (const bad of ['', 'arbitrary', longBad, secret, true, 42, null, undefined, { toString: () => 'pre-html' }]) {
+    const obs = { batchMode: bad, batchSkipReason: bad, modelCommitKind: bad };
+    assert.deepEqual(sanitizeDeliveryDiagnostics({ ...base, observations: obs }).observations, {});
+    assert.deepEqual(updateDeliveryTrace(base, { observations: obs }, now + 4).observations, {});
+    assert.deepEqual(exportActivity({ deliveries: [{ ...base, observations: obs }] }).deliveries[0].observations, {});
+  }
+  const hostile = {};
+  Object.defineProperty(hostile, 'batchMode', { get() { throw new Error(secret); } });
+  Object.setPrototypeOf(hostile, { batchSkipReason: 'not-dot', modelCommitKind: 'tiptap' });
+  assert.deepEqual(sanitizeDeliveryDiagnostics({ ...base, observations: hostile }).observations, {});
+  assert.deepEqual(updateDeliveryTrace(base, { observations: hostile }, now + 5).observations, {});
+});
+
 test('only nonnegative safe counters, finite safe timings and real booleans survive', () => {
   const base = createDeliveryTrace(1, now);
   for (const bad of [-1, '2', null, true, [], {}, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {

@@ -152,7 +152,8 @@ function fixture(options = {}) {
       options.onCommit?.(state);
     },
   };
-  editor.editor = { view };
+  if (options.pmViewDesc) editor.pmViewDesc = { view };
+  else editor.editor = { view };
   const row = { getAttribute: name => name === 'data-message-id' ? identity : null, querySelector: () => null };
   const document = {
     body: {}, documentElement: {}, activeElement: null, visibilityState: 'visible',
@@ -194,7 +195,7 @@ function fixture(options = {}) {
     addAttachment() { attachments.push(new Element()); },
     addStop() { stops.push(new Element()); },
     setText(text) { view.state = editorState(model(text.split('\n'))); },
-    removeView() { delete editor.editor; },
+    removeView() { delete editor.editor; delete editor.pmViewDesc; },
     replaceEditor() { editor.isConnected = false; editors = [new Element()]; },
     remountPreparedEditor(viewOnly = false) {
       view.isDestroyed = true;
@@ -207,7 +208,8 @@ function fixture(options = {}) {
         state.editor = editor;
       }
       view = { ...view, dom: editor, isDestroyed: false };
-      editor.editor = { view };
+      if (options.pmViewDesc) editor.pmViewDesc = { view };
+      else editor.editor = { view };
       state.view = view;
       for (const send of buttons) send.disabled = true;
     },
@@ -939,4 +941,168 @@ test('Dot trailing icon-only SVG button inside [data-composer-footer-responsive]
   const rejected = hNoArrow.run({ phase: 'commit', sendMethod: 'button' });
   assert.equal(rejected.dispatched, false);
   assert.equal(plusClicks, 0);
+});
+
+test('vanilla pmViewDesc view runs prepare, observe, and commit with modelCommitKind=prosemirror', () => {
+  const h = fixture({ dot: true, pmViewDesc: true, disabled: true });
+  const token = randomUUID();
+  const args = { sendMethod: 'auto', receiptBoundaryToken: token };
+  const prepared = h.run({ ...args, phase: 'prepare' });
+  assert.equal(prepared.code, 'prepared');
+  assert.equal(prepared.supported, true);
+  assert.equal(prepared.dispatched, false);
+  assert.equal(prepared.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+  assert.equal(h.state.metrics.transactions, 1);
+
+  const waiting = h.run({ ...args, phase: 'observe' });
+  assert.equal(waiting.code, 'waiting-send');
+  assert.equal(waiting.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+  h.state.buttons[0].disabled = false;
+  const ready = h.run({ ...args, phase: 'observe' });
+  assert.equal(ready.code, 'ready');
+  assert.equal(ready.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+
+  h.state.document.addEventListener('agent-continue-receipt-' + token, event => event.preventDefault());
+  const committed = h.run({ ...args, phase: 'commit' });
+  assert.equal(committed.code, 'dispatched');
+  assert.equal(committed.supported, true);
+  assert.equal(committed.dispatched, true);
+  assert.equal(committed.method, 'button');
+  assert.equal(committed.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+  assert.equal(h.state.metrics.transactions, 1);
+  assert.equal(h.state.metrics.clicks, 1);
+  assert.deepEqual(h.state.metrics.sent, [h.args.prompt]);
+});
+
+test('Tiptap editor.view takes precedence over pmViewDesc.view and reports modelCommitKind=tiptap', () => {
+  const h = fixture({ dot: true });
+  let pmDispatches = 0;
+  h.state.editor.pmViewDesc = {
+    view: {
+      dom: h.state.editor,
+      editable: true,
+      isDestroyed: false,
+      state: h.state.view.state,
+      dispatch() { pmDispatches++; },
+    },
+  };
+  const token = randomUUID();
+  h.state.document.addEventListener('agent-continue-receipt-' + token, event => event.preventDefault());
+  const committed = h.run({ receiptBoundaryToken: token });
+  assert.equal(committed.code, 'dispatched');
+  assert.equal(committed.diagnosticProgress.observations.modelCommitKind, 'tiptap');
+  assert.equal(pmDispatches, 0);
+  assert.equal(h.state.metrics.transactions, 1);
+  assert.equal(h.state.metrics.clicks, 1);
+});
+
+for (const [name, alter] of [
+  ['missing both views', state => state.removeView()],
+  ['wrong pmViewDesc view DOM', state => { state.view.dom = {}; }],
+  ['destroyed pmViewDesc view', state => { state.view.isDestroyed = true; }],
+  ['missing pmViewDesc dispatch', state => { state.view.dispatch = null; }],
+  ['missing pmViewDesc paragraph create', state => { delete state.schema.nodes.paragraph.create; }],
+  ['missing pmViewDesc schema text', state => { delete state.schema.text; }],
+  ['missing editor focus', state => { state.editor.focus = null; }],
+]) {
+  test(`unsupported-view (${name}) reports modelCommitKind=unsupported without mutation`, () => {
+    const h = fixture({ dot: true, pmViewDesc: true });
+    alter(h.state);
+    const result = h.run({ receiptBoundaryToken: randomUUID() });
+    assert.equal(result.supported, false);
+    assert.equal(result.dispatched, false);
+    assert.equal(result.code, 'unsupported-view');
+    assert.equal(result.modelCommitKind, 'unsupported');
+    assert.equal(result.diagnosticProgress.observations.modelCommitKind, 'unsupported');
+    assert.equal(h.state.metrics.transactions, 0);
+    assert.equal(h.state.metrics.focus, 0);
+    assert.deepEqual(h.state.metrics.events, []);
+    noDispatch(h);
+  });
+}
+
+for (const stage of ['commit', 'focus', 'input', 'change']) {
+  for (const [name, change] of [
+    ['cleared pmViewDesc', state => { delete state.editor.pmViewDesc; }],
+    ['replaced pmViewDesc view', state => { state.editor.pmViewDesc = { view: { ...state.view } }; }],
+  ]) {
+    test(`${name} at ${stage} returns view-changed without dispatch`, () => {
+      const h = fixture({
+        dot: true,
+        pmViewDesc: true,
+        onCommit: stage === 'commit' ? change : undefined,
+        onFocus: stage === 'focus' ? change : undefined,
+        onEvent(type, state) { if (type === stage) change(state); },
+      });
+      const result = h.run({ receiptBoundaryToken: randomUUID() });
+      assert.equal(result.dispatched, false);
+      assert.equal(result.code, 'view-changed');
+      assert.equal(result.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+      assert.equal(h.state.metrics.transactions, 1);
+      noDispatch(h);
+    });
+  }
+}
+
+test('Tiptap view does not silently switch to pmViewDesc when editor.editor changes mid-commit', () => {
+  const h = fixture({
+    dot: true,
+    onCommit(state) {
+      state.editor.pmViewDesc = { view: state.view };
+      delete state.editor.editor;
+    },
+  });
+  const result = h.run({ receiptBoundaryToken: randomUUID() });
+  assert.equal(result.dispatched, false);
+  assert.equal(result.code, 'view-changed');
+  assert.equal(result.diagnosticProgress.observations.modelCommitKind, 'tiptap');
+  noDispatch(h);
+});
+
+for (const input of ['click', 'enter']) {
+  test(`manualIntent fences prepared vanilla pmViewDesc delivery on trusted ${input}`, () => {
+    const h = fixture({ dot: true, pmViewDesc: true });
+    const args = { receiptBoundaryToken: randomUUID() };
+    const prepared = h.run({ ...args, phase: 'prepare' });
+    assert.equal(prepared.code, 'prepared');
+    assert.equal(prepared.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+    if (input === 'click') {
+      const send = h.state.buttons[0];
+      send.closest = selector => selector.includes('send-button') ? send : null;
+      h.state.emit('click', { target: send });
+    } else {
+      h.state.emit('keydown', { target: h.state.editor, key: 'Enter', ctrlKey: true });
+    }
+    h.state.setText('');
+    h.state.remountPreparedEditor();
+    for (const phase of ['observe', 'prepare', 'commit']) {
+      const outcome = h.run({ ...args, phase });
+      assert.equal(outcome.code, 'manual-submission');
+      assert.equal(outcome.diagnosticProgress.counters.manualIntents, 1);
+      assert.equal(outcome.diagnosticProgress.observations.manualPending, true);
+    }
+    assert.equal(h.state.metrics.transactions, 1);
+    noDispatch(h);
+  });
+}
+
+test('manualIntent ignores trusted click when vanilla pmViewDesc is missing or destroyed', () => {
+  const h = fixture({ dot: true, pmViewDesc: true });
+  const token = randomUUID();
+  const args = { receiptBoundaryToken: token };
+  assert.equal(h.run({ ...args, phase: 'prepare' }).code, 'prepared');
+  const savedDesc = h.state.editor.pmViewDesc;
+  const send = h.state.buttons[0];
+  send.closest = selector => selector.includes('send-button') ? send : null;
+  delete h.state.editor.pmViewDesc;
+  h.state.emit('click', { target: send });
+  h.state.editor.pmViewDesc = { view: { ...h.state.view, isDestroyed: true } };
+  h.state.emit('click', { target: send });
+  h.state.editor.pmViewDesc = savedDesc;
+  h.state.document.addEventListener('agent-continue-receipt-' + token, event => event.preventDefault());
+  const committed = h.run({ ...args, phase: 'commit' });
+  assert.equal(committed.code, 'dispatched');
+  assert.equal(committed.diagnosticProgress.counters.manualIntents, 0);
+  assert.equal(committed.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
+  assert.equal(h.state.metrics.clicks, 1);
 });

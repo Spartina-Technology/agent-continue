@@ -54,7 +54,7 @@ export async function pageAction(args) {
       'authorizationChecks', 'grantRequests', 'grantReadbacks', 'retiredReadbacks', 'dispatchAttempts', 'batchedChunks', 'chunkInputEvents',
       'receiptChecks', 'manualIntents', 'attachmentsRemoved', 'transportErrors', 'leaseRenewals', 'documentChanges', 'emptyComposerRecoveries'].map(name => [name, name === 'pageAdmissions' ? 1 : 0])),
     timings: { modelWriteMs: 0, domWriteMs: 0, maxModelWriteMs: 0, maxDomWriteMs: 0, serializationMs: 0, maxSerializationMs: 0, elapsedMs: 0, stageElapsedMs: 0 },
-    observations: { hidden: false, sendPresent: false, sendEnabled: false, composerPresent: false, busy: false, manualPending: false },
+    observations: { hidden: false, sendPresent: false, sendEnabled: false, composerPresent: false, busy: false, manualPending: false, batchMode: 'none', batchSkipReason: 'none' },
   };
   if (invocation) Object.assign(invocation, { metrics, startedAt, stageStartedAt });
   const progress = (stage, reason) => {
@@ -2176,14 +2176,14 @@ export async function pageAction(args) {
     if (decorativeNodes.has(node.tagName)) return '';
     if (node.getAttribute('contenteditable') === 'false') {
       if (node === root) return null;
-      const text = node.innerText ?? node.textContent ?? '';
+      const text = node.textContent ?? '';
       if (!text.trim()) return '';
       return text;
     }
     if (node.tagName === 'BR') return '\n';
     if (allowFormatting && node.tagName === 'HR') return '---';
     if (node !== root && !['DIV', 'P', 'SPAN'].includes(node.tagName) && !(allowFormatting && (inlineFormatting.has(node.tagName) || markdownBlocks.has(node.tagName)))) return null;
-    const children = [...node.childNodes];
+    const children = node.childNodes;
     if (node === root && children.length === 1 && children[0].nodeName === 'BR') return '';
     if (node !== root && (['DIV', 'P'].includes(node.tagName) || (allowFormatting && markdownBlocks.has(node.tagName))) && children.length === 1 && children[0].nodeName === 'BR') return '';
     let value = '';
@@ -3819,12 +3819,36 @@ export async function pageAction(args) {
       let expectedPrepared = '';
       let differences = [];
       // Chromium insertText can notify the host synchronously for every line.
-      // Batch only plain Dot markdown roots that preserve literal newlines.
-      const batchEditor = isDot && args.persistentDelivery === true && !batchUnavailable &&
-        editor.matches('[contenteditable="true"]:is([data-composer-markdown], [data-composer-input] [role="textbox"]):not(.ProseMirror):not(.ql-editor):not([data-slate-editor]):not([data-lexical-editor])') &&
-        !editor.querySelector('[contenteditable="false"]') &&
-        ['pre', 'pre-wrap', 'break-spaces'].includes(getComputedStyle(editor).whiteSpace) &&
-        logicalValue.includes('\n') ? document.createElement('span') : null;
+      // Mode A ('pre-html'): plain '\n' on any preformatted Dot contenteditable
+      // (including .ProseMirror with pre-wrap/break-spaces).
+      // Mode B ('br-html'): '<br>' only on flat non-pre Dot contenteditable roots
+      // without block <p>/<div> children; block roots skip with 'block-root'.
+      let batchMode = 'none';
+      let isPlainPreMarkdownRoot = false;
+      if (!batchUnavailable) {
+        if (!isDot) {
+          metrics.observations.batchSkipReason = 'not-dot';
+        } else if (!logicalValue.includes('\n')) {
+          metrics.observations.batchSkipReason = 'no-newlines';
+        } else if (args.persistentDelivery === true && editor.isContentEditable) {
+          if (editor.querySelector('[contenteditable="false"]')) {
+            metrics.observations.batchSkipReason = 'nested-ce-false';
+          } else if (['pre', 'pre-wrap', 'break-spaces'].includes(getComputedStyle(editor).whiteSpace)) {
+            batchMode = 'pre-html';
+            isPlainPreMarkdownRoot = editor.matches('[contenteditable="true"]:is([data-composer-markdown], [data-composer-input] [role="textbox"]):not(.ProseMirror):not(.ql-editor):not([data-slate-editor]):not([data-lexical-editor])');
+          } else if (editor.querySelector('p, div')) {
+            metrics.observations.batchSkipReason = 'block-root';
+          } else {
+            batchMode = 'br-html';
+          }
+        }
+      }
+      const allowProbeFallback = batchMode === 'br-html' || (batchMode === 'pre-html' && !isPlainPreMarkdownRoot);
+      const batchEditor = batchMode !== 'none' ? document.createElement('span') : null;
+      if (batchMode !== 'none') {
+        metrics.observations.batchMode = batchMode;
+        metrics.observations.batchSkipReason = 'none';
+      }
       let usedBatch = false;
       const requireBatchTarget = () => {
         if (batchEditor && (document.activeElement !== editor || selection.rangeCount !== 1 ||
@@ -3845,10 +3869,23 @@ export async function pageAction(args) {
         if (draft === null) metrics.counters.chunkUnserializableChecks++;
         return draft;
       };
+      let savedChunkSize = null;
+      try {
       while (offset < logicalValue.length) {
         mutable();
         if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
         if (hasAttachment()) throw chunkAttachment;
+        if ((!batchEditor || batchUnavailable) && isDot && args.persistentDelivery === true && metrics.counters.slowChunks > 0) {
+          const capLimit = Math.min(offset + chunkSize, logicalValue.length);
+          let nlCount = 0;
+          for (let i = offset; i < capLimit; i++) {
+            if (logicalValue.charCodeAt(i) === 10 && ++nlCount === 8) {
+              savedChunkSize = chunkSize;
+              chunkSize = i + 1 - offset;
+              break;
+            }
+          }
+        }
         let end = Math.min(offset + chunkSize, logicalValue.length);
         if (end < logicalValue.length) {
           const minimum = offset + Math.floor(chunkSize / 2);
@@ -3879,25 +3916,67 @@ export async function pageAction(args) {
           // Reassert the initial replacement; later chunks keep their verified caret.
           if (offset === 0 && args.persistentDelivery === true) selectContents();
           requireBatchTarget();
-          if (batchEditor && !batchUnavailable && chunk.includes('\n')) {
+          const canBatchChunk = batchEditor && !batchUnavailable && chunk.includes('\n') &&
+            (batchMode !== 'br-html' || /[^\n]/.test(chunk));
+          if (canBatchChunk) {
+            const isProbeChunk = allowProbeFallback && offset === 0 && !metrics.counters.batchedChunks;
             // Serialize a detached text node only. No prompt markup is
             // interpreted, and no clipboard or paste event is involved.
             batchEditor.textContent = chunk;
-            const escaped = batchEditor.innerHTML;
+            const escaped = batchMode === 'br-html'
+              ? batchEditor.innerHTML.replace(/\n/g, '<br>')
+              : batchEditor.innerHTML;
             try { accepted = write('domWrites', () => document.execCommand('insertHTML', false, escaped)); }
             catch { accepted = false; }
+            let needsProbeRollback = false;
             if (accepted && inputObserved) {
-              usedBatch = true;
-              metrics.counters.batchedChunks++;
+              if (isProbeChunk) {
+                const probeActual = readChunkDraft();
+                if (probeActual === null || normalizeLineEndings(probeActual) !== chunk) {
+                  needsProbeRollback = true;
+                } else {
+                  usedBatch = true;
+                  metrics.counters.batchedChunks++;
+                }
+              } else {
+                usedBatch = true;
+                metrics.counters.batchedChunks++;
+              }
             } else if (!accepted && !inputObserved && sameComposer() &&
                 plainDraft(editor, true) === (offset ? actualExpected : previousPlainText)) {
               batchUnavailable = true;
+              metrics.observations.batchSkipReason = 'exec-rejected';
               if (!mayWrite() || revoked || !samePage() || !withinDeadline() || !editable()) return false;
               if (hasAttachment()) throw chunkAttachment;
               requireBatchTarget();
+            } else if (isProbeChunk) {
+              needsProbeRollback = true;
             } else {
               batchUnconfirmed = true;
               throw unconfirmedChunk;
+            }
+            if (needsProbeRollback) {
+              if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
+              if (hasAttachment()) throw chunkAttachment;
+              if (previousPlainText === '') {
+                selectContents();
+                write('domWrites', () => document.execCommand('delete', false));
+                if (plainDraft(editor, true) !== '') {
+                  batchUnconfirmed = true;
+                  throw unconfirmedChunk;
+                }
+                if (!mayWrite() || revoked || !samePage() || !withinDeadline() || !editable()) return false;
+                if (hasAttachment()) throw chunkAttachment;
+              } else if (plainDraft(editor, true) !== previousPlainText) {
+                batchUnconfirmed = true;
+                throw unconfirmedChunk;
+              }
+              batchUnavailable = true;
+              metrics.observations.batchSkipReason = 'mismatch-fallback';
+              usedBatch = false;
+              accepted = false;
+              inputObserved = false;
+              selectContents();
             }
           }
           if (!accepted) accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
@@ -3905,6 +3984,7 @@ export async function pageAction(args) {
           editor.removeEventListener('input', observeInput, { capture: true });
         }
         const chunkElapsed = performance.now() - chunkStarted;
+        if (savedChunkSize !== null) { chunkSize = savedChunkSize; savedChunkSize = null; }
         if (!accepted || !inputObserved) { metrics.counters.rejectedChunks++; throw unconfirmedChunk; }
         metrics.counters.textChunks++;
         offset = end;
@@ -4087,6 +4167,9 @@ export async function pageAction(args) {
             }
           }
         }
+      }
+      } finally {
+        if (savedChunkSize !== null) { chunkSize = savedChunkSize; savedChunkSize = null; }
       }
       if (!differences.length && actualExpected === expectedPrepared) {
         preparedText = expectedPrepared;

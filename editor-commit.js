@@ -196,16 +196,39 @@ export function editorCommit(args) {
     observations.composerPresent = Boolean(binding);
     if (!binding) return result('composer-unavailable');
     const { editor, composer } = binding;
-    // Tiptap's Editor.createView stores its owner at view.dom.editor. Vanilla
-    // ProseMirror has no such public owner link and uses the event adapter.
+    // Tiptap's Editor.createView stores its owner at view.dom.editor. Check
+    // that first, then accept a wrapper-attached view on view.dom.pmViewDesc.
     // https://github.com/ueberdosis/tiptap/blob/main/packages/core/src/Editor.ts
-    const owner = editor.editor;
-    const view = owner?.view;
-    if (!view || view.dom !== editor || view.isDestroyed || typeof view.dispatch !== 'function'
-        || typeof view.state?.schema?.nodes?.paragraph?.create !== 'function'
-        || typeof view.state.schema.text !== 'function' || typeof editor.focus !== 'function') {
-      return result('unsupported-view');
+    const isValidView = (el, candidate) => Boolean(
+      candidate && candidate.dom === el && !candidate.isDestroyed
+      && typeof candidate.dispatch === 'function'
+      && typeof candidate.state?.schema?.nodes?.paragraph?.create === 'function'
+      && typeof candidate.state.schema.text === 'function'
+      && typeof el?.focus === 'function'
+    );
+    const resolveProseMirrorView = el => {
+      const tiptapOwner = el?.editor;
+      const tiptapView = tiptapOwner?.view;
+      if (isValidView(el, tiptapView)) return { kind: 'tiptap', owner: tiptapOwner, view: tiptapView };
+      const pmView = el?.pmViewDesc?.view;
+      if (isValidView(el, pmView)) return { kind: 'prosemirror', owner: null, view: pmView };
+      return null;
+    };
+    const matchesResolvedView = (el, resolved) => Boolean(
+      resolved
+      && (resolved.kind === 'tiptap'
+        ? el?.editor === resolved.owner && resolved.owner?.view === resolved.view
+        : el?.pmViewDesc?.view === resolved.view)
+      && resolved.view.dom === el
+      && !resolved.view.isDestroyed
+    );
+    const resolvedView = resolveProseMirrorView(editor);
+    if (!resolvedView) {
+      observations.modelCommitKind = 'unsupported';
+      return result('unsupported-view', { modelCommitKind: 'unsupported' });
     }
+    const { view } = resolvedView;
+    observations.modelCommitKind = resolvedView.kind;
     const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="\u505c\u6b62\u751f\u6210"], button[aria-label="\u505c\u6b62\u8f93\u51fa"], button[aria-label="\u505c\u6b62\u6d41\u5f0f\u4f20\u8f93"], button[aria-label*="Stop" i], button[aria-label*="\u505c\u6b62" i], button.stop-button';
     const attachmentSelector = '[data-testid*="attachment"], [data-file-id], button[aria-label^="Remove file"], button[aria-label^="Remove attachment"], button[aria-label^="\u79fb\u9664\u6587\u4ef6"], button[aria-label^="\u5220\u9664\u9644\u4ef6"]';
     const guard = () => {
@@ -213,7 +236,7 @@ export function editorCommit(args) {
       if (pageFailure) return pageFailure;
       const current = findComposer();
       if (current?.editor !== editor || current.composer !== composer) return 'composer-changed';
-      if (editor.editor !== owner || owner.view !== view || view.dom !== editor || view.isDestroyed) return 'view-changed';
+      if (!matchesResolvedView(editor, resolvedView)) return 'view-changed';
       if (!editor.isContentEditable || editor.disabled || editor.readOnly || view.editable !== true
           || editor.closest('[aria-disabled="true"], [inert]')) return 'not-editable';
       if ([...composer.querySelectorAll(attachmentSelector)].some(visible)
@@ -312,8 +335,8 @@ export function editorCommit(args) {
         const currentBinding = findComposer();
         const currentEditor = currentBinding?.editor;
         const currentComposer = currentBinding?.composer;
-        const currentView = currentEditor?.editor?.view;
-        if (!currentView || currentView.dom !== currentEditor || currentView.isDestroyed) return;
+        const currentResolved = resolveProseMirrorView(currentEditor);
+        if (!matchesResolvedView(currentEditor, currentResolved)) return;
         if (!sameLocation() || (isDot && identity() !== boundIdentity)) return;
         const target = event.target instanceof Element ? event.target : event.target?.parentElement;
         const explicitBtn = target?.closest(sendSelector);
@@ -483,6 +506,11 @@ export function editorCommit(args) {
     return result('dispatched');
   } catch {
     // Once dispatch was attempted, even an exception must never invite fallback.
-    return result(dispatched ? 'dispatch-error' : supported ? 'commit-error' : 'unsupported-view');
+    const code = dispatched ? 'dispatch-error' : supported ? 'commit-error' : 'unsupported-view';
+    if (code === 'unsupported-view') {
+      observations.modelCommitKind ||= 'unsupported';
+      return result(code, { modelCommitKind: observations.modelCommitKind });
+    }
+    return result(code);
   }
 }

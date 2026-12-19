@@ -18,6 +18,20 @@ function lastApproval(logs) {
   };
 }
 
+const BATCH_MODES = new Set(['none', 'pre-html', 'br-html']);
+const BATCH_SKIP_REASONS = new Set(['none', 'not-dot', 'no-newlines', 'nested-ce-false', 'block-root', 'exec-rejected', 'mismatch-fallback']);
+const MODEL_COMMIT_KINDS = new Set(['tiptap', 'prosemirror', 'unsupported']);
+
+function own(value, key) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  try { return Object.getOwnPropertyDescriptor(value, key)?.value; }
+  catch { return undefined; }
+}
+
+function allowEnum(value, allowed) {
+  return typeof value === 'string' && allowed.has(value) ? value : null;
+}
+
 // Never join relative timestamps across exports or expose identifiers from the input.
 function editorCost(delivery) {
   if (!delivery?.timings || !delivery.counters) return null;
@@ -25,10 +39,14 @@ function editorCost(delivery) {
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
   const c = delivery.counters;
   const t = delivery.timings;
+  const obs = own(delivery, 'observations');
   return {
     chunks: count(c.textChunks), batched: count(c.batchedChunks), inputEvents: count(c.chunkInputEvents),
     writeMs: ms(t.domWriteMs), longestWriteMs: ms(t.maxDomWriteMs), elapsedMs: ms(t.elapsedMs),
     dispatchAttempts: count(c.dispatchAttempts),
+    batchMode: allowEnum(own(obs, 'batchMode'), BATCH_MODES),
+    batchSkipReason: allowEnum(own(obs, 'batchSkipReason'), BATCH_SKIP_REASONS),
+    modelCommitKind: allowEnum(own(obs, 'modelCommitKind'), MODEL_COMMIT_KINDS),
   };
 }
 

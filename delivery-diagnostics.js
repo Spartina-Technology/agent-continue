@@ -45,6 +45,11 @@ const COUNTERS = ['pageAdmissions', 'modelWrites', 'domWrites', 'textChunks', 's
 const TIMINGS = ['modelWriteMs', 'domWriteMs', 'maxModelWriteMs', 'maxDomWriteMs', 'serializationMs', 'maxSerializationMs',
   'maxPreSubmitTransportBackoffMs', 'elapsedMs', 'stageElapsedMs'];
 const OBSERVATIONS = ['hidden', 'sendPresent', 'sendEnabled', 'composerPresent', 'busy', 'manualPending'];
+const OBSERVATION_ENUMS = {
+  batchMode: new Set(['none', 'pre-html', 'br-html']),
+  batchSkipReason: new Set(['none', 'not-dot', 'no-newlines', 'nested-ce-false', 'block-root', 'exec-rejected', 'mismatch-fallback']),
+  modelCommitKind: new Set(['tiptap', 'prosemirror', 'unsupported']),
+};
 const uint = value => Number.isSafeInteger(value) && value >= 0;
 const epoch = value => uint(value) && value <= 8_640_000_000_000_000;
 const milliseconds = value => typeof value === 'number' && Number.isFinite(value)
@@ -65,6 +70,16 @@ function fields(value, names, valid) {
   for (const name of names) {
     const item = own(value, name);
     if (valid(item)) output[name] = item;
+  }
+  return output;
+}
+
+function sanitizeObservations(value) {
+  const output = fields(value, OBSERVATIONS, item => typeof item === 'boolean');
+  if (!record(value)) return output;
+  for (const [name, allowed] of Object.entries(OBSERVATION_ENUMS)) {
+    const item = own(value, name);
+    if (typeof item === 'string' && allowed.has(item)) output[name] = item;
   }
   return output;
 }
@@ -107,7 +122,7 @@ export function sanitizeDeliveryDiagnostics(value) {
     ...(REASONS.has(reason) ? { reason } : {}),
     counters: fields(own(value, 'counters'), COUNTERS, uint),
     timings: fields(own(value, 'timings'), TIMINGS, milliseconds),
-    observations: fields(own(value, 'observations'), OBSERVATIONS, item => typeof item === 'boolean'),
+    observations: sanitizeObservations(own(value, 'observations')),
     ...historyEntries(own(value, 'history'), uint(dropped) ? dropped : 0, updatedAt - startedAt),
   };
 }
@@ -147,7 +162,7 @@ export function updateDeliveryTrace(trace, patch, now = Date.now()) {
       value[name][key] = Math.max(value[name][key] ?? 0, total);
     }
   }
-  Object.assign(value.observations, fields(own(patch, 'observations'), OBSERVATIONS, item => typeof item === 'boolean'));
+  Object.assign(value.observations, sanitizeObservations(own(patch, 'observations')));
   value.updatedAt = Math.max(value.updatedAt, now);
   const elapsedMs = value.updatedAt - value.startedAt;
   value.timings.elapsedMs = Math.max(value.timings.elapsedMs ?? 0, elapsedMs);

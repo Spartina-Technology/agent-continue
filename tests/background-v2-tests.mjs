@@ -5816,6 +5816,107 @@ await scenario('non-discarded frozen tab defers non-destructively without chrome
   await h.message({ type: 'SEND_NOW' });
   assert.equal(reloads, 1, 'discarded tab must reload to recover missing DOM');
 });
+
+await scenario('Bounded write-path enum observations propagate through unsupported-view fallback and MAIN phases while invalid strings drop fail-closed', async () => {
+  // 1. unsupported-view top-level modelCommitKind survives adapter fallback and export
+  {
+    const h = await harness();
+    await h.start();
+    const execute = h.chrome.scripting.executeScript;
+    h.chrome.scripting.executeScript = async request => {
+      if (request.world !== 'MAIN') return execute(request);
+      return [{ frameId: 0, result: { supported: false, dispatched: false, code: 'unsupported-view', modelCommitKind: 'unsupported' } }];
+    };
+    h.pageResult = async args => {
+      if (args.mode !== 'send') return { status: 'ready' };
+      const commit = await h.message({ type: 'COMMIT_RUN', runId: args.runId,
+        receiptBoundaryToken: '00000000-0000-0000-0000-000000000101' }, h.sender());
+      assert.equal(commit.supported, false);
+      return {
+        status: 'sent',
+        diagnosticProgress: {
+          stage: 'receipt',
+          counters: { domWrites: 2, textChunks: 2, batchedChunks: 2, chunkInputEvents: 2, dispatchAttempts: 1 },
+          observations: { batchMode: 'br-html', batchSkipReason: 'none' },
+        },
+      };
+    };
+    await h.message({ type: 'SEND_NOW' });
+    await until(() => h.state.local.deliveryDiagnostics?.at(-1)?.state === 'sent', 'fallback trace settled');
+    const trace = h.state.local.deliveryDiagnostics.at(-1);
+    assert.equal(trace.observations.modelCommitKind, 'unsupported');
+    assert.equal(trace.observations.batchMode, 'br-html');
+    assert.equal(trace.observations.batchSkipReason, 'none');
+    const exported = buildActivityExport({ logs: h.state.local.logs, deliveries: h.state.local.deliveryDiagnostics });
+    assert.equal(exported.deliveries.at(-1).observations.modelCommitKind, 'unsupported');
+    assert.equal(exported.deliveries.at(-1).observations.batchMode, 'br-html');
+    assert.equal(exported.deliveries.at(-1).observations.batchSkipReason, 'none');
+  }
+
+  // 2. Arbitrary/long enum strings are dropped fail-closed on unsupported-view and adapter progress
+  {
+    const h = await harness();
+    await h.start();
+    const bad = 'INVALID_' + 'x'.repeat(512);
+    const execute = h.chrome.scripting.executeScript;
+    h.chrome.scripting.executeScript = async request => {
+      if (request.world !== 'MAIN') return execute(request);
+      return [{ frameId: 0, result: { supported: false, dispatched: false, code: 'unsupported-view', modelCommitKind: bad } }];
+    };
+    h.pageResult = async args => {
+      if (args.mode !== 'send') return { status: 'ready' };
+      const commit = await h.message({ type: 'COMMIT_RUN', runId: args.runId,
+        receiptBoundaryToken: '00000000-0000-0000-0000-000000000102' }, h.sender());
+      assert.equal(commit.supported, false);
+      return {
+        status: 'sent',
+        diagnosticProgress: {
+          stage: 'receipt',
+          counters: { dispatchAttempts: 1 },
+          observations: { batchMode: bad, batchSkipReason: bad },
+        },
+      };
+    };
+    await h.message({ type: 'SEND_NOW' });
+    await until(() => h.state.local.deliveryDiagnostics?.at(-1)?.state === 'sent', 'invalid enum trace settled');
+    const trace = h.state.local.deliveryDiagnostics.at(-1);
+    assert.equal(trace.observations.modelCommitKind, undefined);
+    assert.equal(trace.observations.batchMode, undefined);
+    assert.equal(trace.observations.batchSkipReason, undefined);
+    assert.equal(JSON.stringify(trace).includes('INVALID_'), false);
+  }
+
+  // 3. diagnosticProgress.observations.modelCommitKind on MAIN observe/commit phases propagates through pageProgress
+  {
+    const h = await harness();
+    await h.start();
+    const execute = h.chrome.scripting.executeScript;
+    const sendMessage = h.chrome.tabs.sendMessage;
+    h.chrome.tabs.sendMessage = async (id, message) => message.type === 'GRANT_RUN'
+      ? { granted: true, runId: message.runId, resultToken: message.resultToken, runDeadline: message.runDeadline }
+      : sendMessage(id, message);
+    h.chrome.scripting.executeScript = async request => {
+      if (request.world !== 'MAIN') return execute(request);
+      const phase = request.args[0].phase;
+      if (phase === 'prepare') return [{ frameId: 0, result: { supported: true, dispatched: false, code: 'prepared', hasSend: true } }];
+      if (phase === 'observe') return [{ frameId: 0, result: { supported: true, dispatched: false, code: 'ready', hasSend: true,
+        diagnosticProgress: { observations: { modelCommitKind: 'prosemirror' } } } }];
+      return [{ frameId: 0, result: { supported: true, dispatched: true,
+        diagnosticProgress: { counters: { dispatchAttempts: 1 }, observations: { modelCommitKind: 'prosemirror' } } } }];
+    };
+    h.pageResult = async args => {
+      if (args.mode !== 'send') return { status: 'ready' };
+      const commit = await h.message({ type: 'COMMIT_RUN', runId: args.runId,
+        receiptBoundaryToken: '00000000-0000-0000-0000-000000000103' }, h.sender());
+      assert.equal(commit.dispatched, true);
+      return { status: 'sent', diagnosticProgress: { stage: 'receipt', counters: { dispatchAttempts: 1 } } };
+    };
+    await h.message({ type: 'SEND_NOW' });
+    await until(() => h.state.local.deliveryDiagnostics?.at(-1)?.state === 'sent', 'prosemirror trace settled');
+    const trace = h.state.local.deliveryDiagnostics.at(-1);
+    assert.equal(trace.observations.modelCommitKind, 'prosemirror');
+  }
+});
 const failed = results.filter(result => result.status === 'FAIL');
 console.log(`RESULT ${results.length - failed.length}/${results.length} background v2 scenarios passed`);
 for (const result of failed) console.error(result.error);

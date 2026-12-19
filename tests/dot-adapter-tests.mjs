@@ -2281,6 +2281,274 @@ try {
     assert.ok(siOn.takeoverAssistantToken?.startsWith('card:'), JSON.stringify(siOn));
     assert.equal(await page.evaluate(() => window.__siClicks), 0);
   });
+
+  for (const whiteSpace of ['break-spaces', 'pre-wrap']) {
+    await scenario(`.ProseMirror (${whiteSpace}) uses Mode A pre-html batching with exact multiline edge spaces and escaping`, async ({ page, args }) => {
+      const text = Array.from({ length: 45 }, (_, i) =>
+        `  Step ${i}  <script>bad(${i})</script>&amp;\n\n  tail ${i}  \n`
+      ).join('');
+      await page.evaluate(ws => {
+        const el = document.querySelector('[data-composer-markdown]');
+        el.removeAttribute('data-composer-markdown');
+        el.classList.add('ProseMirror');
+        el.style.whiteSpace = ws;
+        el.innerHTML = '<p><br></p>';
+        fixture.rich = false;
+        const old = el.cloneNode(true);
+        el.replaceWith(old);
+        const origSend = document.querySelector('button[aria-label="Send"]');
+        const send = origSend.cloneNode(true);
+        origSend.replaceWith(send);
+        old.addEventListener('input', () => {
+          fixture.inputs++;
+          fixture.rich ||= !!old.querySelector('script, img, b, iframe');
+          if (send) send.disabled = !old.innerText.trim();
+        });
+        send.addEventListener('click', () => {
+          fixture.sends++;
+          const blocks = new Set(['DIV', 'P']);
+          const read = node => {
+            if (node.nodeType === Node.TEXT_NODE) return node.data;
+            if (node.nodeName === 'BR') return '\n';
+            const children = node.childNodes;
+            if (children.length === 1 && children[0].nodeName === 'BR' && (node === old || blocks.has(node.nodeName))) return '';
+            let out = '';
+            for (let i = 0; i < children.length; i++) {
+              const boundary = i > 0 && (blocks.has(children[i].nodeName) || blocks.has(children[i - 1].nodeName));
+              out += (boundary ? '\n' : '') + read(children[i]);
+            }
+            return out;
+          };
+          const sent = read(old);
+          fixture.sentTexts.push(sent);
+          old.innerHTML = '<p><br></p>';
+          send.disabled = true;
+          appendMessage(sent, 'acct~dot~Msg~new-' + fixture.sends);
+        });
+      }, whiteSpace);
+      const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'pm-pre-' + whiteSpace });
+      const actual = await page.evaluate(() => fixture);
+      const { textChunks, batchedChunks, chunkInputEvents } = outcome.diagnosticProgress.counters;
+      assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+      assert.equal(actual.rich, false);
+      assert.equal(actual.sends, 1);
+      assert.equal(actual.sentTexts[0], text);
+      assert.ok(batchedChunks > 1 && batchedChunks === textChunks, JSON.stringify(outcome.diagnosticProgress.counters));
+      assert.equal(chunkInputEvents, batchedChunks);
+      assert.equal(outcome.diagnosticProgress.observations.batchMode, 'pre-html');
+      assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'none');
+    });
+  }
+
+  await scenario('Flat white-space: normal Dot composer uses Mode B br-html batching with literal escaping', async ({ page, args }) => {
+    const text = Array.from({ length: 45 }, (_, i) =>
+      `Line ${i} <script>bad(${i})</script>& literal\n\nmore ${i}\n`
+    ).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.style.whiteSpace = 'normal';
+      el.innerHTML = '';
+      fixture.rich = false;
+      fixture.insertHtmlValues = [];
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertHTML') fixture.insertHtmlValues.push(value);
+        return native(method, ui, value);
+      };
+      el.addEventListener('input', () => { fixture.rich ||= !!el.querySelector('script, img, b, iframe'); });
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'flat-br-html' });
+    const actual = await page.evaluate(() => fixture);
+    const { textChunks, batchedChunks, chunkInputEvents } = outcome.diagnosticProgress.counters;
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.rich, false);
+    assert.equal(actual.sends, 1);
+    assert.equal(actual.sentTexts[0], text);
+    assert.ok(batchedChunks > 1 && batchedChunks === textChunks, JSON.stringify(outcome.diagnosticProgress.counters));
+    assert.equal(chunkInputEvents, batchedChunks);
+    assert.ok(actual.insertHtmlValues.length === batchedChunks && actual.insertHtmlValues.every(v => v.includes('<br>') && !v.includes('\n')));
+    assert.ok(actual.insertHtmlValues.some(v => v.includes('&lt;script&gt;') && v.includes('&amp;')));
+    assert.equal(outcome.diagnosticProgress.observations.batchMode, 'br-html');
+    assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'none');
+  });
+
+  await scenario('Block-root white-space: normal Dot composer skips batching with block-root', async ({ page, args }) => {
+    const text = Array.from({ length: 45 }, (_, i) => `Line ${i} block root text\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.style.whiteSpace = 'normal';
+      el.innerHTML = '<p><br></p>';
+      fixture.insertHtmlCalls = 0;
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertHTML') fixture.insertHtmlCalls++;
+        return native(method, ui, value);
+      };
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'block-root-skip' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.insertHtmlCalls, 0);
+    assert.equal(actual.sends, 1);
+    assert.equal(actual.sentTexts[0], text);
+    assert.equal(outcome.diagnosticProgress.counters.batchedChunks, 0);
+    assert.equal(outcome.diagnosticProgress.observations.batchMode, 'none');
+    assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'block-root');
+  });
+
+  for (const [label, isPm] of [['flat br-html', false], ['.ProseMirror pre-html', true]]) {
+    await scenario(`Chunk-1 mismatch-fallback rolls back cleanly to insertText on ${label}`, async ({ page, args }) => {
+      const text = Array.from({ length: 70 }, (_, i) => `Probe ${i} alpha beta\n`).join('');
+      await page.evaluate(isPm => {
+        const el = document.querySelector('[data-composer-markdown]');
+        if (isPm) {
+          el.removeAttribute('data-composer-markdown');
+          el.classList.add('ProseMirror');
+          el.style.whiteSpace = 'break-spaces';
+          el.innerHTML = '<p><br></p>';
+          const origSend = document.querySelector('button[aria-label="Send"]');
+          const send = origSend.cloneNode(true);
+          origSend.replaceWith(send);
+          const fresh = el.cloneNode(true);
+          el.replaceWith(fresh);
+          fresh.addEventListener('input', () => {
+            fixture.inputs++;
+            if (send) send.disabled = !fresh.innerText.trim();
+          });
+          send.addEventListener('click', () => {
+            fixture.sends++;
+            const blocks = new Set(['DIV', 'P']);
+            const read = node => {
+              if (node.nodeType === Node.TEXT_NODE) return node.data;
+              if (node.nodeName === 'BR') return '\n';
+              const children = node.childNodes;
+              if (children.length === 1 && children[0].nodeName === 'BR' && (node === fresh || blocks.has(node.nodeName))) return '';
+              let out = '';
+              for (let i = 0; i < children.length; i++) {
+                const boundary = i > 0 && (blocks.has(children[i].nodeName) || blocks.has(children[i - 1].nodeName));
+                out += (boundary ? '\n' : '') + read(children[i]);
+              }
+              return out;
+            };
+            const sent = read(fresh);
+            fixture.sentTexts.push(sent);
+            fresh.innerHTML = '<p><br></p>';
+            send.disabled = true;
+            appendMessage(sent, 'acct~dot~Msg~new-' + fixture.sends);
+          });
+        } else {
+          el.style.whiteSpace = 'normal';
+          el.innerHTML = '';
+        }
+        const active = document.querySelector('[contenteditable="true"]');
+        fixture.insertHtmlCalls = 0;
+        fixture.deleteCalls = 0;
+        const native = document.execCommand.bind(document);
+        document.execCommand = (method, ui, value) => {
+          if (method === 'delete') fixture.deleteCalls++;
+          if (method === 'insertHTML') {
+            fixture.insertHtmlCalls++;
+            active.textContent = 'corrupted draft';
+            active.dispatchEvent(new InputEvent('input', { bubbles: true }));
+            return true;
+          }
+          return native(method, ui, value);
+        };
+      }, isPm);
+      const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'mismatch-fb-' + (isPm ? 'pm' : 'br') });
+      const actual = await page.evaluate(() => fixture);
+      assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+      assert.equal(actual.insertHtmlCalls, 1);
+      assert.equal(actual.deleteCalls, 1);
+      assert.equal(actual.sends, 1);
+      assert.equal(actual.sentTexts[0], text);
+      assert.equal(outcome.diagnosticProgress.counters.batchedChunks, 0);
+      assert.equal(outcome.diagnosticProgress.observations.batchMode, isPm ? 'pre-html' : 'br-html');
+      assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'mismatch-fallback');
+    });
+  }
+
+  await scenario('Mode B chunk-1 execCommand rejection falls back to insertText with exec-rejected', async ({ page, args }) => {
+    const text = Array.from({ length: 70 }, (_, i) => `Reject ${i} plain line\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.style.whiteSpace = 'normal';
+      el.innerHTML = '';
+      fixture.insertHtmlCalls = 0;
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertHTML') { fixture.insertHtmlCalls++; return false; }
+        return native(method, ui, value);
+      };
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'br-exec-rejected' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.insertHtmlCalls, 1);
+    assert.equal(actual.sends, 1);
+    assert.equal(actual.sentTexts[0], text);
+    assert.equal(outcome.diagnosticProgress.counters.batchedChunks, 0);
+    assert.equal(outcome.diagnosticProgress.observations.batchMode, 'br-html');
+    assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'exec-rejected');
+  });
+
+  await scenario('Unbatched slow-chunk 8-newline cap holds even after fixedOverheadDetected snaps chunkSize to 1000', async ({ page, args }) => {
+    const text = 'x'.repeat(960) + '\n'
+      + Array.from({ length: 120 }, (_, i) => `L${String(i).padStart(3, '0')}\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.style.whiteSpace = 'normal';
+      el.innerHTML = '<p><br></p>';
+      let now = 0;
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+      fixture.textNewlines = [];
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertText') {
+          fixture.textNewlines.push((value.match(/\n/g) || []).length);
+          const idx = fixture.textNewlines.length;
+          // Chunk 1: slow baseline (2500ms); chunk 2: fixed-overhead spike (5000ms) -> snaps chunkSize=1000
+          now += idx === 1 ? 2500 : idx === 2 ? 5000 : 10;
+        }
+        return native(method, ui, value);
+      };
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'slow-nl-cap' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.sends, 1);
+    assert.equal(actual.sentTexts[0], text);
+    assert.ok(outcome.diagnosticProgress.counters.slowChunks >= 2, JSON.stringify(outcome.diagnosticProgress.counters));
+    assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'block-root');
+    assert.ok(actual.textNewlines.length >= 10, JSON.stringify(actual.textNewlines));
+    assert.ok(actual.textNewlines.slice(1).every(n => n <= 8), 'every chunk after slowChunks>0 must have <= 8 newlines: ' + JSON.stringify(actual.textNewlines));
+  });
+
+  await scenario('serializeDraft performs zero innerText reads on contenteditable=false children and reports nested-ce-false', async ({ page, args }) => {
+    const text = Array.from({ length: 65 }, (_, i) => `Row ${i} alpha beta gamma\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.innerHTML = 'prefix<span contenteditable="false">immutable-chip</span>suffix';
+      window.__ceFalseInnerTextReads = 0;
+      const origDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText');
+      if (origDesc?.get) {
+        Object.defineProperty(HTMLElement.prototype, 'innerText', {
+          configurable: true,
+          get() {
+            if (this.getAttribute?.('contenteditable') === 'false') window.__ceFalseInnerTextReads++;
+            return origDesc.get.call(this);
+          },
+        });
+      }
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 15_000, runId: 'ce-false-no-reflow' });
+    const ceFalseInnerTextReads = await page.evaluate(() => window.__ceFalseInnerTextReads);
+    assert.equal(ceFalseInnerTextReads, 0, 'serializeDraft must not read innerText on contenteditable=false nodes');
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(outcome.diagnosticProgress.counters.batchedChunks, 0);
+    assert.equal(outcome.diagnosticProgress.observations.batchMode, 'none');
+    assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'nested-ce-false');
+  });
 } finally { await browser.close(); }
 console.log(`RESULT ${passed}/${passed + failed} Dot adapter scenarios passed`);
 process.exitCode = failed ? 1 : 0;

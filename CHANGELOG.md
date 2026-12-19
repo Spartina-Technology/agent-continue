@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.16.0] - 2026-12-19
+
+### Added & Fixed
+- **Dot ProseMirror MAIN-World Model Commit & `modelCommitKind` Telemetry (`editor-commit.js`, `background.js`, `delivery-diagnostics.js`, `scripts/activity-recovery.mjs`, `tests/editor-commit*.mjs`, `tests/background-v2-tests.mjs`, `tests/delivery-diagnostics-tests.mjs`, `tests/activity-recovery.test.mjs`)**:
+  - Extended `editorCommit()` to check Tiptap `editor.editor.view` first and then accept wrapper-attached ProseMirror `editor.pmViewDesc.view`, validating `dom`/`isDestroyed`/`dispatch`/`schema` invariants and recording allowlisted `modelCommitKind` (`tiptap` | `prosemirror` | `unsupported`) across `background.js`, `delivery-diagnostics.js`, and `scripts/activity-recovery.mjs`.
+- **Dot `pre-html` / `br-html` Chunk Batching, Probe Rollback & Slow-Chunk Newline Cap (`adapter.js`, `delivery-diagnostics.js`, `scripts/activity-recovery.mjs`, `tests/dot-adapter-tests.mjs`)**:
+  - Split Dot persistent multiline batching into `pre-html` (preformatted roots including `.ProseMirror` with `pre-wrap`/`break-spaces`) and `br-html` (flat non-pre roots without `<p>`/`<div>` children, escaping newlines to `<br>`), adding probe readback rollback to `insertText` on mismatch/rejection and allowlisted `batchMode` / `batchSkipReason` observations.
+  - Capped fallback non-batched Dot chunks after a slow chunk (`slowChunks > 0`) at 8 newlines, replaced `node.innerText` with `node.textContent` in non-editable serialization, and iterated `node.childNodes` directly to avoid spread allocation.
+- **Version Parity & Flat MCP Payload Sync (`manifest.json`, `package*.json`, `bridge/*`, `native/desktop-commander/windows-full-mcp.mjs`, `native/bootstrap/payload/windows-full-mcp.mjs`, `docs/*`)**:
+  - Bumped extension, Bridge, `SERVER_VERSION`, flat MCP compatibility payload (`prepareCompatibilityPayload()`), public site builder, Draw.io SVGs, and docs to `5.16.0`.
+
 ## [5.15.0] - 2026-12-18
 
 ### Added & Fixed
