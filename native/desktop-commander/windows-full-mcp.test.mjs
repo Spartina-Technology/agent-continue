@@ -498,7 +498,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.16.0');
+  assert.equal(SERVER_VERSION, '5.17.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -539,7 +539,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.16.0');
+  assert.equal(discRes.serverInfo.version, '5.17.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -828,7 +828,7 @@ test('v5.12.1: desktop_browser_open exposes 13 Chrome/Edge/Firefox channels, kee
 test('CUA schemas keep TOOLS.length === 26 and expose additive properties on desktop_* tools', async () => {
   const { TOOLS, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
   assert.equal(TOOLS.length, 26);
-  assert.equal(SERVER_VERSION, '5.16.0');
+  assert.equal(SERVER_VERSION, '5.17.0');
 
   const shotTool = TOOLS.find(t => t.name === 'desktop_screenshot');
   assert.ok(shotTool);

@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.17.0] - 2026-12-19
+
+### Added & Fixed
+- **File (17) Write-Storm Fix (`adapter.js`, `tests/dot-adapter-tests.mjs`)**:
+  - Normalized `\u00a0` spaces and adopted `persistentDelivery` `matchesReceipt` in `payloadMatches()`, avoiding `chunk-mismatch` storms and slow `clearOwnDraft()` deletes.
+- **File (16) Batching, Circuit Breaker & Cancellation Fix (`adapter.js`, `tests/dot-adapter-tests.mjs`, `tests/release-adapter-tests.mjs`)**:
+  - Ignored decorative/empty `[contenteditable="false"]` widgets when choosing `pre-html` batching, added an unbatched slow-write circuit breaker (`slowChunks >= 4 && domWriteMs >= 60000` -> `composer-slow-write`), and converted `wait()` cancellation to a `waitCancelled` sentinel (returning `cancelled`/`blocked`, never bogus `commit-error`).
+- **Memory-Leak Hardening & Heap Telemetry (`adapter.js`, `content.js`, `editor-commit.js`, `background.js`, `activity-export.js`, `scripts/activity-recovery.mjs`, `tests/*`)**:
+  - Switched `trackedDotCardNodes` (`adapter.js`, `content.js`) and `__agentContinuePersistentModalState` (non-enumerable `node` accessor backed by `WeakRef`) to `WeakRef` with dead-node pruning and cap `32`; added FIFO cap `64` on `__agentContinueDecisionFingerprints`; added `settledAt`, `metrics`/`grantedDeadline` release, and 60s pruning on `__agentContinuePageInvocationsV1`; added `releaseReceiptRefs` and `'unsupported-view'` cleanup on `editor-commit.js` `states`.
+  - Bounded `revokedRuns` (`addRevokedRun`), `exceptionDedupMap`, `nativeBridgeDiagnosticTimes`, and `lastDialogPingAt` in `background.js`, and added optional `heapUsedMb`/`heapPeakMb` in `PAGE_PERF_SAMPLE`, `activity-export.js`, and `scripts/activity-recovery.mjs`.
+- **Retry Backoff Hardening (`background.js`, `tests/background-v2-tests.mjs`)**:
+  - Stopped `executeActiveSendLifecycle` after 1 admission on `chunk-mismatch`/`chunk-unconfirmed`/`chunk-attachment`/`composer-slow-write` and slow `error` (`domWriteMs >= 5000`), and backed off `finishRoundLocked` to `intervalMinutes` on `consecutiveErrorCount >= 2` or slow errors.
+- **Version Parity & Flat MCP Payload Sync (`manifest.json`, `package*.json`, `bridge/*`, `native/desktop-commander/windows-full-mcp.mjs`, `native/bootstrap/payload/windows-full-mcp.mjs`, `docs/*`)**:
+  - Bumped extension, Bridge, `SERVER_VERSION`, flat MCP compatibility payload (`prepareCompatibilityPayload()`), public site builder, Draw.io SVGs, and docs to `5.17.0`.
+
 ## [5.16.0] - 2026-12-19
 
 ### Added & Fixed

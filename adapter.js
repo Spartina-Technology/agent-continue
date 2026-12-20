@@ -31,6 +31,12 @@ export async function pageAction(args) {
     const invocations = globalThis.__agentContinuePageInvocationsV1 ??= new Map();
     const previous = invocations.get(args.resultToken);
     if (previous) return previous.runId === args.runId ? previous.promise : { status: 'cancelled' };
+    const pruneNow = Date.now();
+    for (const [key, entry] of invocations) {
+      if (entry.state === 'settled' && Number.isFinite(entry.settledAt) && pruneNow - entry.settledAt >= 60_000) {
+        invocations.delete(key);
+      }
+    }
     // Never evict an in-flight submission or allocate another listener when full.
     for (const [key, entry] of invocations) {
       if (invocations.size < 8) break;
@@ -668,6 +674,7 @@ export async function pageAction(args) {
   };
   const enabled = button => !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true'
     && !isMdcDisabled(button);
+  const waitCancelled = {};
   const wait = async (ms, renew = true) => {
     // Hidden-page timers can be clamped beyond the round deadline. New workers
     // own the clock; older workers retain the previous adapter contract.
@@ -678,7 +685,7 @@ export async function pageAction(args) {
       if (reply?.allowed === true) grantedDeadline(reply.runDeadline);
       if (reply?.ok === true && reply.allowed === false) revoked = true;
       if (reply?.ok !== true || reply.allowed !== true || !samePage() || !withinDeadline()) {
-        throw new Error('run-wait-cancelled');
+        throw waitCancelled;
       }
       return;
     }
@@ -957,13 +964,39 @@ export async function pageAction(args) {
   const dotSignInModalPattern = /\bsign[\s-]?in\s+request\b(?!\s*(?:closed|completed|canceled|cancelled|dismissed|done))|\btake\s+over\s+(?:the\s+)?browser\b|登录请求(?!\s*(?:已关闭|已完成|已取消|已结束))|接管浏览器|请求接管/i;
   const dotInlineCardTextPattern = /\b(?:sign\s*in|log\s*in)\s+to\s+[a-z0-9.-]+\b|\bsign[\s-]?in\s+request\b(?!\s*(?:closed|completed|canceled|cancelled|dismissed|done))|\b(?:accounts\.google\.com|login\.microsoftonline\.com|github\.com|appleid\.apple\.com)\b|登录请求(?!\s*(?:已关闭|已完成|已取消|已结束))|接管浏览器|请求接管/i;
   const dotInlineAuthButtonPattern = /^(?:sign\s*in|log\s*in|login|authorize|re-?authorize|connect\s+account|take\s+over|登录|去登录|授权登录|同意并登录|接管)$/i;
+  const wrapWeakNode = node => (node && typeof WeakRef === 'function' && typeof node === 'object' ? new WeakRef(node) : node);
+  const unwrapWeakNode = ref => (ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref);
+  const getModalEntryNode = entry => (entry && Object.hasOwn(entry, 'nodeRef') ? unwrapWeakNode(entry.nodeRef) : entry?.node) ?? null;
   const dotCardTokenMap = (globalThis.__agentContinueCardTokens ??= new WeakMap());
   const trackedDotCardNodes = (globalThis.__agentContinueTrackedCardNodes ??= new Set());
   const strictCaptchaPattern = /\b(?:captcha|recaptcha|hcaptcha|turnstile|altcha|verify\s+you\s+are\s+human)\b|人机验证|图形验证码/i;
   const captchaOr2FAPattern = /\b(?:captcha|recaptcha|hcaptcha|turnstile|altcha|verify\s+you\s+are\s+human|one-time\s+(?:code|password)|2fa\s+code|verification\s+code|enter\s+(?:your\s+)?password)\b|人机验证|图形验证码|短信验证码|邮箱验证码|输入密码|动态口令/i;
 
+  const trackDotCardNode = node => {
+    if (!node) return;
+    for (const entry of [...trackedDotCardNodes]) {
+      const current = unwrapWeakNode(entry);
+      if (!current) {
+        trackedDotCardNodes.delete(entry);
+      } else if (current === node) {
+        return;
+      }
+    }
+    while (trackedDotCardNodes.size >= 32) {
+      const oldest = trackedDotCardNodes.values().next().value;
+      if (oldest === undefined) break;
+      trackedDotCardNodes.delete(oldest);
+    }
+    trackedDotCardNodes.add(wrapWeakNode(node));
+  };
+
   const pruneTrackedDotCardNodes = (isInOverlay, styleCache = null) => {
-    for (const node of [...trackedDotCardNodes]) {
+    for (const entry of [...trackedDotCardNodes]) {
+      const node = unwrapWeakNode(entry);
+      if (!node) {
+        trackedDotCardNodes.delete(entry);
+        continue;
+      }
       const isDlg = node?.matches?.(overlaySelector);
       const stillVisible = Boolean(
         node?.isConnected
@@ -977,20 +1010,25 @@ export async function pageAction(args) {
         if (prev && prev.visible) {
           dotCardTokenMap.set(node, { ...prev, visible: false });
         }
-        trackedDotCardNodes.delete(node);
+        trackedDotCardNodes.delete(entry);
       }
+    }
+    while (trackedDotCardNodes.size > 32) {
+      const oldest = trackedDotCardNodes.values().next().value;
+      if (oldest === undefined) break;
+      trackedDotCardNodes.delete(oldest);
     }
   };
 
   const resolveDotCardToken = (node, textKey, userCount) => {
     const prev = dotCardTokenMap.get(node);
     if (prev && prev.visible === true && prev.textKey === textKey) {
-      trackedDotCardNodes.add(node);
+      trackDotCardNode(node);
       return prev.token;
     }
     const token = `card:${userCount}:` + textKey;
     dotCardTokenMap.set(node, { visible: true, textKey, userCount, token });
-    trackedDotCardNodes.add(node);
+    trackDotCardNode(node);
     return token;
   };
 
@@ -2010,9 +2048,10 @@ export async function pageAction(args) {
     decisionWeakClicks.add(container);
     decisionWeakClicks.add(chosen.el);
     if (decisionFingerprint) {
-      if (decisionFpSet.size >= 64) {
+      while (decisionFpSet.size >= 64) {
         const oldest = decisionFpSet.values().next().value;
-        if (oldest !== undefined) decisionFpSet.delete(oldest);
+        if (oldest === undefined) break;
+        decisionFpSet.delete(oldest);
       }
       decisionFpSet.add(decisionFingerprint);
     }
@@ -2643,10 +2682,18 @@ export async function pageAction(args) {
     }
     const visibleDialogTexts = new Set(dialogs.map(dlg => clean(extractOptionText(dlg, 4000)).slice(0, 240)).filter(Boolean));
     for (const [key, entry] of persistentModalState) {
-      if (entry.node?.isConnected && dialogs.includes(entry.node)) continue;
+      const entryNode = getModalEntryNode(entry);
+      if (entryNode?.isConnected && dialogs.includes(entryNode)) continue;
       // A same-text replacement is not a confirmed close. Keep its guard, not the old DOM.
-      if (visibleDialogTexts.has(key)) entry.node = null;
-      else persistentModalState.delete(key);
+      if (visibleDialogTexts.has(key)) {
+        if (Object.hasOwn(entry, 'nodeRef')) entry.nodeRef = null;
+        if (Object.hasOwn(entry, 'node')) entry.node = null;
+      } else persistentModalState.delete(key);
+    }
+    while (persistentModalState.size > 32) {
+      const oldest = persistentModalState.keys().next().value;
+      if (oldest === undefined) break;
+      persistentModalState.delete(oldest);
     }
     const isToolDialog = dlg => {
       const snippet = extractOptionText(dlg, 4000);
@@ -3415,15 +3462,17 @@ export async function pageAction(args) {
       if (!isFullAutoHost && (clicks.has(modal || groupContainer) || clicks.has(target.pillEl))) {
         if (modal && modalTextKey) {
           const prev = modalRetryState.get(modalTextKey);
+          const prevNode = getModalEntryNode(prev);
           // A previously clicked node can reappear after an in-place replacement.
-          if (prev && (prev.node === modal || prev.node === null)) prev.stuckOpen = true;
+          if (prev && (prevNode === modal || prevNode === null)) prev.stuckOpen = true;
         }
         return tryBuildUnclickableRoutineFallback(scope, found) || approvalWait(found, 'approval-repeated');
       }
       if (!isFullAutoHost && modal) {
         const prev = modalRetryState.get(modalTextKey);
+        const prevNode = getModalEntryNode(prev);
         // A same-text replacement can detach the clicked node before a rescan marks it stuck.
-        if (prev && (prev.stuckOpen || prev.node === null) && !prev.sawClosed
+        if (prev && (prev.stuckOpen || prevNode === null) && !prev.sawClosed
             && prev.inlineClickSeq === inlineClickSeq && prev.turnKey === currentTurnKey) {
           return tryBuildUnclickableRoutineFallback(scope, found) || approvalWait(found, 'approval-repeated');
         }
@@ -3459,15 +3508,31 @@ export async function pageAction(args) {
     if (persistent && !modal) {
       globalThis.__agentContinueInlineAlwaysAllowCount = inlineClickSeq + 1;
     } else if (persistent && modal && modalTextKey) {
-      modalRetryState.set(modalTextKey, {
-        node: modal,
+      if (!modalRetryState.has(modalTextKey)) {
+        while (modalRetryState.size >= 32) {
+          const oldest = modalRetryState.keys().next().value;
+          if (oldest === undefined) break;
+          modalRetryState.delete(oldest);
+        }
+      }
+      const modalEntry = {
         text: modalTextKey,
         at: nowMs,
         stuckOpen: false,
         sawClosed: false,
         inlineClickSeq,
         turnKey: currentTurnKey,
+      };
+      Object.defineProperty(modalEntry, 'nodeRef', {
+        configurable: true, enumerable: false, writable: true,
+        value: wrapWeakNode(modal),
       });
+      Object.defineProperty(modalEntry, 'node', {
+        configurable: true, enumerable: false,
+        get() { return this.nodeRef && typeof WeakRef === 'function' && this.nodeRef instanceof WeakRef ? (this.nodeRef.deref() ?? null) : (this.nodeRef ?? null); },
+        set(v) { this.nodeRef = v == null ? null : (typeof WeakRef === 'function' && typeof v === 'object' ? new WeakRef(v) : v); },
+      });
+      modalRetryState.set(modalTextKey, modalEntry);
     }
     metrics.observations.busy = true;
     return result('busy', '已自动确认常规工具权限，继续等待运行。', 'auto-allowed-prompt', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'allow-options'] });
@@ -3604,6 +3669,40 @@ export async function pageAction(args) {
     return null;
   };
 
+  const coreNormalized = str => String(str ?? '').replace(/[\s\r\n\t\u00a0#*_`~\[\]()\-+=>【】]/g, '');
+
+  const hasBlankLineDiff = (a, b) => {
+    const aSingle = a.replace(/\n{2,}/g, '\n');
+    const bSingle = b.replace(/\n{2,}/g, '\n');
+    return aSingle === bSingle && a !== b;
+  };
+
+  const matchesReceipt = (receipt, expected) => {
+    if (!receipt || !expected) return false;
+    const rNorm = normalizeLineEndings(receipt);
+    const eNorm = normalizeLineEndings(expected);
+    if (rNorm === eNorm) return true;
+    if (rNorm.trim() === eNorm.trim()) return true;
+    if (expected.length < 50 && hasBlankLineDiff(rNorm, eNorm)) return false;
+    if (clean(rNorm) === clean(eNorm)) return true;
+    const rStripped = clean(stripMarkdown(rNorm));
+    const eStripped = clean(stripMarkdown(eNorm));
+    if (rStripped === eStripped && rStripped.length > 0) return true;
+    const rCore = coreNormalized(rNorm);
+    const eCore = coreNormalized(eNorm);
+    if (rCore.length > 0 && rCore === eCore) return true;
+    if (rCore.length >= 20 && (rCore.includes(eCore) || eCore.includes(rCore))) return true;
+    if (eCore.length >= 80 && rCore.length >= 60) {
+      const sampleLen = Math.min(50, Math.floor(eCore.length * 0.15));
+      const eHead = eCore.slice(0, sampleLen);
+      const eTail = eCore.slice(-sampleLen);
+      if (rCore.includes(eHead) && rCore.includes(eTail) && Math.abs(rCore.length - eCore.length) < Math.max(100, eCore.length * 0.3)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const normalizeRenderedPayload = value => normalizeLineEndings(value).replace(/\u00a0/g, ' ');
   let batchedPayload = null;
   let batchUnavailable = false;
@@ -3611,8 +3710,24 @@ export async function pageAction(args) {
   const payloadMatches = () => {
     if (batchedPayload !== null) {
       const rendered = plainDraft(editor, true);
-      if (rendered == null || normalizeLineEndings(rendered) !== batchedPayload) throw chunkMismatch;
-      return true;
+      if (rendered != null && normalizeRenderedPayload(rendered) === normalizeRenderedPayload(batchedPayload)) {
+        return true;
+      }
+      if (rendered !== null && args.persistentDelivery === true && inserted && rendered.trim()
+          && matchesReceipt(rendered, batchedPayload)) {
+        preparedText = normalizeLineEndings(rendered);
+        batchedPayload = null;
+        return true;
+      }
+      if (rendered === null && args.persistentDelivery === true && inserted) {
+        const fallback = textOf(editor);
+        if (fallback && fallback.trim() && matchesReceipt(fallback, batchedPayload)) {
+          preparedText = normalizeLineEndings(fallback);
+          batchedPayload = null;
+          return true;
+        }
+      }
+      throw chunkMismatch;
     }
     if (editor instanceof HTMLTextAreaElement) {
       return normalizeLineEndings(editor.value) === preparedText;
@@ -3831,7 +3946,9 @@ export async function pageAction(args) {
         } else if (!logicalValue.includes('\n')) {
           metrics.observations.batchSkipReason = 'no-newlines';
         } else if (args.persistentDelivery === true && editor.isContentEditable) {
-          if (editor.querySelector('[contenteditable="false"]')) {
+          const hasBlockingCeFalse = [...editor.querySelectorAll('[contenteditable="false"]')]
+            .some(n => !decorativeNodes.has(n.tagName) && Boolean((n.textContent ?? '').trim()));
+          if (hasBlockingCeFalse) {
             metrics.observations.batchSkipReason = 'nested-ce-false';
           } else if (['pre', 'pre-wrap', 'break-spaces'].includes(getComputedStyle(editor).whiteSpace)) {
             batchMode = 'pre-html';
@@ -3875,6 +3992,9 @@ export async function pageAction(args) {
         mutable();
         if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
         if (hasAttachment()) throw chunkAttachment;
+        if (!usedBatch && args.persistentDelivery === true && metrics.counters.slowChunks >= 4 && metrics.timings.domWriteMs >= 60_000) {
+          throw unstableComposer;
+        }
         if ((!batchEditor || batchUnavailable) && isDot && args.persistentDelivery === true && metrics.counters.slowChunks > 0) {
           const capLimit = Math.min(offset + chunkSize, logicalValue.length);
           let nlCount = 0;
@@ -3932,7 +4052,7 @@ export async function pageAction(args) {
             if (accepted && inputObserved) {
               if (isProbeChunk) {
                 const probeActual = readChunkDraft();
-                if (probeActual === null || normalizeLineEndings(probeActual) !== chunk) {
+                if (probeActual === null || normalizeRenderedPayload(probeActual) !== normalizeRenderedPayload(chunk)) {
                   needsProbeRollback = true;
                 } else {
                   usedBatch = true;
@@ -3991,7 +4111,7 @@ export async function pageAction(args) {
         expectedPrepared += chunk;
         const expected = expectedPrepared;
         let actual = readChunkDraft();
-        if (usedBatch && (actual === null || normalizeLineEndings(actual) !== expected)) throw chunkMismatch;
+        if (usedBatch && (actual === null || normalizeRenderedPayload(actual) !== normalizeRenderedPayload(expected))) throw chunkMismatch;
         if (actual === null) {
           if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
             metrics.counters.chunkUnserializableRestarts++;
@@ -4097,7 +4217,7 @@ export async function pageAction(args) {
           mutable();
           requireBatchTarget();
           let settled = readChunkDraft();
-          if (usedBatch && (settled === null || normalizeLineEndings(settled) !== expected)) throw chunkMismatch;
+          if (usedBatch && (settled === null || normalizeRenderedPayload(settled) !== normalizeRenderedPayload(expected))) throw chunkMismatch;
           if (settled === null) {
             if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
               metrics.counters.chunkUnserializableRestarts++;
@@ -4329,7 +4449,8 @@ export async function pageAction(args) {
   };
 
   const clearOwnDraft = async () => {
-    if (!manualPending && !submitted && inserted && metrics.timings.maxDomWriteMs < 2000 && sameComposer() && samePage() && draftUnchanged(insertedDraftSnapshot)) {
+    if (caughtError === chunkMismatch && metrics.timings.domWriteMs >= 1500) return;
+    if (!manualPending && !submitted && inserted && metrics.timings.maxDomWriteMs < 2000 && metrics.timings.domWriteMs < 5000 && sameComposer() && samePage() && draftUnchanged(insertedDraftSnapshot)) {
       const focusAtCleanup = document.activeElement;
       try { await fill(''); } catch {}
       finally {
@@ -4367,40 +4488,6 @@ export async function pageAction(args) {
       await wait(150);
     }
     return result('blocked', '已请求停止，输入框尚未恢复发送状态；稍后重试。');
-  };
-
-  const coreNormalized = str => String(str ?? '').replace(/[\s\r\n\t\u00a0#*_`~\[\]()\-+=>【】]/g, '');
-
-  const hasBlankLineDiff = (a, b) => {
-    const aSingle = a.replace(/\n{2,}/g, '\n');
-    const bSingle = b.replace(/\n{2,}/g, '\n');
-    return aSingle === bSingle && a !== b;
-  };
-
-  const matchesReceipt = (receipt, expected) => {
-    if (!receipt || !expected) return false;
-    const rNorm = normalizeLineEndings(receipt);
-    const eNorm = normalizeLineEndings(expected);
-    if (rNorm === eNorm) return true;
-    if (rNorm.trim() === eNorm.trim()) return true;
-    if (expected.length < 50 && hasBlankLineDiff(rNorm, eNorm)) return false;
-    if (clean(rNorm) === clean(eNorm)) return true;
-    const rStripped = clean(stripMarkdown(rNorm));
-    const eStripped = clean(stripMarkdown(eNorm));
-    if (rStripped === eStripped && rStripped.length > 0) return true;
-    const rCore = coreNormalized(rNorm);
-    const eCore = coreNormalized(eNorm);
-    if (rCore.length > 0 && rCore === eCore) return true;
-    if (rCore.length >= 20 && (rCore.includes(eCore) || eCore.includes(rCore))) return true;
-    if (eCore.length >= 80 && rCore.length >= 60) {
-      const sampleLen = Math.min(50, Math.floor(eCore.length * 0.15));
-      const eHead = eCore.slice(0, sampleLen);
-      const eTail = eCore.slice(-sampleLen);
-      if (rCore.includes(eHead) && rCore.includes(eTail) && Math.abs(rCore.length - eCore.length) < Math.max(100, eCore.length * 0.3)) {
-        return true;
-      }
-    }
-    return false;
   };
 
   const confirmSubmission = async () => {
@@ -4461,6 +4548,7 @@ export async function pageAction(args) {
     return result('unknown', manualPending ? '手动提交结果未确认，本周期不重复发送。' : useKeyboardOnly ? '已发送 Ctrl+Enter，但未确认新消息；本周期不追加点击或重复按键。' : '已点击发送，但未确认新消息；本周期不立即重试。');
   };
 
+  let caughtError = null;
   try {
     if (!samePage() || !keepComposer()) return result('blocked', '页面已变化。');
     if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
@@ -4935,12 +5023,17 @@ export async function pageAction(args) {
 
     return await confirmSubmission();
   } catch (error) {
+    caughtError = error;
     if (manualPending) {
       if (revoked) return result('cancelled', '本次执行已取消。');
       return await confirmSubmission();
     }
     if (revoked && metrics.timings.maxDomWriteMs >= 2000) return result(submitted ? 'unknown' : 'cancelled', '本次执行已取消。');
-    if (error === unstableComposer && metrics.timings.maxDomWriteMs >= 2000) return result('blocked', '输入框写入耗时过长；已暂停，请检查页面后再继续。', 'composer-slow-write');
+    if (error === waitCancelled) {
+      if (revoked) return result(submitted ? 'unknown' : 'cancelled', '本次执行已取消。');
+      return result(submitted ? 'unknown' : 'blocked', '页面状态或执行许可已变化，稍后再次检查。', 'composer-unavailable');
+    }
+    if (error === unstableComposer && (metrics.timings.maxDomWriteMs >= 2000 || (metrics.counters.slowChunks >= 4 && metrics.timings.domWriteMs >= 60_000))) return result('blocked', '输入框写入耗时过长；已暂停，请检查页面后再继续。', 'composer-slow-write');
     if (error === unconfirmedChunk) return result('blocked', '分段文字写入未被页面接受；已暂停且未点击发送，请检查输入框。', 'chunk-unconfirmed');
     if (error === chunkAttachment) return result('blocked', '分段输入时页面出现附件；已暂停并保留附件，未点击发送。', 'chunk-attachment');
     if (error === chunkMismatch) return result('blocked', '分段文字与原文不一致；已暂停且未点击发送，请检查输入框。', 'chunk-mismatch');
@@ -4964,6 +5057,9 @@ export async function pageAction(args) {
     if (invocation) {
       invocation.result = value;
       invocation.state = 'settled';
+      invocation.settledAt = Date.now();
+      delete invocation.metrics;
+      delete invocation.grantedDeadline;
       completeInvocation(value);
     }
     if (cancellable && args.mode === 'send') {
@@ -4980,6 +5076,9 @@ export async function pageAction(args) {
     const value = { status: 'unknown', message: '页面操作未完成，未记录页面内容。', diagnosticProgress: diagnosticProgress() };
     invocation.result = value;
     invocation.state = 'settled';
+    invocation.settledAt = Date.now();
+    delete invocation.metrics;
+    delete invocation.grantedDeadline;
     completeInvocation(value);
     return value;
   } finally {

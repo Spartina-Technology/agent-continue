@@ -532,7 +532,7 @@ test('extension clock bypasses severely clamped page timers and submits only onc
 });
 test('extension clock cancellation before dispatch does not submit', async () => {
   const h = fixture({ denyWait: true, args: { extensionClock: true, extensionPriority: true } });
-  assert.equal((await h.run()).status, 'error');
+  assert.equal((await h.run()).status, 'cancelled');
   assert.equal(h.state.clicks, 0);
   assert.equal(h.clocks().pageTimerCalls, 0);
 });
@@ -569,7 +569,7 @@ test('a pause observed during replacement settling prevents the one dispatch', a
     },
     authorizeWait: state => state.checks !== 3,
   });
-  assert.equal((await h.run()).status, 'error');
+  assert.equal((await h.run()).status, 'cancelled');
   assert.equal(h.state.clicks, 0);
   assert.equal(h.state.keys, 0);
   assert.equal(h.state.editor.value, '');

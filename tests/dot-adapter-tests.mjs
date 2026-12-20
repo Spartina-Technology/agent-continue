@@ -2549,6 +2549,269 @@ try {
     assert.equal(outcome.diagnosticProgress.observations.batchMode, 'none');
     assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'nested-ce-false');
   });
+
+  await scenario('File 17: pre-html batched write tolerates post-last-chunk nbsp/trailing-br normalization while rejecting genuine rewrite', async ({ page, args }) => {
+    const text = Array.from({ length: 40 }, (_, i) => `Section ${i}: alpha beta gamma\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.removeAttribute('data-composer-markdown');
+      el.classList.add('ProseMirror');
+      el.style.whiteSpace = 'break-spaces';
+      el.innerHTML = '<p><br></p>';
+      const old = el.cloneNode(true);
+      el.replaceWith(old);
+      const origSend = document.querySelector('button[aria-label="Send"]');
+      const send = origSend.cloneNode(true);
+      origSend.replaceWith(send);
+      fixture.insertHtmlCount = 0;
+      const native = document.execCommand.bind(document);
+      let normalized = false;
+      document.execCommand = (method, ui, value) => {
+        const ok = native(method, ui, value);
+        if (method === 'insertHTML') {
+          fixture.insertHtmlCount++;
+          // Simulate ProseMirror MutationObserver normalizing spaces to nbsp + trailing <br>
+          // after chunks complete (before payloadMatches runs).
+          if (!normalized && fixture.insertHtmlCount >= 1) {
+            queueMicrotask(() => {
+              if (!old.isConnected) return;
+              const walker = document.createTreeWalker(old, NodeFilter.SHOW_TEXT);
+              let node;
+              while ((node = walker.nextNode())) {
+                node.data = node.data.replace(/ /g, '\u00a0');
+              }
+            });
+          }
+          // After the final chunk, also append a trailing <br> to trigger matchesReceipt adoption.
+          setTimeout(() => {
+            if (!normalized && old.innerText.length >= 1000 && old.isConnected) {
+              normalized = true;
+              old.append(document.createElement('br'));
+            }
+          }, 20);
+        }
+        return ok;
+      };
+      old.addEventListener('input', () => {
+        fixture.inputs++;
+        if (send) send.disabled = !old.innerText.trim();
+      });
+      send.addEventListener('click', () => {
+        fixture.sends++;
+        const sent = old.innerText;
+        fixture.sentTexts.push(sent);
+        old.innerHTML = '<p><br></p>';
+        send.disabled = true;
+        appendMessage(sent, 'acct~dot~Msg~new-' + fixture.sends);
+      });
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'file17-nbsp-br' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.sends, 1);
+    assert.notEqual(outcome.diagnosticCode, 'chunk-mismatch');
+    assert.equal(outcome.diagnosticProgress.observations.batchMode, 'pre-html');
+    assert.ok(outcome.diagnosticProgress.counters.batchedChunks >= 1);
+  });
+
+  await scenario('File 17: post-last-chunk unexpected replacement rewrite still yields chunk-mismatch with zero sends and skips slow clearOwnDraft', async ({ page, args }) => {
+    const text = Array.from({ length: 40 }, (_, i) => `Verify ${i}: keep original text\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.removeAttribute('data-composer-markdown');
+      el.classList.add('ProseMirror');
+      el.style.whiteSpace = 'break-spaces';
+      el.innerHTML = '<p><br></p>';
+      const old = el.cloneNode(true);
+      el.replaceWith(old);
+      const origSend = document.querySelector('button[aria-label="Send"]');
+      const send = origSend.cloneNode(true);
+      origSend.replaceWith(send);
+      let now = 0;
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+      fixture.deleteCalls = 0;
+      fixture.insertHtmlCount = 0;
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'delete') fixture.deleteCalls++;
+        const ok = native(method, ui, value);
+        if (method === 'insertHTML') {
+          fixture.insertHtmlCount++;
+          now += 800; // >= 1500ms total across 2 chunks while keeping maxDomWriteMs < 2000
+          if (old.innerText.length >= 1000) {
+            setTimeout(() => {
+              old.textContent = 'unexpected replacement';
+            }, 30);
+          }
+        }
+        return ok;
+      };
+      old.addEventListener('input', () => {
+        if (send) send.disabled = !old.innerText.trim();
+      });
+      send.addEventListener('click', () => { fixture.sends++; });
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'file17-genuine-rewrite' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'blocked', JSON.stringify(outcome));
+    assert.equal(outcome.diagnosticCode, 'chunk-mismatch');
+    assert.equal(actual.sends, 0);
+    assert.equal(actual.deleteCalls, 0, 'clearOwnDraft must skip expensive delete on chunkMismatch when domWriteMs >= 1500');
+  });
+
+  await scenario('File 16: ProseMirror with decorative empty contenteditable=false nodes still uses pre-html batching', async ({ page, args }) => {
+    const text = Array.from({ length: 40 }, (_, i) => `PM line ${i}: decorative separator ok\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.removeAttribute('data-composer-markdown');
+      el.classList.add('ProseMirror');
+      el.style.whiteSpace = 'break-spaces';
+      el.innerHTML = '<p><img class="ProseMirror-separator" contenteditable="false"><span class="ProseMirror-widget" contenteditable="false"></span><br></p>';
+      const old = el.cloneNode(true);
+      el.replaceWith(old);
+      const origSend = document.querySelector('button[aria-label="Send"]');
+      const send = origSend.cloneNode(true);
+      origSend.replaceWith(send);
+      old.addEventListener('input', () => {
+        if (send) send.disabled = !old.innerText.trim();
+      });
+      send.addEventListener('click', () => {
+        fixture.sends++;
+        const sent = old.innerText;
+        fixture.sentTexts.push(sent);
+        old.innerHTML = '<p><br></p>';
+        send.disabled = true;
+        appendMessage(sent, 'acct~dot~Msg~new-' + fixture.sends);
+      });
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'file16-decorative-ce' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.sends, 1);
+    assert.equal(outcome.diagnosticProgress.observations.batchMode, 'pre-html');
+    assert.equal(outcome.diagnosticProgress.observations.batchSkipReason, 'none');
+    assert.ok(outcome.diagnosticProgress.counters.batchedChunks >= 1);
+  });
+
+  await scenario('Unbatched slow-write wall-clock circuit breaker stops at composer-slow-write', async ({ page, args }) => {
+    const text = Array.from({ length: 120 }, (_, i) => `Slow ${i}: ` + 'x'.repeat(80) + '\n').join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.style.whiteSpace = 'normal';
+      el.innerHTML = '<p><br></p>';
+      let now = 0;
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+      fixture.insertTextCalls = 0;
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertText') {
+          fixture.insertTextCalls++;
+          now += 16_000;
+        }
+        return native(method, ui, value);
+      };
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 600_000, runId: 'slow-wall-clock-cb' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'blocked', JSON.stringify(outcome));
+    assert.equal(outcome.diagnosticCode, 'composer-slow-write');
+    assert.equal(actual.sends, 0);
+    assert.equal(actual.insertTextCalls, 4);
+  });
+
+  await scenario('waitCancelled returns cancelled when disallowed and blocked when deadline expires (never commit-error)', async ({ page, args }) => {
+    for (const mode of ['disallowed', 'expired']) {
+      await page.evaluate(m => {
+        const authorize = chrome.runtime.sendMessage;
+        chrome.runtime.sendMessage = async message => {
+          if (message.type === 'WAIT_RUN') {
+            return m === 'disallowed'
+              ? { ok: true, allowed: false }
+              : { ok: true, allowed: true, runDeadline: 1 };
+          }
+          return authorize(message);
+        };
+      }, mode);
+      const outcome = await page.evaluate(pageAction, {
+        ...args,
+        prompt: 'wait cancelled check ' + mode,
+        extensionClock: true,
+        persistentDelivery: true,
+        unlimitedReadiness: true,
+        runDeadline: Date.now() + 60_000,
+        runId: 'wait-cancel-' + mode,
+      });
+      if (mode === 'disallowed') {
+        assert.equal(outcome.status, 'cancelled', JSON.stringify(outcome));
+      } else {
+        assert.equal(outcome.status, 'blocked', JSON.stringify(outcome));
+        assert.equal(outcome.diagnosticCode, 'composer-unavailable');
+      }
+      assert.notEqual(outcome.status, 'error');
+      assert.notEqual(outcome.diagnosticCode, 'commit-error');
+    }
+  });
+
+  await scenario('Global caches stay bounded and settled invocations release metrics and prune after 60s', async ({ page, args }) => {
+    await page.evaluate(() => {
+      chrome.runtime.onMessage = { addListener() {}, removeListener() {} };
+      // Seed stale settled invocation (> 60s old) and verify pruning even when size < 8.
+      globalThis.__agentContinuePageInvocationsV1 = new Map([
+        ['stale-token', { runId: 'old-run', state: 'settled', settledAt: Date.now() - 61_000, result: { status: 'sent' } }],
+      ]);
+      // Seed > 64 tracked card WeakRefs and > 128 decision fingerprints.
+      const tracked = (globalThis.__agentContinueTrackedCardNodes = new Set());
+      for (let i = 0; i < 40; i++) {
+        const el = document.createElement('div');
+        el.textContent = 'Synthetic tracked card ' + i;
+        document.querySelector('#conversation').append(el);
+        tracked.add(new WeakRef(el));
+      }
+      const fps = (globalThis.__agentContinueDecisionFingerprints = new Set());
+      for (let i = 0; i < 150; i++) fps.add('fp-' + i);
+      // Add one interactive decision card so the decision click path runs FIFO eviction.
+      const card = document.createElement('div');
+      card.setAttribute('data-message-author-role', 'assistant');
+      card.innerHTML = '<p>Which option should I pick?</p><button type="button">Use local fallback</button><button type="button">Wait for me</button>';
+      document.querySelector('#conversation').append(card);
+    });
+    const outcome = await page.evaluate(pageAction, {
+      ...args,
+      prompt: 'bounded globals check',
+      resultToken: 'fresh-token',
+      autoAuthorizeTakeover: true,
+      decisionPolicy: { enabled: true, allowLocalFallback: true, allowContinueInvestigation: true, allowContinueDev: true, releasePolicy: 'ask', blockOtherAccountSubmit: true },
+      runDeadline: Date.now() + 60_000,
+      runId: 'bounded-globals-run',
+    });
+    const stats = await page.evaluate(() => {
+      const inv = globalThis.__agentContinuePageInvocationsV1;
+      const fresh = inv.get('fresh-token');
+      const tracked = globalThis.__agentContinueTrackedCardNodes;
+      return {
+        hasStale: inv.has('stale-token'),
+        freshSettled: fresh?.state === 'settled',
+        freshHasSettledAt: Number.isFinite(fresh?.settledAt),
+        freshHasMetrics: 'metrics' in (fresh || {}),
+        freshHasDeadline: 'grantedDeadline' in (fresh || {}),
+        trackedSize: tracked.size,
+        trackedAllWeakRefs: [...tracked].every(item => item instanceof WeakRef),
+        fpSize: globalThis.__agentContinueDecisionFingerprints.size,
+      };
+    });
+    assert.ok(outcome && outcome.status, JSON.stringify(outcome));
+    assert.equal(stats.hasStale, false, 'settled entries older than 60s must be pruned unconditionally');
+    assert.equal(stats.freshSettled, true);
+    assert.equal(stats.freshHasSettledAt, true);
+    assert.equal(stats.freshHasMetrics, false);
+    assert.equal(stats.freshHasDeadline, false);
+    assert.ok(stats.trackedSize <= 32, 'trackedDotCardNodes must be capped at 32, got ' + stats.trackedSize);
+    assert.equal(stats.trackedAllWeakRefs, true);
+    // If the decision card clicked, fps were trimmed to <= 64 (<= 128). Otherwise assert cap contract on set.
+    if (outcome.diagnosticCode === 'decision-policy-acted') {
+      assert.ok(stats.fpSize <= 64, 'decision fingerprints must be FIFO capped, got ' + stats.fpSize);
+    }
+  });
 } finally { await browser.close(); }
 console.log(`RESULT ${passed}/${passed + failed} Dot adapter scenarios passed`);
 process.exitCode = failed ? 1 : 0;

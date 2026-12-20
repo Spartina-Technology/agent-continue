@@ -625,3 +625,24 @@ test('structured lifecycle diagnostics and incident/summary collections export s
     lastEventElapsedMs: 5000,
   });
 });
+
+test('pagePerf export keeps valid optional heapUsedMb and heapPeakMb and omits absent or invalid values', () => {
+  const base = { longTasks: 3, maxLongTaskMs: 120, scanCount: 25, scanMsMax: 44, scanMsP95: 30 };
+  const withoutHeap = buildActivityExport({ now, pagePerf: { ...base, extra: secret } });
+  assert.deepEqual(withoutHeap.pagePerf, base);
+  assert.equal(Object.hasOwn(withoutHeap.pagePerf, 'heapUsedMb'), false);
+  assert.equal(Object.hasOwn(withoutHeap.pagePerf, 'heapPeakMb'), false);
+  assert.equal(JSON.stringify(withoutHeap).includes(secret), false);
+
+  const withHeap = buildActivityExport({ now, pagePerf: { ...base, heapUsedMb: 215, heapPeakMb: 480, extra: secret } });
+  assert.deepEqual(withHeap.pagePerf, { ...base, heapUsedMb: 215, heapPeakMb: 480 });
+  assert.equal(JSON.stringify(withHeap).includes(secret), false);
+
+  const withInvalidHeap = buildActivityExport({ now, pagePerf: { ...base, heapUsedMb: -1, heapPeakMb: 12.5 } });
+  assert.deepEqual(withInvalidHeap.pagePerf, base);
+  assert.equal(Object.hasOwn(withInvalidHeap.pagePerf, 'heapUsedMb'), false);
+  assert.equal(Object.hasOwn(withInvalidHeap.pagePerf, 'heapPeakMb'), false);
+
+  const withCappedHeap = buildActivityExport({ now, pagePerf: { ...base, heapUsedMb: 9_999_999, heapPeakMb: 0 } });
+  assert.deepEqual(withCappedHeap.pagePerf, { ...base, heapUsedMb: 1_000_000, heapPeakMb: 0 });
+});

@@ -91,6 +91,7 @@ const decisionStillBlockedToken = res => {
   return approvalFallbackToken(res);
 };
 const PAGE_PERF_KEYS = ['longTasks', 'maxLongTaskMs', 'scanCount', 'scanMsMax', 'scanMsP95'];
+const PAGE_PERF_OPTIONAL_KEYS = ['heapUsedMb', 'heapPeakMb'];
 function sanitizePagePerfSample(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out = {};
@@ -99,6 +100,13 @@ function sanitizePagePerfSample(raw) {
     const val = desc?.value;
     if (!Number.isSafeInteger(val) || val < 0) return null;
     out[key] = Math.min(100_000_000, val);
+  }
+  for (const key of PAGE_PERF_OPTIONAL_KEYS) {
+    const desc = Object.getOwnPropertyDescriptor(raw, key);
+    const val = desc?.value;
+    if (Number.isSafeInteger(val) && val >= 0) {
+      out[key] = Math.min(1_000_000, val);
+    }
   }
   return out;
 }
@@ -197,6 +205,20 @@ const EXECUTION_MS = 20_000;
 const RESULT_STATUSES = new Set(['ready', 'sent', 'manual-sent', 'busy', 'draft', 'done', 'blocked', 'cancelled', 'unknown', 'error']);
 const pendingPageResults = new Map();
 const revokedRuns = new Set();
+const MAX_REVOKED_RUNS = 256;
+function addRevokedRun(runId) {
+  if (typeof runId !== 'string' || !runId) return;
+  revokedRuns.delete(runId);
+  revokedRuns.add(runId);
+  if (revokedRuns.size > MAX_REVOKED_RUNS) {
+    const removeCount = revokedRuns.size - 128;
+    let removed = 0;
+    for (const oldest of revokedRuns) {
+      revokedRuns.delete(oldest);
+      if (++removed >= removeCount) break;
+    }
+  }
+}
 const runWaiters = new Map();
 const VERIFIED_TOP_DOCS_KEY = 'verifiedTopDocuments';
 const verifiedTopDocuments = new Map();
@@ -375,6 +397,20 @@ async function drainDiagnosticHealth() {
 }
 
 const exceptionDedupMap = new Map();
+const EXCEPTION_DEDUP_TTL_MS = 3_600_000;
+const MAX_EXCEPTION_DEDUP_ENTRIES = 128;
+function setExceptionDedupEntry(key, entry, now = Date.now()) {
+  for (const [existingKey, existing] of exceptionDedupMap) {
+    if (!Number.isFinite(existing?.at) || now - existing.at >= EXCEPTION_DEDUP_TTL_MS) {
+      exceptionDedupMap.delete(existingKey);
+    }
+  }
+  exceptionDedupMap.delete(key);
+  exceptionDedupMap.set(key, entry);
+  while (exceptionDedupMap.size > MAX_EXCEPTION_DEDUP_ENTRIES) {
+    exceptionDedupMap.delete(exceptionDedupMap.keys().next().value);
+  }
+}
 function targetKindFromUrl(url) {
   return siteKindFromUrl(url) ?? undefined;
 }
@@ -1442,7 +1478,7 @@ function hasInterruptedSubmission(job) {
 }
 async function pauseLocked(job, message, event = 'paused', diagnostic = null, interruptedTarget = false) {
   if (!job) { await syncAlarm(null); await syncPower(null); await updateBadge(null); return null; }
-  if (job.phase === 'sending' && typeof job.runId === 'string') revokedRuns.add(job.runId);
+  if (job.phase === 'sending' && typeof job.runId === 'string') addRevokedRun(job.runId);
   const pendingForRun = [...pendingPageResults.values()].filter(pending => pending.runId === job.runId
     || pending.retiredForReplacement && evidenceMatchesJob(pending, job));
   const activePending = pendingForRun.filter(pending => !pending.retiredForReplacement);
@@ -2267,7 +2303,7 @@ async function start(configInput, version, tabId, expectedUrl) {
           : result.diagnosticCode === 'hold-human-only'
             ? makeAgentStatus({ state: 'waiting-human', requestType: DECISION_REQUEST_TYPES.includes(result.requestType) ? result.requestType : 'ambiguous-decision', policyOutcome: 'blocked-safety-guard', decisionFingerprint: result.decisionFingerprint || null }, null, now)
             : makeAgentStatus({ state: result.status === 'busy' ? 'working' : 'idle', requestType: 'none', policyOutcome: 'none' }, null, now);
-    const job = { ...config, id: token(), runId: token(), enabled: true, tabId: latestTab.id, url: normalizeUrl(latestTab.url), title: latestTab.title || defaultTargetTitle(latestTab.url), targetIdentity: result.identity, sentCount: 0, unknownCount: 0, queueIndex: 0, unknownRecoveryVersion: UNKNOWN_RECOVERY_VERSION, nextAt, lastRunAt: null, runDeadline: null, phase: 'idle', awaitingReply: false, assistantToken: null, assistantCount: 0, pendingRecovery: undefined, lastRecoveredDecision: undefined, agentStatus: initialAgentStatus, needsAttention: awaitingApproval || awaitingDecision, statusText: awaitingApproval ? (deferredHandback ? t('目标页面请求权限确认；请在页面中决定。') : t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。')) : awaitingDecision ? (result.message || t('目标页面等待人工决策；请在页面中选择后继续。')) : config.startImmediately ? t('已开始，即将进行首次后台检查。') : t`持续运行中；约 ${config.intervalMinutes} 分钟后首次检查。`, ...protection };
+    const job = { ...config, id: token(), runId: token(), enabled: true, tabId: latestTab.id, url: normalizeUrl(latestTab.url), title: latestTab.title || defaultTargetTitle(latestTab.url), targetIdentity: result.identity, sentCount: 0, unknownCount: 0, consecutiveErrorCount: 0, queueIndex: 0, unknownRecoveryVersion: UNKNOWN_RECOVERY_VERSION, nextAt, lastRunAt: null, runDeadline: null, phase: 'idle', awaitingReply: false, assistantToken: null, assistantCount: 0, pendingRecovery: undefined, lastRecoveredDecision: undefined, agentStatus: initialAgentStatus, needsAttention: awaitingApproval || awaitingDecision, statusText: awaitingApproval ? (deferredHandback ? t('目标页面请求权限确认；请在页面中决定。') : t('目标页面请求权限确认；请在页面中决定。一分钟后再检查。')) : awaitingDecision ? (result.message || t('目标页面等待人工决策；请在页面中选择后继续。')) : config.startImmediately ? t('已开始，即将进行首次后台检查。') : t`持续运行中；约 ${config.intervalMinutes} 分钟后首次检查。`, ...protection };
     try {
       assertIntent(version);
       job.systemAwake = await syncPower(job);
@@ -2290,7 +2326,7 @@ async function start(configInput, version, tabId, expectedUrl) {
         try { await pauseLocked(job, message, 'scheduler-error',
           jobLogContext(job, null, { code: 'activation-interrupted', trigger: 'user' })); }
         catch {
-          revokedRuns.add(job.runId);
+          addRevokedRun(job.runId);
           await syncAlarm(null).catch(() => undefined);
           await syncPower(null);
           await restoreDiscard(job);
@@ -2384,7 +2420,7 @@ async function resume(version) {
         }
       }
     } catch { /* Wait for original page. */ }
-    const job = { ...current, ...protection, enabled: true, runId: token(), runDeadline: null, phase: 'idle', pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, pendingRecovery: undefined, lastRecoveredDecision: undefined, lastHeldHumanKey: undefined, agentStatus: makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, Date.now()), manualSubmissionPending: false, consecutiveTakeoverReplies: 0, nextAt: Date.now() + current.intervalMinutes * 60_000, needsAttention: false, statusText: t`已继续原任务；约 ${current.intervalMinutes} 分钟后检查。` };
+    const job = { ...current, ...protection, enabled: true, runId: token(), runDeadline: null, phase: 'idle', pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, pendingRecovery: undefined, lastRecoveredDecision: undefined, lastHeldHumanKey: undefined, agentStatus: makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, Date.now()), manualSubmissionPending: false, consecutiveTakeoverReplies: 0, consecutiveErrorCount: 0, nextAt: Date.now() + current.intervalMinutes * 60_000, needsAttention: false, statusText: t`已继续原任务；约 ${current.intervalMinutes} 分钟后检查。` };
     job.systemAwake = await syncPower(job);
     try { await persistActivation(job); await syncAlarm(job); }
     catch {
@@ -2866,12 +2902,18 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       }
       job.unknownCount = (job.unknownCount || 0) + 1;
       job.manualSubmissionPending = false;
+    if (['sent', 'manual-sent', 'busy', 'reply-complete'].includes(result.status)) {
+      job.consecutiveErrorCount = 0;
+    }
       job.lastResult = 'unknown';
       job.lastDiagnosticCode = result.diagnosticCode ?? null;
       const diagnostic = result.diagnosticCode ? buildRoundDiag(result.diagnosticCode, job, { trigger: 'manual-send' }) : null;
       return { ok: true, job: await pauseLocked(job, t('手动提交结果未确认；已暂停，请检查会话后再继续。'), 'unconfirmed', diagnostic) };
     }
     job.manualSubmissionPending = false;
+    if (['sent', 'manual-sent', 'busy', 'reply-complete'].includes(result.status)) {
+      job.consecutiveErrorCount = 0;
+    }
     if (result.status === 'blocked' && ['composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch'].includes(result.diagnosticCode)) {
       if (job.fullAutoApproval === true) {
         return { ok: true, job: await holdUnknownLocked(job, t('本周期结果未知；未立即重试，将在下一正常周期继续。'), buildRoundDiag(result.diagnosticCode, job), now) };
@@ -3143,9 +3185,18 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       } else if (result.diagnosticCode === 'agent-paused') {
         job.agentStatus = makeAgentStatus({ state: 'idle', recoveryStep: 0 }, current.agentStatus, now);
       }
-      job.nextAt = now + (result.diagnosticCode === 'composer-unstable' ? job.intervalMinutes * 60_000 : RETRY_MS);
+      if (result.status === 'error') {
+        job.consecutiveErrorCount = (current.consecutiveErrorCount || 0) + 1;
+      }
+      const errorBackoff = result.status === 'error'
+        && (job.consecutiveErrorCount >= 2 || (delivery?.traceSummary?.timings?.domWriteMs || 0) >= 5000);
+      const useInterval = result.diagnosticCode === 'composer-unstable' || errorBackoff;
+      const backoffMs = result.diagnosticCode === 'composer-unstable'
+        ? job.intervalMinutes * 60_000
+        : errorBackoff ? Math.max(RETRY_MS, job.intervalMinutes * 60_000) : RETRY_MS;
+      job.nextAt = now + backoffMs;
       job.needsAttention = ['blocked', 'error'].includes(result.status);
-      job.statusText = (result.message || t('页面暂不可用。')) + (result.diagnosticCode === 'composer-unstable'
+      job.statusText = (result.message || t('页面暂不可用。')) + (useInterval
         ? t(' 按原间隔再次检查，任务仍保持启用。') : t(' 一分钟后再检查，任务仍保持启用。'));
       if (current.lastResult !== result.status || (current.lastDiagnosticCode ?? null) !== (result.diagnosticCode ?? null)) {
         await recordActivityEvent(result.status, result.status === 'draft' ? t('保留附件，等待附件移除后再检查。') : result.status === 'busy' ? t('目标暂忙或未就绪，延后检查。') : t('页面暂不可用，保持启用并等待恢复。'),
@@ -3223,8 +3274,9 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
         : { status: 'unknown', message: t('后台页面操作未确认。'), diagnosticCode: 'execution-exception' };
     }
     if (!['send', 'takeover-reply'].includes(snapshot.runKind) || result?.retryable !== true || !await runStillCurrent(snapshot)) break;
-    if ((result.status === 'blocked' && ['composer-unavailable', 'oauth-required', 'captcha-required', 'decision-blocked-safety', 'decision-still-blocked', 'approval-unclickable'].includes(result.diagnosticCode))
-        || (result.status === 'busy' && ['agent-paused', 'agent-busy', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(result.diagnosticCode))) break;
+    if ((result.status === 'blocked' && ['composer-unavailable', 'oauth-required', 'captcha-required', 'decision-blocked-safety', 'decision-still-blocked', 'approval-unclickable', 'chunk-mismatch', 'chunk-unconfirmed', 'chunk-attachment', 'composer-slow-write'].includes(result.diagnosticCode))
+        || (result.status === 'busy' && ['agent-paused', 'agent-busy', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(result.diagnosticCode))
+        || (result.status === 'error' && (trace?.timings?.domWriteMs || 0) >= 5000)) break;
     sendAttemptCount++;
     if (sendAttemptCount >= MAX_PRE_SUBMISSION_RETRIES) break;
     // Explicit no-dispatch may recover a same-document attachment. Authority
@@ -3261,8 +3313,8 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
       delivery.runId = next.runId;
       try { await setJob(next); await updateBadge(next); }
       catch {
-        revokedRuns.add(next.runId);
-        revokedRuns.add(current.runId);
+        addRevokedRun(next.runId);
+        addRevokedRun(current.runId);
         const observed = await getJob().catch(() => null);
         const written = observed?.runId === next.runId ? next : current;
         delivery.runId = written.runId;
@@ -3357,7 +3409,7 @@ async function runTakeoverReplyRound(assistantToken, expectedJobId = null, expec
           : t('正在发送接管与登录授权回复…')),
     };
     try { await setJob(snapshot); }
-    catch (error) { revokedRuns.add(snapshot.runId); throw error; }
+    catch (error) { addRevokedRun(snapshot.runId); throw error; }
     await updateBadge(snapshot);
     return { job: snapshot, claimed: true, version };
   });
@@ -3426,7 +3478,7 @@ async function runRound(force = false, expectedJobId = null, expectedIntentVersi
     const version = intentVersion;
     const snapshot = { ...job, promptDelivery, phase: 'sending', runKind, preDispatch: runKind === 'send', runId: token(), runDeadline: Date.now() + EXECUTION_MS, lastRunAt: Date.now(), statusText: t('正在后台检查目标页面…') };
     try { await setJob(snapshot); }
-    catch (error) { revokedRuns.add(snapshot.runId); throw error; }
+    catch (error) { addRevokedRun(snapshot.runId); throw error; }
     await updateBadge(snapshot); return { job: snapshot, claimed: true, version };
   });
   if (!claim.claimed) return { ok: true, job: claim.job };
@@ -3782,7 +3834,16 @@ function pingDialogObserver(tabId, reset = false, expectedUrl = null) {
     lastDialogPingAt.delete(tabId);
   } else {
     if (now - (lastDialogPingAt.get(tabId) || 0) < 400) return;
+    lastDialogPingAt.delete(tabId);
     lastDialogPingAt.set(tabId, now);
+    if (lastDialogPingAt.size > 64) {
+      for (const [id, at] of lastDialogPingAt) {
+        if (!Number.isFinite(at) || now - at >= 300_000) lastDialogPingAt.delete(id);
+      }
+      while (lastDialogPingAt.size > 64) {
+        lastDialogPingAt.delete(lastDialogPingAt.keys().next().value);
+      }
+    }
   }
   try {
     Promise.resolve(chrome.tabs.sendMessage(tabId, { type: 'SCAN_DIALOG_CONTEXT', reset })).catch(() => {
@@ -3825,11 +3886,11 @@ async function handleDialogException(message, sender) {
       const logs = (await chrome.storage.local.get('logs').catch(() => ({}))).logs || [];
       const latest = logs.at(-1);
       if (latest?.event === 'exception-detected' && Number.isFinite(latest.at) && now - latest.at < 600_000) {
-        exceptionDedupMap.set(dedupKey, { at: latest.at, suppressedCount: (prev?.suppressedCount || 0) + 1 });
+        setExceptionDedupEntry(dedupKey, { at: latest.at, suppressedCount: (prev?.suppressedCount || 0) + 1 }, now);
         return { ok: true, deduplicated: true };
       }
       const priorSuppressed = prev?.suppressedCount || 0;
-      exceptionDedupMap.set(dedupKey, { at: now, suppressedCount: 0 });
+      setExceptionDedupEntry(dedupKey, { at: now, suppressedCount: 0 }, now);
       await recordActivityEvent('exception-detected', t('检测到未知对话框，需要手动检查。'), {
         ...baseDiag,
         ...(priorSuppressed > 0 ? { suppressedCount: priorSuppressed } : {}),
@@ -3888,7 +3949,7 @@ async function handlePagePromptObserved(sender, mode, payload = null) {
     } catch {
       // A failed recovery write can leave the session claim visible. No page
       // was admitted, so revoke that claim and restore the matching idle job.
-      revokedRuns.add(claimed.runId);
+      addRevokedRun(claimed.runId);
       const current = await getJob();
       if (current?.id === job.id && current.runId === claimed.runId) {
         await setJob(job).catch(() => undefined);
@@ -4585,7 +4646,11 @@ async function dispatch(message, sender, version) {
     if (!diagnostic) throw fail(t('无效诊断。'));
     const now = Date.now();
     const key = nativeBridgeDedupKey(diagnostic);
-    if (isDuplicateBridgeDiagnostic(nativeBridgeDiagnosticTimes, key, now)) return { ok: true, deduped: true };
+    const deduped = isDuplicateBridgeDiagnostic(nativeBridgeDiagnosticTimes, key, now);
+    while (nativeBridgeDiagnosticTimes.size > 64) {
+      nativeBridgeDiagnosticTimes.delete(nativeBridgeDiagnosticTimes.keys().next().value);
+    }
+    if (deduped) return { ok: true, deduped: true };
     const observed = nativeBridgeEvent(diagnostic) === 'ready';
     await recordActivityEvent(observed ? 'ready' : 'error',
       observed ? t('本机控制桥调用完成。') : t('本机控制桥调用失败。'), diagnostic);
@@ -4901,7 +4966,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
           if (normalizeUrl(currentTab.url) === current.url) return false;
           const stillInterrupted = current.runId === runId && hasInterruptedSubmission(current);
           if (stillInterrupted && provenZeroWrite && version === intentVersion && !hasRecordedSendMutation(current, pending)) {
-            revokedRuns.add(current.runId);
+            addRevokedRun(current.runId);
             wakeRunWaiters(current.runId);
             pending.closed = true;
             if (pending.delivery) pending.delivery.cancelReason = 'target-changed';

@@ -5917,6 +5917,177 @@ await scenario('Bounded write-path enum observations propagate through unsupport
     assert.equal(trace.observations.modelCommitKind, 'prosemirror');
   }
 });
+
+await scenario('Pre-submission retries break after 1 admission for chunk failures and slow errors', async () => {
+  for (const code of ['chunk-mismatch', 'chunk-unconfirmed', 'chunk-attachment', 'composer-slow-write']) {
+    const h = await harness();
+    await h.start({ intervalMinutes: 20 });
+    h.pageResult = async args => args.mode === 'check'
+      ? { status: 'ready' }
+      : {
+          status: 'blocked',
+          retryable: true,
+          diagnosticCode: code,
+          diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } },
+        };
+    const outcome = await h.message({ type: 'SEND_NOW' });
+    assert.equal(h.sends().length, 1, `${code} must not retry 3x immediately`);
+    assert.equal(outcome.job.enabled, false, `${code} must pause non-full-auto job`);
+    assert.equal(outcome.job.lastDiagnosticCode, code);
+  }
+
+  const h = await harness();
+  await h.start({ intervalMinutes: 20 });
+  const before = Date.now();
+  h.pageResult = async args => args.mode === 'check'
+    ? { status: 'ready' }
+    : {
+        status: 'error',
+        retryable: true,
+        diagnosticProgress: {
+          counters: { dispatchAttempts: 0, manualIntents: 0 },
+          timings: { domWriteMs: 5000 },
+        },
+      };
+  const outcome = await h.message({ type: 'SEND_NOW' });
+  assert.equal(h.sends().length, 1, 'slow error (domWriteMs >= 5000) must break after 1 admission');
+  assert.equal(outcome.job.enabled, true);
+  assert.equal(outcome.job.consecutiveErrorCount, 1);
+  assert.ok(outcome.job.nextAt >= before + 20 * 60_000, 'slow error must back off to intervalMinutes immediately');
+  await h.message({ type: 'PAUSE' });
+});
+
+await scenario('Consecutive error rounds back off to intervalMinutes while resetting on busy, sent, and resume', async () => {
+  const h = await harness();
+  await h.start({ intervalMinutes: 20 });
+  assert.equal(h.state.session.job.consecutiveErrorCount, 0);
+  h.pageResult = async args => args.mode === 'check'
+    ? { status: 'ready' }
+    : {
+        status: 'error',
+        retryable: true,
+        diagnosticProgress: {
+          counters: { dispatchAttempts: 0, manualIntents: 0 },
+          timings: { domWriteMs: 100 },
+        },
+      };
+
+  const t1 = Date.now();
+  const first = await h.message({ type: 'SEND_NOW' });
+  assert.equal(first.job.consecutiveErrorCount, 1);
+  assert.ok(first.job.nextAt >= t1 + 60_000 && first.job.nextAt <= Date.now() + 65_000, 'first fast error retries in RETRY_MS');
+
+  const t2 = Date.now();
+  const second = await h.message({ type: 'SEND_NOW' });
+  assert.equal(second.job.consecutiveErrorCount, 2);
+  assert.ok(second.job.nextAt >= t2 + 20 * 60_000, 'second consecutive error backs off to intervalMinutes');
+
+  // busy resets consecutiveErrorCount
+  h.pageResult = async args => args.mode === 'check'
+    ? { status: 'ready' }
+    : {
+        status: 'busy',
+        retryable: true,
+        diagnosticCode: 'agent-busy',
+        diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } },
+      };
+  const busyRes = await h.message({ type: 'SEND_NOW' });
+  assert.equal(busyRes.job.consecutiveErrorCount, 0);
+
+  // error after busy returns to 1st-error RETRY_MS
+  h.pageResult = async args => args.mode === 'check'
+    ? { status: 'ready' }
+    : {
+        status: 'error',
+        retryable: true,
+        diagnosticProgress: {
+          counters: { dispatchAttempts: 0, manualIntents: 0 },
+          timings: { domWriteMs: 100 },
+        },
+      };
+  const t3 = Date.now();
+  const afterBusy = await h.message({ type: 'SEND_NOW' });
+  assert.equal(afterBusy.job.consecutiveErrorCount, 1);
+  assert.ok(afterBusy.job.nextAt >= t3 + 60_000 && afterBusy.job.nextAt <= Date.now() + 65_000);
+
+  // sent resets consecutiveErrorCount
+  h.pageResult = async args => args.mode === 'check'
+    ? { status: 'ready' }
+    : { status: 'sent', assistantToken: 'err-reset-1', assistantCount: 2 };
+  const sentRes = await h.message({ type: 'SEND_NOW' });
+  assert.equal(sentRes.job.consecutiveErrorCount, 0);
+
+  // PAUSE + RESUME resets consecutiveErrorCount
+  h.pageResult = async args => args.mode === 'check'
+    ? { status: 'ready' }
+    : {
+        status: 'error',
+        retryable: true,
+        diagnosticProgress: {
+          counters: { dispatchAttempts: 0, manualIntents: 0 },
+          timings: { domWriteMs: 100 },
+        },
+      };
+  await h.message({ type: 'SEND_NOW' });
+  assert.equal(h.state.session.job.consecutiveErrorCount, 1);
+  await h.message({ type: 'PAUSE' });
+  const resumed = await h.message({ type: 'RESUME' });
+  assert.equal(resumed.job.consecutiveErrorCount, 0);
+  await h.message({ type: 'PAUSE' });
+});
+
+await scenario('revokedRuns and exceptionDedupMap stay bounded', async () => {
+  const fs = await import('node:fs');
+  const vm = await import('node:vm');
+  const source = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  const revokedSnippet = source.match(/const revokedRuns = new Set\(\);[\s\S]*?\r?\n\}/)?.[0];
+  assert.ok(revokedSnippet, 'addRevokedRun helper must exist in background.js');
+  const revokedCtx = vm.runInNewContext(`${revokedSnippet}\n({ revokedRuns, addRevokedRun })`, {});
+  for (let i = 0; i < 256; i++) revokedCtx.addRevokedRun(`run-${i}`);
+  assert.equal(revokedCtx.revokedRuns.size, 256);
+  revokedCtx.addRevokedRun('run-256');
+  assert.equal(revokedCtx.revokedRuns.size, 128, 'overflow past 256 must evict oldest down to 128');
+  assert.equal(revokedCtx.revokedRuns.has('run-0'), false);
+  assert.equal(revokedCtx.revokedRuns.has('run-128'), false);
+  assert.equal(revokedCtx.revokedRuns.has('run-129'), true);
+  assert.equal(revokedCtx.revokedRuns.has('run-256'), true);
+  for (let i = 257; i < 320; i++) revokedCtx.addRevokedRun(`run-${i}`);
+  assert.ok(revokedCtx.revokedRuns.size <= 256);
+  assert.equal(revokedCtx.revokedRuns.has('run-319'), true);
+
+  const dedupSnippet = source.match(/const exceptionDedupMap = new Map\(\);[\s\S]*?\r?\n\}/)?.[0];
+  assert.ok(dedupSnippet, 'setExceptionDedupEntry helper must exist in background.js');
+  const dedupCtx = vm.runInNewContext(`${dedupSnippet}\n({ exceptionDedupMap, setExceptionDedupEntry })`, {});
+  dedupCtx.setExceptionDedupEntry('stale', { at: 0, suppressedCount: 1 }, 100);
+  dedupCtx.setExceptionDedupEntry('fresh', { at: 3_600_000, suppressedCount: 0 }, 3_600_000);
+  assert.equal(dedupCtx.exceptionDedupMap.has('stale'), false, 'entries older than 3_600_000ms must prune');
+  assert.equal(dedupCtx.exceptionDedupMap.has('fresh'), true);
+  for (let i = 0; i < 160; i++) dedupCtx.setExceptionDedupEntry(`k-${i}`, { at: 3_600_000 + i, suppressedCount: 0 }, 3_600_200);
+  assert.equal(dedupCtx.exceptionDedupMap.size, 128, 'exceptionDedupMap must FIFO-cap at 128');
+  assert.equal(dedupCtx.exceptionDedupMap.has('k-0'), false);
+  assert.equal(dedupCtx.exceptionDedupMap.has('k-159'), true);
+});
+
+await scenario('PAGE_PERF_SAMPLE retains optional heapUsedMb and heapPeakMb and omits absent or invalid values', async () => {
+  const h = await harness();
+  await h.start();
+  const base = { type: 'PAGE_PERF_SAMPLE', longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 };
+  assert.equal((await h.message(base, h.sender())).ok, true);
+  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 });
+  assert.equal(Object.hasOwn(h.state.session.job.pagePerf, 'heapUsedMb'), false);
+  assert.equal(Object.hasOwn(h.state.session.job.pagePerf, 'heapPeakMb'), false);
+
+  assert.equal((await h.message({ ...base, heapUsedMb: 128, heapPeakMb: 256, extra: 'DROP' }, h.sender())).ok, true);
+  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 128, heapPeakMb: 256 });
+  assert.equal(Object.hasOwn(h.state.session.job.pagePerf, 'extra'), false);
+
+  assert.equal((await h.message({ ...base, heapUsedMb: -5, heapPeakMb: 12.5 }, h.sender())).ok, true);
+  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 });
+
+  assert.equal((await h.message({ ...base, heapUsedMb: 9_999_999, heapPeakMb: 0 }, h.sender())).ok, true);
+  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 1_000_000, heapPeakMb: 0 });
+  await h.message({ type: 'PAUSE' });
+});
 const failed = results.filter(result => result.status === 'FAIL');
 console.log(`RESULT ${results.length - failed.length}/${results.length} background v2 scenarios passed`);
 for (const result of failed) console.error(result.error);

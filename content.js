@@ -61,6 +61,7 @@
   const perfScanSamples = [];
   let perfScanWriteIndex = 0;
   let perfLastSampleAt = Date.now();
+  let perfHeapPeakMb = 0;
   let longTaskObserver = null;
   let mutationObserver = null;
 
@@ -84,6 +85,14 @@
       const p95Idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * 0.95) - 1));
       scanMsP95 = sorted[p95Idx];
     }
+    let heapFields = {};
+    try {
+      if (typeof performance !== 'undefined' && performance.memory && Number.isFinite(performance.memory.usedJSHeapSize)) {
+        const heapUsedMb = Math.max(0, Math.round(performance.memory.usedJSHeapSize / 1048576));
+        perfHeapPeakMb = Math.max(perfHeapPeakMb, heapUsedMb);
+        heapFields = { heapUsedMb, heapPeakMb: perfHeapPeakMb };
+      }
+    } catch {}
     return {
       type: 'PAGE_PERF_SAMPLE',
       longTasks: toNonNegativeInt(perfLongTasks),
@@ -91,6 +100,7 @@
       scanCount: toNonNegativeInt(perfScanCount),
       scanMsMax: toNonNegativeInt(scanMsMax),
       scanMsP95: toNonNegativeInt(scanMsP95),
+      ...heapFields,
     };
   }
 
@@ -190,6 +200,9 @@
     if (isClaudeSite()) return 'div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], [contenteditable="true"][role="textbox"]';
     return '#prompt-textarea, form[data-chatgpt-composer] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]';
   };
+  const wrapWeakNode = node => (node && typeof WeakRef === 'function' && typeof node === 'object' ? new WeakRef(node) : node);
+  const unwrapWeakNode = ref => (ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref);
+  const TRACKED_DOT_CARD_CAP = 32;
   const dotCardTokenMap = new WeakMap();
   const trackedDotCardNodes = new Set();
   const observedDecisionFingerprints = new Map();
@@ -857,8 +870,31 @@
     return { found: false };
   }
 
+  function trackDotCardNode(node) {
+    if (!node) return;
+    for (const entry of [...trackedDotCardNodes]) {
+      const current = unwrapWeakNode(entry);
+      if (!current) {
+        trackedDotCardNodes.delete(entry);
+      } else if (current === node) {
+        return;
+      }
+    }
+    while (trackedDotCardNodes.size >= TRACKED_DOT_CARD_CAP) {
+      const oldest = trackedDotCardNodes.values().next().value;
+      if (oldest === undefined) break;
+      trackedDotCardNodes.delete(oldest);
+    }
+    trackedDotCardNodes.add(wrapWeakNode(node));
+  }
+
   function pruneTrackedCardTokens(overlayRoots, styleCache) {
-    for (const node of [...trackedDotCardNodes]) {
+    for (const entry of [...trackedDotCardNodes]) {
+      const node = unwrapWeakNode(entry);
+      if (!node) {
+        trackedDotCardNodes.delete(entry);
+        continue;
+      }
       const isDlg = node?.matches?.(overlaySelector);
       const stillVisible = Boolean(
         node?.isConnected
@@ -871,20 +907,25 @@
         if (prev && prev.visible) {
           dotCardTokenMap.set(node, { ...prev, visible: false });
         }
-        trackedDotCardNodes.delete(node);
+        trackedDotCardNodes.delete(entry);
       }
+    }
+    while (trackedDotCardNodes.size > TRACKED_DOT_CARD_CAP) {
+      const oldest = trackedDotCardNodes.values().next().value;
+      if (oldest === undefined) break;
+      trackedDotCardNodes.delete(oldest);
     }
   }
 
   function resolveCardToken(node, textKey, userCount) {
     const prev = dotCardTokenMap.get(node);
     if (prev && prev.visible === true && prev.textKey === textKey) {
-      trackedDotCardNodes.add(node);
+      trackDotCardNode(node);
       return prev.token;
     }
     const token = `card:${userCount}:` + textKey;
     dotCardTokenMap.set(node, { visible: true, textKey, userCount, token });
-    trackedDotCardNodes.add(node);
+    trackDotCardNode(node);
     return token;
   }
 
@@ -1608,7 +1649,9 @@
         observedDecisionFingerprints.clear();
         lastDecisionObservedAt = 0;
         activeDecisionObs = null;
-        for (const node of trackedDotCardNodes) {
+        for (const entry of trackedDotCardNodes) {
+          const node = unwrapWeakNode(entry);
+          if (!node) continue;
           const prev = dotCardTokenMap.get(node);
           if (prev && prev.visible) {
             dotCardTokenMap.set(node, { ...prev, visible: false });

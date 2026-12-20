@@ -183,6 +183,7 @@ function sanitizeSummary(raw, includeTimestamps, origin) {
 }
 
 const PAGE_PERF_KEYS = ['longTasks', 'maxLongTaskMs', 'scanCount', 'scanMsMax', 'scanMsP95'];
+const PAGE_PERF_OPTIONAL_KEYS = ['heapUsedMb', 'heapPeakMb'];
 function sanitizePagePerf(raw) {
   if (!record(raw)) return null;
   const output = {};
@@ -190,6 +191,12 @@ function sanitizePagePerf(raw) {
     const val = own(raw, key);
     if (!Number.isSafeInteger(val) || val < 0) return null;
     output[key] = Math.min(100_000_000, val);
+  }
+  for (const key of PAGE_PERF_OPTIONAL_KEYS) {
+    const val = own(raw, key);
+    if (Number.isSafeInteger(val) && val >= 0) {
+      output[key] = Math.min(1_000_000, val);
+    }
   }
   return output;
 }

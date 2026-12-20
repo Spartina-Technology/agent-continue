@@ -9,6 +9,17 @@ export function editorCommit(args) {
   let dispatched = false;
   let method = null;
   let receiptState;
+  let receiptStates;
+  let createdReceiptState = false;
+  const releaseReceiptRefs = state => {
+    if (!state) return;
+    state.releaseManualObserver?.();
+    state.releaseManualObserver = null;
+    state.preparedEditor = null;
+    state.preparedComposer = null;
+    state.preparedView = null;
+    state.manualEditor = null;
+  };
   const observations = { hidden: document.hidden };
   const result = (code, extra = {}) => ({ supported, dispatched, method, code, ...extra,
     ...(receiptState ? { diagnosticProgress: {
@@ -81,9 +92,10 @@ export function editorCommit(args) {
       const key = Symbol.for('agent-continue.editor-commit.v1');
       const states = globalThis[key] ??= new Map();
       if (!(states instanceof Map)) return result('commit-state-unavailable', { supported: true });
+      receiptStates = states;
       for (const [token, state] of states)
         if (token !== args.receiptBoundaryToken && state.deadline <= Date.now()) {
-          state.releaseManualObserver?.(); states.delete(token);
+          releaseReceiptRefs(state); states.delete(token);
         }
       receiptState = states.get(args.receiptBoundaryToken);
       if (!receiptState) {
@@ -92,6 +104,7 @@ export function editorCommit(args) {
           counters: { modelWrites: 0, readinessChecks: 0, dispatchAttempts: 0, manualIntents: 0 },
           timings: { modelWriteMs: 0, maxModelWriteMs: 0 } };
         states.set(args.receiptBoundaryToken, receiptState);
+        createdReceiptState = true;
       }
       receiptState.deadline = Math.max(receiptState.deadline, args.deadline);
       if (receiptState.dispatched) return result('already-dispatched',
@@ -224,6 +237,10 @@ export function editorCommit(args) {
     );
     const resolvedView = resolveProseMirrorView(editor);
     if (!resolvedView) {
+      if (createdReceiptState && receiptState && !receiptState.prepared && !receiptState.dispatched && !receiptState.manualSubmission) {
+        releaseReceiptRefs(receiptState);
+        receiptStates?.delete(args.receiptBoundaryToken);
+      }
       observations.modelCommitKind = 'unsupported';
       return result('unsupported-view', { modelCommitKind: 'unsupported' });
     }
@@ -351,6 +368,7 @@ export function editorCommit(args) {
         if (!click && !enter) return;
         receiptState.manualSubmission = true;
         receiptState.counters.manualIntents++;
+        releaseReceiptRefs(receiptState);
       };
       for (const type of ['click', 'keydown']) document.addEventListener(type, manualIntent, true);
       receiptState.releaseManualObserver = () => {
@@ -482,7 +500,7 @@ export function editorCommit(args) {
       dispatched = true;
       if (receiptState) {
         Object.assign(receiptState, { dispatched, method }); receiptState.counters.dispatchAttempts++;
-        receiptState.releaseManualObserver?.();
+        releaseReceiptRefs(receiptState);
       }
       sends[0].click();
     } else {
@@ -498,7 +516,7 @@ export function editorCommit(args) {
       dispatched = true;
       if (receiptState) {
         Object.assign(receiptState, { dispatched, method }); receiptState.counters.dispatchAttempts++;
-        receiptState.releaseManualObserver?.();
+        releaseReceiptRefs(receiptState);
       }
       editor.dispatchEvent(down);
       editor.dispatchEvent(up);
@@ -508,6 +526,10 @@ export function editorCommit(args) {
     // Once dispatch was attempted, even an exception must never invite fallback.
     const code = dispatched ? 'dispatch-error' : supported ? 'commit-error' : 'unsupported-view';
     if (code === 'unsupported-view') {
+      if (createdReceiptState && receiptState && !receiptState.prepared && !receiptState.dispatched && !receiptState.manualSubmission) {
+        releaseReceiptRefs(receiptState);
+        receiptStates?.delete(args.receiptBoundaryToken);
+      }
       observations.modelCommitKind ||= 'unsupported';
       return result(code, { modelCommitKind: observations.modelCommitKind });
     }

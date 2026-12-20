@@ -239,6 +239,7 @@ function fixture(options = {}) {
     prompt: 'configured first\n\nconfigured last\n', sendMethod: 'button', deadline: 1000,
   };
   return { state, args, run: overrides => context.commit({ ...args, ...overrides }),
+    commitStates: () => vm.runInContext('globalThis[Symbol.for("agent-continue.editor-commit.v1")]', context),
     action: overrides => context.action({ ...args, mode: 'send', runId: 'synthetic-receipt-run',
       runDeadline: 10000, extensionClock: true, modelCommit: true, ...overrides }) };
 }
@@ -1105,4 +1106,41 @@ test('manualIntent ignores trusted click when vanilla pmViewDesc is missing or d
   assert.equal(committed.diagnosticProgress.counters.manualIntents, 0);
   assert.equal(committed.diagnosticProgress.observations.modelCommitKind, 'prosemirror');
   assert.equal(h.state.metrics.clicks, 1);
+});
+
+test('unsupported-view leaves no stale entry in editor-commit state map', () => {
+  const h = fixture({ dot: true });
+  h.state.removeView();
+  const token = randomUUID();
+  const outcome = h.run({ receiptBoundaryToken: token });
+  assert.equal(outcome.code, 'unsupported-view');
+  assert.equal(outcome.supported, false);
+  const states = h.commitStates();
+  assert.equal(states.has(token), false, 'unsupported-view must delete freshly created receiptState entry');
+  assert.equal(h.state.listenerCount(), 0);
+});
+
+test('successful commit clears preparedEditor, preparedComposer, preparedView, and manualEditor refs', () => {
+  const h = fixture({ dot: true });
+  const token = randomUUID();
+  const prepared = h.run({ receiptBoundaryToken: token, phase: 'prepare' });
+  assert.equal(prepared.code, 'prepared');
+  const beforeCommit = h.commitStates().get(token);
+  assert.equal(beforeCommit.preparedEditor, h.state.editor);
+  assert.equal(beforeCommit.preparedComposer, h.state.composer);
+  assert.equal(beforeCommit.preparedView, h.state.view);
+  assert.equal(beforeCommit.manualEditor, h.state.editor);
+  const receiptListener = event => event.preventDefault();
+  h.state.document.addEventListener('agent-continue-receipt-' + token, receiptListener);
+  const committed = h.run({ receiptBoundaryToken: token, phase: 'commit' });
+  assert.equal(committed.code, 'dispatched');
+  const afterCommit = h.commitStates().get(token);
+  assert.equal(afterCommit.dispatched, true);
+  assert.equal(afterCommit.preparedEditor, null);
+  assert.equal(afterCommit.preparedComposer, null);
+  assert.equal(afterCommit.preparedView, null);
+  assert.equal(afterCommit.manualEditor, null);
+  assert.equal(afterCommit.releaseManualObserver, null);
+  h.state.document.removeEventListener('agent-continue-receipt-' + token, receiptListener);
+  assert.equal(h.state.listenerCount(), 0);
 });
