@@ -2812,6 +2812,172 @@ try {
       assert.ok(stats.fpSize <= 64, 'decision fingerprints must be FIFO capped, got ' + stats.fpSize);
     }
   });
+
+  await scenario('Test C: Large pre-html (>4000 chars, <1500ms domWriteMs, 0 slowChunks) skips clearOwnDraft on chunkMismatch', async ({ page, args }) => {
+    const text = Array.from({ length: 120 }, (_, i) => `Row ${i}: ` + 'x'.repeat(40)).join('\n');
+    assert.ok(text.length > 4000);
+    await page.evaluate(() => {
+      fixture.deleteCalls = 0;
+      const el = document.querySelector('[data-composer-markdown]');
+      el.innerHTML = '<p><br></p>';
+      let corrupted = false;
+      const native = document.execCommand.bind(document);
+      document.execCommand = (method, ui, value) => {
+        if (method === 'delete') fixture.deleteCalls++;
+        if (method === 'insertHTML' && !corrupted) {
+          corrupted = true;
+          const ok = native(method, ui, value);
+          el.textContent = 'UNEXPECTED_POST_WRITE_CORRUPTION';
+          return ok;
+        }
+        return native(method, ui, value);
+      };
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'test-c-large-skip-clear' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'blocked', JSON.stringify(outcome));
+    assert.equal(outcome.diagnosticCode, 'chunk-mismatch');
+    assert.equal(outcome.diagnosticProgress.counters.slowChunks || 0, 0);
+    assert.ok((outcome.diagnosticProgress.timings.domWriteMs || 0) < 1500);
+    assert.equal(actual.sends, 0);
+    assert.equal(actual.deleteCalls, 0, 'large draft chunkMismatch must skip clearOwnDraft delete');
+  });
+
+  await scenario('Test D: Long pre-html with Markdown links rendered without raw URLs succeeds via matchesReceipt stripped-core matching', async ({ page, args }) => {
+    const text = [
+      'Synthetic multi-link continuation report for testing receipt matching:',
+      ...Array.from({ length: 12 }, (_, i) => `Step ${i + 1}: Read [Architecture Guide ${i + 1}](https://example.com/docs/architecture-overview-section-${i + 1}) and verify every assertion carefully.`),
+    ].join('\n');
+    assert.ok(text.length > 1000);
+    await page.evaluate(() => {
+      const send = document.querySelector('button[aria-label="Send"]');
+      const old = document.querySelector('[data-composer-markdown]');
+      old.innerHTML = '<p><br></p>';
+      const clone = send.cloneNode(true);
+      send.replaceWith(clone);
+      old.addEventListener('input', () => { clone.disabled = !old.innerText.trim(); });
+      clone.addEventListener('click', () => {
+        fixture.sends++;
+        const raw = old.innerText;
+        fixture.sentTexts.push(raw);
+        old.innerHTML = '<p><br></p>';
+        clone.disabled = true;
+        // Simulate Dot rendering Markdown links as anchor text without raw URLs.
+        const rendered = raw.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+        appendMessage(rendered, 'acct~dot~Msg~new-' + fixture.sends);
+      });
+    });
+    const outcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'test-d-markdown-links' });
+    const actual = await page.evaluate(() => fixture);
+    assert.equal(outcome.status, 'sent', JSON.stringify(outcome));
+    assert.equal(actual.sends, 1);
+
+    // Genuine replacement receipt must still be rejected.
+    await page.evaluate(() => {
+      fixture.sends = 0;
+      const send = document.querySelector('button[aria-label="Send"]');
+      const old = document.querySelector('[data-composer-markdown]');
+      old.innerHTML = '<p><br></p>';
+      const clone = send.cloneNode(true);
+      send.replaceWith(clone);
+      old.addEventListener('input', () => { clone.disabled = !old.innerText.trim(); });
+      clone.addEventListener('click', () => {
+        fixture.sends++;
+        old.innerHTML = '<p><br></p>';
+        clone.disabled = true;
+        appendMessage('unexpected replacement', 'acct~dot~Msg~new-bad-' + fixture.sends);
+      });
+    });
+    const bad = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 8_000, runId: 'test-d-bad-receipt' });
+    assert.notEqual(bad.status, 'sent', 'unexpected replacement receipt must never pass');
+
+    // Short Markdown links must never falsely match unrelated 25+ char receipts.
+    let shortIdx = 0;
+    for (const [shortPrompt, unrelatedReceipt] of [
+      ['[a](https://example.com/foo)', 'This is a completely unrelated 25 char message'],
+      ['[ok](https://example.com/1)', 'Please do not click ok on the warning dialog'],
+      ['[Guide](https://example.com/foo)', 'Please read the Guide on deployment right now'],
+    ]) {
+      const idx = ++shortIdx;
+      await page.evaluate(({ receipt, idx }) => {
+        fixture.sends = 0;
+        const send = document.querySelector('button[aria-label="Send"]');
+        const old = document.querySelector('[data-composer-markdown]');
+        old.innerHTML = '<p><br></p>';
+        const clone = send.cloneNode(true);
+        send.replaceWith(clone);
+        old.addEventListener('input', () => { clone.disabled = !old.innerText.trim(); });
+        clone.addEventListener('click', () => {
+          fixture.sends++;
+          old.innerHTML = '<p><br></p>';
+          clone.disabled = true;
+          appendMessage(receipt, 'acct~dot~Msg~new-short-' + idx + '-' + fixture.sends);
+        });
+      }, { receipt: unrelatedReceipt, idx });
+      const shortBad = await page.evaluate(pageAction, { ...args, prompt: shortPrompt, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 8_000, runId: 'test-d-short-' + idx });
+      assert.equal(shortBad.status, 'unknown', `short link ${shortPrompt} must reject unrelated receipt`);
+      assert.equal(shortBad.diagnosticCode, 'receipt-mismatch');
+    }
+  });
+
+  await scenario('Test E: pre-html transiently cleared to empty recovers via refill (fillCalls === 2); non-empty replacement yields chunk-mismatch with 0 sends', async ({ page, args }) => {
+    const text = Array.from({ length: 30 }, (_, i) => `Transient clear line ${i}: ` + 'a'.repeat(24)).join('\n');
+    assert.ok(text.length > 1000);
+    await page.evaluate(() => {
+      fixture.fillCalls = 0;
+      const el = document.querySelector('[data-composer-markdown]');
+      el.innerHTML = '<p><br></p>';
+      const native = document.execCommand.bind(document);
+      let cleared = false;
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertHTML') {
+          fixture.fillCalls++;
+          const ok = native(method, ui, value);
+          // On the final chunk of fill #1 (when full text is inserted), schedule a 0ms macrotask
+          // clear so sync readChunkDraft() and microtask snapshotDraft() finish first, while
+          // payloadMatches() after await wait(180) deterministically sees emptyNow.
+          if (!cleared && el.textContent.includes('Transient clear line 29:')) {
+            cleared = true;
+            setTimeout(() => { el.innerHTML = ''; }, 0);
+          }
+          return ok;
+        }
+        return native(method, ui, value);
+      };
+    });
+    const recovered = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'test-e-empty-recover' });
+    const recoveredState = await page.evaluate(() => fixture);
+    assert.equal(recovered.status, 'sent', JSON.stringify(recovered));
+    assert.equal(recoveredState.sends, 1);
+    assert.equal(recovered.diagnosticProgress.counters.fillCalls, 2);
+
+    // Non-empty replacement must still throw chunk-mismatch with 0 sends.
+    await page.evaluate(() => {
+      fixture.sends = 0;
+      fixture.fillCalls = 0;
+      const el = document.querySelector('[data-composer-markdown]');
+      el.innerHTML = '<p><br></p>';
+      const native = document.execCommand.bind(document);
+      let replaced = false;
+      document.execCommand = (method, ui, value) => {
+        if (method === 'insertHTML') {
+          fixture.fillCalls++;
+          const ok = native(method, ui, value);
+          if (!replaced && el.textContent.includes('Transient clear line 29:')) {
+            replaced = true;
+            setTimeout(() => { el.innerHTML = 'NON_EMPTY_REPLACEMENT_TEXT'; }, 0);
+          }
+          return ok;
+        }
+        return native(method, ui, value);
+      };
+    });
+    const mismatched = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 60_000, runId: 'test-e-nonempty-mismatch' });
+    const mismatchedState = await page.evaluate(() => fixture);
+    assert.equal(mismatched.status, 'blocked', JSON.stringify(mismatched));
+    assert.equal(mismatched.diagnosticCode, 'chunk-mismatch');
+    assert.equal(mismatchedState.sends, 0);
+  });
 } finally { await browser.close(); }
 console.log(`RESULT ${passed}/${passed + failed} Dot adapter scenarios passed`);
 process.exitCode = failed ? 1 : 0;

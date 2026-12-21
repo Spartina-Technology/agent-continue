@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.19.0] - 2026-12-21
+
+### Fixed & Hardened
+- **Pre-Admission Unreachable Send Recovery (`background.js`, `tests/background-v2-tests.mjs`)**:
+  - Added live `chrome.tabs.get(tabId)` liveness checks for non-rejoin sends inside `recoverAdmission()` (handling missing, discarded with best-effort `tabs.reload`, frozen, and navigated tabs before admission without hanging or misclassifying as `unknown / adapter-result`).
+  - Tracked `everSawDocumentOrRunning`, `consecutiveProbeErrors`, and `consecutiveAdmissionRejects` with `MAX_UNREACHABLE_PRE_ADMISSION_RENEWALS = 6` (`leaseRenewals` increments `0 -> 6` at `20..120s`, aborting on the 7th `inspectLease()` tick at `140s`) so pre-admission `transport-rejected` + repeated probe/admission failures bail out cleanly via `execution-exception` (and `holdUnknownLocked` under `fullAutoApproval`) instead of renewing indefinitely.
+  - Added unforgeable worker-origin identity gating for pre-admission `busy` resolutions so page scripts cannot bypass `executePage` safety checks.
+- **Dot Large-Draft `chunkMismatch` Cleanup, Link Receipt Matching & Transient Clear Recovery (`adapter.js`, `tests/dot-adapter-tests.mjs`)**:
+  - Skipped `clearOwnDraft()` on `chunkMismatch` for large/batched drafts (`domWriteMs >= 1500 || batchedChunks >= 3 || textChunks >= 4 || prompt.length >= 4000`) to avoid large-draft delete freezes.
+  - Extended `matchesReceipt()` with stripped-core matching (matching Dot Markdown links rendered without raw URLs while still rejecting genuine replacements).
+  - Allowed a single `payloadMatches()` refill pass (`payloadWriteAttempts < 2`) when a `pre-html` composer is transiently cleared to empty, and polled transient `null` `readChunkDraft()` reads up to 3× (`50ms`) on batched `persistentDelivery` + `unlimitedReadiness` writes.
+- **Long-Thread Content Scan Performance (`content.js`, `tests/content-mutation-cost-tests.mjs`)**:
+  - Tightened `hasAnsweredReplyMarker` to require numeric reply badges (`\d+ reply/replies` / `\d+条回复` / `↪`), avoiding full subtree queries on plain prose containing `"reply"`.
+  - Iterated `allButtons` backwards in `hasUnansweredRoutineToolCard()` breaking strictly before `lastUserTurn` (skipping historical buttons), and added per-`styleCache` `ancestorHiddenCaches` memoization inside `isElementVisible()`.
+- **Windows Vendored PDF.js EOL Hygiene (`.gitattributes`, `vendor/pdfjs/**`)**:
+  - Pinned `vendor/pdfjs/** -text` in `.gitattributes` and restored LF checkout bytes for the 5 vendored PDF.js text files so `test:cws-pure` and `test:pdf-vendor` pass cleanly on Windows.
+- **Version Parity (`manifest.json`, `package*.json`, `bridge/*`, `native/desktop-commander/windows-full-mcp.mjs`, `docs/*`, `scripts/build-public-site.py`, `docs/figures/*`)**:
+  - Bumped extension, Bridge, `SERVER_VERSION`, flat MCP compatibility payload (`prepareCompatibilityPayload()`), public site builder, hero badges, Draw.io diagrams/SVGs, and docs to `5.19.0`.
+
 ## [5.18.0] - 2026-12-21
 
 ### Added & Hardened

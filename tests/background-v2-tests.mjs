@@ -6088,6 +6088,141 @@ await scenario('PAGE_PERF_SAMPLE retains optional heapUsedMb and heapPeakMb and 
   assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 1_000_000, heapPeakMb: 0 });
   await h.message({ type: 'PAUSE' });
 });
+
+// Deterministic virtual clock helper scoped per scenario so timer-based lease
+// renewal / recovery scenarios run in milliseconds instead of minutes.
+async function withVirtualTimers(fn) {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realDateNow = Date.now;
+  let now = realDateNow();
+  let nextId = 1;
+  const timers = new Map();
+  const flushMicrotasks = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i++) await new Promise(resolve => realSetTimeout(resolve, 0));
+  };
+  globalThis.Date.now = () => now;
+  globalThis.setTimeout = (cb, ms = 0, ...args) => {
+    const delayMs = Math.max(0, Number(ms) || 0);
+    // Keep immediate 0-ms microtask yields real so internal test flushing works.
+    if (delayMs === 0 && typeof cb === 'function' && cb.name === '') {
+      return realSetTimeout(cb, 0, ...args);
+    }
+    const id = nextId++;
+    timers.set(id, { id, due: now + delayMs, cb, args });
+    return id;
+  };
+  globalThis.clearTimeout = id => {
+    timers.delete(id);
+    realClearTimeout(id);
+  };
+  const advanceBy = async totalMs => {
+    const target = now + totalMs;
+    for (;;) {
+      let earliest = null;
+      for (const entry of timers.values()) {
+        if (entry.due <= target && (!earliest || entry.due < earliest.due || (entry.due === earliest.due && entry.id < earliest.id))) {
+          earliest = entry;
+        }
+      }
+      if (!earliest) break;
+      timers.delete(earliest.id);
+      now = earliest.due;
+      earliest.cb(...earliest.args);
+      await flushMicrotasks();
+    }
+    now = target;
+    await flushMicrotasks();
+  };
+  try {
+    await fn({ advanceBy, flushMicrotasks, getNow: () => now });
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    globalThis.Date.now = realDateNow;
+  }
+}
+
+await scenario('Test A: Non-rejoin send settles cleanly when tab becomes discarded, frozen, missing, or navigated after pre-admission transport-rejected', async () => {
+  for (const kind of ['discarded', 'frozen', 'missing', 'navigated']) {
+    await withVirtualTimers(async ({ advanceBy, flushMicrotasks }) => {
+      const h = await harness();
+      const reloads = [];
+      h.chrome.tabs.reload = async id => { reloads.push(id); };
+      await h.start({ intervalMinutes: 20 });
+      let sendThrown = false;
+      h.pageResult = async args => {
+        if (args.mode === 'check') return { status: 'ready' };
+        sendThrown = true;
+        throw new Error('SYNTHETIC_PRE_ADMISSION_REJECT');
+      };
+      const round = h.message({ type: 'SEND_NOW' });
+      await flushMicrotasks(20);
+      assert.equal(sendThrown, true, `${kind}: initial send must reject pre-admission`);
+      if (kind === 'discarded') h.state.tabs.get(7).discarded = true;
+      if (kind === 'frozen') h.state.tabs.get(7).frozen = true;
+      if (kind === 'missing') h.state.tabs.delete(7);
+      if (kind === 'navigated') h.state.tabs.get(7).url = otherUrl;
+      await advanceBy(2500);
+      const outcome = await round;
+      assert.equal(outcome.job.enabled, true, `${kind}: task must remain enabled`);
+      assert.equal(outcome.job.phase, 'idle', `${kind}: task must not hang in sending`);
+      assert.equal(outcome.job.sentCount, 0, `${kind}: must never report sent`);
+      assert.equal(outcome.job.unknownCount || 0, 0, `${kind}: must not misclassify as unknown`);
+      assert.notEqual(outcome.job.lastDiagnosticCode, 'adapter-result', `${kind}: must not become unknown/adapter-result`);
+      if (kind === 'discarded') {
+        assert.deepEqual(reloads, [7], 'discarded tab must trigger best-effort tabs.reload');
+        assert.equal(outcome.job.lastResult, 'busy');
+      } else if (kind === 'frozen' || kind === 'missing') {
+        assert.equal(reloads.length, 0);
+        assert.equal(outcome.job.lastResult, 'busy');
+      } else {
+        assert.equal(reloads.length, 0);
+        assert.equal(outcome.job.lastResult, 'cancelled');
+      }
+      assert.equal(h.state.injections.filter(item => item.args[0].mode === 'send').length, 1, `${kind}: must never replay send`);
+      await h.message({ type: 'PAUSE' });
+    });
+  }
+});
+
+await scenario('Test B: Pre-admission transport-rejected with repeated probe errors stays sending at 20.1s and bails out after 6 renewals under fullAutoApproval', async () => {
+  await withVirtualTimers(async ({ advanceBy, flushMicrotasks, getNow }) => {
+    const h = await harness();
+    await h.start({ fullAutoApproval: true, intervalMinutes: 20 });
+    h.pageResult = async args => {
+      if (args.mode === 'check') return { status: 'ready' };
+      throw new Error('SYNTHETIC_UNREACHABLE_RENDERER');
+    };
+    const round = h.message({ type: 'SEND_NOW' });
+    await flushMicrotasks(20);
+    await advanceBy(20_100);
+    assert.equal(h.state.session.job.phase, 'sending', 'must remain sending at leaseRenewals=1 (20.1s)');
+    assert.equal(h.state.session.job.sentCount, 0);
+    assert.ok(h.state.session.job.runDeadline > getNow());
+    assert.equal(h.state.local.logs.findLast(item => item.event === 'busy')?.diagnostic?.code, 'execution-exception');
+    assert.equal(h.state.local.logs.some(item => item.event === 'unconfirmed'), false);
+    assert.equal(h.state.injections.filter(item => item.args[0].mode === 'send').length, 1);
+
+    let settled = false;
+    round.then(() => { settled = true; });
+    for (let step = 0; step < 8 && !settled; step++) {
+      await advanceBy(20_000);
+    }
+    assert.equal(settled, true, 'unreachable pre-admission send must bail out once leaseRenewals >= 6');
+    const outcome = await round;
+    assert.equal(outcome.job.enabled, true, 'fullAutoApproval holdUnknownLocked keeps task enabled');
+    assert.equal(outcome.job.phase, 'idle');
+    assert.equal(outcome.job.lastResult, 'unknown');
+    assert.equal(outcome.job.lastDiagnosticCode, 'execution-exception');
+    assert.equal(outcome.job.unknownCount, 1);
+    assert.ok(outcome.job.nextAt > getNow());
+    assert.equal(h.state.local.logs.some(item => item.event === 'unconfirmed' && item.diagnostic?.code === 'execution-exception'), true);
+    assert.equal(h.state.injections.filter(item => item.args[0].mode === 'send').length, 1, 'must never replay send');
+    await h.message({ type: 'PAUSE' });
+  });
+});
+
 const failed = results.filter(result => result.status === 'FAIL');
 console.log(`RESULT ${results.length - failed.length}/${results.length} background v2 scenarios passed`);
 for (const result of failed) console.error(result.error);

@@ -328,11 +328,35 @@
     return false;
   }
 
+  const ancestorHiddenCaches = new WeakMap();
   function isElementVisible(el, styleCache = null) {
     if (!el || el.isConnected === false) return false;
-    for (let node = el; node; node = node.parentElement) {
-      if (isNodeHiddenOrClosed(node, styleCache)) return false;
+    let ancestorCache = null;
+    if (styleCache && typeof styleCache.get === 'function') {
+      ancestorCache = ancestorHiddenCaches.get(styleCache);
+      if (!ancestorCache) {
+        ancestorCache = new WeakMap();
+        ancestorHiddenCaches.set(styleCache, ancestorCache);
+      }
     }
+    const trail = ancestorCache ? [] : null;
+    let hidden = false;
+    for (let node = el; node; node = node.parentElement) {
+      if (ancestorCache && ancestorCache.has(node)) {
+        hidden = ancestorCache.get(node);
+        break;
+      }
+      if (isNodeHiddenOrClosed(node, styleCache)) {
+        hidden = true;
+        if (ancestorCache) ancestorCache.set(node, true);
+        break;
+      }
+      if (trail) trail.push(node);
+    }
+    if (trail && trail.length) {
+      for (let i = 0; i < trail.length; i++) ancestorCache.set(trail[i], hidden);
+    }
+    if (hidden) return false;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return true;
     if (typeof el.getBoundingClientRect === 'function') {
       if (hasPositiveElementBox(el)) return true;
@@ -554,7 +578,7 @@
   const hasAnsweredReplyMarker = (rootEl, anchorEl = rootEl, scanCache = null) => {
     if (!rootEl) return false;
     const fullText = getNodeText(rootEl, scanCache);
-    if (!fullText || !/(?:\brepl(?:y|ies)\b|条回复|↪)/i.test(fullText)) return false;
+    if (!fullText || !/(?:\d+\s+repl(?:y|ies)|\d+\s*条回复|↪)/i.test(fullText)) return false;
     const isAfterOrInsideAnchor = n => !anchorEl || anchorEl.contains(n) || (
       anchorEl !== n
       && !n.contains(anchorEl)
@@ -629,13 +653,17 @@
       const ancestor = el.closest?.('.mat-mdc-button-disabled, .gem-button-disabled');
       return Boolean(ancestor && (ancestor.classList?.contains?.('mat-mdc-button-disabled') || ancestor.classList?.contains?.('gem-button-disabled')));
     };
-    for (let i = 0; i < allButtons.length; i++) {
+    for (let i = allButtons.length - 1; i >= 0; i--) {
       const btn = allButtons[i];
-      if (!btn?.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
+      if (!btn?.isConnected) continue;
+      if (lastUserTurn && isStrictlyBefore(btn, lastUserTurn)) {
+        if (!btn.contains?.(lastUserTurn)) break;
+        continue;
+      }
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue;
       if (btn?.matches?.('gem-button') && btn.querySelector?.('button, [role="button"]')) continue;
       const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
       if (btn.childElementCount > maxKids) continue;
-      if (lastUserTurn && isStrictlyBefore(btn, lastUserTurn)) continue;
       if (isMdcDisabled(btn) || btn.closest?.('[inert], [aria-disabled="true"]')) continue;
       const rawTxt = btn.textContent;
       if (rawTxt && rawTxt.length > 180) continue;
@@ -661,7 +689,7 @@
         if (curr.querySelectorAll(allTurnRootSelector).length > 1) break;
         const cardBtns = curr.querySelectorAll(controlSel);
         if (toolPromptPattern.test(currFullText.slice(0, 4000)) || (dotPage && cardBtns.length >= 2 && cardBtns.length <= 6)) {
-          inlineRoots.push(curr);
+          inlineRoots.unshift(curr);
           break;
         }
       }

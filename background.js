@@ -1701,6 +1701,11 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
   let watchdogExpired = false;
   let missingResult = false;
   let rejectedResult = false;
+  let everSawDocumentOrRunning = Boolean(delivery?.resumeInvocation?.documentId || delivery?.mainCommitAdmitted);
+  let consecutiveProbeErrors = 0;
+  let consecutiveAdmissionRejects = 0;
+  let workerPreAdmissionResult = null;
+  const MAX_UNREACHABLE_PRE_ADMISSION_RENEWALS = 6;
   let settled = false;
   let waitingReported = false;
   let terminalRetryable = false;
@@ -1739,6 +1744,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       const topFrame = res?.find(frame => frame.frameId === 0) ?? res?.[0];
       if (pending && typeof topFrame?.documentId === 'string' && topFrame.documentId) {
         pending.documentId ??= topFrame.documentId;
+        everSawDocumentOrRunning = true;
       }
       return topFrame?.result;
     };
@@ -1751,6 +1757,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       }
       if (pending && (!pending.closed || pending.pauseWriting) && ['sent', 'manual-sent'].includes(value?.status)) pending.confirmedReceipt ??= value;
       if (resultChannel === 'none') resultChannel = 'execute-script';
+      consecutiveAdmissionRejects = 0;
       return true;
     };
     const runner = async () => {
@@ -1769,6 +1776,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       catch (error) {
         if (!resultToken || approvalProbe) throw error;
         rejectedResult = true;
+        consecutiveAdmissionRejects++;
         deliveryCounter(pending, 'transportErrors');
         deliveryProgress(pending, { reason: 'transport-rejected' });
         return redundantResult;
@@ -1811,11 +1819,45 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
           const current = await transact(getJob);
           if (settled || !current?.enabled || current.phase !== 'sending' || current.runId !== args.runId
             || current.tabId !== tabId || current.url !== args.expectedUrl) return;
-          if (rejoin) {
+          if (typeof chrome.tabs?.get === 'function') {
             const tab = await chrome.tabs.get(tabId).catch(() => null);
-            if (!tab || tab.discarded || normalizeUrl(tab.url) !== args.expectedUrl) {
-              pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
-              return;
+            if (settled || pending.closed || pending.confirmedReceipt) return;
+            if (rejoin) {
+              if (!tab || tab.discarded || normalizeUrl(tab.url) !== args.expectedUrl) {
+                pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
+                return;
+              }
+            } else {
+              const neverEnteredPage = !everSawDocumentOrRunning && !pending.documentId && !pending.dispatched
+                && !pending.mainCommitAdmitted && !pending.mainCommitPending && !pending.commitUncertain
+                && !pending.manualSubmission && !pending.confirmedReceipt;
+              const resolvePreAdmissionBusy = message => {
+                workerPreAdmissionResult = { status: 'busy', retryable: false, message,
+                  diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+                pending.resolve(workerPreAdmissionResult);
+              };
+              if (!tab) {
+                if (neverEnteredPage) resolvePreAdmissionBusy(t('等待原目标页面重新打开；任务仍保持启用。'));
+                else pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
+                return;
+              }
+              if (tab.discarded) {
+                if (neverEnteredPage) {
+                  chrome.tabs.reload?.(tabId)?.catch?.(() => undefined);
+                  resolvePreAdmissionBusy(t('目标标签已休眠，正在自动唤醒刷新，一分钟后再检查。'));
+                } else {
+                  pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
+                }
+                return;
+              }
+              if (tab.frozen && neverEnteredPage) {
+                resolvePreAdmissionBusy(t('目标标签已冻结或休眠，请设置网站始终保持活动。'));
+                return;
+              }
+              if (typeof tab.url === 'string' && tab.url && normalizeUrl(tab.url) !== args.expectedUrl) {
+                pending.resolve(neverEnteredPage ? { status: 'cancelled' } : { status: 'unknown', diagnosticCode: 'document-replaced' });
+                return;
+              }
             }
           }
           // Diagnose replacement using the current top frame, read-only. Every
@@ -1831,7 +1873,12 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
             pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
             return;
           }
-          if (settled || !frame || !['absent', 'running', 'settled'].includes(frame.result?.state)) return;
+          if (settled) return;
+          if (!frame || !['absent', 'running', 'settled'].includes(frame.result?.state)) {
+            consecutiveProbeErrors++;
+            return;
+          }
+          consecutiveProbeErrors = 0;
           if ((!pending.documentId || pending.documentId === frame.documentId) && frame.result.state === 'settled'
             && ['sent', 'manual-sent'].includes(frame.result.result?.status) && (!pending.closed || pending.pauseWriting)) {
             pending.confirmedReceipt ??= translatePageResult(frame.result.result);
@@ -1856,6 +1903,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
             return;
           }
           pending.documentId ??= frame.documentId;
+          if (frame.result.state !== 'absent') everSawDocumentOrRunning = true;
           recordVerifiedTopDocument(tabId, args.expectedUrl, frame);
           if (frame.result.state === 'running') sawRunning = true;
           if (frame.result.diagnosticProgress) pageProgress(pending, frame.result.diagnosticProgress, 'adapter');
@@ -1879,9 +1927,16 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
                     { id: chrome.runtime.id, tab: { id: tabId, url: pending.url }, frameId: 0, documentId: pending.documentId, url: pending.url }).catch(() => undefined);
                 } else pending.resolve(value);
               }
-            }, () => { rejectedResult = true; }).finally(() => { admissionOutstanding = false; });
+            }, () => {
+              if (!settled) {
+                rejectedResult = true;
+                consecutiveAdmissionRejects++;
+                deliveryCounter(pending, 'transportErrors');
+                deliveryProgress(pending, { reason: 'transport-rejected' });
+              }
+            }).finally(() => { admissionOutstanding = false; });
           }
-        } catch { /* Reobserve the same invocation when the renderer is reachable. */ }
+        } catch { if (!settled) consecutiveProbeErrors++; /* Reobserve the same invocation when the renderer is reachable. */ }
         finally {
           admissionDelayMs = sawRunning ? Math.min(10_000, admissionDelayMs * 2) : 2000;
           if (!settled) recoveryTimer = setTimeout(recoverAdmission, admissionDelayMs);
@@ -1903,6 +1958,13 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               if (OPTIONAL_SITE_ORIGIN_MAP[siteKindFromUrl(current.url)] && !(await hasOptionalSitePermissionForUrl(current.url))) {
                 return { revoked: true };
               }
+              const neverEnteredPage = !everSawDocumentOrRunning && !pending.documentId && !pending.dispatched
+                && !pending.mainCommitAdmitted && !pending.mainCommitPending && !pending.commitUncertain
+                && !pending.manualSubmission && !pending.confirmedReceipt;
+              if (rejectedResult && neverEnteredPage && pending.leaseRenewals >= MAX_UNREACHABLE_PRE_ADMISSION_RENEWALS
+                && (consecutiveProbeErrors >= 3 || consecutiveAdmissionRejects >= 3)) {
+                return { abortUnreachable: true };
+              }
               // Waiting owns this same live invocation, not another submit. A
               // delayed renderer/result transport is not a send time limit.
               const renewed = { ...current, runDeadline: Date.now() + EXECUTION_MS };
@@ -1923,7 +1985,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               resolveRevokedPermission();
               return;
             }
-            if (job?.enabled && job.phase === 'sending' && job.runId === args.runId
+            if (!job?.abortUnreachable && job?.enabled && job.phase === 'sending' && job.runId === args.runId
               && job.tabId === tabId && job.url === args.expectedUrl && job.runDeadline > Date.now()) {
               timer = setTimeout(() => { inspectLease().catch(reject); }, job.runDeadline - Date.now());
               return;
@@ -1956,7 +2018,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
         && ['composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'oauth-required', 'captcha-required', 'decision-blocked-safety', 'decision-still-blocked', 'approval-unclickable'].includes(value.diagnosticCode))
         || (value.retryable !== true && value.status === 'busy' && ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(value.diagnosticCode));
       if (hasManualIntent || pending?.confirmedReceipt || pending?.dispatched === true || pending?.commitUncertain === true || counters?.dispatchAttempts !== 0 || counters?.manualIntents !== 0
-          || (value.retryable !== true && !knownPreSubmitStop)) {
+          || (result !== workerPreAdmissionResult && value.retryable !== true && !knownPreSubmitStop)) {
         return { status: 'unknown', message: t('页面未返回可确认的结果。'), diagnosticCode: 'adapter-result', executionDiagnostic: executionDiagnostic(), manualSubmission: hasManualIntent,
           dispatched: pending?.dispatched === true || pending?.commitUncertain === true || Number.isSafeInteger(counters?.dispatchAttempts) && counters.dispatchAttempts > 0, retryable: false };
       }

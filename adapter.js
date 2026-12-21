@@ -3700,6 +3700,20 @@ export async function pageAction(args) {
         return true;
       }
     }
+    const rStrippedCore = coreNormalized(rStripped);
+    const eStrippedCore = coreNormalized(eStripped);
+    if (rStrippedCore.length > 0 && rStrippedCore === eStrippedCore) return true;
+    if (rStrippedCore.length >= 20 && eStrippedCore.length >= 20
+      && (Math.min(rStrippedCore.length, eStrippedCore.length) / Math.max(rStrippedCore.length, eStrippedCore.length)) >= 0.8
+      && (rStrippedCore.includes(eStrippedCore) || eStrippedCore.includes(rStrippedCore))) return true;
+    if (eStrippedCore.length >= 80 && rStrippedCore.length >= 60) {
+      const sampleLen = Math.min(50, Math.floor(eStrippedCore.length * 0.15));
+      const eHead = eStrippedCore.slice(0, sampleLen);
+      const eTail = eStrippedCore.slice(-sampleLen);
+      if (rStrippedCore.includes(eHead) && rStrippedCore.includes(eTail) && Math.abs(rStrippedCore.length - eStrippedCore.length) < Math.max(100, eStrippedCore.length * 0.3)) {
+        return true;
+      }
+    }
     return false;
   };
 
@@ -3725,6 +3739,13 @@ export async function pageAction(args) {
           preparedText = normalizeLineEndings(fallback);
           batchedPayload = null;
           return true;
+        }
+      }
+      if (args.persistentDelivery === true && args.unlimitedReadiness === true && inserted && payloadWriteAttempts < 2) {
+        const emptyNow = rendered !== null ? !rendered.trim() : !(textOf(editor) || '').trim();
+        if (emptyNow) {
+          batchedPayload = null;
+          return false;
         }
       }
       throw chunkMismatch;
@@ -4111,6 +4132,15 @@ export async function pageAction(args) {
         expectedPrepared += chunk;
         const expected = expectedPrepared;
         let actual = readChunkDraft();
+        if (usedBatch && actual === null && args.persistentDelivery === true && args.unlimitedReadiness === true) {
+          for (let batchChecks = 0; batchChecks < 3 && actual === null; batchChecks++) {
+            await wait(50);
+            mutable();
+            if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
+            if (hasAttachment()) throw chunkAttachment;
+            actual = readChunkDraft();
+          }
+        }
         if (usedBatch && (actual === null || normalizeRenderedPayload(actual) !== normalizeRenderedPayload(expected))) throw chunkMismatch;
         if (actual === null) {
           if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
@@ -4217,6 +4247,15 @@ export async function pageAction(args) {
           mutable();
           requireBatchTarget();
           let settled = readChunkDraft();
+          if (usedBatch && settled === null && args.persistentDelivery === true && args.unlimitedReadiness === true) {
+            for (let batchSettledChecks = 0; batchSettledChecks < 3 && settled === null; batchSettledChecks++) {
+              await wait(50);
+              mutable();
+              if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
+              if (hasAttachment()) throw chunkAttachment;
+              settled = readChunkDraft();
+            }
+          }
           if (usedBatch && (settled === null || normalizeRenderedPayload(settled) !== normalizeRenderedPayload(expected))) throw chunkMismatch;
           if (settled === null) {
             if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
@@ -4449,7 +4488,7 @@ export async function pageAction(args) {
   };
 
   const clearOwnDraft = async () => {
-    if (caughtError === chunkMismatch && metrics.timings.domWriteMs >= 1500) return;
+    if (caughtError === chunkMismatch && (metrics.timings.domWriteMs >= 1500 || metrics.counters.batchedChunks >= 3 || metrics.counters.textChunks >= 4 || prompt.length >= 4000)) return;
     if (!manualPending && !submitted && inserted && metrics.timings.maxDomWriteMs < 2000 && metrics.timings.domWriteMs < 5000 && sameComposer() && samePage() && draftUnchanged(insertedDraftSnapshot)) {
       const focusAtCleanup = document.activeElement;
       try { await fill(''); } catch {}

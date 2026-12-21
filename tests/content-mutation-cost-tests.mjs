@@ -113,3 +113,170 @@ test('Gemini/Claude turn scan avoids getComputedStyle across old assistant turns
   assert.equal(uniqueStyled.has('t-48'), true);
   assert.equal(uniqueStyled.size, 2, `expected only latest 2 turns styled, got ${[...uniqueStyled].join(',')}`);
 });
+
+test('Test F: Dot long thread breaks backward scan at lastUserTurn and skips reply-marker subtree query for plain "reply"', async () => {
+  let idle, pending;
+  let historicalInspected = 0;
+  let historicalOrderChecks = 0;
+  let replyMarkerQueries = 0;
+  const makeBase = (order, tag = 'DIV') => ({
+    order,
+    isConnected: true,
+    nodeType: 1,
+    tagName: tag,
+    parentElement: null,
+    childElementCount: 0,
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    closest: () => null,
+    contains: () => false,
+    matches: () => false,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    compareDocumentPosition(other) {
+      if (!other || typeof other.order !== 'number') return 0;
+      if (this.order < other.order) return 4; // DOCUMENT_POSITION_FOLLOWING
+      if (this.order > other.order) return 2; // DOCUMENT_POSITION_PRECEDING
+      return 0;
+    },
+    getBoundingClientRect: () => ({ width: 100, height: 20 }),
+  });
+
+  const historicalButtons = Array.from({ length: 200 }, (_, i) => {
+    const btn = makeBase(i, 'BUTTON');
+    const inToolCard = () => new Error().stack.includes('hasUnansweredRoutineToolCard');
+    btn.compareDocumentPosition = other => {
+      if (inToolCard()) historicalOrderChecks++;
+      if (!other || typeof other.order !== 'number') return 0;
+      if (btn.order < other.order) return 4;
+      if (btn.order > other.order) return 2;
+      return 0;
+    };
+    Object.defineProperty(btn, 'textContent', {
+      get() { if (inToolCard()) historicalInspected++; return 'Deny'; },
+    });
+    Object.defineProperty(btn, 'disabled', {
+      get() { if (inToolCard()) historicalInspected++; return false; },
+    });
+    btn.getAttribute = () => { if (inToolCard()) historicalInspected++; return null; };
+    return btn;
+  });
+  const lastUserTurn = { ...makeBase(500, 'ARTICLE'), className: 'message-row self', textContent: 'Continue task' };
+  const assistantTurn = {
+    ...makeBase(501, 'ARTICLE'),
+    className: 'message-row',
+    textContent: 'I will reply with the updated summary shortly.',
+    querySelectorAll(selector) {
+      if (selector === 'button, [role="button"], a, span, div, p') replyMarkerQueries++;
+      return [];
+    },
+  };
+  let ancestorHiddenChecks = 0;
+  const sharedGrandparent = {
+    ...makeBase(-1.5, 'SECTION'),
+    isConnected: true,
+    hasAttribute(name) { if (name === 'hidden') ancestorHiddenChecks++; return false; },
+  };
+  const sharedParent = { ...makeBase(-1, 'MAIN'), isConnected: true, parentElement: sharedGrandparent };
+  assistantTurn.parentElement = sharedParent;
+  const siblingTurn = {
+    ...makeBase(502, 'ARTICLE'),
+    className: 'message-row',
+    parentElement: sharedParent,
+    textContent: 'Another visible sibling reply.',
+    querySelectorAll(selector) {
+      if (selector === 'button, [role="button"], a, span, div, p') replyMarkerQueries++;
+      return [];
+    },
+  };
+  const wrapperButton = {
+    ...makeBase(499, 'BUTTON'),
+    contains: node => node === lastUserTurn,
+  };
+  const afterButton = makeBase(503, 'BUTTON');
+  let afterButtonInspected = false;
+  Object.defineProperty(afterButton, 'textContent', {
+    get() { afterButtonInspected = true; return 'Deny'; },
+  });
+  const controlList = [...historicalButtons, wrapperButton, afterButton];
+  const styleCalls = new Map();
+  const context = {
+    Node: { DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINED_BY: 16 },
+    window: { location: { hostname: 'chatgpt.com', pathname: '/dots/long-thread-fixture' } },
+    document: {
+      body: { ...makeBase(-2, 'BODY') },
+      documentElement: { ...makeBase(-3, 'HTML') },
+      visibilityState: 'visible',
+      querySelector: () => null,
+      querySelectorAll(selector) {
+        if (selector.includes('article.message-row.self')) return [lastUserTurn];
+        if (selector.includes('article.message-row:not(.self)')) return [assistantTurn, siblingTurn];
+        if (selector.includes('button') && selector.includes('[role="button"]')) return controlList;
+        return [];
+      },
+    },
+    chrome: { runtime: { id: 'fixture' } },
+    getComputedStyle(node) {
+      styleCalls.set(node, (styleCalls.get(node) || 0) + 1);
+      return { display: 'block', visibility: 'visible', opacity: '1', position: 'static', pointerEvents: 'auto' };
+    },
+    setTimeout(fn) { pending = fn; return 1; },
+    clearTimeout() {},
+    requestIdleCallback(fn) { idle = fn; },
+    MutationObserver: class { observe() {} disconnect() {} },
+  };
+  vm.runInNewContext(readFileSync(new URL('../content.js', import.meta.url), 'utf8'), context);
+  pending();
+  await idle();
+  assert.equal(historicalInspected, 0, `expected 0 historical button inspections before lastUserTurn, got ${historicalInspected}`);
+  assert.equal(historicalOrderChecks, 1, `expected backward scan to break on first historical button before lastUserTurn, got ${historicalOrderChecks}`);
+  assert.equal(afterButtonInspected, true, 'button after lastUserTurn must still be inspected after wrapperButton continues');
+  assert.equal(replyMarkerQueries, 0, `expected 0 reply-marker subtree queries for plain "reply", got ${replyMarkerQueries}`);
+  assert.equal(styleCalls.get(sharedParent), 1, 'ancestor hidden/visible memoization should compute shared ancestor style once');
+  assert.equal(ancestorHiddenChecks, 1, 'ancestorHiddenCaches must short-circuit repeated ancestor hidden checks across sibling turns');
+});
+
+test('Test F2: numeric reply badges and ↪ still trigger reply-marker subtree queries', async () => {
+  for (const text of ['1 reply', '2条回复', '↪ Follow-up']) {
+    let idle, pending, queries = 0;
+    const makeNode = (order, tag = 'ARTICLE') => ({
+      order, isConnected: true, nodeType: 1, tagName: tag, parentElement: null, childElementCount: 0,
+      hasAttribute: () => false, getAttribute: () => null, closest: () => null, contains: () => false,
+      matches: () => false, querySelector: () => null, querySelectorAll: () => [],
+      compareDocumentPosition: () => 0, getBoundingClientRect: () => ({ width: 100, height: 20 }),
+    });
+    const turn = {
+      ...makeNode(1, 'ARTICLE'),
+      className: 'message-row',
+      textContent: text,
+      querySelectorAll(selector) {
+        if (selector === 'button, [role="button"], a, span, div, p') queries++;
+        return [];
+      },
+    };
+    const context = {
+      Node: { DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINED_BY: 16 },
+      window: { location: { hostname: 'chatgpt.com', pathname: '/dots/badge-fixture' } },
+      document: {
+        body: makeNode(0, 'BODY'),
+        documentElement: makeNode(-1, 'HTML'),
+        visibilityState: 'visible',
+        querySelector: () => null,
+        querySelectorAll(selector) {
+          if (selector.includes('article.message-row:not(.self)')) return [turn];
+          return [];
+        },
+      },
+      chrome: { runtime: { id: 'fixture' } },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', position: 'static', pointerEvents: 'auto' }),
+      setTimeout(fn) { pending = fn; return 1; },
+      clearTimeout() {},
+      requestIdleCallback(fn) { idle = fn; },
+      MutationObserver: class { observe() {} disconnect() {} },
+    };
+    vm.runInNewContext(readFileSync(new URL('../content.js', import.meta.url), 'utf8'), context);
+    pending();
+    await idle();
+    assert.ok(queries >= 1, `expected reply-marker query for badge "${text}", got ${queries}`);
+  }
+});
