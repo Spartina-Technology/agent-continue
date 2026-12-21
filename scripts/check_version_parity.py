@@ -84,6 +84,11 @@ def check_parity(expected: str | None = None) -> list[str]:
             "BRIDGE_VERSION",
         ),
         (
+            "bridge/upstream-mcp-federation.mjs",
+            r"const\s+MCP_CLIENT_INFO\s*=\s*Object\.freeze\(\{[^}]*version:\s*['\"]([^'\"]+)['\"]",
+            "MCP_CLIENT_INFO.version",
+        ),
+        (
             "native/desktop-commander/windows-full-mcp.mjs",
             r"export\s+const\s+SERVER_VERSION\s*=\s*['\"]([^'\"]+)['\"]",
             "SERVER_VERSION",

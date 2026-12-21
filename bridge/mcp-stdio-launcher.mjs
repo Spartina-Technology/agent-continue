@@ -186,6 +186,9 @@ export async function launchMcpStdio({ installDir = null } = {}) {
   if (!process.env.AC_BRIDGE_AUDIT_LOG || !process.env.AC_BRIDGE_AUDIT_LOG.trim()) {
     process.env.AC_BRIDGE_AUDIT_LOG = path.join(resolvedInstallDir, 'audit.jsonl');
   }
+  if (!process.env.AC_BRIDGE_FEDERATION_DATA_DIR || !process.env.AC_BRIDGE_FEDERATION_DATA_DIR.trim()) {
+    process.env.AC_BRIDGE_FEDERATION_DATA_DIR = resolvedInstallDir;
+  }
   if (readOnly && path.relative(path.join(resolvedInstallDir,'bridge-policy.json'),process.env.AC_BRIDGE_POLICY_FILE)) {
     throw new Error('mcp_launcher_workspace_policy_mismatch');
   }

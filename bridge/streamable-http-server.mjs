@@ -31,9 +31,9 @@ import { createExtensionPairing, writePairCodeFile } from './extension-pairing.m
 import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
-import { createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
+import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '5.19.0';
+const BRIDGE_VERSION = '5.20.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -938,12 +938,65 @@ export function createStreamableHttpBridge(options = {}) {
     } else {
       allAudit = security.getRecentAudit(300);
     }
-    const auditBlockedCount = allAudit.filter(a => a.outcome === 'blocked' || a.allowed === false).length;
-    const auditErrorCount = allAudit.filter(a => a.outcome === 'error').length;
+    const auditOkCount = allAudit.filter(a => a && a.outcome === 'ok').length;
+    const auditBlockedCount = allAudit.filter(a => a && (a.outcome === 'blocked' || a.allowed === false)).length;
+    const auditErrorCount = allAudit.filter(a => a && a.outcome === 'error').length;
+    const auditDurations = [];
+    const principalCounts = new Map();
+    const toolStats = new Map();
+    for (const a of allAudit) {
+      if (!a || typeof a !== 'object') continue;
+      const dur = a.durationMs;
+      if (typeof dur === 'number' && Number.isFinite(dur) && dur >= 0) {
+        auditDurations.push(dur);
+      }
+      const rawPrincipal = typeof a.principal === 'string' && a.principal.trim() ? a.principal.trim() : 'unknown';
+      let cleanPrincipal = sanitizeAuditString(rawPrincipal, 48).slice(0, 48) || 'unknown';
+      if (cleanPrincipal === '__proto__' || cleanPrincipal === 'constructor' || cleanPrincipal === 'prototype') {
+        cleanPrincipal = 'invalid_principal';
+      }
+      principalCounts.set(cleanPrincipal, (principalCounts.get(cleanPrincipal) || 0) + 1);
+      const rawTool = typeof a.tool === 'string' && a.tool.trim() ? a.tool.trim() : 'unknown';
+      const cleanTool = sanitizeAuditString(rawTool, 64).slice(0, 64) || 'unknown';
+      let stat = toolStats.get(cleanTool);
+      if (!stat) {
+        stat = { tool: cleanTool, count: 0, errors: 0, durationSum: 0, durationCount: 0 };
+        toolStats.set(cleanTool, stat);
+      }
+      stat.count += 1;
+      if (a.outcome === 'error') stat.errors += 1;
+      if (typeof dur === 'number' && Number.isFinite(dur) && dur >= 0) {
+        stat.durationSum += dur;
+        stat.durationCount += 1;
+      }
+    }
+    auditDurations.sort((x, y) => x - y);
+    const nearestRank = pct => {
+      if (!auditDurations.length) return null;
+      const idx = Math.max(0, Math.min(auditDurations.length - 1, Math.ceil((pct / 100) * auditDurations.length) - 1));
+      return auditDurations[idx];
+    };
+    const auditP50Ms = nearestRank(50);
+    const auditP95Ms = nearestRank(95);
+    const byPrincipal = {};
+    for (const [k, v] of [...principalCounts.entries()]
+      .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+      .slice(0, 16)) {
+      byPrincipal[k] = v;
+    }
+    const topTools = [...toolStats.values()]
+      .sort((a, b) => (b.count - a.count) || (b.errors - a.errors) || a.tool.localeCompare(b.tool))
+      .slice(0, 8)
+      .map(s => ({
+        tool: s.tool,
+        count: s.count,
+        errors: s.errors,
+        avgMs: s.durationCount > 0 ? Math.round(s.durationSum / s.durationCount) : null,
+      }));
     const audit = (levelFilter === 'error'
-      ? allAudit.filter(a => a.outcome === 'error')
+      ? allAudit.filter(a => a && a.outcome === 'error')
       : levelFilter === 'warn'
-        ? allAudit.filter(a => a.outcome === 'error' || a.outcome === 'blocked' || a.allowed === false)
+        ? allAudit.filter(a => a && (a.outcome === 'error' || a.outcome === 'blocked' || a.allowed === false))
         : allAudit).slice(0, limit);
 
     const installLogPath = path.join(dataDir, INSTALL_LOG_FILENAME);
@@ -997,8 +1050,13 @@ export function createStreamableHttpBridge(options = {}) {
         errorCount,
         warnCount,
         auditTotal: allAudit.length,
+        auditOkCount,
         auditBlockedCount,
         auditErrorCount,
+        auditP50Ms,
+        auditP95Ms,
+        byPrincipal,
+        topTools,
         installLogLines: installLog.length,
         daemonLogLines: daemonLog.length,
       },
@@ -2682,7 +2740,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.19.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.20.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2918,8 +2976,13 @@ export function createStreamableHttpBridge(options = {}) {
           <div id="federationCard" class="subcard">
             <h3 id="federationTitleHeading" data-i18n="federationTitle">Local / LAN Upstream MCP Federation (Read-Only View)</h3>
             <p class="kv"><strong data-i18n="federationStateLabel">Status:</strong> <span id="federationSummary" data-i18n="federationDisabled">Disabled (opt-in)</span></p>
+            <p class="kv" id="federationShareNote" data-i18n="federationShareNote">Enabled upstreams are shared across both HTTP /mcp and OpenAI Official Tunnel stdio.</p>
             <p class="kv" id="federationConfigNote" hidden></p>
+            <div class="cta-row" style="margin-top:8px">
+              <button id="probeFederationBtn" type="button" data-i18n="probeFederationBtn">Probe Upstreams</button>
+            </div>
             <div id="federationList" class="doctor-grid"></div>
+            <div id="federationProbeOut" class="doctor-grid" hidden></div>
           </div>
           <div id="doctorCard" class="subcard">
             <h3 data-i18n="docTitle">Official tunnel-client doctor checks</h3>
@@ -2959,6 +3022,12 @@ export function createStreamableHttpBridge(options = {}) {
 
           <div id="auditCard" class="subcard">
             <h3 data-i18n="auditTitle">Recent Tool Audit Log (Sanitized)</h3>
+            <div id="auditTelemetryStrip" class="meta-strip" style="margin:8px 0 12px">
+              <div class="chip"><strong data-i18n="auditChipCalls">Calls</strong><span id="auditCallsStat">0</span></div>
+              <div class="chip"><strong data-i18n="auditChipOutcomes">OK / Err / Blk</strong><span id="auditOutcomesStat">0 / 0 / 0</span></div>
+              <div class="chip"><strong data-i18n="auditChipLatency">P50 / P95</strong><span id="auditLatencyStat">-- / --</span></div>
+              <div class="chip"><strong data-i18n="auditChipTopTools">Top Tools</strong><span id="auditTopToolsStat">--</span></div>
+            </div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -2995,7 +3064,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.19.0',
+        eyebrow: '本地控制台 · V5.20.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -3056,6 +3125,10 @@ export function createStreamableHttpBridge(options = {}) {
         copyUrlBtn: '复制 MCP URL', revealPinBtn: '显示 PIN', hidePinBtn: '隐藏 PIN',
         copyPinBtn: '复制 PIN', rotatePinBtn: '轮换 PIN', revokeBtn: '撤销全部会话',
         auditTitle: '最近工具调用审计（已脱敏）',
+        auditChipCalls: '调用总数',
+        auditChipOutcomes: '成功 / 错误 / 拦截',
+        auditChipLatency: 'P50 / P95',
+        auditChipTopTools: '高频工具',
         runtimeLogTitle: '运行遥测与全链路诊断日志（已脱敏）',
         refreshLogsBtn: '刷新日志',
         copyDiagMdBtn: '复制诊断摘要 (MD)',
@@ -3079,12 +3152,16 @@ export function createStreamableHttpBridge(options = {}) {
         federationTitle: '本机 / 局域网外部 MCP 联邦（只读视图）',
         federationStateLabel: '状态:',
         federationDisabled: '已关闭（需本机显式启用 upstream-mcps.json）',
+        federationShareNote: '已启用的上游 MCP 会同时共享给 HTTP /mcp 与 OpenAI 官方隧道 stdio 两种入口。',
+        probeFederationBtn: '探测上游',
+        probeFederationBusy: '正在探测上游 MCP…',
+        probeFederationEmpty: '当前没有已启用的上游 MCP 可探测。',
         langNext: 'EN',
         themeToDark: '深色',
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.19.0',
+        eyebrow: 'LOCAL CONSOLE · V5.20.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3145,6 +3222,10 @@ export function createStreamableHttpBridge(options = {}) {
         copyUrlBtn: 'Copy MCP URL', revealPinBtn: 'Reveal PIN', hidePinBtn: 'Hide PIN',
         copyPinBtn: 'Copy PIN', rotatePinBtn: 'Rotate PIN', revokeBtn: 'Revoke All Sessions',
         auditTitle: 'Recent Tool Audit Log (Sanitized)',
+        auditChipCalls: 'Calls',
+        auditChipOutcomes: 'OK / Err / Blk',
+        auditChipLatency: 'P50 / P95',
+        auditChipTopTools: 'Top Tools',
         runtimeLogTitle: 'Runtime Telemetry & Diagnostic Logs (Sanitized)',
         refreshLogsBtn: 'Refresh Logs',
         copyDiagMdBtn: 'Copy Diagnostics (MD)',
@@ -3168,6 +3249,10 @@ export function createStreamableHttpBridge(options = {}) {
         federationTitle: 'Local / LAN Upstream MCP Federation (Read-Only View)',
         federationStateLabel: 'Status:',
         federationDisabled: 'Disabled (opt-in)',
+        federationShareNote: 'Enabled upstreams are shared across both HTTP /mcp and OpenAI Official Tunnel stdio.',
+        probeFederationBtn: 'Probe Upstreams',
+        probeFederationBusy: 'Probing upstream MCPs…',
+        probeFederationEmpty: 'No enabled upstream MCPs to probe.',
         langNext: '中文',
         themeToDark: 'Dark',
         themeToLight: 'Light',
@@ -3298,6 +3383,53 @@ export function createStreamableHttpBridge(options = {}) {
         pill.textContent = String(u.id || '') + ': ' + String(u.state || 'disabled') + ' (' + String(u.toolCount || 0) + ')' + errSuffix;
         pill.title = String(u.endpointOrigin || '');
         listEl.append(pill);
+      }
+    }
+
+    function renderFederationProbe(probe) {
+      const outEl = document.getElementById('federationProbeOut');
+      if (!outEl) return;
+      const zh = lang === 'zh';
+      outEl.hidden = false;
+      outEl.replaceChildren();
+      if (!probe || typeof probe !== 'object') {
+        const errPill = document.createElement('span');
+        errPill.className = 'doc-pill doc-fail';
+        errPill.textContent = zh ? '探测失败' : 'Probe failed';
+        outEl.append(errPill);
+        return;
+      }
+      if (probe.configError) {
+        const errPill = document.createElement('span');
+        errPill.className = 'doc-pill doc-fail';
+        errPill.textContent = (zh ? '配置错误: ' : 'Config error: ') + String(probe.configError);
+        outEl.append(errPill);
+        return;
+      }
+      const results = Array.isArray(probe.results) ? probe.results : [];
+      if (!results.length) {
+        const empty = document.createElement('span');
+        empty.className = 'kv';
+        empty.textContent = t('probeFederationEmpty');
+        outEl.append(empty);
+        return;
+      }
+      for (const r of results) {
+        const pill = document.createElement('span');
+        pill.className = r && r.ok ? 'doc-pill doc-pass' : 'doc-pill doc-fail';
+        const id = String(r?.id || 'unknown');
+        const lat = typeof r?.latencyMs === 'number' && Number.isFinite(r.latencyMs) ? (Math.round(r.latencyMs) + 'ms') : '--';
+        if (r && r.ok) {
+          const proto = String(r.protocolVersion || 'unknown');
+          const rawN = Number.isFinite(r.rawToolCount) ? r.rawToolCount : 0;
+          const expN = Number.isFinite(r.exposedToolCount) ? r.exposedToolCount : 0;
+          pill.textContent = id + ': OK · ' + lat + ' · ' + proto + ' · ' + rawN + ' → ' + expN;
+        } else {
+          const errMsg = String(r?.error || 'probe_failed');
+          pill.textContent = id + ': FAIL · ' + lat + ' · ' + errMsg;
+        }
+        if (r?.endpointOrigin) pill.title = String(r.endpointOrigin);
+        outEl.append(pill);
       }
     }
 
@@ -3672,6 +3804,34 @@ export function createStreamableHttpBridge(options = {}) {
         }
       }
 
+      const auditCallsEl = document.getElementById('auditCallsStat');
+      const auditOutcomesEl = document.getElementById('auditOutcomesStat');
+      const auditLatencyEl = document.getElementById('auditLatencyStat');
+      const auditTopToolsEl = document.getElementById('auditTopToolsStat');
+      if (auditCallsEl) auditCallsEl.textContent = String(Number.isFinite(sum.auditTotal) ? sum.auditTotal : 0);
+      if (auditOutcomesEl) {
+        const okN = Number.isFinite(sum.auditOkCount) ? sum.auditOkCount : 0;
+        const errN = Number.isFinite(sum.auditErrorCount) ? sum.auditErrorCount : 0;
+        const blkN = Number.isFinite(sum.auditBlockedCount) ? sum.auditBlockedCount : 0;
+        auditOutcomesEl.textContent = okN + ' / ' + errN + ' / ' + blkN;
+      }
+      if (auditLatencyEl) {
+        const p50Txt = typeof sum.auditP50Ms === 'number' && Number.isFinite(sum.auditP50Ms) ? (sum.auditP50Ms + 'ms') : '--';
+        const p95Txt = typeof sum.auditP95Ms === 'number' && Number.isFinite(sum.auditP95Ms) ? (sum.auditP95Ms + 'ms') : '--';
+        auditLatencyEl.textContent = p50Txt + ' / ' + p95Txt;
+      }
+      if (auditTopToolsEl) {
+        const topList = Array.isArray(sum.topTools) ? sum.topTools : [];
+        const validTop = topList.filter(item => item && typeof item.tool === 'string' && item.tool);
+        auditTopToolsEl.textContent = validTop
+          .slice(0, 3)
+          .map(item => item.tool + ' (' + String(Number.isFinite(item.count) ? item.count : 0) + ')')
+          .join(', ') || '--';
+        auditTopToolsEl.title = validTop
+          .map(item => item.tool + ': ' + String(Number.isFinite(item.count) ? item.count : 0) + ' calls, ' + String(Number.isFinite(item.errors) ? item.errors : 0) + ' err' + (typeof item.avgMs === 'number' && Number.isFinite(item.avgMs) ? (', avg ' + item.avgMs + 'ms') : ''))
+          .join(' | ');
+      }
+
       const tbody = document.getElementById('auditBody');
       tbody.replaceChildren();
       const rawAudit = Array.isArray(logsData.audit) ? logsData.audit : [];
@@ -3711,7 +3871,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.19.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.20.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -3763,6 +3923,42 @@ export function createStreamableHttpBridge(options = {}) {
     document.getElementById('refreshLogsBtn').addEventListener('click', () => {
       void refresh();
     });
+    const probeFederationBtn = document.getElementById('probeFederationBtn');
+    if (probeFederationBtn) {
+      probeFederationBtn.addEventListener('click', async () => {
+        const outEl = document.getElementById('federationProbeOut');
+        probeFederationBtn.disabled = true;
+        probeFederationBtn.textContent = t('probeFederationBusy');
+        if (outEl) {
+          outEl.hidden = false;
+          outEl.replaceChildren();
+          const busy = document.createElement('span');
+          busy.className = 'kv';
+          busy.textContent = t('probeFederationBusy');
+          outEl.append(busy);
+        }
+        try {
+          const probe = await api('POST', '/api/federation/probe', {});
+          renderFederationProbe(probe);
+          if (probe && probe.status) {
+            if (currentStatus) currentStatus.federation = probe.status;
+            renderFederation(probe.status);
+          }
+        } catch (err) {
+          if (outEl) {
+            outEl.hidden = false;
+            outEl.replaceChildren();
+            const failPill = document.createElement('span');
+            failPill.className = 'doc-pill doc-fail';
+            failPill.textContent = String(err?.message || 'probe_failed');
+            outEl.append(failPill);
+          }
+        } finally {
+          probeFederationBtn.disabled = false;
+          probeFederationBtn.textContent = t('probeFederationBtn');
+        }
+      });
+    }
     document.getElementById('copyDiagMdBtn').addEventListener('click', () => {
       void copyText(buildDiagSummaryText(currentLogs), 'Diagnostics');
     });
@@ -4682,6 +4878,51 @@ export function createStreamableHttpBridge(options = {}) {
             ok: true,
             ...upstreamFederation.getStatus(),
           });
+        }
+        if (req.method === 'POST' && pathname === '/api/federation/probe') {
+          const headers = { 'Cache-Control': 'no-store' };
+          if (security.isPaused()) {
+            return sendJson(res, 423, { ok: false, error: 'bridge_paused', code: 'bridge_paused' }, headers);
+          }
+          let body = {};
+          try {
+            const raw = await readBody(req, 4096);
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, headers);
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, headers);
+          }
+          const rawUpstreamId = body.upstreamId;
+          let upstreamId = '';
+          if (rawUpstreamId !== undefined && rawUpstreamId !== null && rawUpstreamId !== '') {
+            if (typeof rawUpstreamId !== 'string' || !UPSTREAM_ID_RE.test(rawUpstreamId) || rawUpstreamId.includes('__')) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_upstream_id' }, headers);
+            }
+            upstreamId = rawUpstreamId;
+          }
+          const started = now();
+          const probe = await upstreamFederation.probeUpstreams({ upstreamId });
+          const durationMs = Math.max(0, now() - started);
+          eventLog.record({
+            level: probe.ok ? 'info' : 'warn',
+            category: 'mcp',
+            code: 'federation.probe',
+            message: probe.ok
+              ? `Probed ${probe.results.length} upstream MCP(s) (${upstreamId || 'all'}).`
+              : `Upstream MCP probe reported error (${upstreamId || 'all'}).`,
+            ...(probe.configError ? { detail: sanitizeAuditString(probe.configError, 160) } : {}),
+          });
+          security.recordAudit({
+            principal: 'local-ui',
+            toolName: 'federation_probe',
+            args: { upstreamId: upstreamId || 'all' },
+            outcome: probe.ok ? 'ok' : 'error',
+            reason: probe.configError || '',
+            durationMs,
+          });
+          return sendJson(res, 200, { ...probe, status: upstreamFederation.getStatus() }, headers);
         }
         if (req.method === 'GET' && pathname === '/api/logs') {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {

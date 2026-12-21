@@ -1,5 +1,23 @@
 # Changelog
 
+## [5.20.0] - 2026-12-21
+
+### Added & Hardened
+- **Unified Stdio + HTTP MCP Federation Parity (`bridge/mcp-stdio-launcher.mjs`, `native/desktop-commander/windows-full-mcp.mjs`, `bridge/upstream-mcp-federation.mjs`, `native/desktop-commander/windows-full-mcp.test.mjs`)**:
+  - Set `AC_BRIDGE_FEDERATION_DATA_DIR` to `resolvedInstallDir` in `launchMcpStdio()` when unset/blank so OpenAI Official Tunnel `stdio` sessions share `upstream-mcps.json` with HTTP `/mcp`.
+  - Added lazy dynamic `import('../../bridge/upstream-mcp-federation.mjs')` gated on `upstream-mcps.json` existence (activating only when `options.upstreamFederation` or `options.federationDataDir` is supplied so HTTP `/mcp` never double-federates, hot-add safe, and silently degrades in standalone flat payload builds), exposed `preloadFederation()` / `isFederatedToolNameSync(name)`, mirrored `2026-07-28` `onFrame` `inspectMcpRequest` substitution, appended deduplicated upstream tools in `tools/list` and `server/discover` with Kill Switch and managed-scope read-only checks (`mayBeReadOnlyTool` lazy refresh), and enforced plain-object arguments, `TASK_ID_RE`, `security.evaluateToolCall`, and `audit.jsonl` `routeUsed: 'federated:<id>'` + `artifactSha256`.
+  - Bumped `MCP_CLIENT_INFO.version` to `'5.20.0'` and added an explicit `MCP_CLIENT_INFO.version` parity check in `scripts/check_version_parity.py`.
+- **Resilient Windows CUA Diagnostics, Bounded Wait & Semantic UIA (`native/desktop-commander/windows-full-mcp.mjs`, `native/desktop-commander/windows-full-mcp.test.mjs`)**:
+  - Added shared `CU_DIAG_CSHARP_BODY` (`GetInputDesktopState`, `IsCurrentProcessElevated`, `GetWindowElevationState`) for Win32 desktop-lock/UAC/UIPI elevation diagnostics, `Get-VisibleWindowHints` stale-HWND `availableWindows` hints, and `Throw-StructuredCuError` / `err.structuredError` propagation across `desktop_screenshot`, `desktop_focus_window`, `desktop_ui_tree`, `desktop_mouse`, and aborted `batch` calls (preserving legacy error substrings).
+  - Added bounded `waitForMs` (`0..10000`, 200ms poll + live `Test-PolicyAllowed`, `15000ms` total batch wait cap) on `desktop_focus_window` and `desktop_mouse` `target` / `actions[].target`.
+  - Added semantic UIA `set_value` (`ValuePattern` `!IsReadOnly`, never echoing text) and expanded `invokePattern` cascade (`Invoke` -> `Toggle` -> `SelectionItem` -> `ExpandCollapse` skipping `LeafNode` -> `ScrollItem`) on single and `batch` `desktop_mouse` (`actions[].text` `minLength: 0` for `set_value`; `type` still enforces `>= 1` pre-spawn).
+  - Extended `windows_status` additively with `includeDesktopReadiness` (`desktopReadiness`) + `federation` status summary, and `desktop_list_windows` with `desktopState` + `currentProcessElevated`.
+- **Local Federation Probe & Audit Telemetry Summary (`bridge/streamable-http-server.mjs`, `bridge/upstream-mcp-federation.test.mjs`, `bridge/bridge.test.mjs`)**:
+  - Added local-only `POST /api/federation/probe` (`X-Bridge-Local-Token` + allowed local origin guard, `Cache-Control: no-store`, `423 bridge_paused` when paused, max `4096`-byte JSON object body, `UPSTREAM_ID_RE` + no-`__` validation, `eventLog` `mcp`/`federation.probe`, `security.recordAudit` `principal: 'local-ui'`, `toolName: 'federation_probe'`), plus `/ui` `#federationShareNote`, `#probeFederationBtn`, `#federationProbeOut`, and safe DOM `renderFederationProbe` (zero `innerHTML`).
+  - Extended `GET /api/logs` `summary` additively with `auditOkCount`, nearest-rank `auditP50Ms` / `auditP95Ms`, sanitized `byPrincipal` (`<= 48` chars, max 16 keys), and `topTools` (top 8 `{ tool, count, errors, avgMs }`), rendered via `#auditTelemetryStrip` in `/ui` `#auditCard` using safe DOM updates.
+- **Version Parity & Diagrams (`manifest.json`, `package*.json`, `bridge/*`, `native/desktop-commander/windows-full-mcp.mjs`, `scripts/check_version_parity.py`, `docs/*`, `scripts/build-public-site.py`, `docs/figures/*`)**:
+  - Bumped extension, Bridge, `SERVER_VERSION`, `MCP_CLIENT_INFO.version`, flat MCP compatibility payload (`prepareCompatibilityPayload()`), public site builder, hero badges, Draw.io diagrams/SVGs, and docs to `5.20.0`.
+
 ## [5.19.0] - 2026-12-21
 
 ### Fixed & Hardened

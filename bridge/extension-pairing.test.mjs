@@ -121,7 +121,7 @@ test('Bridge /ext/* enforces strict Origin allowlist, single-use TTL pairing, or
     assert.equal(helloClosed.headers.get('access-control-allow-origin'), devOrigin);
     assert.deepEqual(await helloClosed.json(), {
       bridge: true,
-      version: '5.19.0',
+      version: '5.20.0',
       paired: false,
       pairingOpen: false,
       port,
@@ -779,7 +779,7 @@ test('v5.0.0 Bridge hardening: bridge-events ring buffer & redaction, /ui Origin
       headers: { Origin: devOrigin, 'X-Agent-Continue-Ext-Token': extToken },
     })).json();
     assert.equal(extLogs.ok, true);
-    assert.equal(extLogs.version, '5.19.0');
+    assert.equal(extLogs.version, '5.20.0');
     assert.equal(extLogs.tunnelHealth.ready, true);
     assert.equal(extLogs.fleet.totalProfiles, 2);
     assert.ok(Array.isArray(extLogs.events) && extLogs.events.length <= 10);
@@ -797,7 +797,7 @@ test('v5.0.0 Bridge hardening: bridge-events ring buffer & redaction, /ui Origin
       headers: { Origin: base, 'X-Bridge-Local-Token': localToken },
     })).json();
     assert.equal(apiLogs.ok, true);
-    assert.equal(apiLogs.version, '5.19.0');
+    assert.equal(apiLogs.version, '5.20.0');
     assert.ok(Array.isArray(apiLogs.daemonLog) && apiLogs.daemonLog.length >= 1);
 
     // 6. Pause triggers onPauseChanged(true) & Kill Switch enforces HTTP 423 on one-click, repair, and public-endpoint
@@ -939,7 +939,7 @@ test('v5.4.0 bridge falls back past occupied port, discovers live port via bridg
     const helloA = await fetch(`${fallbackBase}/ext/hello`, { headers: { Origin: unpackedA } });
     assert.equal(helloA.status, 200);
     const helloBody = await helloA.json();
-    assert.equal(helloBody.version, '5.19.0');
+    assert.equal(helloBody.version, '5.20.0');
     assert.equal(helloBody.port, started.port);
 
     const { pairCode } = await (await fetch(`${fallbackBase}/api/open-pairing`, {
@@ -1286,7 +1286,7 @@ test('v5.12.1: GET /api/browser-fleet enforces local auth/proxy guardrails, sani
     assert.equal(fleetJson.browsers[1].extensionDetected, false);
 
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    for (const marker of ['V5.19.0', 'id="browserFleetCard"', 'id="pairCodeTitle"', 'id="profileAliasInput"', 'batchPairCodeTitle']) {
+    for (const marker of ['V5.20.0', 'id="browserFleetCard"', 'id="pairCodeTitle"', 'id="profileAliasInput"', 'batchPairCodeTitle']) {
       assert.ok(uiHtml.includes(marker), `Missing /ui marker: ${marker}`);
     }
 

@@ -1366,3 +1366,160 @@ test('Audit regression: malformed config redaction, Windows reserved device name
     assert.equal(v.ok, false, `Expected forbidden header rejected: ${headerName}`);
   }
 });
+
+test('POST /api/federation/probe enforces local token, proxy, origin, pause, upstreamId validation, secret redaction, and /ui controls', async t => {
+  const secretToken = 'ac-probe-secret-value-do-not-leak-778899';
+  const prevEnv = process.env.AC_TEST_PROBE_TOKEN;
+  process.env.AC_TEST_PROBE_TOKEN = secretToken;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.AC_TEST_PROBE_TOKEN;
+    else process.env.AC_TEST_PROBE_TOKEN = prevEnv;
+  });
+
+  const mockUpstream = await startMockMcpUpstream({
+    requireBearer: secretToken,
+    tools: [
+      { name: 'read_status', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'drop_table', inputSchema: { type: 'object', properties: {} } },
+    ],
+  });
+  t.after(() => mockUpstream.close());
+
+  const dataDir = makeTempDir('ac-fed-http-probe-');
+  const profileDir = makeTempDir('ac-fed-http-probe-prof-');
+  writeUpstreamConfig(dataDir, {
+    upstreams: [
+      {
+        id: 'mock_srv',
+        enabled: true,
+        url: mockUpstream.url,
+        auth: { type: 'bearer_env', envVar: 'AC_TEST_PROBE_TOKEN' },
+        allowTools: ['read_*'],
+        denyTools: ['drop_*'],
+      },
+    ],
+  });
+
+  const bridge = createStreamableHttpBridge({ dataDir, profileDir, port: 0 });
+  const started = await bridge.start();
+  t.after(async () => {
+    await bridge.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(profileDir, { recursive: true, force: true });
+  });
+
+  const base = `http://127.0.0.1:${started.port}`;
+  const localHeaders = {
+    Origin: base,
+    'Content-Type': 'application/json',
+    'X-Bridge-Local-Token': started.localControlToken,
+  };
+
+  // 1. Local-only security guards -> 403
+  const missingTokenRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: { Origin: base, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(missingTokenRes.status, 403);
+
+  const xffRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: { ...localHeaders, 'X-Forwarded-For': '203.0.113.10' },
+    body: '{}',
+  });
+  assert.equal(xffRes.status, 403);
+
+  const badOriginRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: { ...localHeaders, Origin: 'https://evil.example' },
+    body: '{}',
+  });
+  assert.equal(badOriginRes.status, 403);
+
+  // 2. Kill Switch paused -> 423
+  bridge.security.setPaused(true);
+  const pausedRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: '{}',
+  });
+  assert.equal(pausedRes.status, 423);
+  const pausedJson = await pausedRes.json();
+  assert.equal(pausedJson.ok, false);
+  assert.equal(pausedJson.error, 'bridge_paused');
+  assert.equal(pausedJson.code, 'bridge_paused');
+  bridge.security.setPaused(false);
+
+  // 3. Invalid upstreamId / non-object JSON -> 400
+  for (const badId of ['BAD-ID', 'a__b', 'x', 'x'.repeat(25), 123, { id: 'mock_srv' }, '   ']) {
+    const badIdRes = await fetch(`${base}/api/federation/probe`, {
+      method: 'POST',
+      headers: localHeaders,
+      body: JSON.stringify({ upstreamId: badId }),
+    });
+    assert.equal(badIdRes.status, 400, `Expected 400 for upstreamId=${JSON.stringify(badId)}`);
+    assert.deepEqual(await badIdRes.json(), { ok: false, error: 'invalid_upstream_id' });
+  }
+  for (const rawBad of ['{not-json', '[]', 'null', '"hello"']) {
+    const badJsonRes = await fetch(`${base}/api/federation/probe`, {
+      method: 'POST',
+      headers: localHeaders,
+      body: rawBad,
+    });
+    assert.equal(badJsonRes.status, 400, `Expected 400 for body=${rawBad}`);
+    assert.deepEqual(await badJsonRes.json(), { ok: false, error: 'invalid_json_body' });
+  }
+
+  // 4. Live probe (all + single upstreamId) -> 200, no-store, audit + eventLog, zero secret leakage
+  const probeRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: '{}',
+  });
+  assert.equal(probeRes.status, 200);
+  assert.equal(probeRes.headers.get('cache-control'), 'no-store');
+  const probeRaw = await probeRes.text();
+  assert.equal(probeRaw.includes(secretToken), false);
+  const probeJson = JSON.parse(probeRaw);
+  assert.equal(probeJson.ok, true);
+  assert.equal(probeJson.results.length, 1);
+  assert.equal(probeJson.results[0].id, 'mock_srv');
+  assert.equal(probeJson.results[0].ok, true);
+  assert.equal(typeof probeJson.results[0].latencyMs, 'number');
+  assert.ok(probeJson.results[0].latencyMs >= 0);
+  assert.equal(probeJson.results[0].protocolVersion, '2025-11-25');
+  assert.equal(probeJson.results[0].rawToolCount, 2);
+  assert.equal(probeJson.results[0].exposedToolCount, 1);
+  assert.deepEqual(probeJson.results[0].exposedTools, ['read_status']);
+  assert.equal(probeJson.status.enabledCount, 1);
+
+  const singleRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ upstreamId: 'mock_srv' }),
+  });
+  assert.equal(singleRes.status, 200);
+  const singleJson = await singleRes.json();
+  assert.equal(singleJson.ok, true);
+  assert.equal(singleJson.results.length, 1);
+
+  const logsRaw = await (await fetch(`${base}/api/logs?limit=50`, { headers: localHeaders })).text();
+  assert.equal(logsRaw.includes(secretToken), false);
+  const logsJson = JSON.parse(logsRaw);
+  assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
+  assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
+
+  // Confirm upstream received clientInfo version 5.20.0
+  const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '5.20.0');
+
+  // 5. /ui includes #probeFederationBtn, #federationProbeOut, bilingual share note, and zero innerHTML
+  const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
+  assert.ok(uiHtml.includes('id="probeFederationBtn"'));
+  assert.ok(uiHtml.includes('id="federationProbeOut"'));
+  assert.ok(uiHtml.includes('/api/federation/probe'));
+  assert.ok(uiHtml.includes('OpenAI Official Tunnel stdio'));
+  assert.ok(uiHtml.includes('OpenAI 官方隧道 stdio'));
+  assert.equal(uiHtml.includes('innerHTML'), false);
+});

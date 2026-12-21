@@ -498,7 +498,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.19.0');
+  assert.equal(SERVER_VERSION, '5.20.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -539,7 +539,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.19.0');
+  assert.equal(discRes.serverInfo.version, '5.20.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -828,7 +828,7 @@ test('v5.12.1: desktop_browser_open exposes 13 Chrome/Edge/Firefox channels, kee
 test('CUA schemas keep TOOLS.length === 26 and expose additive properties on desktop_* tools', async () => {
   const { TOOLS, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
   assert.equal(TOOLS.length, 26);
-  assert.equal(SERVER_VERSION, '5.19.0');
+  assert.equal(SERVER_VERSION, '5.20.0');
 
   const shotTool = TOOLS.find(t => t.name === 'desktop_screenshot');
   assert.ok(shotTool);
@@ -1561,4 +1561,518 @@ test('desktop_mouse action=batch keeps 26 tools, validates pre-spawn, enforces g
   assert.equal(abortRes.result.structuredContent.abortedReason, 'bridge_paused');
   assert.equal(abortRes.result.structuredContent.completedSteps, 1);
   assert.equal(abortRes.result.structuredContent.stoppedAtIndex, 1);
+});
+
+test('v5.20.0 stdio federation parity: tools/list, server/discover, legacy+modern tools/call, Kill Switch, managed scope, audit, hot-add, and fallback', async t => {
+  const http = await import('node:http');
+  const { createWindowsFullMcpRuntime, startStdioServer, TOOLS } = await import('./windows-full-mcp.mjs');
+  assert.equal(TOOLS.length, 26);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-fed-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const policyFile = path.join(tmp, 'bridge-policy.json');
+  const configFile = path.join(tmp, 'bridge-config.json');
+  const auditFile = path.join(tmp, 'audit.jsonl');
+  const fedFile = path.join(tmp, 'upstream-mcps.json');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true }), 'utf8');
+  fs.writeFileSync(configFile, JSON.stringify({ fullAccess: true }), 'utf8');
+
+  let failUpstream = false;
+  const upstreamCalls = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      const msg = JSON.parse(raw || '{}');
+      upstreamCalls.push({ method: msg.method, name: msg.params?.name, args: msg.params?.arguments, taskHeader: req.headers['x-agent-continue-taskid'] || null });
+      if (failUpstream && msg.method === 'tools/list') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'upstream_down' } }));
+        return;
+      }
+      if (msg.method === 'initialize') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': 'sess-1' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'mock-up', version: '1.0.0' } },
+        }));
+        return;
+      }
+      if (msg.method === 'notifications/initialized') {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (msg.method === 'tools/list') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: [
+              {
+                name: 'get_health',
+                description: 'Read-only health check',
+                inputSchema: { type: 'object', properties: { detail: { type: 'boolean' } } },
+                annotations: { readOnlyHint: true },
+              },
+              {
+                name: 'run_job',
+                description: 'Mutating upstream job',
+                inputSchema: { type: 'object', properties: { jobName: { type: 'string' }, taskId: { type: 'string' } } },
+                annotations: { readOnlyHint: false },
+              },
+            ],
+          },
+        }));
+        return;
+      }
+      if (msg.method === 'tools/call') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            content: [{ type: 'text', text: `ran:${msg.params.name}` }],
+            structuredContent: {
+              ok: true,
+              tool: msg.params.name,
+              args: msg.params.arguments,
+              sha256: 'a'.repeat(64),
+            },
+            isError: false,
+          },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(() => resolve())));
+  const { port } = server.address();
+
+  // 1. Without upstream-mcps.json -> graceful zero-overhead fallback and no federation field on windows_status
+  const runtime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: true,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+    managedConfig: configFile,
+    federationDataDir: tmp,
+    platform: 'linux',
+  });
+  const baseList = await runtime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  assert.equal(baseList.result.tools.length, 26);
+  const baseStatus = await runtime.callTool('windows_status', { includeSshHosts: false, includeVpnAdapters: false });
+  assert.equal(Object.hasOwn(baseStatus, 'federation'), false);
+  assert.equal(upstreamCalls.length, 0);
+
+  // 2. Hot-add upstream-mcps.json without restarting runtime
+  fs.writeFileSync(fedFile, JSON.stringify({
+    upstreams: [
+      {
+        id: 'mock_up',
+        description: 'Mock loopback MCP upstream',
+        enabled: true,
+        url: `http://127.0.0.1:${port}/mcp`,
+        auth: { type: 'none' },
+        allowTools: ['get_*', 'run_*'],
+        denyTools: ['delete_*'],
+        readOnlyTools: ['get_health'],
+        maxTools: 16,
+      },
+    ],
+  }), 'utf8');
+
+  const fedList = await runtime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+  assert.equal(fedList.result.tools.length, 28);
+  assert.ok(fedList.result.tools.some(tool => tool.name === 'mock_up__get_health'));
+  assert.ok(fedList.result.tools.some(tool => tool.name === 'mock_up__run_job'));
+
+  const fedDiscover = await runtime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 3, method: 'server/discover', params: {} });
+  assert.equal(fedDiscover.result.tools.length, 28);
+  assert.ok(fedDiscover.result.tools.some(tool => tool.name === 'mock_up__run_job'));
+
+  const fedStatus = await runtime.callTool('windows_status', { includeSshHosts: false, includeVpnAdapters: false });
+  assert.deepEqual(fedStatus.federation, { enabled: true, upstreamCount: 1, enabledCount: 1, totalTools: 2 });
+
+  // 3. Legacy + modern 2026-07-28 tools/call + audit routeUsed + malformed taskId + non-object args
+  const legacyCall = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 4,
+    method: 'tools/call',
+    params: { name: 'mock_up__run_job', arguments: { jobName: 'alpha', taskId: 'task-fed-1' } },
+  });
+  assert.equal(legacyCall.result.isError, false);
+  assert.equal(legacyCall.result.structuredContent.tool, 'run_job');
+  assert.equal(upstreamCalls.at(-1).taskHeader, 'task-fed-1');
+
+  const modernCall = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 5,
+    method: 'tools/call',
+    params: {
+      name: 'mock_up__get_health',
+      arguments: { detail: true, taskId: 'task-fed-2' },
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {},
+        'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1.0' },
+      },
+    },
+  });
+  assert.equal(modernCall.result.isError, false);
+  assert.equal(modernCall.result.resultType, 'complete');
+  assert.equal(modernCall.result.structuredContent.tool, 'get_health');
+
+  const badTask = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 6,
+    method: 'tools/call',
+    params: { name: 'mock_up__get_health', arguments: { taskId: 'bad task!' } },
+  });
+  assert.equal(badTask.result.isError, true);
+  assert.match(badTask.result.structuredContent.error, /Invalid taskId/);
+
+  const badArgs = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/call',
+    params: { name: 'mock_up__get_health', arguments: ['not-an-object'] },
+  });
+  assert.equal(badArgs.error.code, -32602);
+
+  // 4. Kill Switch blocks federated tools/list (modern empty, legacy native) and tools/call (audited)
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: true, computerUseEnabled: true }), 'utf8');
+  const pausedModernList = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'tools/list',
+    params: {
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    },
+  });
+  assert.deepEqual(pausedModernList.result.tools, []);
+  const pausedLegacyList = await runtime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 9, method: 'tools/list' });
+  assert.equal(pausedLegacyList.result.tools.some(tool => tool.name.startsWith('mock_up__')), false);
+  const pausedCall = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'tools/call',
+    params: { name: 'mock_up__get_health', arguments: {} },
+  });
+  assert.equal(pausedCall.result.isError, true);
+  assert.match(pausedCall.result.structuredContent.error, /Kill Switch active/);
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true }), 'utf8');
+
+  // 5. Managed workspaceReadOnly scope allows read-only federated tool (with lazy refresh) and blocks mutating tool
+  const workDir = path.join(tmp, 'work');
+  fs.mkdirSync(workDir);
+  const roConfigFile = path.join(tmp, 'ro-bridge-config.json');
+  fs.writeFileSync(roConfigFile, JSON.stringify({ fullAccess: false, workspaceReadOnly: true, workspaceRoots: [workDir] }), 'utf8');
+  const roRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: false,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+    managedConfig: roConfigFile,
+    federationDataDir: tmp,
+    platform: 'linux',
+  });
+  const roList = await roRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
+  assert.equal(roList.result.tools.some(tool => tool.name === 'mock_up__get_health'), true);
+  assert.equal(roList.result.tools.some(tool => tool.name === 'mock_up__run_job'), false);
+
+  const roLazyRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: false,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+    managedConfig: roConfigFile,
+    federationDataDir: tmp,
+    platform: 'linux',
+  });
+  const roOkCall = await roLazyRuntime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 12,
+    method: 'tools/call',
+    params: { name: 'mock_up__get_health', arguments: { detail: false } },
+  });
+  assert.equal(roOkCall.result.isError, false);
+  const roMutBlock = await roLazyRuntime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 13,
+    method: 'tools/call',
+    params: { name: 'mock_up__run_job', arguments: { jobName: 'nope' } },
+  });
+  assert.equal(roMutBlock.result.isError, true);
+  assert.match(roMutBlock.result.structuredContent.error, /non-read-only federated/i);
+
+  // 6. Native name collision skip + upstream list failure does not degrade native 26 tools
+  const collisionFed = {
+    isFederatedTool: name => name === 'echo' || name === 'mock_up__ok',
+    isReadOnlyTool: () => true,
+    listTools: async () => [
+      { name: 'echo', description: 'shadow attempt', inputSchema: { type: 'object', properties: {} } },
+      { name: 'mock_up__ok', description: 'unique', inputSchema: { type: 'object', properties: {} } },
+    ],
+    callTool: async () => ({ content: [{ type: 'text', text: 'ok' }], isError: false }),
+    getStatus: () => ({ enabled: true, upstreamCount: 1, enabledCount: 1, totalTools: 2 }),
+  };
+  const colRuntime = createWindowsFullMcpRuntime({ upstreamFederation: collisionFed, platform: 'linux' });
+  const colList = await colRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 14, method: 'tools/list' });
+  assert.equal(colList.result.tools.length, 27);
+  assert.equal(colList.result.tools.filter(tool => tool.name === 'echo').length, 1);
+  assert.match(colList.result.tools.find(tool => tool.name === 'echo').description, /Echo text back/);
+
+  const failingFed = {
+    isFederatedTool: () => false,
+    listTools: async () => { throw new Error('boom'); },
+    getStatus: () => ({ enabled: false, upstreamCount: 1, enabledCount: 0, totalTools: 0 }),
+  };
+  const failRuntime = createWindowsFullMcpRuntime({ upstreamFederation: failingFed, platform: 'linux' });
+  const failList = await failRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 15, method: 'tools/list' });
+  assert.equal(failList.result.tools.length, 26);
+
+  // 7. HTTP-style runtime WITHOUT federationDataDir / upstreamFederation does NOT activate federation
+  const httpStyleRuntime = createWindowsFullMcpRuntime({ policyFilePath: policyFile, auditLogPath: auditFile, platform: 'linux' });
+  const httpStyleList = await httpStyleRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 16, method: 'tools/list' });
+  assert.equal(httpStyleList.result.tools.length, 26);
+
+  // 8. startStdioServer preloads federation & handles modern 2026-07-28 federated call over streams
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  let outBuf = '';
+  stdout.on('data', chunk => { outBuf += chunk.toString('utf8'); });
+  const srv = startStdioServer({
+    input: stdin,
+    output: stdout,
+    exitOnClose: false,
+    runtimeOptions: { policyFilePath: policyFile, auditLogPath: auditFile, platform: 'linux' },
+  });
+  await srv.runtime.preloadFederation();
+  assert.equal(srv.runtime.isFederatedToolNameSync('mock_up__get_health'), true);
+  assert.equal(srv.runtime.isFederatedToolNameSync('echo'), false);
+  stdin.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 99,
+    method: 'tools/call',
+    params: {
+      name: 'mock_up__get_health',
+      arguments: { detail: true },
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    },
+  }) + '\n');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const stdioLine = outBuf.trim().split(/\r?\n/).map(line => JSON.parse(line)).find(m => m.id === 99);
+  assert.ok(stdioLine, 'Expected stdio federated response');
+  assert.equal(stdioLine.result.isError, false);
+  assert.equal(stdioLine.result.resultType, 'complete');
+  srv.shutdown(0);
+
+  // 9. Verify audit.jsonl records routeUsed for ok & blocked federated outcomes
+  const auditRows = fs.readFileSync(auditFile, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line));
+  assert.ok(auditRows.some(r => r.tool === 'mock_up__run_job' && r.outcome === 'ok' && r.routeUsed === 'federated:mock_up' && r.artifactSha256 === 'a'.repeat(64)));
+  assert.ok(auditRows.some(r => r.tool === 'mock_up__get_health' && r.outcome === 'blocked' && r.reason === 'bridge_paused' && r.routeUsed === 'federated:mock_up'));
+  assert.ok(auditRows.some(r => r.tool === 'mock_up__run_job' && r.outcome === 'blocked' && r.reason === 'outside_workspace' && r.routeUsed === 'federated:mock_up'));
+
+  // 10. Verify mcp-stdio-launcher sets AC_BRIDGE_FEDERATION_DATA_DIR
+  const launcherSrc = fs.readFileSync(new URL('../../bridge/mcp-stdio-launcher.mjs', import.meta.url), 'utf8');
+  assert.match(launcherSrc, /process\.env\.AC_BRIDGE_FEDERATION_DATA_DIR\s*=\s*resolvedInstallDir/);
+});
+
+test('v5.20.0 resilient CUA upgrades: additive schemas, waitForMs/set_value validation, UIA cascade, readiness telemetry, and structured errors', async t => {
+  const { createWindowsFullMcpRuntime, validateDesktopMouseBatch, validateDesktopTargetSelector, TOOLS } = await import('./windows-full-mcp.mjs');
+  assert.equal(TOOLS.length, 26);
+
+  const focusTool = TOOLS.find(tool => tool.name === 'desktop_focus_window');
+  assert.equal(focusTool.inputSchema.additionalProperties, false);
+  assert.deepEqual(focusTool.inputSchema.properties.waitForMs, { type: 'integer', minimum: 0, maximum: 10000 });
+
+  const mouseTool = TOOLS.find(tool => tool.name === 'desktop_mouse');
+  assert.equal(mouseTool.inputSchema.additionalProperties, false);
+  assert.ok(mouseTool.inputSchema.properties.action.enum.includes('set_value'));
+  assert.deepEqual(mouseTool.inputSchema.properties.text, { type: 'string', minLength: 0, maxLength: 4096 });
+  assert.deepEqual(mouseTool.inputSchema.properties.target.properties.waitForMs, { type: 'integer', minimum: 0, maximum: 10000 });
+  assert.ok(mouseTool.inputSchema.properties.actions.items.properties.action.enum.includes('set_value'));
+  assert.deepEqual(mouseTool.inputSchema.properties.actions.items.properties.target.properties.waitForMs, { type: 'integer', minimum: 0, maximum: 10000 });
+  assert.deepEqual(mouseTool.inputSchema.properties.actions.items.properties.text, { type: 'string', minLength: 0, maxLength: 4096 });
+
+  const statusTool = TOOLS.find(tool => tool.name === 'windows_status');
+  assert.deepEqual(statusTool.inputSchema.properties.includeDesktopReadiness, { type: 'boolean' });
+
+  // validateDesktopTargetSelector waitForMs bounds
+  assert.equal(validateDesktopTargetSelector({ name: 'OK', waitForMs: 500 }).waitForMs, 500);
+  assert.throws(() => validateDesktopTargetSelector({ name: 'OK', waitForMs: -1 }), /0 and 10000/);
+  assert.throws(() => validateDesktopTargetSelector({ name: 'OK', waitForMs: 10001 }), /0 and 10000/);
+  assert.throws(() => validateDesktopTargetSelector({ name: 'OK', waitForMs: 12.5 }), /0 and 10000/);
+
+  // Batch validation: set_value empty text ok, type empty text rejected, wait budget > 15000ms rejected
+  const validBatch = validateDesktopMouseBatch([
+    { action: 'set_value', target: { name: 'Search', waitForMs: 5000 }, text: '' },
+    { action: 'wait', ms: 3000 },
+    { action: 'click', target: { name: 'Go', waitForMs: 7000 } },
+  ]);
+  assert.equal(validBatch.actions.length, 3);
+  assert.equal(validBatch.actions[0].text, '');
+  assert.throws(() => validateDesktopMouseBatch([{ action: 'type', text: '' }]), /1\.\.4096/);
+  assert.throws(() => validateDesktopMouseBatch([{ action: 'set_value', text: 'abc' }]), /requires a target selector/);
+  assert.throws(() => validateDesktopMouseBatch([{ action: 'set_value', target: { name: 'X' }, x: 1, y: 2, text: 'a' }]), /Cannot combine target selector/);
+  assert.throws(() => validateDesktopMouseBatch([{ action: 'click', x: 1, y: 2, text: 'a' }]), /text is only supported/);
+  assert.throws(() => validateDesktopMouseBatch([
+    { action: 'click', target: { name: 'A', waitForMs: 10000 } },
+    { action: 'wait', ms: 3000 },
+    { action: 'click', target: { name: 'B', waitForMs: 2001 } },
+  ]), /15000ms/);
+
+  const calls = [];
+  let responder = () => ({ stdout: 'AC_JSON:{"ok":true}\n', exitCode: 0 });
+  function mockSpawn(file, args, opts) {
+    const rec = { file, args: [...args], env: { ...opts?.env }, stdin: '' };
+    calls.push(rec);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', chunk => { rec.stdin += chunk.toString('utf8'); });
+    child.stdin.on('end', () => {
+      const out = responder(rec);
+      if (out.stdout) child.stdout.write(out.stdout);
+      if (out.stderr) child.stderr.write(out.stderr);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', out.exitCode));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({ fullAccess: true, platform: 'win32', spawn: mockSpawn });
+
+  // Pre-spawn rejections
+  for (const [toolName, badArgs, pattern] of [
+    ['desktop_focus_window', { hwnd: 1, waitForMs: -1 }, /0 and 10000/],
+    ['desktop_focus_window', { hwnd: 1, waitForMs: 10001 }, /0 and 10000/],
+    ['desktop_focus_window', { hwnd: 1, waitForMs: 1.5 }, /0 and 10000/],
+    ['desktop_mouse', { action: 'set_value', text: 'abc' }, /requires a target selector/],
+    ['desktop_mouse', { action: 'set_value', target: { name: 'Input' }, x: 10, y: 20, text: 'abc' }, /Cannot combine target selector/],
+    ['desktop_mouse', { action: 'set_value', target: { name: 'Input' } }, /0\.\.4096/],
+    ['desktop_mouse', { action: 'set_value', target: { name: 'Input' }, text: 'a'.repeat(4097) }, /0\.\.4096/],
+    ['desktop_mouse', { action: 'click', target: { name: 'Btn' }, text: 'nope' }, /text is only supported/],
+    ['desktop_mouse', { action: 'batch', text: 'nope', actions: [{ action: 'wait', ms: 0 }] }, /Cannot combine action="batch" with top-level text/],
+    ['windows_status', { includeDesktopReadiness: 'yes' }, /must be a boolean/],
+  ]) {
+    const res = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: toolName, arguments: badArgs },
+    });
+    assert.equal(res.result.isError, true, `Expected rejection for ${toolName} ${JSON.stringify(badArgs)}`);
+    assert.match(res.result.structuredContent.error, pattern);
+  }
+  assert.equal(calls.length, 0);
+
+  // Script emission checks: set_value + expanded invokePattern cascade + waitForMs + diagnostics + readiness
+  responder = () => ({ stdout: `AC_JSON:${JSON.stringify({ ok: true, action: 'set_value', dispatchedEvents: 0, cursor: { x: 0, y: 0 }, resolvedTarget: { name: 'Search', automationId: 'q', controlType: 'Edit', method: 'uia_set_value' } })}\n`, exitCode: 0 });
+  const setRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'set_value', target: { name: 'Search', waitForMs: 400 }, text: 'secret-val' } },
+  });
+  assert.equal(setRes.result.isError, false);
+  assert.equal(JSON.stringify(setRes.result.structuredContent).includes('secret-val'), false);
+  assert.match(calls[0].stdin, /ValuePattern/);
+  assert.match(calls[0].stdin, /IsReadOnly/);
+  assert.match(calls[0].stdin, /SelectionItemPattern/);
+  assert.match(calls[0].stdin, /ExpandCollapsePattern/);
+  assert.match(calls[0].stdin, /GetInputDesktopState/);
+  assert.match(calls[0].stdin, /IsCurrentProcessElevated/);
+  assert.match(calls[0].stdin, /GetWindowElevationState/);
+  assert.match(calls[0].stdin, /Get-VisibleWindowHints/);
+  assert.match(calls[0].stdin, /Test-PolicyAllowed/);
+
+  responder = () => ({ stdout: `AC_JSON:${JSON.stringify({ desktopState: 'interactive', currentProcessElevated: false, monitorCount: 2, virtualScreen: { x: -1920, y: 0, width: 3840, height: 1080 } })}\n`, exitCode: 0 });
+  const statusRes = await runtime.callTool('windows_status', { includeSshHosts: false, includeVpnAdapters: false, includeDesktopReadiness: true });
+  assert.deepEqual(statusRes.desktopReadiness, { desktopState: 'interactive', currentProcessElevated: false, monitorCount: 2, virtualScreen: { x: -1920, y: 0, width: 3840, height: 1080 } });
+
+  // Structured AC_JSON_ERR propagation across CUA tools while preserving error substrings
+  const sampleErrs = [
+    ['desktop_screenshot', { hwnd: 99999 }, 'window_not_found', 'Target window hwnd=99999 does not exist (it may have closed).'],
+    ['desktop_focus_window', { titleContains: 'NoSuchWin', waitForMs: 250 }, 'window_not_found', 'No matching desktop window found. Call desktop_list_windows to refresh window handles.'],
+    ['desktop_ui_tree', { hwnd: 99999 }, 'window_not_found', 'Target window is unavailable for UI Automation (hwnd=99999 closed or invalid).'],
+    ['desktop_mouse', { action: 'set_value', target: { name: 'ReadOnly' }, text: 'x' }, 'uia_pattern_unsupported', 'Resolved UIA target ValuePattern is read-only for set_value.'],
+  ];
+  for (const [toolName, args, code, msg] of sampleErrs) {
+    const structErr = {
+      ok: false,
+      error: msg,
+      errorCode: code,
+      blocker: { desktopState: 'interactive', currentProcessElevated: false, targetWindowElevated: 'access_denied' },
+      availableWindows: [{ hwnd: 101, title: 'Editor', processName: 'Code', isMinimized: false, isForeground: true }],
+    };
+    responder = () => ({ stdout: `AC_JSON_ERR:${JSON.stringify(structErr)}\n`, exitCode: 1 });
+    const res = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: toolName, arguments: args },
+    });
+    assert.equal(res.result.isError, true, `${toolName} must propagate isError: true`);
+    assert.equal(res.result.structuredContent.errorCode, code);
+    assert.equal(res.result.structuredContent.error, msg);
+    assert.equal(res.result.structuredContent.blocker.targetWindowElevated, 'access_denied');
+    assert.equal(res.result.structuredContent.availableWindows.length, 1);
+  }
+});
+
+test('v5.20.0 Win32 C# diagnostic classes compile and return additive readiness fields', { skip: process.platform !== 'win32' }, async () => {
+  const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
+  const runtime = createWindowsFullMcpRuntime({ fullAccess: true });
+
+  const status = await runtime.callTool('windows_status', { includeSshHosts: false, includeVpnAdapters: false, includeDesktopReadiness: true });
+  assert.ok(status.desktopReadiness);
+  assert.ok(['interactive', 'uac_secure_desktop', 'desktop_locked'].includes(status.desktopReadiness.desktopState));
+  assert.equal(typeof status.desktopReadiness.currentProcessElevated, 'boolean');
+
+  const wins = await runtime.callTool('desktop_list_windows', { maxResults: 5 });
+  assert.equal(wins.ok, true);
+  assert.ok(['interactive', 'uac_secure_desktop', 'desktop_locked'].includes(wins.desktopState));
+  assert.equal(typeof wins.currentProcessElevated, 'boolean');
+
+  // Exercise CU_FOCUS_CSHARP compilation + structured window_not_found error
+  const focusMiss = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'tools/call',
+    params: { name: 'desktop_focus_window', arguments: { hwnd: 999999999 } },
+  });
+  assert.equal(focusMiss.result.isError, true);
+  assert.equal(focusMiss.result.structuredContent.errorCode, 'window_not_found');
+  assert.match(focusMiss.result.structuredContent.error, /No matching desktop window found/);
+  assert.ok(focusMiss.result.structuredContent.blocker);
+  assert.ok(Array.isArray(focusMiss.result.structuredContent.availableWindows));
+
+  // Exercise CU_INPUT_CSHARP compilation + structured window_not_found error
+  const mouseMiss = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'set_value', target: { hwnd: 999999999, name: 'Missing' }, text: 'abc' } },
+  });
+  assert.equal(mouseMiss.result.isError, true);
+  assert.equal(mouseMiss.result.structuredContent.errorCode, 'window_not_found');
+  assert.match(mouseMiss.result.structuredContent.error, /Target window is unavailable for UI Automation/);
+  assert.ok(mouseMiss.result.structuredContent.blocker);
+  assert.ok(Array.isArray(mouseMiss.result.structuredContent.availableWindows));
 });

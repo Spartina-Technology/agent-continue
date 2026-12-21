@@ -2997,7 +2997,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '5.19.0-aaaaaaaaaaaa',
+    releaseId: '5.20.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3026,17 +3026,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '5.19.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '5.20.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.19.0');
-    assert.equal(extStatus.version, '5.19.0');
+    assert.equal(apiStatus.version, '5.20.0');
+    assert.equal(extStatus.version, '5.20.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.19.0');
+    assert.equal(extStatus.layers.L2_device.version, '5.20.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3084,9 +3084,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.19.0 markup
+    // /ui non-false-green guard and V5.20.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.19.0'));
+    assert.ok(uiHtml.includes('V5.20.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3626,7 +3626,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V5.19.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V5.20.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3636,7 +3636,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V5.19.0'));
+    assert.ok(uiHtml.includes('WINDOWS · V5.20.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -3827,4 +3827,95 @@ test('HEAD /mcp returns 405 with Allow header, tools/list keeps 26 tools with sk
   const writeJson = await writeRes.json();
   assert.equal(writeJson.result.isError, false);
   assert.equal(fs.readFileSync(targetFile, 'utf8'), 'ok-bracket-http\n');
+});
+
+test('GET /api/logs summary exposes additive audit telemetry (auditOkCount, P50/P95, byPrincipal, topTools) for empty, populated, and malformed audit entries', async t => {
+  const dir = makeTempDir('ac-audit-telemetry-');
+  const bridge = createStreamableHttpBridge({ dataDir: dir, port: 0 });
+  t.after(async () => {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const { port, localControlToken } = await bridge.start();
+  const base = `http://127.0.0.1:${port}`;
+  const headers = { Origin: base, 'X-Bridge-Local-Token': localControlToken };
+
+  // 1. Empty audit state
+  const emptyLogs = await (await fetch(`${base}/api/logs?limit=50`, { headers })).json();
+  assert.equal(emptyLogs.summary.auditTotal, 0);
+  assert.equal(emptyLogs.summary.auditOkCount, 0);
+  assert.equal(emptyLogs.summary.auditErrorCount, 0);
+  assert.equal(emptyLogs.summary.auditBlockedCount, 0);
+  assert.equal(emptyLogs.summary.auditP50Ms, null);
+  assert.equal(emptyLogs.summary.auditP95Ms, null);
+  assert.deepEqual(emptyLogs.summary.byPrincipal, {});
+  assert.deepEqual(emptyLogs.summary.topTools, []);
+
+  // 2. Populated audit state (>16 principals incl. >48 char name, >8 tools, mixed outcomes, exact nearest-rank P50/P95)
+  for (let i = 1; i <= 20; i += 1) {
+    const toolName = `tool_${String(((i - 1) % 10) + 1).padStart(2, '0')}`;
+    const principal = i === 1
+      ? 'principal_' + 'p'.repeat(60)
+      : `principal_${String(i).padStart(2, '0')}`;
+    const outcome = i <= 16 ? 'ok' : (i <= 18 ? 'error' : 'blocked');
+    bridge.security.recordAudit({
+      principal,
+      toolName,
+      args: {},
+      outcome,
+      durationMs: i * 5,
+    });
+  }
+  // Push extra calls on tool_01 and tool_02 to make top ordering unambiguous
+  bridge.security.recordAudit({ principal: 'principal_02', toolName: 'tool_01', args: {}, outcome: 'ok', durationMs: 100 });
+  bridge.security.recordAudit({ principal: 'principal_02', toolName: 'tool_01', args: {}, outcome: 'error', durationMs: 100 });
+  bridge.security.recordAudit({ principal: 'principal_02', toolName: 'tool_02', args: {}, outcome: 'ok', durationMs: 100 });
+
+  const populatedLogs = await (await fetch(`${base}/api/logs?limit=50`, { headers })).json();
+  const s = populatedLogs.summary;
+  assert.equal(s.auditTotal, 23);
+  assert.equal(s.auditOkCount, 18);
+  assert.equal(s.auditErrorCount, 3);
+  assert.equal(s.auditBlockedCount, 2);
+  // Sorted durations (23 entries): 5..100 + [100, 100, 100] -> idx(50%)=ceil(11.5)-1=11 => 60; idx(95%)=ceil(21.85)-1=21 => 100
+  assert.equal(s.auditP50Ms, 60);
+  assert.equal(s.auditP95Ms, 100);
+  const principalKeys = Object.keys(s.byPrincipal);
+  assert.equal(principalKeys.length, 16);
+  assert.ok(principalKeys.every(k => k.length <= 48));
+  assert.equal(s.byPrincipal.principal_02, 4);
+
+  assert.equal(s.topTools.length, 8);
+  assert.deepEqual(s.topTools[0], { tool: 'tool_01', count: 4, errors: 1, avgMs: 65 });
+  assert.deepEqual(s.topTools[1], { tool: 'tool_02', count: 3, errors: 0, avgMs: 57 });
+
+  // 3. Malformed / missing durationMs entries via taskId receipt path yield null percentiles safely
+  const taskId = 'task_telemetry_malformed_01';
+  fs.appendFileSync(
+    path.join(dir, 'audit.jsonl'),
+    [
+      JSON.stringify({ at: new Date().toISOString(), taskId, principal: 'agent_a', tool: 'read_file', outcome: 'ok', durationMs: 'bad' }),
+      JSON.stringify({ at: new Date().toISOString(), taskId, principal: 'agent_a', tool: 'read_file', outcome: 'error', durationMs: -7 }),
+      '{corrupt-jsonl-row',
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  const taskLogs = await (await fetch(`${base}/api/logs?limit=20&taskId=${taskId}`, { headers })).json();
+  assert.equal(taskLogs.summary.auditTotal, 2);
+  assert.equal(taskLogs.summary.auditOkCount, 1);
+  assert.equal(taskLogs.summary.auditErrorCount, 1);
+  assert.equal(taskLogs.summary.auditBlockedCount, 0);
+  assert.equal(taskLogs.summary.auditP50Ms, null);
+  assert.equal(taskLogs.summary.auditP95Ms, null);
+  assert.deepEqual(taskLogs.summary.byPrincipal, { agent_a: 2 });
+  assert.deepEqual(taskLogs.summary.topTools, [{ tool: 'read_file', count: 2, errors: 1, avgMs: null }]);
+
+  // 4. /ui includes #auditTelemetryStrip without innerHTML
+  const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
+  assert.ok(uiHtml.includes('id="auditTelemetryStrip"'));
+  assert.ok(uiHtml.includes('id="auditCallsStat"'));
+  assert.ok(uiHtml.includes('id="auditOutcomesStat"'));
+  assert.ok(uiHtml.includes('id="auditLatencyStat"'));
+  assert.ok(uiHtml.includes('id="auditTopToolsStat"'));
+  assert.equal(uiHtml.includes('innerHTML'), false);
 });

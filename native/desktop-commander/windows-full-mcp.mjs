@@ -19,7 +19,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.19.0';
+export const SERVER_VERSION = '5.20.0';
 export const DESKTOP_BROWSER_CHANNELS = Object.freeze([
   'default',
   'chrome',
@@ -166,6 +166,7 @@ const RAW_TOOLS = [
         includeVpnAdapters: { type: 'boolean', default: true },
         includeTaskReceipts: { type: 'boolean' },
         receiptLimit: { type: 'integer', minimum: 1, maximum: 50 },
+        includeDesktopReadiness: { type: 'boolean' },
       },
     },
   },
@@ -491,6 +492,7 @@ const RAW_TOOLS = [
         processName: { type: 'string', minLength: 1, maxLength: 128 },
         restore: { type: 'boolean' },
         verifyState: { type: 'boolean' },
+        waitForMs: { type: 'integer', minimum: 0, maximum: 10000 },
       },
     },
   },
@@ -512,14 +514,14 @@ const RAW_TOOLS = [
   },
   {
     name: 'desktop_mouse',
-    description: 'Send DPI-aware virtual-screen Win32 mouse input (move, click, double_click, right_click, middle_click, drag, scroll), UIA semantic element targeting, or a bounded multi-step batch (action="batch", max 8 mouse/keyboard/wait actions in one lock acquisition with live pause checks and optional verifyState).',
+    description: 'Send DPI-aware virtual-screen Win32 mouse input (move, click, double_click, right_click, middle_click, drag, scroll), UIA semantic element targeting (including set_value and bounded waitForMs), or a bounded multi-step batch (action="batch", max 8 mouse/keyboard/wait actions in one lock acquisition with live pause checks and optional verifyState).',
     annotations: LOCAL_MUTATION_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['action'],
       properties: {
-        action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'batch'] },
+        action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'set_value', 'batch'] },
         x: { type: 'integer', minimum: -32768, maximum: 32768 },
         y: { type: 'integer', minimum: -32768, maximum: 32768 },
         endX: { type: 'integer', minimum: -32768, maximum: 32768 },
@@ -549,8 +551,10 @@ const RAW_TOOLS = [
             controlType: { type: 'string', minLength: 1, maxLength: 64 },
             index: { type: 'integer', minimum: 0, maximum: 50 },
             invokePattern: { type: 'boolean' },
+            waitForMs: { type: 'integer', minimum: 0, maximum: 10000 },
           },
         },
+        text: { type: 'string', minLength: 0, maxLength: 4096 },
         steps: { type: 'integer', minimum: 1, maximum: 40 },
         holdMs: { type: 'integer', minimum: 0, maximum: 1000 },
         scrollAxis: { type: 'string', enum: ['vertical', 'horizontal'] },
@@ -564,7 +568,7 @@ const RAW_TOOLS = [
             additionalProperties: false,
             required: ['action'],
             properties: {
-              action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'type', 'key', 'hotkey', 'wait'] },
+              action: { type: 'string', enum: ['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'set_value', 'type', 'key', 'hotkey', 'wait'] },
               x: { type: 'integer', minimum: -32768, maximum: 32768 },
               y: { type: 'integer', minimum: -32768, maximum: 32768 },
               endX: { type: 'integer', minimum: -32768, maximum: 32768 },
@@ -594,12 +598,13 @@ const RAW_TOOLS = [
                   controlType: { type: 'string', minLength: 1, maxLength: 64 },
                   index: { type: 'integer', minimum: 0, maximum: 50 },
                   invokePattern: { type: 'boolean' },
+                  waitForMs: { type: 'integer', minimum: 0, maximum: 10000 },
                 },
               },
               steps: { type: 'integer', minimum: 1, maximum: 40 },
               holdMs: { type: 'integer', minimum: 0, maximum: 1000 },
               scrollAxis: { type: 'string', enum: ['vertical', 'horizontal'] },
-              text: { type: 'string', minLength: 1, maxLength: 4096 },
+              text: { type: 'string', minLength: 0, maxLength: 4096 },
               key: { type: 'string', minLength: 1, maxLength: 32 },
               keys: { type: 'array', minItems: 1, maxItems: 6, items: { type: 'string', minLength: 1, maxLength: 32 } },
               ms: { type: 'integer', minimum: 0, maximum: 3000 },
@@ -851,10 +856,84 @@ public static class ACDpiWin32 {
 }
 `;
 
+const CU_DIAG_CSHARP_BODY = `
+  [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool GetUserObjectInformationW(IntPtr hObj, int nIndex, StringBuilder pvInfo, uint nLength, out uint lpnLengthNeeded);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseDesktop(IntPtr hDesktop);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+  [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+  [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, out uint TokenInformation, uint TokenInformationLength, out uint ReturnLength);
+
+  public static string GetInputDesktopState() {
+    IntPtr hDesk = OpenInputDesktop(0, false, 0x0001);
+    if (hDesk == IntPtr.Zero) {
+      int err = Marshal.GetLastWin32Error();
+      if (err == 5) return "uac_secure_desktop";
+      if (GetForegroundWindow() == IntPtr.Zero) return "desktop_locked";
+      return "uac_secure_desktop";
+    }
+    try {
+      var sb = new StringBuilder(256);
+      uint needed = 0;
+      if (GetUserObjectInformationW(hDesk, 2, sb, (uint)(sb.Capacity * 2), out needed)) {
+        string name = sb.ToString().Trim();
+        if (string.Equals(name, "Default", StringComparison.OrdinalIgnoreCase)) return "interactive";
+        if (!string.IsNullOrEmpty(name)) return "uac_secure_desktop";
+      }
+      if (GetForegroundWindow() == IntPtr.Zero) return "desktop_locked";
+      return "uac_secure_desktop";
+    } finally {
+      CloseDesktop(hDesk);
+    }
+  }
+
+  public static bool IsCurrentProcessElevated() {
+    try {
+      using (var identity = WindowsIdentity.GetCurrent()) {
+        var principal = new WindowsPrincipal(identity);
+        return principal.IsInRole(WindowsBuiltInRole.Administrator);
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  public static string GetWindowElevationState(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return "unknown";
+    uint pid = 0;
+    GetWindowThreadProcessId(hWnd, out pid);
+    if (pid == 0) return "unknown";
+    IntPtr hProc = OpenProcess(0x1000, false, pid);
+    if (hProc == IntPtr.Zero) {
+      int err = Marshal.GetLastWin32Error();
+      return err == 5 ? "access_denied" : "unknown";
+    }
+    IntPtr hToken = IntPtr.Zero;
+    try {
+      if (!OpenProcessToken(hProc, 0x0008, out hToken)) {
+        int err = Marshal.GetLastWin32Error();
+        return err == 5 ? "access_denied" : "unknown";
+      }
+      uint isElevated = 0;
+      uint retLen = 0;
+      if (!GetTokenInformation(hToken, 20, out isElevated, sizeof(uint), out retLen)) {
+        int err = Marshal.GetLastWin32Error();
+        return err == 5 ? "access_denied" : "unknown";
+      }
+      return isElevated != 0 ? "elevated" : "standard";
+    } finally {
+      if (hToken != IntPtr.Zero) CloseHandle(hToken);
+      CloseHandle(hProc);
+    }
+  }
+`;
+
 const CU_WINDOW_CSHARP = `
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 
 public static class ACWindowWin32 {
@@ -873,6 +952,7 @@ public static class ACWindowWin32 {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+${CU_DIAG_CSHARP_BODY}
 
   public static string EnablePerMonitorDpiV2() {
     try {
@@ -907,6 +987,7 @@ const CU_FOCUS_CSHARP = `
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 
 public static class ACFocusWin32 {
@@ -930,6 +1011,7 @@ public static class ACFocusWin32 {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+${CU_DIAG_CSHARP_BODY}
 
   public static string EnablePerMonitorDpiV2() {
     try {
@@ -976,10 +1058,13 @@ public static class ACFocusWin32 {
 
 const CU_INPUT_CSHARP = `
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 
 public static class ACInputWin32 {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
   [StructLayout(LayoutKind.Sequential)]
   public struct POINT { public int X; public int Y; }
 
@@ -1016,11 +1101,15 @@ public static class ACInputWin32 {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLengthW(IntPtr hWnd);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+${CU_DIAG_CSHARP_BODY}
 
   public static string EnablePerMonitorDpiV2() {
     try {
@@ -1030,6 +1119,15 @@ public static class ACInputWin32 {
     }
     SetProcessDPIAware();
     return "system";
+  }
+
+  public static List<IntPtr> ListTopLevelWindows() {
+    var list = new List<IntPtr>();
+    EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+      if (IsWindowVisible(hWnd)) list.Add(hWnd);
+      return true;
+    }, IntPtr.Zero);
+    return list;
   }
 
   public static string ReadWindowTitle(IntPtr hWnd) {
@@ -1081,7 +1179,7 @@ function resolveVirtualKey(name) {
 }
 
 const DESKTOP_COORD_SPACES = new Set(['virtual_px', 'normalized_1000', 'screenshot_px']);
-const DESKTOP_TARGET_KEYS = new Set(['hwnd', 'automationId', 'name', 'controlType', 'index', 'invokePattern']);
+const DESKTOP_TARGET_KEYS = new Set(['hwnd', 'automationId', 'name', 'controlType', 'index', 'invokePattern', 'waitForMs']);
 
 function validateBoundsRect(rect, label, { requireImageDimensions = false } = {}) {
   if (!rect || typeof rect !== 'object' || Array.isArray(rect)) {
@@ -1249,6 +1347,10 @@ export function validateDesktopTargetSelector(target) {
   if (typeof invokePattern !== 'boolean') {
     throw new Error('target.invokePattern must be a boolean.');
   }
+  const waitForMs = target.waitForMs ?? 0;
+  if (!Number.isInteger(waitForMs) || waitForMs < 0 || waitForMs > 10000) {
+    throw new Error('target.waitForMs must be an integer between 0 and 10000.');
+  }
   return {
     ...(hwnd !== undefined ? { hwnd } : {}),
     ...(automationId ? { automationId } : {}),
@@ -1256,6 +1358,7 @@ export function validateDesktopTargetSelector(target) {
     ...(controlType ? { controlType } : {}),
     index,
     invokePattern,
+    ...(target.waitForMs !== undefined ? { waitForMs } : {}),
   };
 }
 
@@ -1341,7 +1444,8 @@ export function formatUiTreeSkyshot(payload = {}) {
 }
 
 const DESKTOP_BATCH_MAX_ACTIONS = 8;
-const DESKTOP_BATCH_MOUSE_ACTIONS = new Set(['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll']);
+const DESKTOP_BATCH_MAX_WAIT_MS = 15000;
+const DESKTOP_BATCH_MOUSE_ACTIONS = new Set(['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'set_value']);
 const DESKTOP_BATCH_ALL_ACTIONS = new Set([...DESKTOP_BATCH_MOUSE_ACTIONS, 'type', 'key', 'hotkey', 'wait']);
 const DESKTOP_BATCH_ITEM_KEYS = new Set([
   'action', 'x', 'y', 'endX', 'endY', 'delta', 'coordSpace', 'screenshotBounds',
@@ -1357,6 +1461,7 @@ export function validateDesktopMouseBatch(actions) {
   }
   const normalized = [];
   let totalSleepMs = 0;
+  let totalWaitBudgetMs = 0;
   for (let i = 0; i < actions.length; i++) {
     const item = actions[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
@@ -1377,6 +1482,10 @@ export function validateDesktopMouseBatch(actions) {
         throw new Error(`actions[${i}].ms must be an integer between 0 and 3000.`);
       }
       totalSleepMs += ms;
+      totalWaitBudgetMs += ms;
+      if (totalWaitBudgetMs > DESKTOP_BATCH_MAX_WAIT_MS) {
+        throw new Error(`Total batch wait and target.waitForMs budget must not exceed ${DESKTOP_BATCH_MAX_WAIT_MS}ms.`);
+      }
       normalized.push({ action: 'wait', ms });
       continue;
     }
@@ -1397,6 +1506,16 @@ export function validateDesktopMouseBatch(actions) {
       }
       normalized.push({ action: 'hotkey', vks: item.keys.map(resolveVirtualKey) });
       continue;
+    }
+    if (act === 'set_value') {
+      if (item.target === undefined) {
+        throw new Error(`actions[${i}]: set_value requires a target selector.`);
+      }
+      if (typeof item.text !== 'string' || item.text.length > 4096) {
+        throw new Error(`actions[${i}].text must be a string (0..4096 characters).`);
+      }
+    } else if (item.text !== undefined) {
+      throw new Error(`actions[${i}]: text is only supported for "type" and "set_value".`);
     }
     const steps = item.steps ?? 1;
     if (!Number.isInteger(steps) || steps < 1 || steps > 40) {
@@ -1421,8 +1540,8 @@ export function validateDesktopMouseBatch(actions) {
     let endX = null;
     let endY = null;
     if (item.target !== undefined) {
-      if (!['move', 'click', 'double_click', 'right_click', 'middle_click'].includes(act)) {
-        throw new Error(`actions[${i}]: target selector is only supported for move, click, double_click, right_click, and middle_click.`);
+      if (!['move', 'click', 'double_click', 'right_click', 'middle_click', 'set_value'].includes(act)) {
+        throw new Error(`actions[${i}]: target selector is only supported for move, click, double_click, right_click, middle_click, and set_value.`);
       }
       if (item.x !== undefined || item.y !== undefined || item.endX !== undefined || item.endY !== undefined) {
         throw new Error(`actions[${i}]: Cannot combine target selector with explicit x/y coordinates.`);
@@ -1431,6 +1550,12 @@ export function validateDesktopMouseBatch(actions) {
         throw new Error(`actions[${i}]: Cannot combine target selector with coordSpace or screenshotBounds.`);
       }
       target = validateDesktopTargetSelector(item.target);
+      const targetWaitMs = target.waitForMs ?? 0;
+      totalWaitBudgetMs += targetWaitMs;
+      totalSleepMs += targetWaitMs;
+      if (totalWaitBudgetMs > DESKTOP_BATCH_MAX_WAIT_MS) {
+        throw new Error(`Total batch wait and target.waitForMs budget must not exceed ${DESKTOP_BATCH_MAX_WAIT_MS}ms.`);
+      }
     } else if ((item.coordSpace ?? 'virtual_px') === 'normalized_1000' && item.screenshotBounds === undefined) {
       resolveDesktopMouseCoordinates(item, { x: 0, y: 0, width: 1000, height: 1000 });
       coordSpace = 'normalized_1000';
@@ -1458,6 +1583,7 @@ export function validateDesktopMouseBatch(actions) {
       holdMs,
       scrollAxis,
       target,
+      ...(act === 'set_value' ? { text: item.text } : {}),
     });
   }
   return { actions: normalized, totalSleepMs };
@@ -1485,6 +1611,121 @@ function buildForegroundSnapshotPs(win32Class) {
     '  return @{ hwnd = $fg.ToInt64(); processName = $pname; titleSha256 = $titleSha }',
     '}',
   ].join('\n');
+}
+
+function buildTestPolicyAllowedPs() {
+  return [
+    'function Test-PolicyAllowed {',
+    '  if (-not $p.policyFilePath) { return @{ allowed = $true; reason = "" } }',
+    '  if (-not (Test-Path -LiteralPath ([string]$p.policyFilePath))) { return @{ allowed = $true; reason = "" } }',
+    '  try {',
+    '    $rawPol = [System.IO.File]::ReadAllText([string]$p.policyFilePath, [System.Text.Encoding]::UTF8)',
+    '    $pol = $rawPol | ConvertFrom-Json',
+    '    if ($null -eq $pol -or $pol -is [array] -or -not ($pol -is [pscustomobject])) {',
+    '      return @{ allowed = $false; reason = "policy_unreadable" }',
+    '    }',
+    '    if ($pol.paused -eq $true) { return @{ allowed = $false; reason = "bridge_paused" } }',
+    '    if ($pol.computerUseEnabled -eq $false) { return @{ allowed = $false; reason = "computer_use_disabled" } }',
+    '    return @{ allowed = $true; reason = "" }',
+    '  } catch {',
+    '    return @{ allowed = $false; reason = "policy_unreadable" }',
+    '  }',
+    '}',
+  ].join('\n');
+}
+
+function buildCuDiagnosticsPs(win32Class) {
+  return [
+    'function Get-VisibleWindowHints {',
+    '  $hints = New-Object System.Collections.ArrayList',
+    '  try {',
+    `    $fgHint = [${win32Class}]::GetForegroundWindow()`,
+    `    foreach ($h in [${win32Class}]::ListTopLevelWindows()) {`,
+    '      if ($hints.Count -ge 12) { break }',
+    `      $t = [${win32Class}]::ReadWindowTitle($h)`,
+    '      if ([string]::IsNullOrWhiteSpace($t)) { continue }',
+    '      [uint32]$hp = 0',
+    `      [void][${win32Class}]::GetWindowThreadProcessId($h, [ref]$hp)`,
+    '      $pn = ""',
+    '      if ($hp -gt 0) { try { $pn = ([System.Diagnostics.Process]::GetProcessById([int]$hp)).ProcessName } catch {} }',
+    '      [void]$hints.Add(@{',
+    '        hwnd = $h.ToInt64()',
+    '        title = if ($t.Length -gt 120) { $t.Substring(0, 120) } else { $t }',
+    '        processName = $pn',
+    `        isMinimized = [bool][${win32Class}]::IsIconic($h)`,
+    '        isForeground = ($h -eq $fgHint)',
+    '      })',
+    '    }',
+    '  } catch {}',
+    '  return @($hints)',
+    '}',
+    'function Throw-StructuredCuError([string]$code, [string]$message, [IntPtr]$targetHwnd = [IntPtr]::Zero, [bool]$includeWindows = $true) {',
+    `  $dState = try { [${win32Class}]::GetInputDesktopState() } catch { "unknown" }`,
+    `  $curElev = try { [bool][${win32Class}]::IsCurrentProcessElevated() } catch { $false }`,
+    `  $tgtElev = if ($targetHwnd -ne [IntPtr]::Zero) { try { [${win32Class}]::GetWindowElevationState($targetHwnd) } catch { "unknown" } } else { "unknown" }`,
+    '  $payload = @{',
+    '    ok = $false',
+    '    error = $message',
+    '    errorCode = $code',
+    '    blocker = @{',
+    '      desktopState = $dState',
+    '      currentProcessElevated = $curElev',
+    '      targetWindowElevated = $tgtElev',
+    '    }',
+    '  }',
+    '  if ($includeWindows) { $payload.availableWindows = @(Get-VisibleWindowHints) }',
+    '  $ex = New-Object System.Exception($message)',
+    '  $ex.Data["acStructuredError"] = $payload',
+    '  throw $ex',
+    '}',
+  ].join('\n');
+}
+
+function buildUiaActionCascadePs(actionExpr, textExpr) {
+  return [
+    `if (${actionExpr} -eq "set_value") {`,
+    '  $vpSet = $null',
+    '  if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vpSet) -and $null -ne $vpSet) {',
+    '    if ($vpSet.Current.IsReadOnly) {',
+    '      Throw-StructuredCuError "uia_pattern_unsupported" "Resolved UIA target ValuePattern is read-only for set_value." $hw $false',
+    '    }',
+    `    $vpSet.SetValue([string]${textExpr})`,
+    '    $tMethod = "uia_set_value"',
+    '    $uiaHandled = $true',
+    '  } else {',
+    '    Throw-StructuredCuError "uia_pattern_unsupported" "Resolved UIA target does not support ValuePattern for set_value." $hw $false',
+    '  }',
+    `} elseif ($t.invokePattern -and ${actionExpr} -eq "click") {`,
+    '  $inv = $null; $tog = $null; $sel = $null; $ec = $null; $scr = $null',
+    '  if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv) -and $null -ne $inv) {',
+    '    $inv.Invoke(); $tMethod = "uia_invoke"; $uiaHandled = $true',
+    '  } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tog) -and $null -ne $tog) {',
+    '    $tog.Toggle(); $tMethod = "uia_toggle"; $uiaHandled = $true',
+    '  } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$sel) -and $null -ne $sel) {',
+    '    $sel.Select(); $tMethod = "uia_select_item"; $uiaHandled = $true',
+    '  } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec) -and $null -ne $ec -and $ec.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::LeafNode) {',
+    '    if ($ec.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $ec.Collapse() } else { $ec.Expand() }',
+    '    $tMethod = "uia_expand_collapse"; $uiaHandled = $true',
+    '  } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scr) -and $null -ne $scr) {',
+    '    $scr.ScrollIntoView()',
+    '    $tBr = $targetEl.Current.BoundingRectangle',
+    '    $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
+    '    if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { $tMethod = "uia_scroll_item"; $uiaHandled = $true } else { $tMethod = "uia_scroll_item_send_input" }',
+    '  }',
+    '}',
+  ].join('\n');
+}
+
+function getFederatedRouteHint(toolName) {
+  if (typeof toolName !== 'string') return undefined;
+  const idx = toolName.indexOf('__');
+  if (idx <= 0) return undefined;
+  const upstreamId = toolName.slice(0, idx);
+  return /^[a-z][a-z0-9_]{1,23}$/.test(upstreamId) ? `federated:${upstreamId}` : undefined;
+}
+
+function isPlainJsonObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function resolveStdioSecurityPaths(options = {}, baseEnv = process.env) {
@@ -1702,6 +1943,98 @@ export function createWindowsFullMcpRuntime(options = {}) {
     staleMs: guiLockStaleMs,
   });
   const stdioPrincipal = options.principal ?? { type: 'openai-tunnel-stdio', clientId: 'openai-official-tunnel' };
+  const federationDataDir = typeof options.federationDataDir === 'string' && options.federationDataDir.trim()
+    ? options.federationDataDir.trim()
+    : '';
+  let upstreamFederation = options.upstreamFederation || null;
+  let federationLoadPromise = null;
+  let federationImportUnavailable = false;
+
+  async function ensureFederationLoaded() {
+    if (upstreamFederation) return upstreamFederation;
+    if (!federationDataDir || federationImportUnavailable) return null;
+    const configPath = path.join(federationDataDir, 'upstream-mcps.json');
+    if (!fs.existsSync(configPath)) return null;
+    if (federationLoadPromise) return federationLoadPromise;
+    federationLoadPromise = (async () => {
+      try {
+        const mod = await import(new URL('../../bridge/upstream-mcp-federation.mjs', import.meta.url).href);
+        if (typeof mod?.createUpstreamMcpFederation !== 'function') {
+          federationImportUnavailable = true;
+          return null;
+        }
+        upstreamFederation = mod.createUpstreamMcpFederation({
+          dataDir: federationDataDir,
+          env: baseEnv,
+          ...(typeof options.federationFetchImpl === 'function' ? { fetchImpl: options.federationFetchImpl } : {}),
+          ...(typeof options.federationLookupImpl === 'function' ? { lookupImpl: options.federationLookupImpl } : {}),
+        });
+        return upstreamFederation;
+      } catch {
+        federationImportUnavailable = true;
+        return null;
+      } finally {
+        federationLoadPromise = null;
+      }
+    })();
+    return federationLoadPromise;
+  }
+
+  function preloadFederation() {
+    return ensureFederationLoaded().catch(() => null);
+  }
+
+  function isFederatedToolNameSync(name) {
+    if (typeof name !== 'string' || !name.includes('__')) return false;
+    if (!upstreamFederation || typeof upstreamFederation.isFederatedTool !== 'function') return false;
+    try {
+      return Boolean(upstreamFederation.isFederatedTool(name));
+    } catch {
+      return false;
+    }
+  }
+
+  async function listActiveToolsWithFederation(modern = false) {
+    const tools = [...getActiveTools(modern)];
+    const paused = enforceSecurity && security
+      ? security.getState().paused
+      : readRuntimePolicy().paused;
+    if (!paused) {
+      const fed = await ensureFederationLoaded();
+      if (fed && typeof fed.listTools === 'function') {
+        const allowMutating = enforceSecurity && security
+          ? (security.getState().fullAccess && managedScope(options.managedConfig) === null)
+          : true;
+        const nativeNames = new Set(tools.map(tool => tool.name));
+        try {
+          const federatedTools = await fed.listTools({ allowMutating });
+          if (Array.isArray(federatedTools)) {
+            for (const fedTool of federatedTools) {
+              if (!fedTool || typeof fedTool.name !== 'string' || nativeNames.has(fedTool.name)) continue;
+              nativeNames.add(fedTool.name);
+              tools.push(fedTool);
+            }
+          }
+        } catch { /* federation failure must never degrade native tools */ }
+      }
+    }
+    return tools;
+  }
+
+  async function callCuStructured(fn) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err?.structuredError && typeof err.structuredError === 'object') {
+        return {
+          __mcpError: true,
+          error: String(err.structuredError.error || err.message || 'Windows desktop operation failed.'),
+          structuredContent: err.structuredError,
+        };
+      }
+      throw err;
+    }
+  }
   const security = options.securityGuard || (enforceSecurity
     ? createSecurityGuard({
         platform,
@@ -2618,6 +2951,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (args.receiptLimit !== undefined && (!Number.isInteger(args.receiptLimit) || args.receiptLimit < 1 || args.receiptLimit > 50)) {
       throw new Error('receiptLimit must be an integer between 1 and 50.');
     }
+    if (args.includeDesktopReadiness !== undefined && typeof args.includeDesktopReadiness !== 'boolean') {
+      throw new Error('includeDesktopReadiness must be a boolean.');
+    }
     let username = null;
     try { username = os.userInfo().username; } catch { username = baseEnv?.USERNAME || baseEnv?.USER || null; }
     let sshHosts = [];
@@ -2658,6 +2994,45 @@ export function createWindowsFullMcpRuntime(options = {}) {
         },
       };
     }
+    const effectiveCuEnabled = enforceSecurity && security
+      ? security.getState().computerUseEnabled
+      : readRuntimePolicy().computerUseEnabled;
+    let desktopReadiness = null;
+    if (args.includeDesktopReadiness === true && platform === 'win32' && effectiveCuEnabled) {
+      const readinessPs = [
+        '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen',
+        '$screens = [System.Windows.Forms.Screen]::AllScreens',
+        '$res = @{',
+        '  desktopState = [ACWindowWin32]::GetInputDesktopState()',
+        '  currentProcessElevated = [bool][ACWindowWin32]::IsCurrentProcessElevated()',
+        '  monitorCount = if ($null -ne $screens) { [int]$screens.Length } else { 0 }',
+        '  virtualScreen = @{ x = $vs.X; y = $vs.Y; width = $vs.Width; height = $vs.Height }',
+        '}',
+        'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 4))',
+      ].join('\n');
+      desktopReadiness = await runStaPowerShellJson(CU_WINDOW_CSHARP, readinessPs, {}, 10000).catch(err => ({
+        desktopState: 'unknown',
+        currentProcessElevated: false,
+        monitorCount: 0,
+        virtualScreen: null,
+        error: sanitizeAuditString(err?.message || 'desktop_readiness_failed', 160),
+      }));
+    }
+    let federationSummary = null;
+    const fedForStatus = await ensureFederationLoaded();
+    if (fedForStatus && typeof fedForStatus.getStatus === 'function') {
+      try {
+        const st = fedForStatus.getStatus();
+        federationSummary = {
+          enabled: Boolean(st?.enabled),
+          upstreamCount: Number(st?.upstreamCount) || 0,
+          enabledCount: Number(st?.enabledCount) || 0,
+          totalTools: Number(st?.totalTools) || 0,
+        };
+      } catch { }
+    }
     return {
       server: SERVER_NAME,
       version: SERVER_VERSION,
@@ -2675,6 +3050,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
       computerUseEnabled: readRuntimePolicy().computerUseEnabled,
       vpnAdapters,
       sshHostAliases: sshHosts,
+      ...(desktopReadiness ? { desktopReadiness } : {}),
+      ...(federationSummary ? { federation: federationSummary } : {}),
       ...(receiptPayload || {}),
     };
   }
@@ -2702,7 +3079,13 @@ export function createWindowsFullMcpRuntime(options = {}) {
       'try {',
       scriptBody,
       '} catch {',
-      '  $errOut = @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress -Depth 4',
+      '  $acStruct = $null',
+      '  try { $acStruct = $_.Exception.Data["acStructuredError"] } catch {}',
+      '  if ($null -ne $acStruct) {',
+      '    $errOut = $acStruct | ConvertTo-Json -Compress -Depth 6',
+      '  } else {',
+      '    $errOut = @{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress -Depth 4',
+      '  }',
       '  Write-Output ("AC_JSON_ERR:" + $errOut)',
       '  exit 1',
       '}',
@@ -2723,8 +3106,18 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const errLine = [...lines].reverse().find(l => l.startsWith('AC_JSON_ERR:'));
     if (errLine) {
       let msg = 'Windows desktop operation failed.';
-      try { msg = JSON.parse(errLine.slice('AC_JSON_ERR:'.length)).error || msg; } catch { }
-      throw new Error(msg);
+      let parsedErr = null;
+      try {
+        parsedErr = JSON.parse(errLine.slice('AC_JSON_ERR:'.length));
+        if (parsedErr && typeof parsedErr.error === 'string' && parsedErr.error) {
+          msg = parsedErr.error;
+        }
+      } catch { }
+      const err = new Error(msg);
+      if (parsedErr && typeof parsedErr === 'object' && typeof parsedErr.errorCode === 'string' && parsedErr.errorCode) {
+        err.structuredError = parsedErr;
+      }
+      throw err;
     }
     const okLine = [...lines].reverse().find(l => l.startsWith('AC_JSON:'));
     if (!okLine || res.exitCode !== 0) {
@@ -2762,18 +3155,20 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (hasHwnd) {
       const rectPs = [
         '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
+        buildCuDiagnosticsPs('ACWindowWin32'),
         '$hw = [IntPtr][int64]$p.hwnd',
-        'if (-not [ACWindowWin32]::IsWindow($hw)) { throw ("Target window hwnd=" + $p.hwnd + " does not exist (it may have closed). Call desktop_list_windows to refresh window handles, or omit hwnd for a full virtual-screen capture.") }',
+        'if (-not [ACWindowWin32]::IsWindow($hw)) { Throw-StructuredCuError "window_not_found" ("Target window hwnd=" + $p.hwnd + " does not exist (it may have closed). Call desktop_list_windows to refresh window handles, or omit hwnd for a full virtual-screen capture.") ([IntPtr]::Zero) $true }',
         '$r = New-Object ACWindowWin32+RECT',
-        'if (-not [ACWindowWin32]::GetWindowRect($hw, [ref]$r)) { throw ("GetWindowRect failed for hwnd=" + $p.hwnd + ". Call desktop_list_windows to refresh window handles.") }',
+        'if (-not [ACWindowWin32]::GetWindowRect($hw, [ref]$r)) { Throw-StructuredCuError "window_unavailable" ("GetWindowRect failed for hwnd=" + $p.hwnd + ". Call desktop_list_windows to refresh window handles.") $hw $true }',
         '$w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top',
         'if ($w -le 0 -or $h -le 0) {',
-        '  if ([ACWindowWin32]::IsIconic($hw)) { throw ("Target window hwnd=" + $p.hwnd + " has zero area because it is minimized. Call desktop_focus_window with restore=true first, or omit hwnd for a full virtual-screen capture.") }',
-        '  throw ("Target window hwnd=" + $p.hwnd + " has zero area (is it minimized?). Call desktop_focus_window with restore=true or desktop_list_windows to refresh handles.")',
+        '  if ([ACWindowWin32]::IsIconic($hw)) { Throw-StructuredCuError "window_minimized" ("Target window hwnd=" + $p.hwnd + " has zero area because it is minimized. Call desktop_focus_window with restore=true first, or omit hwnd for a full virtual-screen capture.") $hw $true }',
+        '  Throw-StructuredCuError "window_minimized" ("Target window hwnd=" + $p.hwnd + " has zero area (is it minimized?). Call desktop_focus_window with restore=true or desktop_list_windows to refresh handles.") $hw $true',
         '}',
         'Write-Output ("AC_JSON:" + (@{ x = $r.Left; y = $r.Top; width = $w; height = $h } | ConvertTo-Json -Compress))',
       ].join('\n');
-      const rect = await runStaPowerShellJson(CU_WINDOW_CSHARP, rectPs, { hwnd: args.hwnd }, 10000);
+      const rect = await callCuStructured(() => runStaPowerShellJson(CU_WINDOW_CSHARP, rectPs, { hwnd: args.hwnd }, 10000));
+      if (rect?.__mcpError === true) return rect;
       regionX = rect.x;
       regionY = rect.y;
       regionW = rect.width;
@@ -2784,7 +3179,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const outPath = path.join(shotDir, format === 'jpeg' ? 'shot.jpg' : 'shot.png');
     try {
       const ps = [
-        '$dpiAwareness = [ACDpiWin32]::EnablePerMonitorDpiV2()',
+        '$dpiAwareness = [ACWindowWin32]::EnablePerMonitorDpiV2()',
+        buildCuDiagnosticsPs('ACWindowWin32'),
         'Add-Type -AssemblyName System.Drawing',
         'Add-Type -AssemblyName System.Windows.Forms',
         '$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen',
@@ -2792,7 +3188,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
         '$vy = if ($null -ne $p.y) { [int]$p.y } else { $vs.Y }',
         '$vw = if ($null -ne $p.width) { [int]$p.width } else { $vs.Width }',
         '$vh = if ($null -ne $p.height) { [int]$p.height } else { $vs.Height }',
-        'if ($vw -le 0 -or $vh -le 0) { throw "Capture region has zero area." }',
+        'if ($vw -le 0 -or $vh -le 0) { Throw-StructuredCuError "window_minimized" "Capture region has zero area." ([IntPtr]::Zero) $true }',
         '$src = New-Object System.Drawing.Bitmap($vw, $vh)',
         '$out = $null',
         'try {',
@@ -2801,7 +3197,11 @@ export function createWindowsFullMcpRuntime(options = {}) {
         '    $g.CopyFromScreen($vx, $vy, 0, 0, $src.Size)',
         '  } catch {',
         '    $capMsg = [string]$_.Exception.Message',
-        '    if ($capMsg -match "handle is invalid") { throw ($capMsg + " (screen may be locked, session disconnected, or window closed during capture). Unlock the desktop or call desktop_list_windows to refresh handles.") }',
+        '    if ($capMsg -match "handle is invalid") {',
+        '      $dCap = try { [ACWindowWin32]::GetInputDesktopState() } catch { "unknown" }',
+        '      $cCode = if ($dCap -eq "desktop_locked") { "desktop_locked" } elseif ($dCap -eq "uac_secure_desktop") { "uac_secure_desktop" } else { "capture_handle_invalid" }',
+        '      Throw-StructuredCuError $cCode ($capMsg + " (screen may be locked, session disconnected, or window closed during capture). Unlock the desktop or call desktop_list_windows to refresh handles.") ([IntPtr]::Zero) $true',
+        '    }',
         '    throw',
         '  } finally { $g.Dispose() }',
         '  $dstW = $vw; $dstH = $vh',
@@ -2835,7 +3235,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
         '}',
       ].join('\n');
 
-      const meta = await runStaPowerShellJson(CU_DPI_CSHARP, ps, {
+      const meta = await callCuStructured(() => runStaPowerShellJson(CU_WINDOW_CSHARP, ps, {
         x: regionX,
         y: regionY,
         width: regionW,
@@ -2843,7 +3243,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
         maxWidth,
         format,
         outPath,
-      }, 25000);
+      }, 25000));
+      if (meta?.__mcpError === true) return meta;
 
       const fileBuf = fs.readFileSync(outPath);
       const data = fileBuf.toString('base64');
@@ -2905,7 +3306,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '    bounds = @{ x = $r.Left; y = $r.Top; width = $w; height = $h }',
       '  })',
       '}',
-      '$res = @{ ok = $true; foregroundHwnd = $fg.ToInt64(); count = $out.Count; windows = @($out) }',
+      '$res = @{ ok = $true; foregroundHwnd = $fg.ToInt64(); desktopState = [ACWindowWin32]::GetInputDesktopState(); currentProcessElevated = [bool][ACWindowWin32]::IsCurrentProcessElevated(); count = $out.Count; windows = @($out) }',
       'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 6))',
     ].join('\n');
 
@@ -2924,29 +3325,48 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (args.verifyState !== undefined && typeof args.verifyState !== 'boolean') {
       throw new Error('verifyState must be a boolean.');
     }
+    const waitForMs = args.waitForMs ?? 0;
+    if (!Number.isInteger(waitForMs) || waitForMs < 0 || waitForMs > 10000) {
+      throw new Error('waitForMs must be an integer between 0 and 10000.');
+    }
     const restore = args.restore !== false;
     const verifyState = args.verifyState === true;
 
     const ps = [
       '[ACFocusWin32]::EnablePerMonitorDpiV2() | Out-Null',
       buildForegroundSnapshotPs('ACFocusWin32'),
+      buildTestPolicyAllowedPs(),
+      buildCuDiagnosticsPs('ACFocusWin32'),
       '$beforeSnap = if ($p.verifyState) { Get-ForegroundSnapshot } else { $null }',
       '$target = [IntPtr]::Zero',
-      'if ($null -ne $p.hwnd) {',
-      '  $cand = [IntPtr][int64]$p.hwnd',
-      '  if ([ACFocusWin32]::IsWindow($cand)) { $target = $cand }',
-      '} else {',
-      '  foreach ($hw in [ACFocusWin32]::ListTopLevelWindows()) {',
-      '    $title = [ACFocusWin32]::ReadWindowTitle($hw)',
-      '    if ([string]::IsNullOrWhiteSpace($title)) { continue }',
-      '    [uint32]$procId = 0; [void][ACFocusWin32]::GetWindowThreadProcessId($hw, [ref]$procId)',
-      '    $pname = ""; try { $pname = ([System.Diagnostics.Process]::GetProcessById([int]$procId)).ProcessName } catch {}',
-      '    $okTitle = (-not $p.titleContains) -or ($title.IndexOf($p.titleContains, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
-      '    $okProc = (-not $p.processName) -or ($pname -ieq $p.processName) -or ($pname.IndexOf($p.processName, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
-      '    if ($okTitle -and $okProc) { $target = $hw; break }',
+      '$waitDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + [int]$p.waitForMs',
+      'while ($true) {',
+      '  if ($null -ne $p.hwnd) {',
+      '    $cand = [IntPtr][int64]$p.hwnd',
+      '    if ([ACFocusWin32]::IsWindow($cand)) { $target = $cand }',
+      '  } else {',
+      '    foreach ($hw in [ACFocusWin32]::ListTopLevelWindows()) {',
+      '      $title = [ACFocusWin32]::ReadWindowTitle($hw)',
+      '      if ([string]::IsNullOrWhiteSpace($title)) { continue }',
+      '      [uint32]$procId = 0; [void][ACFocusWin32]::GetWindowThreadProcessId($hw, [ref]$procId)',
+      '      $pname = ""; try { $pname = ([System.Diagnostics.Process]::GetProcessById([int]$procId)).ProcessName } catch {}',
+      '      $okTitle = (-not $p.titleContains) -or ($title.IndexOf($p.titleContains, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
+      '      $okProc = (-not $p.processName) -or ($pname -ieq $p.processName) -or ($pname.IndexOf($p.processName, [StringComparison]::OrdinalIgnoreCase) -ge 0)',
+      '      if ($okTitle -and $okProc) { $target = $hw; break }',
+      '    }',
       '  }',
+      '  if ($target -ne [IntPtr]::Zero) { break }',
+      '  $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      '  if ($nowMs -ge $waitDeadline) { break }',
+      '  $polCheck = Test-PolicyAllowed',
+      '  if (-not $polCheck.allowed) {',
+      '    $polMsg = if ($polCheck.reason -eq "bridge_paused") { "Bridge paused while waiting for window (Kill Switch active)." } elseif ($polCheck.reason -eq "computer_use_disabled") { "Desktop Computer Use disabled while waiting for window." } else { "Bridge policy unreadable while waiting for window (fail-closed)." }',
+      '    Throw-StructuredCuError ([string]$polCheck.reason) $polMsg ([IntPtr]::Zero) $false',
+      '  }',
+      '  $sleepMs = [Math]::Min(200, [Math]::Max(1, [int]($waitDeadline - $nowMs)))',
+      '  Start-Sleep -Milliseconds $sleepMs',
       '}',
-      'if ($target -eq [IntPtr]::Zero) { throw "No matching desktop window found. Call desktop_list_windows to refresh window handles." }',
+      'if ($target -eq [IntPtr]::Zero) { Throw-StructuredCuError "window_not_found" "No matching desktop window found. Call desktop_list_windows to refresh window handles." ([IntPtr]::Zero) $true }',
       '$focused = [ACFocusWin32]::FocusWindow($target, [bool]$p.restore)',
       '$r = New-Object ACFocusWin32+RECT; [void][ACFocusWin32]::GetWindowRect($target, [ref]$r)',
       '[uint32]$fpid = 0; [void][ACFocusWin32]::GetWindowThreadProcessId($target, [ref]$fpid)',
@@ -2960,7 +3380,16 @@ export function createWindowsFullMcpRuntime(options = {}) {
       'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 6))',
     ].join('\n');
 
-    return runStaPowerShellJson(CU_FOCUS_CSHARP, ps, { hwnd: hasHwnd ? args.hwnd : null, titleContains, processName, restore, verifyState }, 15000);
+    const timeoutMs = Math.max(15000, 15000 + waitForMs);
+    return callCuStructured(() => runStaPowerShellJson(CU_FOCUS_CSHARP, ps, {
+      hwnd: hasHwnd ? args.hwnd : null,
+      titleContains,
+      processName,
+      restore,
+      verifyState,
+      waitForMs,
+      policyFilePath: resolvedPolicyFilePath || '',
+    }, timeoutMs));
   }
 
   async function desktopUiTreeTool(args = {}) {
@@ -2979,12 +3408,21 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
     const ps = [
       '[ACWindowWin32]::EnablePerMonitorDpiV2() | Out-Null',
+      buildCuDiagnosticsPs('ACWindowWin32'),
       'Add-Type -AssemblyName UIAutomationClient',
       'Add-Type -AssemblyName UIAutomationTypes',
       '$hw = if ($null -ne $p.hwnd) { [IntPtr][int64]$p.hwnd } else { [ACWindowWin32]::GetForegroundWindow() }',
-      'if ($hw -eq [IntPtr]::Zero) { throw "Target window is unavailable for UI Automation (no foreground window; desktop may be locked or transitioning). Call desktop_list_windows to pick a visible window hwnd, or pass an explicit hwnd." }',
-      'if (-not [ACWindowWin32]::IsWindow($hw)) { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles, or omit hwnd to inspect the foreground window.") }',
-      '$root = try { [System.Windows.Automation.AutomationElement]::FromHandle($hw) } catch { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or inaccessible). Call desktop_list_windows to refresh window handles, or omit hwnd to inspect the foreground window.") }',
+      'if ($hw -eq [IntPtr]::Zero) {',
+      '  $dUi = try { [ACWindowWin32]::GetInputDesktopState() } catch { "unknown" }',
+      '  $uCode = if ($dUi -eq "desktop_locked") { "desktop_locked" } elseif ($dUi -eq "uac_secure_desktop") { "uac_secure_desktop" } else { "window_unavailable" }',
+      '  Throw-StructuredCuError $uCode "Target window is unavailable for UI Automation (no foreground window; desktop may be locked or transitioning). Call desktop_list_windows to pick a visible window hwnd, or pass an explicit hwnd." ([IntPtr]::Zero) $true',
+      '}',
+      'if (-not [ACWindowWin32]::IsWindow($hw)) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles, or omit hwnd to inspect the foreground window.") ([IntPtr]::Zero) $true }',
+      '$root = try { [System.Windows.Automation.AutomationElement]::FromHandle($hw) } catch {',
+      '  $tElev = try { [ACWindowWin32]::GetWindowElevationState($hw) } catch { "unknown" }',
+      '  $uCode = if ($tElev -eq "access_denied") { "uipi_access_denied" } else { "window_unavailable" }',
+      '  Throw-StructuredCuError $uCode ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or inaccessible). Call desktop_list_windows to refresh window handles, or omit hwnd to inspect the foreground window.") $hw $true',
+      '}',
       '$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
       '$state = @{ count = 0; matches = (New-Object System.Collections.ArrayList); windowClosed = $false }',
       'function Build-Node($el, [int]$depth) {',
@@ -3032,14 +3470,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  }',
       '}',
       '$tree = Build-Node $root 0',
-      'if ($state.windowClosed -and $state.count -eq 0) { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed during inspection). Call desktop_list_windows to refresh window handles.") }',
+      'if ($state.windowClosed -and $state.count -eq 0) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed during inspection). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
       '$out = @{ ok = $true; hwnd = $hw.ToInt64(); windowTitle = [ACWindowWin32]::ReadWindowTitle($hw); inspectedNodes = $state.count; truncated = ($state.count -ge [int]$p.maxNodes) }',
       'if ($state.windowClosed) { $out.windowClosed = $true }',
       'if ($p.nameFilter) { $out.matches = @($state.matches) } else { $out.tree = $tree }',
       'Write-Output ("AC_JSON:" + ($out | ConvertTo-Json -Compress -Depth 32))',
     ].join('\n');
 
-    const raw = await runStaPowerShellJson(CU_WINDOW_CSHARP, ps, { hwnd: hasHwnd ? args.hwnd : null, maxDepth, maxNodes, nameFilter }, 25000);
+    const raw = await callCuStructured(() => runStaPowerShellJson(CU_WINDOW_CSHARP, ps, { hwnd: hasHwnd ? args.hwnd : null, maxDepth, maxNodes, nameFilter }, 25000));
+    if (raw?.__mcpError === true) return raw;
     if (format === 'skyshot') {
       const formatted = formatUiTreeSkyshot(raw);
       const structuredContent = {
@@ -3063,7 +3502,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
   }
 
   async function desktopMouseBatchTool(args = {}) {
-    for (const conflictKey of ['x', 'y', 'endX', 'endY', 'target', 'coordSpace', 'screenshotBounds']) {
+    for (const conflictKey of ['x', 'y', 'endX', 'endY', 'target', 'coordSpace', 'screenshotBounds', 'text']) {
       if (args[conflictKey] !== undefined) {
         throw new Error(`Cannot combine action="batch" with top-level ${conflictKey}. Put parameters inside each actions[] item.`);
       }
@@ -3076,22 +3515,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const ps = [
       '[ACInputWin32]::EnablePerMonitorDpiV2() | Out-Null',
       buildForegroundSnapshotPs('ACInputWin32'),
-      'function Test-PolicyAllowed {',
-      '  if (-not $p.policyFilePath) { return @{ allowed = $true; reason = "" } }',
-      '  if (-not (Test-Path -LiteralPath ([string]$p.policyFilePath))) { return @{ allowed = $true; reason = "" } }',
-      '  try {',
-      '    $rawPol = [System.IO.File]::ReadAllText([string]$p.policyFilePath, [System.Text.Encoding]::UTF8)',
-      '    $pol = $rawPol | ConvertFrom-Json',
-      '    if ($null -eq $pol -or $pol -is [array] -or -not ($pol -is [pscustomobject])) {',
-      '      return @{ allowed = $false; reason = "policy_unreadable" }',
-      '    }',
-      '    if ($pol.paused -eq $true) { return @{ allowed = $false; reason = "bridge_paused" } }',
-      '    if ($pol.computerUseEnabled -eq $false) { return @{ allowed = $false; reason = "computer_use_disabled" } }',
-      '    return @{ allowed = $true; reason = "" }',
-      '  } catch {',
-      '    return @{ allowed = $false; reason = "policy_unreadable" }',
-      '  }',
-      '}',
+      buildTestPolicyAllowedPs(),
+      buildCuDiagnosticsPs('ACInputWin32'),
       '$beforeSnap = if ($p.verifyState) { Get-ForegroundSnapshot } else { $null }',
       '$vx = [ACInputWin32]::GetSystemMetrics(76); $vy = [ACInputWin32]::GetSystemMetrics(77)',
       '$vw = [ACInputWin32]::GetSystemMetrics(78); $vh = [ACInputWin32]::GetSystemMetrics(79)',
@@ -3143,7 +3568,14 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '    $slice = New-Object "ACInputWin32+INPUT[]" $cnt',
       '    [Array]::Copy($all, $off, $slice, 0, $cnt)',
       '    $sent = [ACInputWin32]::SendInput([uint32]$cnt, $slice, $cbInput)',
-      '    if ($sent -eq 0) { throw ("Win32 SendInput " + $kind + " dispatch returned 0.") }',
+      '    if ($sent -eq 0) {',
+      '      $fgSend = [ACInputWin32]::GetForegroundWindow()',
+      '      $dSend = try { [ACInputWin32]::GetInputDesktopState() } catch { "unknown" }',
+      '      $cElev = try { [bool][ACInputWin32]::IsCurrentProcessElevated() } catch { $false }',
+      '      $tElev = if ($fgSend -ne [IntPtr]::Zero) { try { [ACInputWin32]::GetWindowElevationState($fgSend) } catch { "unknown" } } else { "unknown" }',
+      '      $sCode = if ($dSend -eq "uac_secure_desktop") { "uac_secure_desktop" } elseif ($dSend -eq "desktop_locked") { "desktop_locked" } elseif ($tElev -eq "elevated" -and -not $cElev) { "uipi_access_denied" } else { "send_input_blocked" }',
+      '      Throw-StructuredCuError $sCode ("Win32 SendInput " + $kind + " dispatch returned 0.") $fgSend $false',
+      '    }',
       '    $countSent += [int]$sent',
       '  }',
       '  $script:totalDispatched += $countSent',
@@ -3152,6 +3584,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '$results = New-Object System.Collections.ArrayList',
       '$abortedReason = $null',
       '$abortedMessage = $null',
+      '$abortedStruct = $null',
       '$stoppedAtIndex = $null',
       '$completedSteps = 0',
       '$arrActions = @($p.actions)',
@@ -3196,40 +3629,63 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '      if ($null -ne $s.target) {',
       '        if (-not $uiaLoaded) { Add-Type -AssemblyName UIAutomationClient; Add-Type -AssemblyName UIAutomationTypes; $uiaLoaded = $true }',
       '        $t = $s.target',
-      '        $hw = if ($null -ne $t.hwnd) { [IntPtr][int64]$t.hwnd } else { [ACInputWin32]::GetForegroundWindow() }',
-      '        if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") }',
-      '        $root = try { [System.Windows.Automation.AutomationElement]::FromHandle($hw) } catch { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or inaccessible). Call desktop_list_windows to refresh window handles.") }',
-      '        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
       '        $wantIdx = [int]$t.index',
-      '        $exactHits = New-Object System.Collections.ArrayList',
-      '        $partialHits = New-Object System.Collections.ArrayList',
-      '        $queue = New-Object System.Collections.Queue',
-      '        $queue.Enqueue(@{ el = $root; depth = 0 })',
-      '        $visited = 0; $maxVisit = 1500; $maxDepth = 12',
-      '        while ($queue.Count -gt 0 -and $visited -lt $maxVisit) {',
-      '          $qItem = $queue.Dequeue(); $el = $qItem.el; $depth = [int]$qItem.depth; $visited++',
-      '          try {',
-      '            $cur = $el.Current',
-      '            $ctype = try { ($cur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
-      '            $nm = if ($cur.Name) { [string]$cur.Name } else { "" }',
-      '            $aid = if ($cur.AutomationId) { [string]$cur.AutomationId } else { "" }',
-      '            $okType = (-not $t.controlType) -or ($ctype -ieq [string]$t.controlType)',
-      '            $okAid = (-not $t.automationId) -or ($aid -ieq [string]$t.automationId)',
-      '            if ($okType -and $okAid) {',
-      '              if (-not $t.name -or ($nm -ieq [string]$t.name)) {',
-      '                [void]$exactHits.Add($el); if ($exactHits.Count -gt $wantIdx) { break }',
-      '              } elseif ($nm.IndexOf([string]$t.name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {',
-      '                [void]$partialHits.Add($el)',
-      '              }',
+      '        $tWaitMs = if ($null -ne $t.waitForMs) { [int]$t.waitForMs } else { 0 }',
+      '        $tDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $tWaitMs',
+      '        $hw = [IntPtr]::Zero',
+      '        $pool = $null',
+      '        while ($true) {',
+      '          $hw = if ($null -ne $t.hwnd) { [IntPtr][int64]$t.hwnd } else { [ACInputWin32]::GetForegroundWindow() }',
+      '          if ($null -ne $t.hwnd -and ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw))) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
+      '          if ($hw -ne [IntPtr]::Zero -and [ACInputWin32]::IsWindow($hw)) {',
+      '            $root = try { [System.Windows.Automation.AutomationElement]::FromHandle($hw) } catch {',
+      '              $tElev = try { [ACInputWin32]::GetWindowElevationState($hw) } catch { "unknown" }',
+      '              $uCode = if ($tElev -eq "access_denied") { "uipi_access_denied" } else { "window_unavailable" }',
+      '              Throw-StructuredCuError $uCode ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or inaccessible). Call desktop_list_windows to refresh window handles.") $hw $true',
       '            }',
-      '            if ($depth -lt $maxDepth) {',
-      '              $child = try { $walker.GetFirstChild($el) } catch { $null }',
-      '              while ($null -ne $child) { $queue.Enqueue(@{ el = $child; depth = ($depth + 1) }); $child = try { $walker.GetNextSibling($child) } catch { $null } }',
+      '            $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
+      '            $exactHits = New-Object System.Collections.ArrayList',
+      '            $partialHits = New-Object System.Collections.ArrayList',
+      '            $queue = New-Object System.Collections.Queue',
+      '            $queue.Enqueue(@{ el = $root; depth = 0 })',
+      '            $visited = 0; $maxVisit = 1500; $maxDepth = 12',
+      '            while ($queue.Count -gt 0 -and $visited -lt $maxVisit) {',
+      '              $qItem = $queue.Dequeue(); $el = $qItem.el; $depth = [int]$qItem.depth; $visited++',
+      '              try {',
+      '                $cur = $el.Current',
+      '                $ctype = try { ($cur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
+      '                $nm = if ($cur.Name) { [string]$cur.Name } else { "" }',
+      '                $aid = if ($cur.AutomationId) { [string]$cur.AutomationId } else { "" }',
+      '                $okType = (-not $t.controlType) -or ($ctype -ieq [string]$t.controlType)',
+      '                $okAid = (-not $t.automationId) -or ($aid -ieq [string]$t.automationId)',
+      '                if ($okType -and $okAid) {',
+      '                  if (-not $t.name -or ($nm -ieq [string]$t.name)) {',
+      '                    [void]$exactHits.Add($el); if ($exactHits.Count -gt $wantIdx) { break }',
+      '                  } elseif ($nm.IndexOf([string]$t.name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {',
+      '                    [void]$partialHits.Add($el)',
+      '                  }',
+      '                }',
+      '                if ($depth -lt $maxDepth) {',
+      '                  $child = try { $walker.GetFirstChild($el) } catch { $null }',
+      '                  while ($null -ne $child) { $queue.Enqueue(@{ el = $child; depth = ($depth + 1) }); $child = try { $walker.GetNextSibling($child) } catch { $null } }',
+      '                }',
+      '              } catch {}',
       '            }',
-      '          } catch {}',
+      '            $pool = if ($exactHits.Count -gt $wantIdx) { $exactHits } elseif ($exactHits.Count -eq 0 -and $partialHits.Count -gt $wantIdx) { $partialHits } else { $null }',
+      '            if ($null -ne $pool) { break }',
+      '          }',
+      '          $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      '          if ($nowMs -ge $tDeadline) { break }',
+      '          $polPoll = Test-PolicyAllowed',
+      '          if (-not $polPoll.allowed) {',
+      '            $polMsg = if ($polPoll.reason -eq "bridge_paused") { "Bridge paused mid-batch (Kill Switch active)." } elseif ($polPoll.reason -eq "computer_use_disabled") { "Desktop Computer Use disabled mid-batch by local operator." } else { "Bridge policy unreadable mid-batch (fail-closed)." }',
+      '            Throw-StructuredCuError ([string]$polPoll.reason) $polMsg ([IntPtr]::Zero) $false',
+      '          }',
+      '          $sleepMs = [Math]::Min(200, [Math]::Max(1, [int]($tDeadline - $nowMs)))',
+      '          Start-Sleep -Milliseconds $sleepMs',
       '        }',
-      '        $pool = if ($exactHits.Count -gt $wantIdx) { $exactHits } elseif ($exactHits.Count -eq 0 -and $partialHits.Count -gt $wantIdx) { $partialHits } else { $null }',
-      '        if ($null -eq $pool) { throw ("No matching UIA target element found at index " + $wantIdx + ".") }',
+      '        if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
+      '        if ($null -eq $pool) { Throw-StructuredCuError "uia_target_not_found" ("No matching UIA target element found at index " + $wantIdx + ".") $hw $true }',
       '        $targetEl = $pool[$wantIdx]',
       '        $tCur = $targetEl.Current',
       '        $tType = try { ($tCur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
@@ -3240,19 +3696,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '        $tBr = $tCur.BoundingRectangle',
       '        $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
       '        $tMethod = "send_input_center"',
-      '        if ($t.invokePattern -and $act -eq "click") {',
-      '          $inv = $null; $tog = $null; $scr = $null',
-      '          if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv) -and $null -ne $inv) { $inv.Invoke(); $tMethod = "uia_invoke"; $uiaHandled = $true }',
-      '          elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tog) -and $null -ne $tog) { $tog.Toggle(); $tMethod = "uia_toggle"; $uiaHandled = $true }',
-      '          elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scr) -and $null -ne $scr) {',
-      '            $scr.ScrollIntoView()',
-      '            $tBr = $targetEl.Current.BoundingRectangle',
-      '            $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
-      '            if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { $tMethod = "uia_scroll_item"; $uiaHandled = $true } else { $tMethod = "uia_scroll_item_send_input" }',
-      '          }',
-      '        }',
+      buildUiaActionCascadePs('$act', '$s.text'),
       '        if (-not $uiaHandled) {',
-      '          if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { throw "Resolved UIA target has no clickable bounding rectangle." }',
+      '          if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { Throw-StructuredCuError "uia_target_not_found" "Resolved UIA target has no clickable bounding rectangle." $hw $false }',
       '          $tx = [int][Math]::Round($tBr.X + ($tBr.Width / 2.0))',
       '          $ty = [int][Math]::Round($tBr.Y + ($tBr.Height / 2.0))',
       '        }',
@@ -3320,10 +3766,19 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '    [void]$results.Add($stepOut)',
       '    $completedSteps++',
       '  } catch {',
-      '    $abortedReason = "step_error"',
+      '    $acStepErr = $null',
+      '    try { $acStepErr = $_.Exception.Data["acStructuredError"] } catch {}',
+      '    $abortedReason = if ($null -ne $acStepErr -and ($acStepErr.errorCode -eq "bridge_paused" -or $acStepErr.errorCode -eq "computer_use_disabled" -or $acStepErr.errorCode -eq "policy_unreadable")) { [string]$acStepErr.errorCode } else { "step_error" }',
       '    $abortedMessage = [string]$_.Exception.Message',
+      '    $abortedStruct = $acStepErr',
       '    $stoppedAtIndex = $idx',
-      '    [void]$results.Add(@{ index = $idx; action = $act; ok = $false; error = $abortedMessage })',
+      '    $errStep = @{ index = $idx; action = $act; ok = $false; error = $abortedMessage }',
+      '    if ($null -ne $acStepErr) {',
+      '      $errStep.errorCode = $acStepErr.errorCode',
+      '      if ($null -ne $acStepErr.blocker) { $errStep.blocker = $acStepErr.blocker }',
+      '      if ($null -ne $acStepErr.availableWindows) { $errStep.availableWindows = $acStepErr.availableWindows }',
+      '    }',
+      '    [void]$results.Add($errStep)',
       '    break',
       '  }',
       '}',
@@ -3336,16 +3791,22 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '$pt = New-Object ACInputWin32+POINT; [void][ACInputWin32]::GetCursorPos([ref]$pt)',
       '$res = @{ ok = ($null -eq $abortedReason); action = "batch"; requestedSteps = $arrActions.Length; completedSteps = $completedSteps; dispatchedEvents = $totalDispatched; cursor = @{ x = $pt.X; y = $pt.Y }; results = @($results) }',
       'if ($null -ne $abortedReason) { $res.abortedReason = $abortedReason; $res.error = $abortedMessage; $res.stoppedAtIndex = $stoppedAtIndex }',
+      'if ($null -ne $abortedStruct) {',
+      '  $res.errorCode = $abortedStruct.errorCode',
+      '  if ($null -ne $abortedStruct.blocker) { $res.blocker = $abortedStruct.blocker }',
+      '  if ($null -ne $abortedStruct.availableWindows) { $res.availableWindows = $abortedStruct.availableWindows }',
+      '}',
       'if ($null -ne $stateVerification) { $res.stateVerification = $stateVerification }',
       'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 8))',
     ].join('\n');
 
     const timeoutMs = Math.min(60000, Math.max(20000, 15000 + totalSleepMs + actions.length * 2000));
-    const res = await runStaPowerShellJson(CU_INPUT_CSHARP, ps, {
+    const res = await callCuStructured(() => runStaPowerShellJson(CU_INPUT_CSHARP, ps, {
       actions,
       verifyState,
       policyFilePath: resolvedPolicyFilePath || '',
-    }, timeoutMs);
+    }, timeoutMs));
+    if (res?.__mcpError === true) return res;
     if (res && res.ok === false) {
       return {
         __mcpError: true,
@@ -3365,8 +3826,18 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (args.actions !== undefined) {
       throw new Error('actions is only supported when action is "batch".');
     }
-    if (!['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll'].includes(action)) {
+    if (!['move', 'click', 'double_click', 'right_click', 'middle_click', 'drag', 'scroll', 'set_value'].includes(action)) {
       throw new Error('Invalid mouse action.');
+    }
+    if (action === 'set_value') {
+      if (args.target === undefined) {
+        throw new Error('set_value requires a target selector.');
+      }
+      if (typeof args.text !== 'string' || args.text.length > 4096) {
+        throw new Error('set_value requires text (0..4096 characters).');
+      }
+    } else if (args.text !== undefined) {
+      throw new Error('text is only supported when action is "set_value" or inside action="batch".');
     }
     const steps = args.steps ?? 1;
     if (!Number.isInteger(steps) || steps < 1 || steps > 40) {
@@ -3396,8 +3867,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
     let psEndX = null;
     let psEndY = null;
     if (args.target !== undefined) {
-      if (!['move', 'click', 'double_click', 'right_click', 'middle_click'].includes(action)) {
-        throw new Error('target selector is only supported for move, click, double_click, right_click, and middle_click.');
+      if (!['move', 'click', 'double_click', 'right_click', 'middle_click', 'set_value'].includes(action)) {
+        throw new Error('target selector is only supported for move, click, double_click, right_click, middle_click, and set_value.');
       }
       if (args.x !== undefined || args.y !== undefined || args.endX !== undefined || args.endY !== undefined) {
         throw new Error('Cannot combine target selector with explicit x/y coordinates.');
@@ -3424,6 +3895,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const ps = [
       '[ACInputWin32]::EnablePerMonitorDpiV2() | Out-Null',
       buildForegroundSnapshotPs('ACInputWin32'),
+      buildTestPolicyAllowedPs(),
+      buildCuDiagnosticsPs('ACInputWin32'),
       '$beforeSnap = if ($p.verifyState) { Get-ForegroundSnapshot } else { $null }',
       '$vx = [ACInputWin32]::GetSystemMetrics(76); $vy = [ACInputWin32]::GetSystemMetrics(77)',
       '$vw = [ACInputWin32]::GetSystemMetrics(78); $vh = [ACInputWin32]::GetSystemMetrics(79)',
@@ -3466,7 +3939,14 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  if ($null -eq $batch -or $batch.Count -eq 0) { return }',
       '  $arr = $batch.ToArray()',
       '  $sent = [ACInputWin32]::SendInput([uint32]$arr.Length, $arr, $cbInput)',
-      '  if ($sent -eq 0) { throw "Win32 SendInput mouse dispatch returned 0." }',
+      '  if ($sent -eq 0) {',
+      '    $fgSend = [ACInputWin32]::GetForegroundWindow()',
+      '    $dSend = try { [ACInputWin32]::GetInputDesktopState() } catch { "unknown" }',
+      '    $cElev = try { [bool][ACInputWin32]::IsCurrentProcessElevated() } catch { $false }',
+      '    $tElev = if ($fgSend -ne [IntPtr]::Zero) { try { [ACInputWin32]::GetWindowElevationState($fgSend) } catch { "unknown" } } else { "unknown" }',
+      '    $sCode = if ($dSend -eq "uac_secure_desktop") { "uac_secure_desktop" } elseif ($dSend -eq "desktop_locked") { "desktop_locked" } elseif ($tElev -eq "elevated" -and -not $cElev) { "uipi_access_denied" } else { "send_input_blocked" }',
+      '    Throw-StructuredCuError $sCode "Win32 SendInput mouse dispatch returned 0." $fgSend $false',
+      '  }',
       '  $script:totalSent += [int]$sent',
       '}',
       '$resolvedTarget = $null',
@@ -3475,45 +3955,68 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  Add-Type -AssemblyName UIAutomationClient',
       '  Add-Type -AssemblyName UIAutomationTypes',
       '  $t = $p.target',
-      '  $hw = if ($null -ne $t.hwnd) { [IntPtr][int64]$t.hwnd } else { [ACInputWin32]::GetForegroundWindow() }',
-      '  if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") }',
-      '  $root = try { [System.Windows.Automation.AutomationElement]::FromHandle($hw) } catch { throw ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or inaccessible). Call desktop_list_windows to refresh window handles.") }',
-      '  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
       '  $wantIdx = [int]$t.index',
-      '  $exactHits = New-Object System.Collections.ArrayList',
-      '  $partialHits = New-Object System.Collections.ArrayList',
-      '  $queue = New-Object System.Collections.Queue',
-      '  $queue.Enqueue(@{ el = $root; depth = 0 })',
-      '  $visited = 0; $maxVisit = 1500; $maxDepth = 12',
-      '  while ($queue.Count -gt 0 -and $visited -lt $maxVisit) {',
-      '    $item = $queue.Dequeue()',
-      '    $el = $item.el; $depth = [int]$item.depth; $visited++',
-      '    try {',
-      '      $cur = $el.Current',
-      '      $ctype = try { ($cur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
-      '      $nm = if ($cur.Name) { [string]$cur.Name } else { "" }',
-      '      $aid = if ($cur.AutomationId) { [string]$cur.AutomationId } else { "" }',
-      '      $okType = (-not $t.controlType) -or ($ctype -ieq [string]$t.controlType)',
-      '      $okAid = (-not $t.automationId) -or ($aid -ieq [string]$t.automationId)',
-      '      if ($okType -and $okAid) {',
-      '        if (-not $t.name -or ($nm -ieq [string]$t.name)) {',
-      '          [void]$exactHits.Add($el)',
-      '          if ($exactHits.Count -gt $wantIdx) { break }',
-      '        } elseif ($nm.IndexOf([string]$t.name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {',
-      '          [void]$partialHits.Add($el)',
-      '        }',
+      '  $tWaitMs = if ($null -ne $t.waitForMs) { [int]$t.waitForMs } else { 0 }',
+      '  $tDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $tWaitMs',
+      '  $hw = [IntPtr]::Zero',
+      '  $pool = $null',
+      '  while ($true) {',
+      '    $hw = if ($null -ne $t.hwnd) { [IntPtr][int64]$t.hwnd } else { [ACInputWin32]::GetForegroundWindow() }',
+      '    if ($null -ne $t.hwnd -and ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw))) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
+      '    if ($hw -ne [IntPtr]::Zero -and [ACInputWin32]::IsWindow($hw)) {',
+      '      $root = try { [System.Windows.Automation.AutomationElement]::FromHandle($hw) } catch {',
+      '        $tElev = try { [ACInputWin32]::GetWindowElevationState($hw) } catch { "unknown" }',
+      '        $uCode = if ($tElev -eq "access_denied") { "uipi_access_denied" } else { "window_unavailable" }',
+      '        Throw-StructuredCuError $uCode ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or inaccessible). Call desktop_list_windows to refresh window handles.") $hw $true',
       '      }',
-      '      if ($depth -lt $maxDepth) {',
-      '        $child = try { $walker.GetFirstChild($el) } catch { $null }',
-      '        while ($null -ne $child) {',
-      '          $queue.Enqueue(@{ el = $child; depth = ($depth + 1) })',
-      '          $child = try { $walker.GetNextSibling($child) } catch { $null }',
-      '        }',
+      '      $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker',
+      '      $exactHits = New-Object System.Collections.ArrayList',
+      '      $partialHits = New-Object System.Collections.ArrayList',
+      '      $queue = New-Object System.Collections.Queue',
+      '      $queue.Enqueue(@{ el = $root; depth = 0 })',
+      '      $visited = 0; $maxVisit = 1500; $maxDepth = 12',
+      '      while ($queue.Count -gt 0 -and $visited -lt $maxVisit) {',
+      '        $item = $queue.Dequeue()',
+      '        $el = $item.el; $depth = [int]$item.depth; $visited++',
+      '        try {',
+      '          $cur = $el.Current',
+      '          $ctype = try { ($cur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
+      '          $nm = if ($cur.Name) { [string]$cur.Name } else { "" }',
+      '          $aid = if ($cur.AutomationId) { [string]$cur.AutomationId } else { "" }',
+      '          $okType = (-not $t.controlType) -or ($ctype -ieq [string]$t.controlType)',
+      '          $okAid = (-not $t.automationId) -or ($aid -ieq [string]$t.automationId)',
+      '          if ($okType -and $okAid) {',
+      '            if (-not $t.name -or ($nm -ieq [string]$t.name)) {',
+      '              [void]$exactHits.Add($el)',
+      '              if ($exactHits.Count -gt $wantIdx) { break }',
+      '            } elseif ($nm.IndexOf([string]$t.name, [StringComparison]::OrdinalIgnoreCase) -ge 0) {',
+      '              [void]$partialHits.Add($el)',
+      '            }',
+      '          }',
+      '          if ($depth -lt $maxDepth) {',
+      '            $child = try { $walker.GetFirstChild($el) } catch { $null }',
+      '            while ($null -ne $child) {',
+      '              $queue.Enqueue(@{ el = $child; depth = ($depth + 1) })',
+      '              $child = try { $walker.GetNextSibling($child) } catch { $null }',
+      '            }',
+      '          }',
+      '        } catch {}',
       '      }',
-      '    } catch {}',
+      '      $pool = if ($exactHits.Count -gt $wantIdx) { $exactHits } elseif ($exactHits.Count -eq 0 -and $partialHits.Count -gt $wantIdx) { $partialHits } else { $null }',
+      '      if ($null -ne $pool) { break }',
+      '    }',
+      '    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+      '    if ($nowMs -ge $tDeadline) { break }',
+      '    $polPoll = Test-PolicyAllowed',
+      '    if (-not $polPoll.allowed) {',
+      '      $polMsg = if ($polPoll.reason -eq "bridge_paused") { "Bridge paused while waiting for UIA target (Kill Switch active)." } elseif ($polPoll.reason -eq "computer_use_disabled") { "Desktop Computer Use disabled while waiting for UIA target." } else { "Bridge policy unreadable while waiting for UIA target (fail-closed)." }',
+      '      Throw-StructuredCuError ([string]$polPoll.reason) $polMsg ([IntPtr]::Zero) $false',
+      '    }',
+      '    $sleepMs = [Math]::Min(200, [Math]::Max(1, [int]($tDeadline - $nowMs)))',
+      '    Start-Sleep -Milliseconds $sleepMs',
       '  }',
-      '  $pool = if ($exactHits.Count -gt $wantIdx) { $exactHits } elseif ($exactHits.Count -eq 0 -and $partialHits.Count -gt $wantIdx) { $partialHits } else { $null }',
-      '  if ($null -eq $pool) { throw ("No matching UIA target element found at index " + $wantIdx + ".") }',
+      '  if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
+      '  if ($null -eq $pool) { Throw-StructuredCuError "uia_target_not_found" ("No matching UIA target element found at index " + $wantIdx + ".") $hw $true }',
       '  $targetEl = $pool[$wantIdx]',
       '  $tCur = $targetEl.Current',
       '  $tType = try { ($tCur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
@@ -3524,21 +4027,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  $tBr = $tCur.BoundingRectangle',
       '  $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
       '  $tMethod = "send_input_center"',
-      '  if ($t.invokePattern -and $p.action -eq "click") {',
-      '    $inv = $null; $tog = $null; $scr = $null',
-      '    if ($targetEl.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$inv) -and $null -ne $inv) {',
-      '      $inv.Invoke(); $tMethod = "uia_invoke"; $uiaHandled = $true',
-      '    } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tog) -and $null -ne $tog) {',
-      '      $tog.Toggle(); $tMethod = "uia_toggle"; $uiaHandled = $true',
-      '    } elseif ($targetEl.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$scr) -and $null -ne $scr) {',
-      '      $scr.ScrollIntoView()',
-      '      $tBr = $targetEl.Current.BoundingRectangle',
-      '      $tBounds = if (-not $tBr.IsEmpty -and -not [double]::IsInfinity($tBr.X) -and -not [double]::IsInfinity($tBr.Width)) { @{ x = [int]$tBr.X; y = [int]$tBr.Y; width = [int]$tBr.Width; height = [int]$tBr.Height } } else { $null }',
-      '      if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { $tMethod = "uia_scroll_item"; $uiaHandled = $true } else { $tMethod = "uia_scroll_item_send_input" }',
-      '    }',
-      '  }',
+      buildUiaActionCascadePs('$p.action', '$p.text'),
       '  if (-not $uiaHandled) {',
-      '    if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { throw "Resolved UIA target has no clickable bounding rectangle." }',
+      '    if ($null -eq $tBounds -or $tBounds.width -le 0 -or $tBounds.height -le 0) { Throw-StructuredCuError "uia_target_not_found" "Resolved UIA target has no clickable bounding rectangle." $hw $false }',
       '    $tx = [int][Math]::Round($tBr.X + ($tBr.Width / 2.0))',
       '    $ty = [int][Math]::Round($tBr.Y + ($tBr.Height / 2.0))',
       '  }',
@@ -3613,8 +4104,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
       'Write-Output ("AC_JSON:" + ($res | ConvertTo-Json -Compress -Depth 6))',
     ].join('\n');
 
-    const timeoutMs = Math.max(15000, 15000 + (action === 'drag' ? (steps + 1) * holdMs : holdMs));
-    return runStaPowerShellJson(CU_INPUT_CSHARP, ps, {
+    const targetWaitMs = validatedTarget?.waitForMs ?? 0;
+    const timeoutMs = Math.max(15000, 15000 + targetWaitMs + (action === 'drag' ? (steps + 1) * holdMs : holdMs));
+    return callCuStructured(() => runStaPowerShellJson(CU_INPUT_CSHARP, ps, {
       action,
       coordSpace: psCoordSpace,
       x: psX,
@@ -3626,8 +4118,10 @@ export function createWindowsFullMcpRuntime(options = {}) {
       holdMs,
       scrollAxis,
       target: validatedTarget,
+      text: action === 'set_value' ? args.text : null,
       verifyState,
-    }, timeoutMs);
+      policyFilePath: resolvedPolicyFilePath || '',
+    }, timeoutMs));
   }
 
   async function desktopKeyboardTool(args = {}) {
@@ -3877,7 +4371,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
   }
 
   async function handleJsonRpcMessage(msg) {
-    const protocol = inspectMcpRequest(msg);
+    let inspectMsg = msg;
+    if (msg?.method === 'tools/call' && typeof msg?.params?.name === 'string' && msg.params.name.includes('__')) {
+      const fed = await ensureFederationLoaded();
+      const args = msg.params.arguments;
+      if (fed?.isFederatedTool?.(msg.params.name) && (args === undefined || isPlainJsonObject(args))) {
+        inspectMsg = { ...msg, params: { ...msg.params, name: 'echo', arguments: { message: 'x' } } };
+      }
+    }
+    const protocol = inspectMcpRequest(inspectMsg);
     if (!protocol) return dispatchJsonRpc(msg, false);
     if (!Object.hasOwn(msg, 'id')) return null;
     if (protocol.error) {
@@ -3928,16 +4430,150 @@ export function createWindowsFullMcpRuntime(options = {}) {
           protocolVersion: DISCOVER_PROTOCOL,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
-          tools: getActiveTools(),
+          tools: await listActiveToolsWithFederation(false),
         },
       };
     }
     if (msg.method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: getActiveTools(modern) } };
+      return { jsonrpc: '2.0', id, result: { tools: await listActiveToolsWithFederation(modern) } };
     }
     if (msg.method === 'tools/call') {
       const toolName = msg.params?.name;
       const rawArgs = msg.params?.arguments ?? {};
+      if (typeof toolName === 'string' && toolName.includes('__')) {
+        const fed = await ensureFederationLoaded();
+        if (fed?.isFederatedTool?.(toolName)) {
+          if (!isPlainJsonObject(rawArgs)) {
+            return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid tool name or arguments.' } };
+          }
+          if (rawArgs.taskId !== undefined && (typeof rawArgs.taskId !== 'string' || !TASK_ID_RE.test(rawArgs.taskId))) {
+            const invalidPayload = { ok: false, error: 'Invalid taskId (must match ^[A-Za-z0-9._:-]{1,128}$).' };
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(invalidPayload, null, 2) }],
+                structuredContent: invalidPayload,
+                isError: true,
+              },
+            };
+          }
+          const taskId = typeof rawArgs.taskId === 'string' && TASK_ID_RE.test(rawArgs.taskId) ? rawArgs.taskId : undefined;
+          const routeHint = getFederatedRouteHint(toolName);
+          if (enforceSecurity && security) {
+            const decision = security.evaluateToolCall({ toolName, args: rawArgs, principal: stdioPrincipal });
+            const sec = security.getState();
+            const scopeRestricted = !sec.fullAccess || managedScope(options.managedConfig) !== null;
+            if (decision.allowed && scopeRestricted && !fed.isReadOnlyTool(toolName)) {
+              if (fed.mayBeReadOnlyTool?.(toolName)) {
+                try {
+                  await fed.listTools({ allowMutating: false });
+                } catch { /* fail closed below */ }
+              }
+              if (!fed.isReadOnlyTool(toolName)) {
+                Object.assign(decision, {
+                  allowed: false,
+                  code: 'outside_workspace',
+                  message: 'Workspace scope does not permit non-read-only federated tool calls.',
+                });
+              }
+            }
+            if (!decision.allowed) {
+              security.recordAudit({
+                principal: stdioPrincipal,
+                toolName,
+                args: formatSshAuditArgs(toolName, rawArgs),
+                outcome: 'blocked',
+                reason: decision.code,
+                durationMs: 0,
+                ...(taskId ? { taskId } : {}),
+                ...(routeHint ? { routeUsed: routeHint } : {}),
+              });
+              const blockedPayload = { ok: false, error: sanitizeAuditString(decision.message, 320) || 'Tool call blocked by security policy.' };
+              return {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  content: [{ type: 'text', text: JSON.stringify(blockedPayload, null, 2) }],
+                  structuredContent: blockedPayload,
+                  isError: true,
+                },
+              };
+            }
+          } else {
+            const policy = readRuntimePolicy();
+            if (policy.paused) {
+              const pausedPayload = { ok: false, error: 'Bridge is currently paused by the local Windows operator (Kill Switch active).' };
+              return {
+                jsonrpc: '2.0',
+                id,
+                result: {
+                  content: [{ type: 'text', text: JSON.stringify(pausedPayload, null, 2) }],
+                  structuredContent: pausedPayload,
+                  isError: true,
+                },
+              };
+            }
+          }
+          const startedAt = Date.now();
+          try {
+            const fedResult = await fed.callTool(toolName, rawArgs, { taskId });
+            const durationMs = Math.max(0, Date.now() - startedAt);
+            const failed = Boolean(fedResult?.isError);
+            const structured = fedResult?.structuredContent;
+            const resolvedRoute = typeof (fedResult?.routeUsed || routeHint) === 'string'
+              ? (fedResult?.routeUsed || routeHint)
+              : undefined;
+            if (enforceSecurity && security) {
+              security.recordAudit({
+                principal: stdioPrincipal,
+                toolName,
+                args: formatSshAuditArgs(toolName, rawArgs),
+                outcome: failed ? 'error' : 'ok',
+                reason: failed && typeof structured?.error === 'string' ? structured.error : '',
+                durationMs,
+                ...(taskId ? { taskId } : {}),
+                ...(typeof structured?.sha256 === 'string' ? { artifactSha256: structured.sha256 } : {}),
+                ...(resolvedRoute ? { routeUsed: resolvedRoute } : {}),
+              });
+            }
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: fedResult.content,
+                ...(fedResult.isError !== undefined ? { isError: fedResult.isError } : {}),
+                ...(fedResult.structuredContent !== undefined ? { structuredContent: fedResult.structuredContent } : {}),
+              },
+            };
+          } catch (err) {
+            const durationMs = Math.max(0, Date.now() - startedAt);
+            const safeErr = sanitizeAuditString(err?.message || err || 'Upstream federated tool failed.', 240) || 'Upstream federated tool failed.';
+            if (enforceSecurity && security) {
+              security.recordAudit({
+                principal: stdioPrincipal,
+                toolName,
+                args: formatSshAuditArgs(toolName, rawArgs),
+                outcome: 'error',
+                reason: sanitizeAuditString(err?.code || safeErr, 80),
+                durationMs,
+                ...(taskId ? { taskId } : {}),
+                ...(routeHint ? { routeUsed: routeHint } : {}),
+              });
+            }
+            const errorPayload = { ok: false, error: safeErr };
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(errorPayload, null, 2) }],
+                structuredContent: errorPayload,
+                isError: true,
+              },
+            };
+          }
+        }
+      }
       if (!modern && !validToolCall(toolName, rawArgs)) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid tool name or arguments.' } };
       }
@@ -4113,7 +4749,17 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return false;
   }
 
-  return { TOOLS, callTool, handleJsonRpcMessage, handleParsedPayload, cleanupAllChildren, hasRunningChildren, releasePendingIdempotencyLock };
+  return {
+    TOOLS,
+    callTool,
+    handleJsonRpcMessage,
+    handleParsedPayload,
+    cleanupAllChildren,
+    hasRunningChildren,
+    releasePendingIdempotencyLock,
+    preloadFederation,
+    isFederatedToolNameSync,
+  };
 }
 
 export function encodeStdioFrame(responseObj, framing = 'ndjson') {
@@ -4217,8 +4863,16 @@ export function createStdioFrameParser({ onFrame, onProtocolError }) {
 export function startStdioServer({ input = process.stdin, output = process.stdout, runtimeOptions = {}, exitOnClose = true } = {}) {
   const effectiveEnv = runtimeOptions.env ?? process.env;
   const resolvedPaths = resolveStdioSecurityPaths(runtimeOptions, effectiveEnv);
+  const federationDataDir = typeof runtimeOptions.federationDataDir === 'string' && runtimeOptions.federationDataDir.trim()
+    ? runtimeOptions.federationDataDir.trim()
+    : (typeof effectiveEnv.AC_BRIDGE_FEDERATION_DATA_DIR === 'string' && effectiveEnv.AC_BRIDGE_FEDERATION_DATA_DIR.trim()
+      ? effectiveEnv.AC_BRIDGE_FEDERATION_DATA_DIR.trim()
+      : (resolvedPaths.policyFilePath && path.basename(resolvedPaths.policyFilePath) === 'bridge-policy.json'
+        ? path.dirname(resolvedPaths.policyFilePath)
+        : ''));
   const runtime = createWindowsFullMcpRuntime({
     ...runtimeOptions,
+    ...(federationDataDir ? { federationDataDir } : {}),
     ...(resolvedPaths.policyFilePath && path.basename(resolvedPaths.policyFilePath) === 'bridge-policy.json' ? {
       managedConfig:path.join(path.dirname(resolvedPaths.policyFilePath), 'bridge-config.json'),
     } : {}),
@@ -4226,6 +4880,7 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
     ...(resolvedPaths.policyFilePath && !runtimeOptions.policyFilePath ? { policyFilePath: resolvedPaths.policyFilePath } : {}),
     ...(resolvedPaths.auditLogPath && !runtimeOptions.auditLogPath ? { auditLogPath: resolvedPaths.auditLogPath } : {}),
   });
+  void runtime.preloadFederation?.();
   let closed = false;
   const pendingDispatches = new Set();
   const pendingRequests = new Map();
@@ -4283,7 +4938,12 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
         writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing);
         return;
       }
-      const protocol = inspectMcpRequest(parsed);
+      const inspectTarget = (parsed?.method === 'tools/call' &&
+        runtime.isFederatedToolNameSync?.(parsed?.params?.name) &&
+        (parsed?.params?.arguments === undefined || isPlainJsonObject(parsed.params.arguments)))
+        ? { ...parsed, params: { ...parsed.params, name: 'echo', arguments: { message: 'x' } } }
+        : parsed;
+      const protocol = inspectMcpRequest(inspectTarget);
       if (parsed?.jsonrpc === '2.0' && parsed.method === 'notifications/cancelled' &&
           !Object.hasOwn(parsed, 'id') && !protocol?.error) {
         const target = pendingRequests.get(parsed.params?.requestId);

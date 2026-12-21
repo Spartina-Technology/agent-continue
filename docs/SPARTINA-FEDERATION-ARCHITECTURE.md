@@ -128,7 +128,7 @@ The **`v5.18.0` federation hardening contract** in [`bridge/upstream-mcp-federat
 ### 3.4 Operator CLI Runbook (`v5.18.0` Contract)
 
 > [!NOTE]
-> The commands below target the `v5.18.0` `windows-bridge-cli` (`node bridge/windows-bridge-cli.mjs`) federation subcommands built on top of `validateUpstreamConfigObject()`, `buildSpartinaFederationTemplate()`, `probeUpstreams()`, and `getStatus()` in [`bridge/upstream-mcp-federation.mjs`](../bridge/upstream-mcp-federation.mjs). `v5.17.0+` installs also expose read-only runtime status via `GET /api/federation`, `/api/status` (`.federation`), and the `/ui` federation card.
+> The commands below target the `v5.18.0` `windows-bridge-cli` (`node bridge/windows-bridge-cli.mjs`) federation subcommands built on top of `validateUpstreamConfigObject()`, `buildSpartinaFederationTemplate()`, `probeUpstreams()`, and `getStatus()` in [`bridge/upstream-mcp-federation.mjs`](../bridge/upstream-mcp-federation.mjs). `v5.17.0+` installs also expose read-only runtime status via `GET /api/federation`, `/api/status` (`.federation`), and the `/ui` federation card. `v5.20.0` adds unified `stdio` + HTTP `/mcp` federation parity (via `AC_BRIDGE_FEDERATION_DATA_DIR` and lazy dynamic import gated on `upstream-mcps.json`, avoiding double-federation on HTTP `/mcp`), local-only `POST /api/federation/probe`, and the `/ui` `#probeFederationBtn` control.
 
 1. **Open encrypted loopback SSH forwards from the Windows laptop** (adjust remote bind ports if a worker uses a different internal port):
 
