@@ -8,12 +8,43 @@ export const UPSTREAM_MCPS_FILENAME = 'upstream-mcps.json';
 export const UPSTREAM_ID_RE = /^[a-z][a-z0-9_]{1,23}$/;
 
 const ENV_VAR_RE = /^[A-Z][A-Z0-9_]{2,63}$/;
+const SECRET_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const CUSTOM_AUTH_HEADER_RE = /^X-[A-Za-z0-9-]{1,40}$/i;
+const AUTH_SCHEME_RE = /^[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]{0,31}$/;
+const TOOL_PATTERN_RE = /^[A-Za-z0-9_.:-]{1,128}\*?$/;
+const FORBIDDEN_AUTH_HEADERS = new Set([
+  'host',
+  'cookie',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'mcp-session-id',
+  'x-agent-continue-taskid',
+  'x-bridge-local-token',
+]);
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+
+function isValidSecretFileName(secretFile) {
+  if (typeof secretFile !== 'string') return false;
+  if (!SECRET_FILE_RE.test(secretFile) || secretFile.includes('..')) return false;
+  if (WINDOWS_RESERVED_DEVICE_RE.test(secretFile)) return false;
+  return true;
+}
+const MAX_SECRET_FILE_BYTES = 4096;
+const MAX_TOOL_PATTERNS = 200;
+const DEFAULT_MAX_TOOLS = 64;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '5.17.0' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '5.18.0' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
+
+function redactSecret(raw, secretToken) {
+  const text = raw === null || raw === undefined ? '' : String(raw);
+  if (!secretToken || !text) return text;
+  return text.split(secretToken).join('[REDACTED]');
+}
 
 function createFedError(code, message) {
   const err = new Error(message || code);
@@ -338,6 +369,49 @@ function pickJsonRpcReply(messages, expectedId) {
   return null;
 }
 
+function parseAuthHeaderOptions(rawAuth) {
+  let headerName = 'Authorization';
+  if (rawAuth.headerName !== undefined && rawAuth.headerName !== null) {
+    if (typeof rawAuth.headerName !== 'string') {
+      return { ok: false, error: 'headerName must be a string.' };
+    }
+    if (!rawAuth.headerName || /[\s\x00-\x1f\x7f]/.test(rawAuth.headerName)) {
+      return { ok: false, error: 'headerName must be a non-empty header token without whitespace or control characters.' };
+    }
+    const lower = rawAuth.headerName.toLowerCase();
+    if (FORBIDDEN_AUTH_HEADERS.has(lower) || lower.startsWith('x-forwarded-')) {
+      return { ok: false, error: `Auth header '${sanitizeAuditString(rawAuth.headerName, 40)}' is forbidden.` };
+    }
+    if (lower === 'authorization') {
+      headerName = 'Authorization';
+    } else if (CUSTOM_AUTH_HEADER_RE.test(rawAuth.headerName)) {
+      headerName = rawAuth.headerName;
+    } else {
+      return { ok: false, error: 'headerName must be Authorization or match ^X-[A-Za-z0-9-]{1,40}$.' };
+    }
+  }
+
+  let scheme = headerName.toLowerCase() === 'authorization' ? 'Bearer' : '';
+  if (rawAuth.scheme !== undefined && rawAuth.scheme !== null) {
+    if (typeof rawAuth.scheme !== 'string') {
+      return { ok: false, error: 'scheme must be a string.' };
+    }
+    if (/[\r\n\x00-\x1f\x7f]/.test(rawAuth.scheme)) {
+      return { ok: false, error: 'scheme contains invalid control characters.' };
+    }
+    const trimmedScheme = rawAuth.scheme.trim();
+    if (!trimmedScheme) {
+      scheme = '';
+    } else if (!AUTH_SCHEME_RE.test(trimmedScheme)) {
+      return { ok: false, error: 'scheme must be a valid HTTP auth scheme token.' };
+    } else {
+      scheme = trimmedScheme;
+    }
+  }
+
+  return { ok: true, headerName, scheme };
+}
+
 function parseAuthConfig(rawAuth) {
   if (rawAuth === undefined || rawAuth === null) {
     return { ok: true, auth: { type: 'none' } };
@@ -347,7 +421,7 @@ function parseAuthConfig(rawAuth) {
   }
   for (const forbidden of ['token', 'secret', 'value', 'apiKey', 'api_key', 'password', 'bearer']) {
     if (Object.hasOwn(rawAuth, forbidden)) {
-      return { ok: false, error: `Inline credential field '${forbidden}' is not allowed; use bearer_env.` };
+      return { ok: false, error: `Inline credential field '${forbidden}' is not allowed; use bearer_env or bearer_file.` };
     }
   }
   const type = rawAuth.type;
@@ -359,9 +433,67 @@ function parseAuthConfig(rawAuth) {
     if (!ENV_VAR_RE.test(envVar)) {
       return { ok: false, error: 'bearer_env requires envVar matching ^[A-Z][A-Z0-9_]{2,63}$.' };
     }
-    return { ok: true, auth: { type: 'bearer_env', envVar } };
+    const hdr = parseAuthHeaderOptions(rawAuth);
+    if (!hdr.ok) return hdr;
+    return {
+      ok: true,
+      auth: { type: 'bearer_env', envVar, headerName: hdr.headerName, scheme: hdr.scheme },
+    };
+  }
+  if (type === 'bearer_file') {
+    const secretFile = rawAuth.secretFile;
+    if (!isValidSecretFileName(secretFile)) {
+      return { ok: false, error: 'bearer_file requires a safe non-reserved secretFile matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ without traversal.' };
+    }
+    const hdr = parseAuthHeaderOptions(rawAuth);
+    if (!hdr.ok) return hdr;
+    return {
+      ok: true,
+      auth: { type: 'bearer_file', secretFile, headerName: hdr.headerName, scheme: hdr.scheme },
+    };
   }
   return { ok: false, error: `Unsupported auth type '${sanitizeAuditString(type, 32)}'.` };
+}
+
+function parseToolPatterns(raw, fieldName) {
+  if (raw === undefined || raw === null) {
+    return { ok: true, patterns: [] };
+  }
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `${fieldName} must be an array of tool name patterns.` };
+  }
+  if (raw.length > MAX_TOOL_PATTERNS) {
+    return { ok: false, error: `${fieldName} exceeds maximum of ${MAX_TOOL_PATTERNS} patterns.` };
+  }
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      return { ok: false, error: `${fieldName} must contain only strings.` };
+    }
+    const trimmed = item.trim();
+    if (!TOOL_PATTERN_RE.test(trimmed)) {
+      return { ok: false, error: `${fieldName} contains invalid pattern '${sanitizeAuditString(item, 40)}'.` };
+    }
+    seen.add(trimmed);
+  }
+  return { ok: true, patterns: [...seen] };
+}
+
+function matchesToolPattern(toolName, pattern) {
+  if (pattern.endsWith('*')) {
+    return toolName.startsWith(pattern.slice(0, -1));
+  }
+  return toolName === pattern;
+}
+
+function isToolAllowedByPolicy(toolName, cfg) {
+  if (cfg.denyTools.length > 0 && cfg.denyTools.some(p => matchesToolPattern(toolName, p))) {
+    return false;
+  }
+  if (cfg.allowTools.length > 0 && !cfg.allowTools.some(p => matchesToolPattern(toolName, p))) {
+    return false;
+  }
+  return true;
 }
 
 function normalizeUpstreamConfig(entry) {
@@ -396,6 +528,20 @@ function normalizeUpstreamConfig(entry) {
     configInvalidReason = `invalid_auth: ${authCheck.error}`;
   }
 
+  const allowToolsCheck = parseToolPatterns(entry.allowTools, 'allowTools');
+  if (!allowToolsCheck.ok && !configInvalidReason) {
+    configInvalidReason = `invalid_tool_filter: ${allowToolsCheck.error}`;
+  }
+
+  const denyToolsCheck = parseToolPatterns(entry.denyTools, 'denyTools');
+  if (!denyToolsCheck.ok && !configInvalidReason) {
+    configInvalidReason = `invalid_tool_filter: ${denyToolsCheck.error}`;
+  }
+
+  const allowTools = allowToolsCheck.ok ? allowToolsCheck.patterns : [];
+  const denyTools = denyToolsCheck.ok ? denyToolsCheck.patterns : [];
+  const maxTools = clampInt(entry.maxTools, 1, 200, DEFAULT_MAX_TOOLS);
+
   const readOnlyTools = new Set(
     Array.isArray(entry.readOnlyTools)
       ? entry.readOnlyTools.filter(t => typeof t === 'string' && t.trim() && t.length <= 128).map(t => t.trim())
@@ -413,6 +559,9 @@ function normalizeUpstreamConfig(entry) {
     url: parsedUrl.ok ? parsedUrl.url : '',
     allowPublicHttps,
     auth: authCheck.ok ? authCheck.auth : null,
+    allowTools: [...allowTools].sort(),
+    denyTools: [...denyTools].sort(),
+    maxTools,
     readOnlyTools: [...readOnlyTools].sort(),
     maxConcurrent,
     connectTimeoutMs,
@@ -433,6 +582,9 @@ function normalizeUpstreamConfig(entry) {
       endpointOrigin,
       allowPublicHttps,
       auth: authCheck.ok ? authCheck.auth : { type: 'none' },
+      allowTools,
+      denyTools,
+      maxTools,
       readOnlyTools,
       maxConcurrent,
       connectTimeoutMs,
@@ -445,11 +597,141 @@ function normalizeUpstreamConfig(entry) {
   };
 }
 
+export function validateUpstreamConfigObject(parsed) {
+  if (!isPlainObject(parsed) || !Array.isArray(parsed.upstreams)) {
+    return {
+      ok: false,
+      errors: ['invalid_schema: Expected JSON object with an upstreams array.'],
+      upstreams: [],
+    };
+  }
+
+  const errors = [];
+  const upstreams = [];
+  const seenIds = new Set();
+
+  for (let i = 0; i < parsed.upstreams.length; i++) {
+    const rawEntry = parsed.upstreams[i];
+    const normalized = normalizeUpstreamConfig(rawEntry);
+    if (!normalized.ok) {
+      errors.push(`upstreams[${i}]: ${normalized.configError}`);
+      continue;
+    }
+    const cfg = normalized.config;
+    if (seenIds.has(cfg.id)) {
+      errors.push(`upstreams[${i}]: duplicate_upstream_id: Duplicate upstream id '${cfg.id}'.`);
+      continue;
+    }
+    seenIds.add(cfg.id);
+    if (cfg.configInvalidReason) {
+      errors.push(`upstreams[${i}] (${cfg.id}): ${cfg.configInvalidReason}`);
+    }
+    upstreams.push({
+      id: cfg.id,
+      enabled: cfg.enabled,
+      endpointOrigin: cfg.endpointOrigin,
+      authType: cfg.auth.type,
+      headerName: cfg.auth.headerName || null,
+      allowPublicHttps: cfg.allowPublicHttps,
+      allowToolsCount: cfg.allowTools.length,
+      denyToolsCount: cfg.denyTools.length,
+      readOnlyToolsCount: cfg.readOnlyTools.size,
+      maxTools: cfg.maxTools,
+      valid: !cfg.configInvalidReason,
+      error: cfg.configInvalidReason || null,
+    });
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    upstreams,
+  };
+}
+
+export function buildSpartinaFederationTemplate() {
+  return {
+    upstreams: [
+      {
+        id: 'spartina_forge',
+        description: 'Spartina Forge MCP (local SSH tunnel to 127.0.0.1:18030)',
+        enabled: false,
+        url: 'http://127.0.0.1:18030/mcp',
+        auth: {
+          type: 'bearer_file',
+          secretFile: 'spartina-forge-token.txt',
+        },
+        allowTools: ['forge_*', 'list_*', 'get_*', 'search_*', 'status', 'health'],
+        denyTools: ['delete_*', 'destroy_*', 'drop_*', 'reset_*', 'rotate_*', 'admin_*'],
+        readOnlyTools: ['health', 'status'],
+        maxTools: 48,
+      },
+      {
+        id: 'spartina_video',
+        description: 'Spartina Video MCP (local SSH tunnel to 127.0.0.1:18010)',
+        enabled: false,
+        url: 'http://127.0.0.1:18010/mcp',
+        auth: {
+          type: 'bearer_file',
+          secretFile: 'spartina-video-token.txt',
+        },
+        allowTools: ['video_*', 'list_*', 'get_*', 'status', 'health'],
+        denyTools: ['delete_*', 'destroy_*', 'admin_*'],
+        readOnlyTools: ['health', 'status'],
+        maxTools: 48,
+      },
+      {
+        id: 'spartina_publishing',
+        description: 'Spartina Publishing MCP (local SSH tunnel to 127.0.0.1:18420)',
+        enabled: false,
+        url: 'http://127.0.0.1:18420/mcp',
+        auth: {
+          type: 'bearer_file',
+          secretFile: 'spartina-publishing-token.txt',
+        },
+        allowTools: ['publish_*', 'draft_*', 'list_*', 'get_*', 'status', 'health'],
+        denyTools: ['delete_*', 'destroy_*', 'admin_*', 'revoke_*'],
+        readOnlyTools: ['health', 'status'],
+        maxTools: 48,
+      },
+      {
+        id: 'spartina_voice',
+        description: 'Spartina Voice MCP (SSH tunnel e.g. ssh -L 127.0.0.1:18892:<lan-host>:8892)',
+        enabled: false,
+        url: 'http://127.0.0.1:18892/mcp',
+        auth: {
+          type: 'none',
+        },
+        allowTools: ['voice_*', 'tts_*', 'list_*', 'get_*', 'status', 'health'],
+        denyTools: ['delete_*', 'destroy_*', 'admin_*'],
+        readOnlyTools: ['health', 'status'],
+        maxTools: 32,
+      },
+      {
+        id: 'spartina_email',
+        description: 'Spartina Email MCP (optional public HTTPS endpoint)',
+        enabled: false,
+        url: 'https://email.spartina.tech/mcp',
+        allowPublicHttps: true,
+        auth: {
+          type: 'bearer_file',
+          secretFile: 'spartina-email-token.txt',
+        },
+        allowTools: ['email_*', 'mail_*', 'list_*', 'get_*', 'search_*', 'status', 'health'],
+        denyTools: ['delete_*', 'purge_*', 'admin_*', 'send_*'],
+        readOnlyTools: ['health', 'status'],
+        maxTools: 32,
+      },
+    ],
+  };
+}
+
 function copyToolDefinition(upstreamId, upstreamConfig, rawTool) {
   if (!isPlainObject(rawTool) || typeof rawTool.name !== 'string') return null;
   const toolName = rawTool.name.trim();
   if (!toolName || toolName.length > 128 || /[\s\x00-\x1f\x7f]/.test(toolName)) return null;
   if (toolName === '__proto__' || toolName === 'constructor' || toolName === 'prototype') return null;
+  if (!isToolAllowedByPolicy(toolName, upstreamConfig)) return null;
   const namespacedName = `${upstreamId}__${toolName}`;
 
   const rawSchema = isPlainObject(rawTool.inputSchema) ? rawTool.inputSchema : { type: 'object', properties: {} };
@@ -522,6 +804,8 @@ export function createUpstreamMcpFederation({
       toolsLoaded: false,
       tools: [],
       toolMap: new Map(),
+      rawToolCount: 0,
+      filteredOutCount: 0,
       inFlight: 0,
       waiters: [],
       circuitState: 'closed',
@@ -575,9 +859,9 @@ export function createUpstreamMcpFederation({
     try {
       rawText = fs.readFileSync(configPath, 'utf8');
       parsed = JSON.parse(rawText);
-    } catch (err) {
+    } catch {
       cachedStatKey = statKey;
-      clearConfig(true, `invalid_json: ${err?.message || 'Malformed upstream-mcps.json'}`);
+      clearConfig(true, 'invalid_json: Malformed upstream-mcps.json.');
       return;
     }
 
@@ -673,10 +957,7 @@ export function createUpstreamMcpFederation({
   }
 
   function recordBreakerFailure(upState, err, { secretToken = '' } = {}) {
-    let rawMsg = err?.message || String(err || 'upstream_error');
-    if (secretToken) {
-      rawMsg = rawMsg.split(secretToken).join('[REDACTED]');
-    }
+    const rawMsg = redactSecret(err?.message || String(err || 'upstream_error'), secretToken);
     upState.lastError = sanitizeAuditString(rawMsg, 160) || 'upstream_error';
     upState.consecutiveFailures += 1;
 
@@ -758,17 +1039,110 @@ export function createUpstreamMcpFederation({
     };
   }
 
-  function resolveAuthToken(upState) {
+  function resolveAuthToken(upState, targetDataDir = dataDir) {
     const auth = upState.config.auth;
     if (auth.type === 'none') return '';
     if (auth.type === 'bearer_env') {
       const val = env?.[auth.envVar];
-      if (typeof val !== 'string' || !val.trim() || /[\r\n]/.test(val)) {
+      if (typeof val !== 'string' || !val.trim() || /[\r\n]/.test(val) || /[\x00-\x1f\x7f]/.test(val.trim())) {
         throw createFedError('missing_bearer_env', `Bearer environment variable '${auth.envVar}' is missing or invalid.`);
       }
       return val.trim();
     }
+    if (auth.type === 'bearer_file') {
+      const secretFile = auth.secretFile;
+      if (!isValidSecretFileName(secretFile)) {
+        throw createFedError('invalid_bearer_file', 'Secret file name is invalid.');
+      }
+      const secretsDir = path.join(targetDataDir, 'secrets');
+      let dirStat;
+      try {
+        dirStat = fs.lstatSync(secretsDir);
+      } catch {
+        throw createFedError('missing_bearer_file', `Secrets directory for '${secretFile}' is missing or unreadable.`);
+      }
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        throw createFedError('invalid_bearer_file', 'Secrets directory must be a regular non-symlink directory.');
+      }
+      const secretPath = path.join(secretsDir, secretFile);
+      let fileStat;
+      try {
+        fileStat = fs.lstatSync(secretPath);
+      } catch {
+        throw createFedError('missing_bearer_file', `Secret file '${secretFile}' is missing or unreadable.`);
+      }
+      if (fileStat.isSymbolicLink() || !fileStat.isFile()) {
+        throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' must be a regular non-symlink file.`);
+      }
+      if (fileStat.nlink > 1) {
+        throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' must not be a hardlink.`);
+      }
+      if (fileStat.size > MAX_SECRET_FILE_BYTES) {
+        throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' exceeds ${MAX_SECRET_FILE_BYTES} byte limit.`);
+      }
+      let realSecretsDir;
+      let realSecretPath;
+      try {
+        realSecretsDir = fs.realpathSync.native(secretsDir);
+        realSecretPath = fs.realpathSync.native(secretPath);
+      } catch {
+        throw createFedError('missing_bearer_file', `Secret file '${secretFile}' could not be resolved.`);
+      }
+      const cmpDir = process.platform === 'win32' ? realSecretsDir.toLowerCase() : realSecretsDir;
+      const cmpFile = process.platform === 'win32' ? realSecretPath.toLowerCase() : realSecretPath;
+      const rel = path.relative(cmpDir, cmpFile);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) {
+        throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' escapes the secrets directory.`);
+      }
+      let fd = null;
+      let buf;
+      try {
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+        fd = fs.openSync(realSecretPath, flags);
+        const openedStat = fs.fstatSync(fd);
+        if (!openedStat.isFile()) {
+          throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' must be a regular file.`);
+        }
+        if (openedStat.nlink > 1) {
+          throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' must not be a hardlink.`);
+        }
+        if (openedStat.size > MAX_SECRET_FILE_BYTES) {
+          throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' exceeds ${MAX_SECRET_FILE_BYTES} byte limit.`);
+        }
+        const chunk = Buffer.allocUnsafe(MAX_SECRET_FILE_BYTES + 1);
+        let totalRead = 0;
+        while (totalRead < chunk.length) {
+          const bytesRead = fs.readSync(fd, chunk, totalRead, chunk.length - totalRead, null);
+          if (bytesRead <= 0) break;
+          totalRead += bytesRead;
+        }
+        buf = chunk.subarray(0, totalRead);
+      } catch (err) {
+        if (err?.code === 'invalid_bearer_file') throw err;
+        throw createFedError('missing_bearer_file', `Secret file '${secretFile}' could not be read.`);
+      } finally {
+        if (fd !== null) {
+          try { fs.closeSync(fd); } catch { /* ignore */ }
+        }
+      }
+      if (buf.byteLength > MAX_SECRET_FILE_BYTES) {
+        throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' exceeds ${MAX_SECRET_FILE_BYTES} byte limit.`);
+      }
+      const trimmed = buf.toString('utf8').trim();
+      if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        throw createFedError('invalid_bearer_file', `Secret file '${secretFile}' is empty or contains invalid control/newline characters.`);
+      }
+      return trimmed;
+    }
     throw createFedError('unsupported_auth', 'Unsupported upstream auth mode.');
+  }
+
+  function tryReadSecretForRedaction(upState) {
+    try {
+      return resolveAuthToken(upState, dataDir);
+    } catch {
+      return '';
+    }
   }
 
   async function upstreamFetchJsonRpc(upState, bodyObj, { timeoutMs, includeSession = true, taskId = '', expectResponse = true } = {}) {
@@ -783,13 +1157,18 @@ export function createUpstreamMcpFederation({
       throw createFedError(validation.code || 'ssrf_blocked', validation.error || 'Upstream endpoint rejected by SSRF policy.');
     }
 
-    const token = resolveAuthToken(upState);
+    const token = resolveAuthToken(upState, dataDir);
     const headers = {
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/event-stream',
     };
     if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
+      const auth = upState.config.auth;
+      const headerName = auth.headerName || 'Authorization';
+      const scheme = typeof auth.scheme === 'string'
+        ? auth.scheme
+        : (headerName.toLowerCase() === 'authorization' ? 'Bearer' : '');
+      headers[headerName] = scheme ? `${scheme} ${token}` : token;
     }
     if (includeSession && upState.sessionId) {
       headers['Mcp-Session-Id'] = upState.sessionId;
@@ -814,7 +1193,7 @@ export function createUpstreamMcpFederation({
       const raw = err?.name === 'TimeoutError'
         ? `Upstream request timed out after ${timeoutMs}ms.`
         : (err?.message || 'Upstream fetch failed.');
-      throw createFedError(err?.name === 'TimeoutError' ? 'upstream_timeout' : 'upstream_fetch_failed', token ? raw.split(token).join('[REDACTED]') : raw);
+      throw createFedError(err?.name === 'TimeoutError' ? 'upstream_timeout' : 'upstream_fetch_failed', redactSecret(raw, token));
     }
 
     // Stateless services have no expired session. Replaying their 404 may duplicate work.
@@ -839,38 +1218,57 @@ export function createUpstreamMcpFederation({
     const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
     let parsedReply = null;
 
-    if (typeof res.text === 'function') {
-      const rawText = await res.text();
-      if (Buffer.byteLength(rawText, 'utf8') > MAX_UPSTREAM_RESPONSE_BYTES) {
-        throw createFedError('upstream_response_too_large', 'Upstream response exceeded 8 MB limit.');
-      }
-      if (!rawText.trim()) {
-        throw createFedError('upstream_empty_response', 'Upstream returned an empty response body.');
-      }
-      if (contentType.includes('text/event-stream')) {
-        const frames = parseSseFrames(rawText);
-        parsedReply = pickJsonRpcReply(frames, bodyObj.id);
-        if (!parsedReply) {
-          throw createFedError('upstream_invalid_sse_response', 'No matching JSON-RPC frame in SSE stream.');
+    try {
+      if (typeof res.text === 'function') {
+        const rawText = await res.text();
+        if (Buffer.byteLength(rawText, 'utf8') > MAX_UPSTREAM_RESPONSE_BYTES) {
+          throw createFedError('upstream_response_too_large', 'Upstream response exceeded 8 MB limit.');
         }
-      } else {
-        const decoded = JSON.parse(rawText);
+        if (!rawText.trim()) {
+          throw createFedError('upstream_empty_response', 'Upstream returned an empty response body.');
+        }
+        if (contentType.includes('text/event-stream')) {
+          const frames = parseSseFrames(rawText);
+          parsedReply = pickJsonRpcReply(frames, bodyObj.id);
+          if (!parsedReply) {
+            throw createFedError('upstream_invalid_sse_response', 'No matching JSON-RPC frame in SSE stream.');
+          }
+        } else {
+          const decoded = JSON.parse(rawText);
+          const list = Array.isArray(decoded) ? decoded : [decoded];
+          parsedReply = pickJsonRpcReply(list, bodyObj.id);
+        }
+      } else if (typeof res.json === 'function') {
+        const decoded = await res.json();
         const list = Array.isArray(decoded) ? decoded : [decoded];
         parsedReply = pickJsonRpcReply(list, bodyObj.id);
+      } else {
+        throw createFedError('upstream_unreadable_response', 'Upstream response could not be read.');
       }
-    } else if (typeof res.json === 'function') {
-      const decoded = await res.json();
-      const list = Array.isArray(decoded) ? decoded : [decoded];
-      parsedReply = pickJsonRpcReply(list, bodyObj.id);
-    } else {
-      throw createFedError('upstream_unreadable_response', 'Upstream response could not be read.');
+    } catch (err) {
+      if (typeof err?.code === 'string' && err.code.startsWith('upstream_')) {
+        err.message = redactSecret(err.message, token);
+        throw err;
+      }
+      if (err instanceof SyntaxError) {
+        throw createFedError(
+          'upstream_invalid_jsonrpc',
+          contentType.includes('text/event-stream')
+            ? 'Upstream returned malformed SSE JSON.'
+            : 'Upstream returned malformed JSON.',
+        );
+      }
+      throw createFedError(
+        'upstream_invalid_jsonrpc',
+        sanitizeAuditString(redactSecret(err?.message || 'Upstream response parse error.', token), 160),
+      );
     }
 
     if (!parsedReply) {
       throw createFedError('upstream_invalid_jsonrpc', 'Upstream did not return a valid JSON-RPC response.');
     }
     if (parsedReply.error) {
-      const errMsg = sanitizeAuditString(parsedReply.error?.message || 'Upstream JSON-RPC error', 160);
+      const errMsg = sanitizeAuditString(redactSecret(parsedReply.error?.message || 'Upstream JSON-RPC error', token), 160);
       throw createFedError('upstream_jsonrpc_error', errMsg);
     }
 
@@ -961,19 +1359,22 @@ export function createUpstreamMcpFederation({
     throw createFedError('upstream_session_404', `Upstream '${upState.id}' session failed.`);
   }
 
-  async function refreshUpstreamToolsInternal(upState) {
+  async function collectUpstreamTools(targetState) {
     const collected = [];
     const seenToolNames = new Set();
+    let rawToolCount = 0;
     let cursor;
 
     for (let page = 0; page < MAX_TOOL_LIST_PAGES; page++) {
       const params = cursor ? { cursor } : {};
-      const reply = await sendJsonRpcWithRetry(upState, 'tools/list', params, {
-        timeoutMs: upState.config.requestTimeoutMs,
+      const reply = await sendJsonRpcWithRetry(targetState, 'tools/list', params, {
+        timeoutMs: targetState.config.requestTimeoutMs,
       });
       const rawTools = Array.isArray(reply?.result?.tools) ? reply.result.tools : [];
+      rawToolCount += rawTools.length;
       for (const rawTool of rawTools) {
-        const copied = copyToolDefinition(upState.id, upState.config, rawTool);
+        if (collected.length >= targetState.config.maxTools) continue;
+        const copied = copyToolDefinition(targetState.id, targetState.config, rawTool);
         if (!copied || seenToolNames.has(copied.namespacedName)) continue;
         seenToolNames.add(copied.namespacedName);
         collected.push(copied);
@@ -983,8 +1384,19 @@ export function createUpstreamMcpFederation({
       cursor = nextCursor;
     }
 
+    return {
+      collected,
+      rawToolCount,
+      filteredOutCount: Math.max(0, rawToolCount - collected.length),
+    };
+  }
+
+  async function refreshUpstreamToolsInternal(upState) {
+    const { collected, rawToolCount, filteredOutCount } = await collectUpstreamTools(upState);
     upState.tools = collected;
     upState.toolMap = new Map(collected.map(item => [item.namespacedName, item]));
+    upState.rawToolCount = rawToolCount;
+    upState.filteredOutCount = filteredOutCount;
     upState.toolsLoaded = true;
     return collected;
   }
@@ -1005,9 +1417,7 @@ export function createUpstreamMcpFederation({
       let secretToken = '';
       try {
         enterBreakerCall(upState);
-        if (upState.config.auth.type === 'bearer_env' && typeof env?.[upState.config.auth.envVar] === 'string') {
-          secretToken = env[upState.config.auth.envVar].trim();
-        }
+        secretToken = tryReadSecretForRedaction(upState);
         release = await acquireSemaphore(upState, upState.config.requestTimeoutMs);
         await refreshUpstreamToolsInternal(upState);
         recordBreakerSuccess(upState);
@@ -1024,6 +1434,7 @@ export function createUpstreamMcpFederation({
     for (const upState of enabledStates) {
       if (effectiveCircuitState(upState) === 'open') continue;
       for (const item of upState.tools) {
+        if (!isToolAllowedByPolicy(item.upstreamToolName, upState.config)) continue;
         if (!allowMutating && !item.isReadOnly) continue;
         out.push(sanitizePlainJson(item.definition));
       }
@@ -1036,7 +1447,8 @@ export function createUpstreamMcpFederation({
     const parsed = parseFederatedToolName(toolName);
     if (!parsed) return false;
     const upState = stateById.get(parsed.upstreamId);
-    return Boolean(upState && upState.config.enabled && !upState.config.configInvalidReason);
+    if (!upState || !upState.config.enabled || upState.config.configInvalidReason) return false;
+    return isToolAllowedByPolicy(parsed.toolName, upState.config);
   }
 
   function isReadOnlyTool(toolName) {
@@ -1045,6 +1457,7 @@ export function createUpstreamMcpFederation({
     if (!parsed) return false;
     const upState = stateById.get(parsed.upstreamId);
     if (!upState || !upState.config.enabled || upState.config.configInvalidReason) return false;
+    if (!isToolAllowedByPolicy(parsed.toolName, upState.config)) return false;
     if (!upState.config.readOnlyTools.has(parsed.toolName)) return false;
     const meta = upState.toolMap.get(toolName);
     return Boolean(meta && meta.upstreamReadOnlyHint === true && meta.isReadOnly === true);
@@ -1056,6 +1469,7 @@ export function createUpstreamMcpFederation({
     if (!parsed) return false;
     const upState = stateById.get(parsed.upstreamId);
     if (!upState || !upState.config.enabled || upState.config.configInvalidReason) return false;
+    if (!isToolAllowedByPolicy(parsed.toolName, upState.config)) return false;
     return upState.config.readOnlyTools.has(parsed.toolName) && !upState.toolsLoaded;
   }
 
@@ -1069,13 +1483,13 @@ export function createUpstreamMcpFederation({
     if (!upState || !upState.config.enabled || upState.config.configInvalidReason) {
       throw createFedError('unknown_federated_upstream', `Federated upstream '${parsed.upstreamId}' is unavailable.`);
     }
+    if (!isToolAllowedByPolicy(parsed.toolName, upState.config)) {
+      throw createFedError('federated_tool_denied', `Tool '${parsed.toolName}' on upstream '${parsed.upstreamId}' is blocked by tool filter policy.`);
+    }
 
     enterBreakerCall(upState);
 
-    let secretToken = '';
-    if (upState.config.auth.type === 'bearer_env' && typeof env?.[upState.config.auth.envVar] === 'string') {
-      secretToken = env[upState.config.auth.envVar].trim();
-    }
+    const secretToken = tryReadSecretForRedaction(upState);
 
     let release = null;
     try {
@@ -1123,12 +1537,129 @@ export function createUpstreamMcpFederation({
       };
       return out;
     } catch (err) {
-      if (err?.code !== 'unknown_federated_tool') {
+      if (secretToken && err && typeof err.message === 'string') {
+        err.message = redactSecret(err.message, secretToken);
+      }
+      if (err?.code !== 'unknown_federated_tool' && err?.code !== 'federated_tool_denied') {
         recordBreakerFailure(upState, err, { secretToken });
       }
       throw err;
     } finally {
       release?.();
+    }
+  }
+
+  async function probeUpstreams({ upstreamId = '' } = {}) {
+    try {
+      reloadConfig();
+      if (configError) {
+        return { ok: false, configError, results: [] };
+      }
+
+      const targetId = typeof upstreamId === 'string' ? upstreamId.trim() : '';
+      let targets = [];
+      if (targetId) {
+        const upState = stateById.get(targetId);
+        if (!upState) {
+          return {
+            ok: false,
+            configError: null,
+            results: [{
+              ok: false,
+              id: sanitizeAuditString(targetId, 32),
+              endpointOrigin: '',
+              latencyMs: 0,
+              protocolVersion: null,
+              rawToolCount: 0,
+              exposedToolCount: 0,
+              exposedTools: [],
+              error: `Upstream '${sanitizeAuditString(targetId, 32)}' not found.`,
+            }],
+          };
+        }
+        if (!upState.config.enabled || upState.config.configInvalidReason) {
+          return {
+            ok: false,
+            configError: null,
+            results: [{
+              ok: false,
+              id: upState.id,
+              endpointOrigin: upState.config.endpointOrigin,
+              latencyMs: 0,
+              protocolVersion: null,
+              rawToolCount: 0,
+              exposedToolCount: 0,
+              exposedTools: [],
+              error: upState.config.configInvalidReason
+                ? sanitizeAuditString(upState.config.configInvalidReason, 160)
+                : `Upstream '${upState.id}' is disabled.`,
+            }],
+          };
+        }
+        targets = [upState];
+      } else {
+        targets = upstreamOrder
+          .map(id => stateById.get(id))
+          .filter(up => up && up.config.enabled && !up.config.configInvalidReason);
+      }
+
+      const results = await Promise.all(targets.map(async upState => {
+        const startedAt = now();
+        let release = null;
+        let secretToken = '';
+        try {
+          secretToken = tryReadSecretForRedaction(upState);
+          release = await acquireSemaphore(upState, upState.config.requestTimeoutMs);
+          const probeState = {
+            id: upState.id,
+            config: upState.config,
+            sessionId: null,
+            negotiatedProtocolVersion: null,
+            initialized: false,
+            initPromise: null,
+          };
+          await ensureInitialized(probeState);
+          const { collected, rawToolCount } = await collectUpstreamTools(probeState);
+          return {
+            ok: true,
+            id: upState.id,
+            endpointOrigin: upState.config.endpointOrigin,
+            latencyMs: Math.max(0, now() - startedAt),
+            protocolVersion: probeState.negotiatedProtocolVersion,
+            rawToolCount,
+            exposedToolCount: collected.length,
+            exposedTools: collected.map(item => item.upstreamToolName),
+            error: null,
+          };
+        } catch (err) {
+          const rawErr = redactSecret(err?.message || String(err || 'probe_failed'), secretToken);
+          return {
+            ok: false,
+            id: upState.id,
+            endpointOrigin: upState.config.endpointOrigin,
+            latencyMs: Math.max(0, now() - startedAt),
+            protocolVersion: null,
+            rawToolCount: 0,
+            exposedToolCount: 0,
+            exposedTools: [],
+            error: sanitizeAuditString(rawErr, 160) || 'probe_failed',
+          };
+        } finally {
+          release?.();
+        }
+      }));
+
+      return {
+        ok: results.every(r => r.ok),
+        configError: null,
+        results,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        configError: sanitizeAuditString(err?.message || 'probe_failed', 160),
+        results: [],
+      };
     }
   }
 
@@ -1145,7 +1676,8 @@ export function createUpstreamMcpFederation({
       const state = effectiveCircuitState(upState);
       const isEnabledValid = cfg.enabled && !cfg.configInvalidReason;
       if (isEnabledValid) enabledCount += 1;
-      const toolCount = isEnabledValid && state !== 'open' ? upState.tools.length : 0;
+      const active = isEnabledValid && state !== 'open';
+      const toolCount = active ? upState.tools.length : 0;
       totalTools += toolCount;
 
       upstreams.push({
@@ -1154,6 +1686,10 @@ export function createUpstreamMcpFederation({
         enabled: cfg.enabled,
         state,
         toolCount,
+        rawToolCount: active ? upState.rawToolCount : 0,
+        filteredOutCount: active ? upState.filteredOutCount : 0,
+        maxTools: cfg.maxTools,
+        authType: cfg.auth.type,
         inFlight: upState.inFlight,
         consecutiveFailures: upState.consecutiveFailures,
         lastError: upState.lastError,
@@ -1177,6 +1713,7 @@ export function createUpstreamMcpFederation({
     reloadConfig,
     listTools,
     callTool,
+    probeUpstreams,
     isFederatedTool,
     isReadOnlyTool,
     mayBeReadOnlyTool,

@@ -44,6 +44,12 @@ import {
   RELEASES_DIRNAME,
 } from './release-manager.mjs';
 import { collectContinuitySnapshot } from './continuity-diagnostics.mjs';
+import {
+  UPSTREAM_MCPS_FILENAME,
+  buildSpartinaFederationTemplate,
+  createUpstreamMcpFederation,
+  validateUpstreamConfigObject,
+} from './upstream-mcp-federation.mjs';
 
 function defaultDataDir() {
   if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
@@ -115,8 +121,12 @@ function clearLiveBridgePortIfOwned(dataDir) {
 export function parseBridgeCliArgs(argv) {
   const args = [...argv];
   const command = args[0] && !args[0].startsWith('--') ? args.shift() : 'start';
+  const subcommand = command === 'federation'
+    ? (args[0] && !args[0].startsWith('--') ? args.shift() : 'status')
+    : '';
   const opts = {
     command,
+    subcommand,
     port: 39140,
     portExplicit: false,
     host: '127.0.0.1',
@@ -147,6 +157,9 @@ export function parseBridgeCliArgs(argv) {
     reconcileLogPath: '',
     endpointUrl: '',
     openBatchPair: false,
+    upstream: '',
+    preset: '',
+    configPath: '',
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -210,6 +223,15 @@ export function parseBridgeCliArgs(argv) {
       opts.endpointUrl = flag === '--endpoint-url' ? String(args[++i] || '') : flag.slice('--endpoint-url='.length);
     }
     else if (flag === '--open-batch-pair') opts.openBatchPair = true;
+    else if (flag === '--upstream' || flag.startsWith('--upstream=')) {
+      opts.upstream = flag === '--upstream' ? String(args[++i] ?? '') : flag.slice('--upstream='.length);
+    }
+    else if (flag === '--preset' || flag.startsWith('--preset=')) {
+      opts.preset = flag === '--preset' ? String(args[++i] ?? '') : flag.slice('--preset='.length);
+    }
+    else if (flag === '--config' || flag.startsWith('--config=')) {
+      opts.configPath = flag === '--config' ? String(args[++i] ?? '') : flag.slice('--config='.length);
+    }
     else if (command === 'review-install' && flag === '--summary') {
       opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
       if (['zh','en'].includes(args[i+1])) i++;
@@ -778,25 +800,25 @@ export function inspectBrowserFleet(options = {}) {
           id: 'firefox-release', family: 'firefox', channel: 'Release',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.17.0-firefox.zip -> manifest.json) or signed .xpi',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.18.0-firefox.zip -> manifest.json) or signed .xpi',
         },
         {
           id: 'firefox-beta', family: 'firefox', channel: 'Beta',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.17.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.18.0-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.17.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.18.0-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.17.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.18.0-firefox.zip -> manifest.json)',
         },
       ]
     : [];
@@ -955,6 +977,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       ...bridgeRuntimeSnapshot(await withLegacyRelease(status, opts.dataDir, controlPort),
         Date.now(), selectedId, profileHold),
       oneClick: status.oneClick || null,
+      federation: status.federation || null,
     }, null, 2));
     return;
   }
@@ -1139,6 +1162,162 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       fleetReport.batchPairing = { pairCode, expiresInSec: 300, maxUses: 12 };
     }
     console.log(JSON.stringify(fleetReport, null, 2));
+    return;
+  }
+
+  if (opts.command === 'federation') {
+    const action = opts.subcommand || 'status';
+    const defaultConfigPath = path.join(opts.dataDir, UPSTREAM_MCPS_FILENAME);
+
+    if (action === 'template') {
+      const preset = (opts.preset || 'spartina').trim().toLowerCase();
+      if (preset !== 'spartina') {
+        console.log(JSON.stringify({
+          ok: false,
+          command: 'federation',
+          action: 'template',
+          preset: sanitizeAuditString(preset, 40),
+          error: `unknown_preset: Unknown federation template preset '${sanitizeAuditString(preset, 40)}'. Supported: spartina.`,
+        }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      console.log(JSON.stringify(buildSpartinaFederationTemplate(), null, 2));
+      return;
+    }
+
+    if (action === 'validate') {
+      const targetConfigPath = opts.configPath ? path.resolve(opts.configPath) : defaultConfigPath;
+      const failValidate = errorMsg => {
+        console.log(JSON.stringify({
+          ok: false,
+          command: 'federation',
+          action: 'validate',
+          configPath: targetConfigPath,
+          errors: [errorMsg],
+          upstreams: [],
+        }, null, 2));
+        process.exitCode = 1;
+      };
+      let st;
+      try {
+        st = fs.lstatSync(targetConfigPath);
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          failValidate('config_not_found: Configuration file does not exist.');
+        } else {
+          failValidate(`config_stat_failed: Failed to stat configuration file (${sanitizeAuditString(err?.code || 'error', 32)}).`);
+        }
+        return;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        failValidate('upstream_config_symlink_rejected: Configuration file must be a regular non-symlink file.');
+        return;
+      }
+      const MAX_FED_CONFIG_BYTES = 1024 * 1024;
+      if (st.size > MAX_FED_CONFIG_BYTES) {
+        failValidate('upstream_config_too_large: Configuration file exceeds 1 MB limit.');
+        return;
+      }
+      let rawText;
+      let fd = null;
+      try {
+        const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+        fd = fs.openSync(targetConfigPath, flags);
+        const fst = fs.fstatSync(fd);
+        if (!fst.isFile() || fst.size > MAX_FED_CONFIG_BYTES) {
+          failValidate('upstream_config_invalid_file: Configuration file must be a regular file <= 1 MB.');
+          return;
+        }
+        rawText = fs.readFileSync(fd, 'utf8');
+      } catch (err) {
+        failValidate(`config_read_failed: Failed to read configuration file (${sanitizeAuditString(err?.code || 'error', 32)}).`);
+        return;
+      } finally {
+        if (fd !== null) {
+          try { fs.closeSync(fd); } catch { /* ignore */ }
+        }
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        failValidate('invalid_json: Configuration file is not valid JSON.');
+        return;
+      }
+      const verdict = validateUpstreamConfigObject(parsed);
+      if (!verdict.ok) process.exitCode = 1;
+      console.log(JSON.stringify({
+        ok: verdict.ok,
+        command: 'federation',
+        action: 'validate',
+        configPath: targetConfigPath,
+        errors: verdict.errors,
+        upstreams: verdict.upstreams,
+      }, null, 2));
+      return;
+    }
+
+    if (action === 'probe') {
+      if (opts.configPath) {
+        console.log(JSON.stringify({
+          ok: false,
+          command: 'federation',
+          action: 'probe',
+          error: 'config_override_not_supported_for_probe',
+          message: '--config is only supported with federation validate; use --data-dir to probe another Bridge directory.',
+        }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      const federation = createUpstreamMcpFederation({ dataDir: opts.dataDir });
+      const probe = await federation.probeUpstreams({ upstreamId: opts.upstream });
+      const results = Array.isArray(probe.results) ? probe.results : [];
+      const ok = Boolean(probe.ok && !probe.configError && results.length > 0);
+      if (!ok) process.exitCode = 1;
+      console.log(JSON.stringify({
+        ok,
+        command: 'federation',
+        action: 'probe',
+        configError: probe.configError ?? null,
+        results,
+      }, null, 2));
+      return;
+    }
+
+    if (action === 'status') {
+      let live = false;
+      let fedStatus = null;
+      try {
+        const raw = await localControlRequest(opts.dataDir, controlPort, 'GET', '/api/status', null, 2500);
+        if (raw?.ok === true && raw.federation && typeof raw.federation === 'object') {
+          live = true;
+          fedStatus = raw.federation;
+        }
+      } catch { /* fall back to offline config inspection */ }
+      if (!fedStatus) {
+        fedStatus = createUpstreamMcpFederation({ dataDir: opts.dataDir }).getStatus();
+      }
+      const ok = !fedStatus.configError;
+      if (!ok) process.exitCode = 1;
+      console.log(JSON.stringify({
+        ok,
+        command: 'federation',
+        action: 'status',
+        live,
+        configPath: defaultConfigPath,
+        ...fedStatus,
+      }, null, 2));
+      return;
+    }
+
+    console.log(JSON.stringify({
+      ok: false,
+      command: 'federation',
+      action: sanitizeAuditString(action, 32),
+      error: `unknown_federation_subcommand: Unknown federation subcommand '${sanitizeAuditString(action, 32)}'. Supported: status, validate, probe, template.`,
+    }, null, 2));
+    process.exitCode = 1;
     return;
   }
 

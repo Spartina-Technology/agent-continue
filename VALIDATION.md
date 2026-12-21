@@ -1,12 +1,12 @@
 # Validation and Evidence Boundaries
 
-## 5.17.0 source candidate, December 19, 2026
+## 5.18.0 source candidate, December 21, 2026
 
 Use the [v5.11.0 Cross-Device & Task Continuity maintainer handoff](docs/handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md)
 (previous: [v5.10.0 Auto-Unblock handoff](docs/handoffs/2026-12-14-v5.10.0-AUTO-UNBLOCK.zh-CN.md))
 and keep the six verification gates strictly separated:
 
-1. **Source**: `5.17.0` parity (`python scripts/check_version_parity.py --expected 5.17.0`), Draw.io SVG determinism (`python scripts/render_drawio_svg.py --check`), and flat MCP payload sync (`prepareCompatibilityPayload()`).
+1. **Source**: `5.18.0` parity (`python scripts/check_version_parity.py --expected 5.18.0`), Draw.io SVG determinism (`python scripts/render_drawio_svg.py --check`), and flat MCP payload sync (`prepareCompatibilityPayload()`).
 2. **Tests**: Local/CI unit and isolated Playwright/Chromium suites (`reversible-delivery-acceptance-tests.mjs`, `continuity-diagnostics-tests.mjs`, `ssh-preflight.test.mjs`, `multi-site-adapters-tests.mjs`, `decision-unblock-tests.mjs`, `windows-full-mcp.test.mjs`, `bridge.test.mjs`, `test_public_site.py`, `test_engineering_diagrams.py`, `npm run check`, `npm run test:safety`) exercise synthetic fixtures and mock SSH/HTTP wrappers, not live ChatGPT/Dot sessions or real remote hosts.
 3. **Release**: Archive generation (`scripts/package.py`), checksums, and GitHub Release / Chrome Web Store publication remain independent of source commits.
 4. **Installed**: Local installation state must be verified read-only (`node bridge/windows-bridge-cli.mjs review-install --summary en`, `node bridge/windows-bridge-cli.mjs continuity-status --json`, `node bridge/windows-bridge-cli.mjs prune-releases --dry-run`) without resetting bindings or overwriting existing scopes.

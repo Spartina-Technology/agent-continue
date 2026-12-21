@@ -9,8 +9,10 @@ import { createStreamableHttpBridge } from './streamable-http-server.mjs';
 import {
   UPSTREAM_ID_RE,
   UPSTREAM_MCPS_FILENAME,
+  buildSpartinaFederationTemplate,
   createUpstreamMcpFederation,
   parseFederatedToolName,
+  validateUpstreamConfigObject,
   validateUpstreamEndpoint,
 } from './upstream-mcp-federation.mjs';
 
@@ -855,4 +857,512 @@ test('maxConcurrent semaphore bounds in-flight calls and Bridge skips colliding 
   assert.equal(echoTools.length, 1);
   assert.notEqual(echoTools[0].description, 'spoofed native tool');
   assert.ok(listRes.result.tools.some(x => x.name === 'custom__safe'));
+});
+
+test('allowTools, denyTools (deny-wins, wildcard prefix*), maxTools cap, hot-reload, and getStatus metadata', async t => {
+  const seenCalls = [];
+  const upstream = await startMockMcpUpstream({
+    tools: [
+      { name: 'read_alpha', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'read_beta', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'read_secret', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'read_gamma', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'exact_ok', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'other_tool', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+    ],
+    onToolCall: async name => {
+      seenCalls.push(name);
+      return { content: [{ type: 'text', text: `ran:${name}` }] };
+    },
+  });
+  t.after(() => upstream.close());
+
+  const dataDir = makeTempDir('ac-fed-filter-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'filtered',
+      enabled: true,
+      url: upstream.url,
+      allowTools: ['read_*', 'exact_ok'],
+      denyTools: ['read_secret'],
+      readOnlyTools: ['read_alpha', 'read_beta', 'read_gamma', 'exact_ok'],
+      maxTools: 2,
+    }],
+  });
+
+  const fed = createUpstreamMcpFederation({ dataDir });
+  const tools = await fed.listTools();
+  assert.deepEqual(tools.map(x => x.name), ['filtered__read_alpha', 'filtered__read_beta']);
+
+  const st = fed.getStatus();
+  assert.equal(st.upstreams[0].toolCount, 2);
+  assert.equal(st.upstreams[0].rawToolCount, 6);
+  assert.equal(st.upstreams[0].filteredOutCount, 4);
+  assert.equal(st.upstreams[0].maxTools, 2);
+  assert.equal(st.upstreams[0].authType, 'none');
+
+  // isFederatedTool enforces deny-wins and allowTools
+  assert.equal(fed.isFederatedTool('filtered__read_alpha'), true);
+  assert.equal(fed.isFederatedTool('filtered__exact_ok'), true);
+  assert.equal(fed.isFederatedTool('filtered__read_secret'), false);
+  assert.equal(fed.isFederatedTool('filtered__other_tool'), false);
+
+  // callTool blocks denied tool, non-allowed tool, and tool beyond maxTools cap without hitting upstream
+  await assert.rejects(() => fed.callTool('filtered__read_secret', {}), { code: 'federated_tool_denied' });
+  await assert.rejects(() => fed.callTool('filtered__other_tool', {}), { code: 'federated_tool_denied' });
+  await assert.rejects(() => fed.callTool('filtered__read_gamma', {}), { code: 'unknown_federated_tool' });
+  assert.deepEqual(seenCalls, []);
+  assert.equal(fed.getStatus().upstreams[0].consecutiveFailures, 0);
+
+  // Allowed exposed tool executes normally
+  const ok = await fed.callTool('filtered__read_alpha', {});
+  assert.equal(ok.content[0].text, 'ran:read_alpha');
+  assert.deepEqual(seenCalls, ['read_alpha']);
+
+  // Hot-reload when allowTools/denyTools/maxTools change (raise cap & allow exact_ok)
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'filtered',
+      enabled: true,
+      url: upstream.url,
+      allowTools: ['exact_ok', 'read_*'],
+      denyTools: ['read_*'],
+      readOnlyTools: ['exact_ok'],
+      maxTools: 10,
+    }],
+  });
+  const reloaded = await fed.listTools();
+  assert.deepEqual(reloaded.map(x => x.name), ['filtered__exact_ok']);
+  assert.equal(fed.getStatus().upstreams[0].rawToolCount, 6);
+  assert.equal(fed.getStatus().upstreams[0].filteredOutCount, 5);
+  assert.equal(fed.getStatus().upstreams[0].maxTools, 10);
+
+  // Invalid wildcard patterns fail closed (invalid state, 0 tools exposed)
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'filtered',
+      enabled: true,
+      url: upstream.url,
+      allowTools: ['*leading'],
+    }],
+  });
+  assert.deepEqual(await fed.listTools(), []);
+  assert.equal(fed.getStatus().upstreams[0].state, 'invalid');
+});
+
+test('bearer_file auth, custom X-API-Key header, forbidden headers, symlink/traversal/CRLF rejection, and secret redaction', async t => {
+  const fileSecret = 'synthetic-file-secret-token-777';
+  const envSecret = 'synthetic-env-secret-token-888';
+  let seenAuthHeader = null;
+  let seenApiKeyHeader = null;
+
+  const upstream = await startMockMcpUpstream({
+    tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }],
+    onToolCall: async (_name, _args, headers) => {
+      seenAuthHeader = headers.authorization ?? null;
+      seenApiKeyHeader = headers['x-api-key'] ?? null;
+      return { content: [{ type: 'text', text: 'pong' }] };
+    },
+  });
+  t.after(() => upstream.close());
+
+  const dataDir = makeTempDir('ac-fed-sec-');
+  const outsideDir = makeTempDir('ac-fed-out-');
+  t.after(() => {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  });
+
+  // Missing secrets dir fails closed without creating directory
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'file_auth',
+      enabled: true,
+      url: upstream.url,
+      auth: { type: 'bearer_file', secretFile: 'tok.txt' },
+    }],
+  });
+  const fed = createUpstreamMcpFederation({ dataDir, env: { FED_CUSTOM_KEY: envSecret } });
+  await assert.rejects(() => fed.callTool('file_auth__ping', {}), { code: 'missing_bearer_file' });
+  assert.equal(fs.existsSync(path.join(dataDir, 'secrets')), false);
+
+  // Valid bearer_file with trailing newline succeeds with default Authorization: Bearer <token>
+  const secretsDir = path.join(dataDir, 'secrets');
+  fs.mkdirSync(secretsDir);
+  fs.writeFileSync(path.join(secretsDir, 'tok.txt'), `${fileSecret}\n`, 'utf8');
+  const res1 = await fed.callTool('file_auth__ping', {});
+  assert.equal(res1.content[0].text, 'pong');
+  assert.equal(seenAuthHeader, `Bearer ${fileSecret}`);
+  assert.equal(seenApiKeyHeader, null);
+  assert.equal(fed.getStatus().upstreams[0].authType, 'bearer_file');
+  assert.equal(JSON.stringify(fed.getStatus()).includes(fileSecret), false);
+
+  // Embedded CR/LF in secret file is rejected without leaking content
+  fs.writeFileSync(path.join(secretsDir, 'tok.txt'), `${fileSecret}\r\nsecond-line`, 'utf8');
+  await assert.rejects(
+    () => fed.callTool('file_auth__ping', {}),
+    err => err.code === 'invalid_bearer_file' && !err.message.includes(fileSecret),
+  );
+
+  // Oversized secret file (> 4096 bytes) is rejected
+  fs.writeFileSync(path.join(secretsDir, 'tok.txt'), 'a'.repeat(4097), 'utf8');
+  await assert.rejects(() => fed.callTool('file_auth__ping', {}), { code: 'invalid_bearer_file' });
+
+  // Symlink / junction escape rejection
+  const outsideFile = path.join(outsideDir, 'outside.txt');
+  fs.writeFileSync(outsideFile, 'outside-secret', 'utf8');
+  const linkPath = path.join(secretsDir, 'link.txt');
+  let symlinkCreated = false;
+  try {
+    fs.symlinkSync(outsideFile, linkPath, 'file');
+    symlinkCreated = true;
+  } catch {
+    symlinkCreated = false;
+  }
+  if (symlinkCreated) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    writeUpstreamConfig(dataDir, {
+      upstreams: [{
+        id: 'file_auth',
+        enabled: true,
+        url: upstream.url,
+        auth: { type: 'bearer_file', secretFile: 'link.txt' },
+      }],
+    });
+    await assert.rejects(() => fed.callTool('file_auth__ping', {}), { code: 'invalid_bearer_file' });
+  } else {
+    // Windows fallback without Dev Mode: verify symlink/junction directory for secrets/ is rejected
+    const junctionDir = makeTempDir('ac-fed-junc-');
+    t.after(() => fs.rmSync(junctionDir, { recursive: true, force: true }));
+    const targetSecDir = path.join(outsideDir, 'real-secrets');
+    fs.mkdirSync(targetSecDir);
+    fs.writeFileSync(path.join(targetSecDir, 'tok.txt'), 'junction-secret', 'utf8');
+    fs.symlinkSync(targetSecDir, path.join(junctionDir, 'secrets'), 'junction');
+    writeUpstreamConfig(junctionDir, {
+      upstreams: [{
+        id: 'file_auth',
+        enabled: true,
+        url: upstream.url,
+        auth: { type: 'bearer_file', secretFile: 'tok.txt' },
+      }],
+    });
+    const juncFed = createUpstreamMcpFederation({ dataDir: junctionDir });
+    await assert.rejects(() => juncFed.callTool('file_auth__ping', {}), { code: 'invalid_bearer_file' });
+  }
+
+  // Traversal & forbidden headers fail validation
+  for (const badAuth of [
+    { type: 'bearer_file', secretFile: '../secret.txt' },
+    { type: 'bearer_file', secretFile: 'sub/secret.txt' },
+    { type: 'bearer_file', secretFile: 'sub\\secret.txt' },
+    { type: 'bearer_file', secretFile: 'bad..name.txt' },
+    { type: 'bearer_file', secretFile: 'tok.txt', token: 'inline' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Host' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Cookie' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Content-Length' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Transfer-Encoding' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Connection' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Mcp-Session-Id' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'X-Agent-Continue-TaskId' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'Referer' },
+    { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'X-API-Key', scheme: 'Bad\r\nScheme' },
+  ]) {
+    const v = validateUpstreamConfigObject({
+      upstreams: [{ id: 'bad_hdr', enabled: true, url: upstream.url, auth: badAuth }],
+    });
+    assert.equal(v.ok, false, `Expected invalid auth: ${JSON.stringify(badAuth)}`);
+  }
+
+  // Custom X-API-Key header sends raw value without Bearer prefix
+  seenAuthHeader = null;
+  seenApiKeyHeader = null;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'apikey_srv',
+      enabled: true,
+      url: upstream.url,
+      auth: { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'X-API-Key' },
+    }],
+  });
+  const res2 = await fed.callTool('apikey_srv__ping', {});
+  assert.equal(res2.content[0].text, 'pong');
+  assert.equal(seenAuthHeader, null);
+  assert.equal(seenApiKeyHeader, envSecret);
+
+  // Secret redaction from fetch error, JSON parse error, JSON-RPC error, callTool error, and lastError (both bearer_file and bearer_env)
+  fs.writeFileSync(path.join(secretsDir, 'leak.txt'), fileSecret, 'utf8');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'leak_file',
+      enabled: true,
+      url: 'http://127.0.0.1:49999/mcp',
+      auth: { type: 'bearer_file', secretFile: 'leak.txt' },
+    }],
+  });
+  const leakModes = ['fetch_err', 'bad_json', 'rpc_err'];
+  for (const mode of leakModes) {
+    const leakFed = createUpstreamMcpFederation({
+      dataDir,
+      fetchImpl: async () => {
+        if (mode === 'fetch_err') throw new Error(`connect boom token=${fileSecret}`);
+        if (mode === 'bad_json') return new Response(`not-json ${fileSecret}`, { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: `denied ${fileSecret}` } });
+      },
+    });
+    assert.deepEqual(await leakFed.listTools(), []);
+    const lastErr = leakFed.getStatus().upstreams[0].lastError;
+    assert.ok(lastErr);
+    assert.equal(lastErr.includes(fileSecret), false, `lastError leaked secret in ${mode}: ${lastErr}`);
+    if (mode === 'bad_json') {
+      assert.equal(lastErr.includes(fileSecret.slice(0, 2)), false, `lastError leaked secret prefix in bad_json: ${lastErr}`);
+      assert.match(lastErr, /malformed JSON/i);
+    } else {
+      assert.ok(lastErr.includes('[REDACTED]'), `lastError missing [REDACTED] in ${mode}: ${lastErr}`);
+    }
+
+    const probe = await leakFed.probeUpstreams({ upstreamId: 'leak_file' });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.results[0].error.includes(fileSecret), false, `probe leaked secret in ${mode}`);
+  }
+
+  // callTool rethrown error also redacts bearer_file secret
+  const callLeakFed = createUpstreamMcpFederation({
+    dataDir,
+    fetchImpl: async (_url, init) => {
+      const { id, method } = JSON.parse(init.body);
+      if (method === 'initialize') return Response.json({ jsonrpc: '2.0', id, result: { protocolVersion: '2025-11-25', capabilities: {} } });
+      if (method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (method === 'tools/list') return Response.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'boom' }] } });
+      throw new Error(`upstream boom ${fileSecret}`);
+    },
+  });
+  await assert.rejects(
+    () => callLeakFed.callTool('leak_file__boom', {}),
+    err => !err.message.includes(fileSecret) && err.message.includes('[REDACTED]'),
+  );
+  assert.equal(callLeakFed.getStatus().upstreams[0].lastError.includes(fileSecret), false);
+
+  // bearer_env secret redaction on fetch error & X-API-Key header
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'leak_env',
+      enabled: true,
+      url: 'http://127.0.0.1:49999/mcp',
+      auth: { type: 'bearer_env', envVar: 'FED_CUSTOM_KEY', headerName: 'X-API-Key' },
+    }],
+  });
+  const envLeakFed = createUpstreamMcpFederation({
+    dataDir,
+    env: { FED_CUSTOM_KEY: envSecret },
+    fetchImpl: async () => { throw new Error(`key rejected ${envSecret}`); },
+  });
+  assert.deepEqual(await envLeakFed.listTools(), []);
+  const envLastErr = envLeakFed.getStatus().upstreams[0].lastError;
+  assert.equal(envLastErr.includes(envSecret), false);
+  assert.ok(envLastErr.includes('[REDACTED]'));
+  const envProbe = await envLeakFed.probeUpstreams({ upstreamId: 'leak_env' });
+  assert.equal(envProbe.ok, false);
+  assert.equal(envProbe.results[0].error.includes(envSecret), false);
+  assert.ok(envProbe.results[0].error.includes('[REDACTED]'));
+});
+
+test('validateUpstreamConfigObject, buildSpartinaFederationTemplate, and probeUpstreams', async t => {
+  // Template is disabled by default, passes validation, contains zero secrets and zero private RFC1918 LAN IPs
+  const tpl = buildSpartinaFederationTemplate();
+  const tplJson = JSON.stringify(tpl);
+  assert.ok(tpl.upstreams.length >= 5);
+  assert.ok(tpl.upstreams.every(u => u.enabled === false));
+  assert.equal(/\b(?:10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d{1,3}\.\d{1,3}\b/.test(tplJson), false);
+  const expectedIds = ['spartina_forge', 'spartina_video', 'spartina_publishing', 'spartina_voice', 'spartina_email'];
+  for (const id of expectedIds) {
+    assert.ok(tpl.upstreams.some(u => u.id === id), `Template missing ${id}`);
+  }
+  const tplVal = validateUpstreamConfigObject(tpl);
+  assert.equal(tplVal.ok, true, JSON.stringify(tplVal.errors));
+  assert.deepEqual(tplVal.errors, []);
+  assert.equal(tplVal.upstreams.length, 5);
+  assert.ok(tplVal.upstreams.every(u => u.enabled === false && u.valid === true));
+
+  // Validator catches bad schema, duplicate IDs, and SSRF URLs cleanly
+  assert.equal(validateUpstreamConfigObject(null).ok, false);
+  assert.equal(validateUpstreamConfigObject({ upstreams: 'nope' }).ok, false);
+  const dupVal = validateUpstreamConfigObject({
+    upstreams: [
+      { id: 'dup_one', enabled: true, url: 'http://127.0.0.1:4100/mcp' },
+      { id: 'dup_one', enabled: true, url: 'http://127.0.0.1:4101/mcp' },
+      { id: 'meta_one', enabled: true, url: 'http://169.254.169.254/latest/meta-data/' },
+    ],
+  });
+  assert.equal(dupVal.ok, false);
+  assert.ok(dupVal.errors.some(e => e.includes('duplicate_upstream_id')));
+  assert.ok(dupVal.errors.some(e => e.includes('ssrf_metadata_blocked')));
+
+  // probeUpstreams: success + unreachable failure + disabled + missing + does not trip breaker or leak session
+  const goodUpstream = await startMockMcpUpstream({
+    tools: [
+      { name: 'list_items', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'delete_item', inputSchema: { type: 'object', properties: {} } },
+    ],
+  });
+  t.after(() => goodUpstream.close());
+
+  const deadSrv = http.createServer((_req, res) => {
+    res.writeHead(503);
+    res.end('down');
+  });
+  await new Promise(resolve => deadSrv.listen(0, '127.0.0.1', resolve));
+  const deadPort = deadSrv.address().port;
+  await new Promise(resolve => deadSrv.close(resolve));
+
+  const dataDir = makeTempDir('ac-fed-probe-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [
+      {
+        id: 'good_srv',
+        enabled: true,
+        url: goodUpstream.url,
+        allowTools: ['list_*'],
+        denyTools: ['delete_*'],
+        maxTools: 10,
+      },
+      {
+        id: 'dead_srv',
+        enabled: true,
+        url: `http://127.0.0.1:${deadPort}/mcp`,
+        connectTimeoutMs: 500,
+        failureThreshold: 1,
+      },
+      {
+        id: 'off_srv',
+        enabled: false,
+        url: 'http://127.0.0.1:4199/mcp',
+      },
+    ],
+  });
+
+  const fed = createUpstreamMcpFederation({ dataDir });
+  const allProbe = await fed.probeUpstreams();
+  assert.equal(allProbe.ok, false);
+  assert.equal(allProbe.results.length, 2);
+
+  const goodRes = allProbe.results.find(r => r.id === 'good_srv');
+  assert.equal(goodRes.ok, true);
+  assert.equal(goodRes.endpointOrigin, `http://127.0.0.1:${goodUpstream.port}`);
+  assert.equal(goodRes.protocolVersion, '2025-11-25');
+  assert.equal(goodRes.rawToolCount, 2);
+  assert.equal(goodRes.exposedToolCount, 1);
+  assert.deepEqual(goodRes.exposedTools, ['list_items']);
+  assert.equal(goodRes.error, null);
+  assert.equal(typeof goodRes.latencyMs, 'number');
+
+  const deadRes = allProbe.results.find(r => r.id === 'dead_srv');
+  assert.equal(deadRes.ok, false);
+  assert.ok(deadRes.error);
+  // Breaker must NOT have tripped from probeUpstreams even with failureThreshold: 1
+  assert.equal(fed.getStatus().upstreams.find(u => u.id === 'dead_srv').state, 'closed');
+  assert.equal(fed.getStatus().upstreams.find(u => u.id === 'dead_srv').consecutiveFailures, 0);
+  assert.equal(fed.getStatus().upstreams.find(u => u.id === 'good_srv').inFlight, 0);
+
+  // Single-upstream filter: ok, disabled, missing
+  const singleOk = await fed.probeUpstreams({ upstreamId: 'good_srv' });
+  assert.equal(singleOk.ok, true);
+  assert.equal(singleOk.results.length, 1);
+  assert.equal(singleOk.results[0].id, 'good_srv');
+
+  const singleDisabled = await fed.probeUpstreams({ upstreamId: 'off_srv' });
+  assert.equal(singleDisabled.ok, false);
+  assert.match(singleDisabled.results[0].error, /disabled/i);
+
+  const singleMissing = await fed.probeUpstreams({ upstreamId: 'no_such_srv' });
+  assert.equal(singleMissing.ok, false);
+  assert.match(singleMissing.results[0].error, /not found/i);
+});
+
+test('Audit regression: malformed config redaction, Windows reserved device names, hardlink rejection, and X-Forwarded/X-Bridge-Local-Token blocks', async t => {
+  const dataDir = makeTempDir('ac-fed-audit-');
+  const outsideDir = makeTempDir('ac-fed-audit-out-');
+  t.after(() => {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  });
+
+  // 1. Malformed upstream-mcps.json containing an unquoted secret never echoes secret or prefix
+  const malformedSecret = 'SUPER_SECRET_TOKEN_XYZ_98765';
+  const fed = createUpstreamMcpFederation({ dataDir });
+  for (const raw of [
+    `{ "token": ${malformedSecret} }`,
+    `${malformedSecret} { bad json`,
+  ]) {
+    writeUpstreamConfig(dataDir, raw);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const st = fed.getStatus();
+    assert.equal(st.enabled, false);
+    assert.equal(st.configError, 'invalid_json: Malformed upstream-mcps.json.');
+    assert.equal(st.configError.includes(malformedSecret), false);
+    assert.equal(st.configError.includes(malformedSecret.slice(0, 8)), false);
+
+    const probe = await fed.probeUpstreams();
+    assert.equal(probe.ok, false);
+    assert.equal(probe.configError, 'invalid_json: Malformed upstream-mcps.json.');
+    assert.equal(probe.configError.includes(malformedSecret), false);
+    assert.equal(probe.configError.includes(malformedSecret.slice(0, 8)), false);
+  }
+
+  // 2. Windows reserved device filenames rejected in validator and runtime config load
+  for (const reserved of ['NUL.txt', 'CON', 'PRN.key', 'AUX.txt', 'COM1.txt', 'lpt9']) {
+    const v = validateUpstreamConfigObject({
+      upstreams: [{ id: 'dev_name', enabled: true, url: 'http://127.0.0.1:4100/mcp', auth: { type: 'bearer_file', secretFile: reserved } }],
+    });
+    assert.equal(v.ok, false, `Expected reserved device filename rejected: ${reserved}`);
+  }
+  await new Promise(resolve => setTimeout(resolve, 20));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{ id: 'dev_name', enabled: true, url: 'http://127.0.0.1:4100/mcp', auth: { type: 'bearer_file', secretFile: 'NUL.txt' } }],
+  });
+  assert.equal(fed.getStatus().upstreams[0].state, 'invalid');
+
+  // 3. Hardlink secret file rejected (skip gracefully only if FS disallows hardlinks)
+  const secretsDir = path.join(dataDir, 'secrets');
+  fs.mkdirSync(secretsDir);
+  const outsideTarget = path.join(outsideDir, 'orig-secret.txt');
+  fs.writeFileSync(outsideTarget, 'hardlink-secret-fixture', 'utf8');
+  const hardlinkPath = path.join(secretsDir, 'hardlink.txt');
+  let hardlinkCreated = false;
+  try {
+    fs.linkSync(outsideTarget, hardlinkPath);
+    hardlinkCreated = true;
+  } catch {
+    hardlinkCreated = false;
+  }
+  if (hardlinkCreated) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    writeUpstreamConfig(dataDir, {
+      upstreams: [{ id: 'hl_srv', enabled: true, url: 'http://127.0.0.1:4100/mcp', auth: { type: 'bearer_file', secretFile: 'hardlink.txt' } }],
+    });
+    await assert.rejects(
+      () => fed.callTool('hl_srv__ping', {}),
+      err => err.code === 'invalid_bearer_file' && /hardlink/i.test(err.message),
+    );
+  }
+
+  // 4. X-Forwarded-* and X-Bridge-Local-Token rejected
+  for (const headerName of ['X-Forwarded-For', 'X-Forwarded-Host', 'x-forwarded-proto', 'X-Bridge-Local-Token', 'x-bridge-local-token']) {
+    const v = validateUpstreamConfigObject({
+      upstreams: [{
+        id: 'bad_hdr',
+        enabled: true,
+        url: 'http://127.0.0.1:4100/mcp',
+        auth: { type: 'bearer_env', envVar: 'FED_TEST_KEY', headerName },
+      }],
+    });
+    assert.equal(v.ok, false, `Expected forbidden header rejected: ${headerName}`);
+  }
 });

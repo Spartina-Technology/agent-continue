@@ -1,5 +1,20 @@
 # Changelog
 
+## [5.18.0] - 2026-12-21
+
+### Added & Hardened
+- **Upstream MCP Federation Hardening (`bridge/upstream-mcp-federation.mjs`, `bridge/upstream-mcp-federation.test.mjs`)**:
+  - Added reboot-safe `bearer_file` auth confined to `<dataDir>/secrets/<secretFile>` (regular non-symlink, non-hardlink, `<= 4096` bytes, `realpathSync.native` containment, `O_NOFOLLOW`, single-line trimmed UTF-8, Windows reserved device name checks) and allowlisted custom `headerName` (`Authorization` or `X-*`, rejecting forbidden transport/correlation headers).
+  - Enforced `allowTools` / `denyTools` (exact + trailing wildcard `prefix*`, deny-wins) across both discovery and invocation, added `maxTools` cap (`1..200`, default `64`) with hot-reload signature tracking and non-secret count reporting (`rawToolCount`, `filteredOutCount`, `maxTools`, `authType`).
+  - Redacted resolved secrets (`[REDACTED]`) across error paths including `JSON.parse` `SyntaxError` handling in `upstreamFetchJsonRpc` and `reloadConfig()`; exported `validateUpstreamConfigObject()`, `buildSpartinaFederationTemplate()`, and isolated read-only `probeUpstreams()`.
+- **Federation Operator CLI & `/ui` Status Summary (`bridge/windows-bridge-cli.mjs`, `bridge/streamable-http-server.mjs`, `tests/federation-cli-tests.mjs`)**:
+  - Added `windows-bridge-cli federation` subcommands (`status`, `validate`, `probe`, `template` with `--preset`, `--upstream`, `--config`), symlink/1 MB validation guards, fail-closed `status` (`ok: !configError`) and explicit `--config` rejection on `probe`, plus `federation` in `windows-bridge-cli status` output.
+  - Added a compact, read-only, HTML-escaped federation status line (`#federationStatusRow` / `#federationStatusInline`) inside the `/ui` local operator console status block (`#oauthCard`).
+- **Spartina Federation Architecture Blueprint (`docs/SPARTINA-FEDERATION-ARCHITECTURE.md`)**:
+  - Documented Cloudflare Workers/DO relay vs. Vercel serverless isolation, `bridge.spartina.tech` mounting options (`PUBLIC_ORIGIN`), loopback `ssh -L` federation mapping, and the `v5.18.0` operator CLI runbook.
+- **Version Parity (`manifest.json`, `package*.json`, `bridge/*`, `native/desktop-commander/windows-full-mcp.mjs`, `docs/*`, `scripts/build-public-site.py`, `docs/figures/*`)**:
+  - Bumped extension, Bridge, `SERVER_VERSION`, flat MCP compatibility payload (`prepareCompatibilityPayload()`), public site builder, hero badges, Draw.io diagrams/SVGs, and docs to `5.18.0`.
+
 ## [5.17.0] - 2026-12-19
 
 ### Added & Fixed

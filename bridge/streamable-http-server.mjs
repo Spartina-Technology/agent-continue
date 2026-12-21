@@ -33,7 +33,7 @@ import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '5.17.0';
+const BRIDGE_VERSION = '5.18.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -1969,6 +1969,14 @@ export function createStreamableHttpBridge(options = {}) {
     const origin = publicBaseUrl || `http://127.0.0.1:${boundPort}`;
     const mcpUrl = `${origin}/mcp`;
     const promptText = buildDotMaintenancePrompt(mcpUrl, 'en');
+    const fedStatus = upstreamFederation?.getStatus?.() || null;
+    const fedUpstreams = Array.isArray(fedStatus?.upstreams) ? fedStatus.upstreams : [];
+    const fedUpstreamSuffix = fedUpstreams.length
+      ? ' (' + fedUpstreams.map(u => `${String(u.id || '')}: ${String(u.state || 'disabled')}`).join(', ') + ')'
+      : '';
+    const fedInlineText = (!fedStatus || !fedStatus.configPresent || !fedStatus.enabledCount)
+      ? `Disabled (opt-in)${fedUpstreamSuffix}`
+      : `Federated Upstreams: ${Number(fedStatus.enabledCount) || 0} enabled · ${Number(fedStatus.totalTools) || 0} tools${fedUpstreamSuffix}`;
     return `<!doctype html>
 <html lang="en" data-accent="ikb">
 <head>
@@ -2674,7 +2682,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.17.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.18.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -2799,6 +2807,7 @@ export function createStreamableHttpBridge(options = {}) {
         <p class="kv"><strong data-i18n="lblMcpUrl">MCP Endpoint:</strong> <code id="mcpUrl">${escapeHtml(mcpUrl)}</code></p>
         <p class="kv"><strong data-i18n="lblPin">OAuth 2.1 Operator PIN:</strong> <code id="pinValue">••••-••••-••••</code><button id="togglePinBtn" type="button" class="ghost inline-btn" data-i18n="revealPinBtn">Reveal PIN</button></p>
         <p class="kv"><strong data-i18n="lblScope">Scope / Sensitive Guard / Calls:</strong> <span id="accessScope">Full current-user access</span> · <span id="sensitiveGuard">Enabled</span> · <span id="callStats">0 / 0</span><button id="toggleCuBtn" type="button" class="ghost inline-btn">Computer Use: On</button></p>
+        <p class="kv" id="federationStatusRow"><strong data-i18n="lblFederation">Federation:</strong> <span id="federationStatusInline">${escapeHtml(fedInlineText)}</span></p>
         <div id="clientsList" class="kv">No external OAuth clients authorized yet.</div>
         <div class="cta-row cta-row-4" style="margin-top:12px">
           <button id="copyPinBtn" class="primary" type="button" data-i18n="copyPinBtn">Copy PIN</button>
@@ -2986,7 +2995,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.17.0',
+        eyebrow: '本地控制台 · V5.18.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -3043,6 +3052,7 @@ export function createStreamableHttpBridge(options = {}) {
         oauthTitle: 'OAuth 2.1 Operator PIN 与会话护栏',
         lblMcpUrl: 'MCP 地址:', lblPin: 'OAuth 2.1 Operator PIN:',
         lblScope: '权限范围 / 敏感保护 / 本次 HTTP 进程调用与拦截:',
+        lblFederation: '外部联邦:',
         copyUrlBtn: '复制 MCP URL', revealPinBtn: '显示 PIN', hidePinBtn: '隐藏 PIN',
         copyPinBtn: '复制 PIN', rotatePinBtn: '轮换 PIN', revokeBtn: '撤销全部会话',
         auditTitle: '最近工具调用审计（已脱敏）',
@@ -3074,7 +3084,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.17.0',
+        eyebrow: 'LOCAL CONSOLE · V5.18.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3131,6 +3141,7 @@ export function createStreamableHttpBridge(options = {}) {
         oauthTitle: 'OAuth 2.1 Operator PIN & Session Guardrails',
         lblMcpUrl: 'MCP Endpoint:', lblPin: 'OAuth 2.1 Operator PIN:',
         lblScope: 'Scope / Sensitive Guard / HTTP calls and blocks this run:',
+        lblFederation: 'Federation:',
         copyUrlBtn: 'Copy MCP URL', revealPinBtn: 'Reveal PIN', hidePinBtn: 'Hide PIN',
         copyPinBtn: 'Copy PIN', rotatePinBtn: 'Rotate PIN', revokeBtn: 'Revoke All Sessions',
         auditTitle: 'Recent Tool Audit Log (Sanitized)',
@@ -3266,6 +3277,19 @@ export function createStreamableHttpBridge(options = {}) {
           : ('Enabled ' + String(fed.enabledCount) + ' / ' + String(fed.upstreamCount || 0) + ' upstream(s) · ' + String(fed.totalTools || 0) + ' tool(s)');
       }
       const ups = Array.isArray(fed?.upstreams) ? fed.upstreams : [];
+      const inlineEl = document.getElementById('federationStatusInline');
+      if (inlineEl) {
+        const upSuffix = ups.length
+          ? ' (' + ups.map(u => String(u.id || '') + ': ' + String(u.state || 'disabled')).join(', ') + ')'
+          : '';
+        if (!fed || !fed.configPresent || !fed.enabledCount) {
+          inlineEl.textContent = (zh ? '已关闭（需显式启用）' : 'Disabled (opt-in)') + upSuffix;
+        } else {
+          inlineEl.textContent = (zh
+            ? ('已启用联邦上游: ' + String(fed.enabledCount) + ' 个 · ' + String(fed.totalTools || 0) + ' 个工具')
+            : ('Federated Upstreams: ' + String(fed.enabledCount) + ' enabled · ' + String(fed.totalTools || 0) + ' tools')) + upSuffix;
+        }
+      }
       for (const u of ups) {
         const pill = document.createElement('span');
         const cls = u.state === 'closed' ? 'doc-pass' : ((u.state === 'open' || u.state === 'invalid') ? 'doc-fail' : '');
@@ -3687,7 +3711,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.17.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.18.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
