@@ -37,7 +37,7 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '5.20.0' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '5.21.0' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 
 function redactSecret(raw, secretToken) {
@@ -668,7 +668,7 @@ export function buildSpartinaFederationTemplate() {
       },
       {
         id: 'spartina_video',
-        description: 'Spartina Video MCP (local SSH tunnel to 127.0.0.1:18010)',
+        description: 'Spartina Video MCP (local SSH tunnel to 127.0.0.1:18010; active Video Engine tunnel option uses :18020)',
         enabled: false,
         url: 'http://127.0.0.1:18010/mcp',
         auth: {
@@ -704,7 +704,7 @@ export function buildSpartinaFederationTemplate() {
         },
         allowTools: ['voice_*', 'tts_*', 'list_*', 'get_*', 'status', 'health'],
         denyTools: ['delete_*', 'destroy_*', 'admin_*'],
-        readOnlyTools: ['health', 'status'],
+        readOnlyTools: ['health', 'status', 'voice_health', 'voice_list_models', 'voice_get_capabilities'],
         maxTools: 32,
       },
       {

@@ -66,7 +66,8 @@ function Invoke-BridgeApi {
   param(
     [string]$Method,
     [string]$Path,
-    [int]$TimeoutSec = $script:pollTimeoutSec
+    [int]$TimeoutSec = $script:pollTimeoutSec,
+    [object]$Body = $null
   )
   $token = Get-LocalToken
   if (-not $token) {
@@ -78,12 +79,39 @@ function Invoke-BridgeApi {
     return $null
   }
   $livePort = Get-LiveBridgePort
+  $uri = "http://127.0.0.1:$livePort$Path"
+  $resp = $null
+  $respStream = $null
+  $reader = $null
   try {
-    $res = Invoke-RestMethod -Method $Method -Uri ("http://127.0.0.1:$livePort$Path") -Headers @{ 'X-Bridge-Local-Token' = $token } -TimeoutSec $TimeoutSec
+    $req = [System.Net.HttpWebRequest]::Create($uri)
+    $req.Method = $Method
+    $req.KeepAlive = $false
+    $req.Timeout = $TimeoutSec * 1000
+    $req.ReadWriteTimeout = $TimeoutSec * 1000
+    $req.Headers['X-Bridge-Local-Token'] = $token
+    if ($null -ne $Body -and $Method -ne 'GET' -and $Method -ne 'HEAD') {
+      $jsonBody = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Compress -Depth 8 }
+      $bytes = [System.Text.Encoding]::UTF8.GetBytes($jsonBody)
+      $req.ContentType = 'application/json'
+      $req.ContentLength = $bytes.Length
+      $reqStream = $req.GetRequestStream()
+      try {
+        $reqStream.Write($bytes, 0, $bytes.Length)
+      } finally {
+        $reqStream.Close()
+        $reqStream.Dispose()
+      }
+    }
+    $resp = $req.GetResponse()
+    $respStream = $resp.GetResponseStream()
+    $reader = New-Object System.IO.StreamReader($respStream, [System.Text.Encoding]::UTF8)
+    $raw = $reader.ReadToEnd()
     if ($Method -eq 'GET') {
       $script:lastGetError = ''
     }
-    return $res
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+    return ($raw | ConvertFrom-Json)
   } catch {
     if ($Method -ne 'GET') {
       Write-TrayLog "API $Method $Path failed: $($_.Exception.Message)" 'WARN'
@@ -93,6 +121,10 @@ function Invoke-BridgeApi {
       $script:lastGetError = $errMsg
     }
     return $null
+  } finally {
+    if ($null -ne $reader) { try { $reader.Close(); $reader.Dispose() } catch { } }
+    if ($null -ne $respStream) { try { $respStream.Close(); $respStream.Dispose() } catch { } }
+    if ($null -ne $resp) { try { $resp.Close(); $resp.Dispose() } catch { } }
   }
 }
 

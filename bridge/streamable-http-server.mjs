@@ -33,7 +33,7 @@ import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '5.20.0';
+const BRIDGE_VERSION = '5.21.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -65,21 +65,36 @@ function isPrivilegedExtensionGet(req, reqOrigin) {
     && req.headers['sec-fetch-mode'] === 'cors';
 }
 
-function readBody(req, maxBytes = MAX_BODY_BYTES) {
+function readBody(req, maxBytes = MAX_BODY_BYTES, { destroyOnLimit = true } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
     req.on('data', chunk => {
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('payload_too_large'));
-        req.destroy();
+        if (!settled) {
+          settled = true;
+          reject(new Error('payload_too_large'));
+          if (destroyOnLimit) req.destroy();
+          else req.resume();
+        }
         return;
       }
-      chunks.push(chunk);
+      if (!settled) chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks).toString('utf8'));
+      }
+    });
+    req.on('error', err => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -2740,7 +2755,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.20.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.21.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -3064,7 +3079,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.20.0',
+        eyebrow: '本地控制台 · V5.21.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -3161,7 +3176,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.20.0',
+        eyebrow: 'LOCAL CONSOLE · V5.21.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3871,7 +3886,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.20.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.21.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -4886,9 +4901,12 @@ export function createStreamableHttpBridge(options = {}) {
           }
           let body = {};
           try {
-            const raw = await readBody(req, 4096);
+            const raw = await readBody(req, 4096, { destroyOnLimit: false });
             if (raw && raw.trim()) body = JSON.parse(raw);
-          } catch {
+          } catch (err) {
+            if (err?.message === 'payload_too_large') {
+              return sendJson(res, 413, { ok: false, error: 'payload_too_large' }, { ...headers, Connection: 'close' });
+            }
             return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, headers);
           }
           if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -4914,12 +4932,13 @@ export function createStreamableHttpBridge(options = {}) {
               : `Upstream MCP probe reported error (${upstreamId || 'all'}).`,
             ...(probe.configError ? { detail: sanitizeAuditString(probe.configError, 160) } : {}),
           });
+          const probeFailureReason = probe.configError || (!probe.ok ? (probe.results?.find(r => !r?.ok)?.error || '') : '');
           security.recordAudit({
             principal: 'local-ui',
             toolName: 'federation_probe',
             args: { upstreamId: upstreamId || 'all' },
             outcome: probe.ok ? 'ok' : 'error',
-            reason: probe.configError || '',
+            reason: probeFailureReason,
             durationMs,
           });
           return sendJson(res, 200, { ...probe, status: upstreamFederation.getStatus() }, headers);

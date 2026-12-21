@@ -192,6 +192,9 @@ export async function launchMcpStdio({ installDir = null } = {}) {
   if (readOnly && path.relative(path.join(resolvedInstallDir,'bridge-policy.json'),process.env.AC_BRIDGE_POLICY_FILE)) {
     throw new Error('mcp_launcher_workspace_policy_mismatch');
   }
+  if (readOnly && path.relative(resolvedInstallDir, path.resolve(process.env.AC_BRIDGE_FEDERATION_DATA_DIR))) {
+    throw new Error('mcp_launcher_federation_dir_mismatch');
+  }
   const mod = await import(pathToFileURL(target.mcpEntry).href);
   if (readOnly && mod.WORKSPACE_READ_ONLY_V1 !== true) throw new Error('mcp_launcher_workspace_upgrade_required');
   if (typeof mod.startStdioServer !== 'function') {

@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.21.0] - 2026-12-21
+
+### Fixed
+- **Stdio Federation Argument Validation (M1):** `dispatchJsonRpc` federated `tools/call` now rejects explicit non-plain-object `arguments` (including `null`, arrays, and primitives) with JSON-RPC `-32602`, matching modern `2026-07-28` validation.
+- **Stdio Federation First-Frame Tracking (M2):** `startStdioServer` now checks `runtime.hasConfiguredFederation()` alongside `isFederatedToolNameSync()` so duplicate-ID and `notifications/cancelled` tracking engage on first-frame `2026-07-28` federated `tools/call` requests before `preloadFederation()` completes.
+- **Federation Probe API Status & Audit Reason (M3):** `POST /api/federation/probe` now returns HTTP `413 payload_too_large` when the request body exceeds 4096 bytes and records the first failing upstream error in `security.recordAudit` when `!probe.ok && !probe.configError`.
+- **Launcher Federation Data Dir Guard (M4):** `bridge/mcp-stdio-launcher.mjs` now rejects mismatched `AC_BRIDGE_FEDERATION_DATA_DIR` values in `readOnly` mode with `mcp_launcher_federation_dir_mismatch`.
+- **Post-Wait Policy Re-Check (M5):** Computer Use `waitForMs` polling loops (`desktop_focus_window`, batch UIA target, single UIA target) now re-check `Test-PolicyAllowed` once immediately after the polling loop exits when `waitForMs > 0`.
+- **Windows Tray Keep-Alive Fix:** `bridge/AgentContinueBridgeTray.ps1` `Invoke-BridgeApi` now uses `System.Net.HttpWebRequest` with `KeepAlive = $false` (and proper stream/response disposal) instead of `Invoke-RestMethod`, eliminating spurious `upgradeBlockers: ["connections"]` on PowerShell 5.1.
+
+### Changed
+- **Spartina Federation Template:** Added `voice_health`, `voice_list_models`, and `voice_get_capabilities` to `spartina_voice.readOnlyTools` and updated `spartina_video` description to note the active Video Engine tunnel option (`:18020`) while keeping the default URL backward-compatible.
+
 ## [5.20.0] - 2026-12-21
 
 ### Added & Hardened

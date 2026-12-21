@@ -2997,7 +2997,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '5.20.0-aaaaaaaaaaaa',
+    releaseId: '5.21.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3026,17 +3026,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '5.20.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '5.21.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.20.0');
-    assert.equal(extStatus.version, '5.20.0');
+    assert.equal(apiStatus.version, '5.21.0');
+    assert.equal(extStatus.version, '5.21.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.20.0');
+    assert.equal(extStatus.layers.L2_device.version, '5.21.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3084,9 +3084,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.20.0 markup
+    // /ui non-false-green guard and V5.21.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.20.0'));
+    assert.ok(uiHtml.includes('V5.21.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3626,7 +3626,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V5.20.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V5.21.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3636,7 +3636,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V5.20.0'));
+    assert.ok(uiHtml.includes('WINDOWS · V5.21.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -3737,12 +3737,16 @@ try {
     . ([scriptblock]::Create($fnAst.Extent.Text))
   }
   Set-Content -LiteralPath (Join-Path $tmpDir 'local-control-token.txt') -Value 'tok-test' -NoNewline
-  function Invoke-RestMethod {
-    param($Method, $Uri, $Headers, $TimeoutSec)
+  function Invoke-BridgeApi {
+    param($Method, $Path, $TimeoutSec = $script:pollTimeoutSec, $Body = $null)
     if ($TimeoutSec -ne 6) { throw "Unexpected TimeoutSec=$TimeoutSec" }
     $script:mockCalls++
     $next = $script:mockQueue[$script:mockCalls - 1]
-    if ($next -eq 'FAIL') { throw 'The operation has timed out. X-Bridge-Local-Token: supersecret123 Bearer abcdefghij' }
+    if ($next -eq 'FAIL') {
+      $script:lastGetError = 'The operation has timed out. X-Bridge-Local-Token: supersecret123 Bearer abcdefghij'
+      return $null
+    }
+    $script:lastGetError = ''
     return $next
   }
   $okObj = [pscustomobject]@{ tunnelMode = 'openai'; security = [pscustomobject]@{ paused = $false }; layers = [pscustomobject]@{ L3_transport = [pscustomobject]@{ anyChannelReady = $true } }; capabilities = [pscustomobject]@{ activeTools = 26 } }
@@ -3918,4 +3922,60 @@ test('GET /api/logs summary exposes additive audit telemetry (auditOkCount, P50/
   assert.ok(uiHtml.includes('id="auditLatencyStat"'));
   assert.ok(uiHtml.includes('id="auditTopToolsStat"'));
   assert.equal(uiHtml.includes('innerHTML'), false);
+});
+
+test('v5.21.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mode and tray disables KeepAlive', async () => {
+  const { launchMcpStdio } = await import('./mcp-stdio-launcher.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-launch-'));
+  const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-other-'));
+  const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
+  const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
+  try {
+    const releaseId = '5.21.0-test';
+    const relRoot = path.join(tmpDir, 'releases', releaseId);
+    const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
+    const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
+    fs.mkdirSync(path.dirname(mcpDest), { recursive: true });
+    fs.mkdirSync(path.dirname(secDest), { recursive: true });
+    const mcpBytes = fs.readFileSync(path.resolve('native/desktop-commander/windows-full-mcp.mjs'));
+    const secBytes = fs.readFileSync(path.resolve('bridge/mcp-security.mjs'));
+    fs.writeFileSync(mcpDest, mcpBytes);
+    fs.writeFileSync(secDest, secBytes);
+    const manifestObj = {
+      schemaVersion: 1,
+      releaseId,
+      workspacePolicyVersion: 1,
+      files: {
+        'native/desktop-commander/windows-full-mcp.mjs': crypto.createHash('sha256').update(mcpBytes).digest('hex'),
+        'bridge/mcp-security.mjs': crypto.createHash('sha256').update(secBytes).digest('hex'),
+      },
+    };
+    const manifestBytes = Buffer.from(JSON.stringify(manifestObj), 'utf8');
+    fs.writeFileSync(path.join(relRoot, 'release-manifest.json'), manifestBytes);
+    fs.writeFileSync(path.join(tmpDir, 'current-release.json'), JSON.stringify({
+      schemaVersion: 1,
+      releaseId,
+      relativeRoot: `releases/${releaseId}`,
+      manifestSha256: crypto.createHash('sha256').update(manifestBytes).digest('hex'),
+    }));
+    fs.writeFileSync(path.join(tmpDir, 'bridge-config.json'), JSON.stringify({ workspaceReadOnly: true }));
+    process.env.AC_BRIDGE_POLICY_FILE = path.join(tmpDir, 'bridge-policy.json');
+    process.env.AC_BRIDGE_FEDERATION_DATA_DIR = otherDir;
+    await assert.rejects(
+      () => launchMcpStdio({ installDir: tmpDir }),
+      /mcp_launcher_federation_dir_mismatch/,
+    );
+  } finally {
+    if (prevFedDir === undefined) delete process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
+    else process.env.AC_BRIDGE_FEDERATION_DATA_DIR = prevFedDir;
+    if (prevPolicy === undefined) delete process.env.AC_BRIDGE_POLICY_FILE;
+    else process.env.AC_BRIDGE_POLICY_FILE = prevPolicy;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(otherDir, { recursive: true, force: true });
+  }
+
+  const trayPs = fs.readFileSync(path.resolve('bridge/AgentContinueBridgeTray.ps1'), 'utf8');
+  assert.equal(trayPs.includes('Invoke-RestMethod'), false, 'Tray must not use Invoke-RestMethod (PS 5.1 Keep-Alive bug)');
+  assert.ok(trayPs.includes('$req.KeepAlive = $false'), 'Tray HttpWebRequest must disable KeepAlive');
+  assert.ok(trayPs.includes('HttpWebRequest]::Create'), 'Tray must use HttpWebRequest');
 });

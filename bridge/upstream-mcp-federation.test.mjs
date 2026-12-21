@@ -1184,6 +1184,13 @@ test('validateUpstreamConfigObject, buildSpartinaFederationTemplate, and probeUp
   for (const id of expectedIds) {
     assert.ok(tpl.upstreams.some(u => u.id === id), `Template missing ${id}`);
   }
+  const voiceTpl = tpl.upstreams.find(u => u.id === 'spartina_voice');
+  for (const ro of ['voice_health', 'voice_list_models', 'voice_get_capabilities']) {
+    assert.ok(voiceTpl.readOnlyTools.includes(ro), `spartina_voice.readOnlyTools missing ${ro}`);
+  }
+  const videoTpl = tpl.upstreams.find(u => u.id === 'spartina_video');
+  assert.equal(videoTpl.url, 'http://127.0.0.1:18010/mcp');
+  assert.match(videoTpl.description, /:18020/);
   const tplVal = validateUpstreamConfigObject(tpl);
   assert.equal(tplVal.ok, true, JSON.stringify(tplVal.errors));
   assert.deepEqual(tplVal.errors, []);
@@ -1510,9 +1517,33 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 5.20.0
+  // Confirm upstream received clientInfo version 5.21.0
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '5.20.0');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '5.21.0');
+
+  // 4b. Oversized probe body returns 413 payload_too_large (v5.21.0 M3)
+  const bigRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ upstreamId: 'a'.repeat(5000) }),
+  });
+  assert.equal(bigRes.status, 413);
+  assert.equal((await bigRes.json()).error, 'payload_too_large');
+
+  // 4c. Failing upstream probe records first failing error in audit reason (v5.21.0 M3)
+  await mockUpstream.close();
+  const failProbeRes = await fetch(`${base}/api/federation/probe`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ upstreamId: 'mock_srv' }),
+  });
+  assert.equal(failProbeRes.status, 200);
+  const failProbeJson = await failProbeRes.json();
+  assert.equal(failProbeJson.ok, false);
+  const logsAfterFail = await (await fetch(`${base}/api/logs?limit=50`, { headers: localHeaders })).json();
+  const failAudit = logsAfterFail.audit.find(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'error');
+  assert.ok(failAudit, 'Expected failing federation_probe audit entry');
+  assert.ok(failAudit.reason && failAudit.reason.length > 0, `Expected non-empty audit reason, got ${JSON.stringify(failAudit)}`);
 
   // 5. /ui includes #probeFederationBtn, #federationProbeOut, bilingual share note, and zero innerHTML
   const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();

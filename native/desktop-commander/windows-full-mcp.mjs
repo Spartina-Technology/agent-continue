@@ -19,7 +19,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '5.20.0';
+export const SERVER_VERSION = '5.21.0';
 export const DESKTOP_BROWSER_CHANNELS = Object.freeze([
   'default',
   'chrome',
@@ -1980,6 +1980,16 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return federationLoadPromise;
   }
 
+  function hasConfiguredFederation() {
+    if (upstreamFederation) return true;
+    if (!federationDataDir || federationImportUnavailable) return false;
+    try {
+      return fs.existsSync(path.join(federationDataDir, 'upstream-mcps.json'));
+    } catch {
+      return false;
+    }
+  }
+
   function preloadFederation() {
     return ensureFederationLoaded().catch(() => null);
   }
@@ -3367,6 +3377,13 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  Start-Sleep -Milliseconds $sleepMs',
       '}',
       'if ($target -eq [IntPtr]::Zero) { Throw-StructuredCuError "window_not_found" "No matching desktop window found. Call desktop_list_windows to refresh window handles." ([IntPtr]::Zero) $true }',
+      'if ([int]$p.waitForMs -gt 0) {',
+      '  $polAfter = Test-PolicyAllowed',
+      '  if (-not $polAfter.allowed) {',
+      '    $polMsg = if ($polAfter.reason -eq "bridge_paused") { "Bridge paused while waiting for window (Kill Switch active)." } elseif ($polAfter.reason -eq "computer_use_disabled") { "Desktop Computer Use disabled while waiting for window." } else { "Bridge policy unreadable while waiting for window (fail-closed)." }',
+      '    Throw-StructuredCuError ([string]$polAfter.reason) $polMsg ([IntPtr]::Zero) $false',
+      '  }',
+      '}',
       '$focused = [ACFocusWin32]::FocusWindow($target, [bool]$p.restore)',
       '$r = New-Object ACFocusWin32+RECT; [void][ACFocusWin32]::GetWindowRect($target, [ref]$r)',
       '[uint32]$fpid = 0; [void][ACFocusWin32]::GetWindowThreadProcessId($target, [ref]$fpid)',
@@ -3686,6 +3703,13 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '        }',
       '        if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
       '        if ($null -eq $pool) { Throw-StructuredCuError "uia_target_not_found" ("No matching UIA target element found at index " + $wantIdx + ".") $hw $true }',
+      '        if ($tWaitMs -gt 0) {',
+      '          $polAfter = Test-PolicyAllowed',
+      '          if (-not $polAfter.allowed) {',
+      '            $polMsg = if ($polAfter.reason -eq "bridge_paused") { "Bridge paused mid-batch (Kill Switch active)." } elseif ($polAfter.reason -eq "computer_use_disabled") { "Desktop Computer Use disabled mid-batch by local operator." } else { "Bridge policy unreadable mid-batch (fail-closed)." }',
+      '            Throw-StructuredCuError ([string]$polAfter.reason) $polMsg ([IntPtr]::Zero) $false',
+      '          }',
+      '        }',
       '        $targetEl = $pool[$wantIdx]',
       '        $tCur = $targetEl.Current',
       '        $tType = try { ($tCur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
@@ -4017,6 +4041,13 @@ export function createWindowsFullMcpRuntime(options = {}) {
       '  }',
       '  if ($hw -eq [IntPtr]::Zero -or -not [ACInputWin32]::IsWindow($hw)) { Throw-StructuredCuError "window_not_found" ("Target window is unavailable for UI Automation (hwnd=" + $hw.ToInt64() + " closed or invalid). Call desktop_list_windows to refresh window handles.") ([IntPtr]::Zero) $true }',
       '  if ($null -eq $pool) { Throw-StructuredCuError "uia_target_not_found" ("No matching UIA target element found at index " + $wantIdx + ".") $hw $true }',
+      '  if ($tWaitMs -gt 0) {',
+      '    $polAfter = Test-PolicyAllowed',
+      '    if (-not $polAfter.allowed) {',
+      '      $polMsg = if ($polAfter.reason -eq "bridge_paused") { "Bridge paused while waiting for UIA target (Kill Switch active)." } elseif ($polAfter.reason -eq "computer_use_disabled") { "Desktop Computer Use disabled while waiting for UIA target." } else { "Bridge policy unreadable while waiting for UIA target (fail-closed)." }',
+      '      Throw-StructuredCuError ([string]$polAfter.reason) $polMsg ([IntPtr]::Zero) $false',
+      '    }',
+      '  }',
       '  $targetEl = $pool[$wantIdx]',
       '  $tCur = $targetEl.Current',
       '  $tType = try { ($tCur.ControlType.ProgrammaticName -replace "^ControlType\\.", "") } catch { "Unknown" }',
@@ -4439,11 +4470,12 @@ export function createWindowsFullMcpRuntime(options = {}) {
     }
     if (msg.method === 'tools/call') {
       const toolName = msg.params?.name;
-      const rawArgs = msg.params?.arguments ?? {};
+      const hasArgs = msg.params?.arguments !== undefined;
+      const rawArgs = hasArgs ? msg.params.arguments : {};
       if (typeof toolName === 'string' && toolName.includes('__')) {
         const fed = await ensureFederationLoaded();
         if (fed?.isFederatedTool?.(toolName)) {
-          if (!isPlainJsonObject(rawArgs)) {
+          if (hasArgs && !isPlainJsonObject(rawArgs)) {
             return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid tool name or arguments.' } };
           }
           if (rawArgs.taskId !== undefined && (typeof rawArgs.taskId !== 'string' || !TASK_ID_RE.test(rawArgs.taskId))) {
@@ -4758,6 +4790,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     hasRunningChildren,
     releasePendingIdempotencyLock,
     preloadFederation,
+    hasConfiguredFederation,
     isFederatedToolNameSync,
   };
 }
@@ -4938,9 +4971,12 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
         writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing);
         return;
       }
-      const inspectTarget = (parsed?.method === 'tools/call' &&
-        runtime.isFederatedToolNameSync?.(parsed?.params?.name) &&
-        (parsed?.params?.arguments === undefined || isPlainJsonObject(parsed.params.arguments)))
+      const isCandidateFederatedCall = parsed?.method === 'tools/call' &&
+        typeof parsed?.params?.name === 'string' &&
+        parsed.params.name.includes('__') &&
+        (parsed?.params?.arguments === undefined || isPlainJsonObject(parsed.params.arguments)) &&
+        (runtime.isFederatedToolNameSync?.(parsed.params.name) || runtime.hasConfiguredFederation?.());
+      const inspectTarget = isCandidateFederatedCall
         ? { ...parsed, params: { ...parsed.params, name: 'echo', arguments: { message: 'x' } } }
         : parsed;
       const protocol = inspectMcpRequest(inspectTarget);
