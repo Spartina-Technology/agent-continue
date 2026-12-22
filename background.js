@@ -332,6 +332,18 @@ let activityClearBarrier = Promise.resolve();
 let activityStorageWrite = Promise.resolve();
 let activityDiscardPrevious = false;
 const activityEvents = [];
+let incidentStatsDraining = false;
+let incidentStatsStorageWrite = Promise.resolve();
+const incidentStatsEvents = [];
+const activeKeepWarmTabs = new Set();
+const desiredKeepWarmTabs = new Set();
+const autoDiscardProtectAt = new Map();
+const AUTO_DISCARD_PROTECT_COOLDOWN_MS = 10_000;
+const pendingDiscardWakeTabIds = new Map();
+const DISCARD_WAKE_TTL_MS = 120_000;
+const orphanWakeAttempts = new Map();
+const ORPHAN_WAKE_COOLDOWN_MS = 60_000;
+const spaRebindTimers = new Map();
 /* @cws-device-start */
 const nativeBridgeDiagnosticTimes = new Map();
 /* @cws-device-end */
@@ -701,7 +713,7 @@ async function newDeliveryTrace() {
   const epoch = diagnosticEpoch;
   try {
     const observed = await Promise.race([chrome.storage.local.get('deliveryDiagnostics'),
-      new Promise(resolve => { timer = setTimeout(() => resolve(null), 250); })]);
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000); })]);
     if (epoch !== diagnosticEpoch) return null;
     if (!observed) { diagnosticFailure(epoch); return null; }
     const stored = observed.deliveryDiagnostics;
@@ -715,8 +727,14 @@ function deliveryProgress(pending, patch = {}, flush = false) {
   if (!pending?.trace) return;
   const now = Date.now();
   const before = `${pending.trace.stage}:${pending.trace.reason}`;
+  const beforeDomWrites = pending.trace.counters?.domWrites || 0;
+  const beforeFillCalls = pending.trace.counters?.fillCalls || 0;
+  const beforeModelWrites = pending.trace.counters?.modelWrites || 0;
   pending.trace = updateDeliveryTrace(pending.trace, { ...patch, stage: patch.stage ?? pending.stage }, now);
-  if (flush || before !== `${pending.trace.stage}:${pending.trace.reason}` || now - (pending.lastTraceWrite || 0) >= 10000) {
+  const writesAdvanced = (pending.trace.counters?.domWrites || 0) !== beforeDomWrites
+    || (pending.trace.counters?.fillCalls || 0) !== beforeFillCalls
+    || (pending.trace.counters?.modelWrites || 0) !== beforeModelWrites;
+  if (flush || before !== `${pending.trace.stage}:${pending.trace.reason}` || writesAdvanced || now - (pending.lastTraceWrite || 0) >= 10000) {
     pending.lastTraceWrite = now;
     if (!pending.traceTimer) pending.traceTimer = setTimeout(() => {
       pending.traceTimer = null; void persistDeliveryTrace(pending.trace, pending.diagnosticEpoch);
@@ -727,7 +745,7 @@ function deliveryCounter(pending, name, increment = 1) {
   if (!pending?.trace) return;
   deliveryProgress(pending, { counters: { [name]: (pending.trace.counters?.[name] || 0) + increment } });
 }
-function pageProgress(pending, progress, source) {
+function pageProgress(pending, progress, source, flush = false) {
   if (!pending || !progress || typeof progress !== 'object') return;
   if (progress.observations?.manualPending === true
       || Number.isSafeInteger(progress.counters?.manualIntents) && progress.counters.manualIntents > 0) pending.manualSubmission = true;
@@ -756,7 +774,7 @@ function pageProgress(pending, progress, source) {
     if (progress.stage) pending.stage = progress.stage;
     patch.stage = progress.stage; patch.reason = progress.reason;
   }
-  deliveryProgress(pending, patch);
+  deliveryProgress(pending, patch, flush);
 }
 
 function transact(callback) {
@@ -895,7 +913,14 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
   const stored = result.value.logs;
   const logs = !activityDiscardPrevious && Array.isArray(stored) ? stored.filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry)
     && Number.isFinite(entry.at) && typeof entry.event === 'string' && entry.event.length > 0 && typeof entry.message === 'string') : [];
-  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only'];
+  const entry = normalizeActivityLogEntry(event, message, diagnostic, at);
+  const write = chrome.storage.local.set({ logs: [...logs.slice(-199), entry] });
+  activityStorageWrite = write;
+  await write;
+  if (epoch === activityEpoch) activityDiscardPrevious = false;
+}
+function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.now()) {
+  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only'];
   const targetKinds = ['dot', 'chatgpt', 'gemini', 'claude'];
   const runKinds = ['send', 'takeover-reply', 'reply-check', 'approval-check', 'check'];
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
@@ -955,23 +980,30 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
       if (typeof diagnostic[key] === 'boolean') detail.diagnostic[key] = diagnostic[key];
     }
   }
-  const write = chrome.storage.local.set({ logs: [...logs.slice(-199), { at, event, message, ...detail }] });
+  return { at, event, message, ...detail };
+}
+async function logEventBatch(entries, epoch = activityEpoch, expectedClearBarrier = activityClearBarrier) {
+  if (!Array.isArray(entries) || !entries.length) return;
+  const result = await readUntilInvalidated(() => chrome.storage.local.get('logs'), activityReadInvalidation);
+  if (result.invalidated || epoch !== activityEpoch || expectedClearBarrier !== activityClearBarrier) return;
+  if (result.error) throw result.error;
+  const stored = result.value.logs;
+  const logs = !activityDiscardPrevious && Array.isArray(stored) ? stored.filter(entry => entry && typeof entry === 'object' && !Array.isArray(entry)
+    && Number.isFinite(entry.at) && typeof entry.event === 'string' && entry.event.length > 0 && typeof entry.message === 'string') : [];
+  const normalizedEntries = entries.map(entry => normalizeActivityLogEntry(entry.event, entry.message, entry.diagnostic, entry.at));
+  const write = chrome.storage.local.set({ logs: [...logs, ...normalizedEntries].slice(-200) });
   activityStorageWrite = write;
   await write;
   if (epoch === activityEpoch) activityDiscardPrevious = false;
 }
-async function persistIncidentLogAndStats(event, message, diagnostic, at, epoch) {
-  if (epoch !== activityEpoch || activityDiscardPrevious || event === 'timing-diagnostics') return;
+async function persistIncidentLogAndStatsBatch(entries, epoch = activityEpoch, expectedClearBarrier = activityClearBarrier) {
+  if (!Array.isArray(entries) || !entries.length || epoch !== activityEpoch || expectedClearBarrier !== activityClearBarrier || activityDiscardPrevious) return;
   try {
     const result = await readUntilInvalidated(() => chrome.storage.local.get(['incidentLogs', 'activityStats']), activityReadInvalidation);
-    if (result.invalidated || epoch !== activityEpoch || activityDiscardPrevious || result.error) return;
-    const isIncident = !['sent', 'manual-sent'].includes(event)
-      && !(event === 'bridge-heal' && (diagnostic?.code === 'bridge-healthy' || diagnostic?.code === 'bridge-paused'));
+    if (result.invalidated || epoch !== activityEpoch || expectedClearBarrier !== activityClearBarrier || activityDiscardPrevious || result.error) return;
     const prevIncidents = Array.isArray(result.value?.incidentLogs)
       ? result.value.incidentLogs.filter(e => e && typeof e === 'object' && !Array.isArray(e) && Number.isFinite(e.at) && typeof e.event === 'string' && typeof e.message === 'string')
       : [];
-    const entry = { at, event, message, ...(diagnostic ? { diagnostic } : {}) };
-    const nextIncidents = isIncident ? [...prevIncidents.slice(-199), entry] : prevIncidents;
     const rawStats = result.value?.activityStats && typeof result.value.activityStats === 'object' && !Array.isArray(result.value.activityStats)
       ? result.value.activityStats : {};
     const copyCounts = obj => {
@@ -989,30 +1021,92 @@ async function persistIncidentLogAndStats(event, message, diagnostic, at, epoch)
     const countsByCode = copyCounts(rawStats.countsByCode);
     const pauseByCode = copyCounts(rawStats.pauseByCode);
     const exceptionByKind = copyCounts(rawStats.exceptionByKind);
-    countsByEvent[event] = (countsByEvent[event] || 0) + 1;
-    const code = typeof diagnostic?.code === 'string' ? diagnostic.code : null;
-    if (code) {
-      countsByCode[code] = (countsByCode[code] || 0) + 1;
-      if (['paused', 'unconfirmed', 'blocked', 'interrupted', 'limit-reached', 'queue-complete', 'marker-reached', 'scheduler-error'].includes(event)) {
-        pauseByCode[code] = (pauseByCode[code] || 0) + 1;
+    let firstEventAt = Number.isFinite(rawStats.firstEventAt) && rawStats.firstEventAt >= 0 ? rawStats.firstEventAt : null;
+    let lastEventAt = Number.isFinite(rawStats.lastEventAt) ? rawStats.lastEventAt : null;
+    let totalLogged = Number.isSafeInteger(rawStats.totalLogged) && rawStats.totalLogged >= 0 ? rawStats.totalLogged : 0;
+    const addedIncidents = [];
+    let processed = 0;
+    for (const item of entries) {
+      const { event, message, diagnostic, at } = item;
+      if (event === 'timing-diagnostics') continue;
+      processed++;
+      const isIncident = !['sent', 'manual-sent'].includes(event)
+        && !(event === 'bridge-heal' && (diagnostic?.code === 'bridge-healthy' || diagnostic?.code === 'bridge-paused'));
+      if (isIncident) {
+        addedIncidents.push({ at, event, message, ...(diagnostic ? { diagnostic } : {}) });
       }
-      if (event === 'exception-detected') {
-        exceptionByKind[code] = (exceptionByKind[code] || 0) + 1;
+      countsByEvent[event] = (countsByEvent[event] || 0) + 1;
+      const code = typeof diagnostic?.code === 'string' ? diagnostic.code : null;
+      if (code) {
+        countsByCode[code] = (countsByCode[code] || 0) + 1;
+        if (['paused', 'unconfirmed', 'blocked', 'interrupted', 'limit-reached', 'queue-complete', 'marker-reached', 'scheduler-error'].includes(event)) {
+          pauseByCode[code] = (pauseByCode[code] || 0) + 1;
+        }
+        if (event === 'exception-detected') {
+          exceptionByKind[code] = (exceptionByKind[code] || 0) + 1;
+        }
       }
+      firstEventAt = firstEventAt === null ? at : Math.min(firstEventAt, at);
+      lastEventAt = lastEventAt === null ? at : Math.max(lastEventAt, at);
+      totalLogged += 1;
     }
+    if (!processed) return;
+    const nextIncidents = addedIncidents.length ? [...prevIncidents, ...addedIncidents].slice(-200) : prevIncidents;
     const nextStats = {
-      firstEventAt: Number.isFinite(rawStats.firstEventAt) && rawStats.firstEventAt >= 0 ? Math.min(rawStats.firstEventAt, at) : at,
-      lastEventAt: Number.isFinite(rawStats.lastEventAt) ? Math.max(rawStats.lastEventAt, at) : at,
-      totalLogged: (Number.isSafeInteger(rawStats.totalLogged) && rawStats.totalLogged >= 0 ? rawStats.totalLogged : 0) + 1,
+      firstEventAt,
+      lastEventAt,
+      totalLogged,
       countsByEvent,
       countsByCode,
       pauseByCode,
       exceptionByKind,
     };
-    const write = chrome.storage.local.set({ ...(isIncident ? { incidentLogs: nextIncidents } : {}), activityStats: nextStats });
-    activityStorageWrite = write;
+    if (epoch !== activityEpoch || expectedClearBarrier !== activityClearBarrier || activityDiscardPrevious) return;
+    const write = chrome.storage.local.set({ ...(addedIncidents.length ? { incidentLogs: nextIncidents } : {}), activityStats: nextStats });
+    incidentStatsStorageWrite = write;
     await write;
   } catch { /* Incident log persistence never affects main activity logs or sending. */ }
+}
+async function persistIncidentLogAndStats(event, message, diagnostic, at, epoch) {
+  return persistIncidentLogAndStatsBatch([{ event, message, diagnostic, at, epoch }], epoch, activityClearBarrier);
+}
+function enqueueIncidentStats(entries) {
+  let added = false;
+  for (const entry of entries) {
+    if (entry.epoch !== activityEpoch || entry.event === 'timing-diagnostics') continue;
+    incidentStatsEvents.push({
+      event: entry.event,
+      message: entry.message,
+      diagnostic: entry.diagnostic,
+      at: entry.at,
+      epoch: entry.epoch,
+    });
+    while (incidentStatsEvents.length > 200) incidentStatsEvents.shift();
+    added = true;
+  }
+  if (added) void drainIncidentStats();
+}
+async function drainIncidentStats() {
+  if (incidentStatsDraining) return;
+  incidentStatsDraining = true;
+  try {
+    while (incidentStatsEvents.length) {
+      const barrier = activityClearBarrier;
+      await barrier.catch(() => undefined);
+      if (barrier !== activityClearBarrier) continue;
+      const batchEpoch = activityEpoch;
+      const batch = [];
+      while (incidentStatsEvents.length) {
+        const item = incidentStatsEvents.shift();
+        if (item && item.epoch === batchEpoch) batch.push(item);
+      }
+      if (!batch.length) continue;
+      await persistIncidentLogAndStatsBatch(batch, batchEpoch, barrier);
+    }
+  } finally {
+    incidentStatsDraining = false;
+    if (incidentStatsEvents.length) void drainIncidentStats();
+  }
 }
 async function drainActivityEvents() {
   if (activityDraining) return;
@@ -1022,17 +1116,25 @@ async function drainActivityEvents() {
       const barrier = activityClearBarrier;
       await barrier.catch(() => undefined);
       if (barrier !== activityClearBarrier) continue;
-      const entry = activityEvents.shift();
-      if (!entry) break;
+      const batchEpoch = activityEpoch;
+      const batch = [];
+      while (activityEvents.length) {
+        const entry = activityEvents.shift();
+        if (!entry) break;
+        if (entry.epoch === batchEpoch) batch.push(entry);
+        else entry.resolve();
+      }
+      if (!batch.length) continue;
+      let succeeded = false;
       try {
-        if (entry.epoch === activityEpoch) {
-          await logEvent(entry.event, entry.message, entry.diagnostic, entry.epoch, entry.at);
-          if (entry.epoch === activityEpoch && entry.event !== 'timing-diagnostics') {
-            await persistIncidentLogAndStats(entry.event, entry.message, entry.diagnostic, entry.at, entry.epoch);
-          }
-        }
-      } catch { diagnosticFailure(entry.diagnosticEpoch); }
-      finally { entry.resolve(); }
+        await logEventBatch(batch, batchEpoch, barrier);
+        succeeded = true;
+      } catch {
+        for (const entry of batch) diagnosticFailure(entry.diagnosticEpoch);
+      } finally {
+        if (succeeded) enqueueIncidentStats(batch);
+        for (const entry of batch) entry.resolve();
+      }
     }
   } finally {
     activityDraining = false;
@@ -1065,13 +1167,18 @@ function clearActivityLog() {
   nativeBridgeDiagnosticTimes.clear();
   /* @cws-device-end */
   for (const entry of activityEvents.splice(0)) entry.resolve();
+  incidentStatsEvents.splice(0);
   const priorWrite = activityStorageWrite;
-  activityClearBarrier = Promise.all([activityClearBarrier.catch(() => undefined), priorWrite.catch(() => undefined)])
-    .then(async () => {
-      await chrome.storage.local.remove('logs');
-      await chrome.storage.local.remove(['incidentLogs', 'activityStats']).catch(() => undefined);
-      if (epoch === activityEpoch) activityDiscardPrevious = false;
-    });
+  const priorIncidentWrite = incidentStatsStorageWrite;
+  activityClearBarrier = Promise.all([
+    activityClearBarrier.catch(() => undefined),
+    priorWrite.catch(() => undefined),
+    priorIncidentWrite.catch(() => undefined),
+  ]).then(async () => {
+    await chrome.storage.local.remove('logs');
+    await chrome.storage.local.remove(['incidentLogs', 'activityStats']).catch(() => undefined);
+    if (epoch === activityEpoch) activityDiscardPrevious = false;
+  });
   return activityClearBarrier;
 }
 async function updateBadge(job) {
@@ -1453,6 +1560,91 @@ async function restoreDiscard(job) {
     return tab?.autoDiscardable === job.originalAutoDiscardable;
   } catch { return false; }
 }
+function syncTabKeepWarm(tabId, active) {
+  if (!Number.isInteger(tabId)) return;
+  if (active) {
+    desiredKeepWarmTabs.add(tabId);
+    while (desiredKeepWarmTabs.size > 64) desiredKeepWarmTabs.delete(desiredKeepWarmTabs.values().next().value);
+    try {
+      Promise.resolve(chrome.tabs?.sendMessage?.(tabId, { type: 'AC_KEEP_WARM', active: true }))
+        .then(resp => {
+          if (resp?.ok === true && resp?.keepWarm === true) {
+            if (!desiredKeepWarmTabs.has(tabId)) {
+              try {
+                Promise.resolve(chrome.tabs?.sendMessage?.(tabId, { type: 'AC_KEEP_WARM', active: false })).catch(() => undefined);
+              } catch {}
+              return;
+            }
+            activeKeepWarmTabs.add(tabId);
+            while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
+          }
+        }, () => undefined);
+    } catch {}
+    return;
+  }
+  desiredKeepWarmTabs.delete(tabId);
+  if (!activeKeepWarmTabs.delete(tabId)) return;
+  try {
+    Promise.resolve(chrome.tabs?.sendMessage?.(tabId, { type: 'AC_KEEP_WARM', active: false })).catch(() => undefined);
+  } catch {}
+}
+function prunePendingDiscardWakes(now = Date.now()) {
+  for (const [id, entry] of pendingDiscardWakeTabIds) {
+    if (!entry || !Number.isFinite(entry.at) || now - entry.at > DISCARD_WAKE_TTL_MS) {
+      pendingDiscardWakeTabIds.delete(id);
+    }
+  }
+  while (pendingDiscardWakeTabIds.size > 32) {
+    pendingDiscardWakeTabIds.delete(pendingDiscardWakeTabIds.keys().next().value);
+  }
+}
+function recordPendingDiscardWake(tabId, jobId, version) {
+  if (!Number.isInteger(tabId) || typeof jobId !== 'string') return;
+  const now = Date.now();
+  prunePendingDiscardWakes(now);
+  pendingDiscardWakeTabIds.set(tabId, { at: now, jobId, version, completed: false });
+}
+function clearSpaRebindTimer(tabId = null) {
+  if (tabId === null) {
+    for (const timer of spaRebindTimers.values()) clearTimeout(timer);
+    spaRebindTimers.clear();
+    return;
+  }
+  const existing = spaRebindTimers.get(tabId);
+  if (existing !== undefined) {
+    clearTimeout(existing);
+    spaRebindTimers.delete(tabId);
+  }
+}
+function canAttemptOrphanWake(tabId, now = Date.now()) {
+  for (const [id, at] of orphanWakeAttempts) {
+    if (!Number.isFinite(at) || now - at >= ORPHAN_WAKE_COOLDOWN_MS * 2) {
+      orphanWakeAttempts.delete(id);
+    }
+  }
+  const prev = orphanWakeAttempts.get(tabId);
+  if (Number.isFinite(prev) && now - prev < ORPHAN_WAKE_COOLDOWN_MS) return false;
+  orphanWakeAttempts.delete(tabId);
+  orphanWakeAttempts.set(tabId, now);
+  while (orphanWakeAttempts.size > 64) {
+    orphanWakeAttempts.delete(orphanWakeAttempts.keys().next().value);
+  }
+  return true;
+}
+function scheduleFastWakeRun(jobId, version, wakeAt) {
+  const delayMs = Math.max(0, wakeAt - Date.now());
+  setTimeout(() => {
+    if (version !== intentVersion) return;
+    const remaining = wakeAt - Date.now();
+    if (remaining > 0 && remaining <= 50) {
+      setTimeout(() => {
+        if (version === intentVersion) runRound(false, jobId, version).catch(() => undefined);
+      }, remaining);
+      return;
+    }
+    runRound(false, jobId, version).catch(() => undefined);
+  }, delayMs);
+}
 function hasDeliveryEvidence(delivery) {
   return Boolean(delivery?.retired.some(item => item.manualSubmission || item.confirmedReceipt
     || item.dispatched || item.commitUncertain));
@@ -1477,7 +1669,12 @@ function hasInterruptedSubmission(job) {
     || [...pendingPageResults.values()].some(pending => pending.manualSubmission && evidenceMatchesJob(pending, job));
 }
 async function pauseLocked(job, message, event = 'paused', diagnostic = null, interruptedTarget = false) {
-  if (!job) { await syncAlarm(null); await syncPower(null); await updateBadge(null); return null; }
+  if (!job) {
+    clearSpaRebindTimer();
+    pendingDiscardWakeTabIds.clear();
+    for (const id of [...activeKeepWarmTabs]) syncTabKeepWarm(id, false);
+    await syncAlarm(null); await syncPower(null); await updateBadge(null); return null;
+  }
   if (job.phase === 'sending' && typeof job.runId === 'string') addRevokedRun(job.runId);
   const pendingForRun = [...pendingPageResults.values()].filter(pending => pending.runId === job.runId
     || pending.retiredForReplacement && evidenceMatchesJob(pending, job));
@@ -1662,6 +1859,9 @@ async function pauseLocked(job, message, event = 'paused', diagnostic = null, in
   }
   try { await syncAlarm(paused); } catch { /* A stale alarm cannot authorize a paused task. */ }
   await syncPower(paused);
+  clearSpaRebindTimer();
+  pendingDiscardWakeTabIds.clear();
+  if (Number.isInteger(job.tabId)) syncTabKeepWarm(job.tabId, false);
   if (await restoreDiscard(job) && paused.autoDiscardableChanged) {
     paused.autoDiscardableChanged = false;
     await setJob(paused);
@@ -1831,8 +2031,9 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               const neverEnteredPage = !everSawDocumentOrRunning && !pending.documentId && !pending.dispatched
                 && !pending.mainCommitAdmitted && !pending.mainCommitPending && !pending.commitUncertain
                 && !pending.manualSubmission && !pending.confirmedReceipt;
-              const resolvePreAdmissionBusy = message => {
+              const resolvePreAdmissionBusy = (message, diagnosticCode = null) => {
                 workerPreAdmissionResult = { status: 'busy', retryable: false, message,
+                  ...(diagnosticCode ? { diagnosticCode } : {}),
                   diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
                 pending.resolve(workerPreAdmissionResult);
               };
@@ -1843,7 +2044,10 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               }
               if (tab.discarded) {
                 if (neverEnteredPage) {
-                  chrome.tabs.reload?.(tabId)?.catch?.(() => undefined);
+                  recordPendingDiscardWake(tabId, current.id, delivery?.version ?? intentVersion);
+                  Promise.resolve(chrome.tabs.reload?.(tabId)).catch(() => {
+                    pendingDiscardWakeTabIds.delete(tabId);
+                  });
                   resolvePreAdmissionBusy(t('目标标签已休眠，正在自动唤醒刷新，一分钟后再检查。'));
                 } else {
                   pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
@@ -1851,7 +2055,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
                 return;
               }
               if (tab.frozen && neverEnteredPage) {
-                resolvePreAdmissionBusy(t('目标标签已冻结或休眠，请设置网站始终保持活动。'));
+                resolvePreAdmissionBusy(t('目标标签已冻结或休眠，请设置网站始终保持活动。'), 'tab-frozen');
                 return;
               }
               if (typeof tab.url === 'string' && tab.url && normalizeUrl(tab.url) !== args.expectedUrl) {
@@ -1906,7 +2110,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
           if (frame.result.state !== 'absent') everSawDocumentOrRunning = true;
           recordVerifiedTopDocument(tabId, args.expectedUrl, frame);
           if (frame.result.state === 'running') sawRunning = true;
-          if (frame.result.diagnosticProgress) pageProgress(pending, frame.result.diagnosticProgress, 'adapter');
+          if (frame.result.diagnosticProgress) pageProgress(pending, frame.result.diagnosticProgress, 'adapter', true);
           if (frame.result.state === 'settled' && RESULT_STATUSES.has(frame.result.result?.status)) {
             if (resultChannel === 'none') resultChannel = 'page-readback';
             if (['sent', 'manual-sent'].includes(frame.result.result.status)) {
@@ -2026,7 +2230,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
     // Return only bounded adapter status fields.
     const diagnosticCode = (value.status === 'ready' && value.diagnosticCode === 'recovery-probe')
       || (value.status === 'draft' && value.diagnosticCode === 'existing-draft')
-      || (value.status === 'busy' && ['send-not-ready', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(value.diagnosticCode))
+      || (value.status === 'busy' && ['send-not-ready', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'tab-frozen', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(value.diagnosticCode))
       || (value.status === 'blocked' && ['commit-not-dispatched', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'composer-unavailable', 'oauth-required', 'captcha-required', 'pre-dispatch-storage', 'decision-blocked-safety', 'decision-still-blocked', 'approval-unclickable'].includes(value.diagnosticCode))
       || (value.status === 'unknown' && ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced'].includes(value.diagnosticCode)) ? value.diagnosticCode : null;
     const dispatchAttempts = value.diagnosticProgress?.counters?.dispatchAttempts;
@@ -2425,7 +2629,10 @@ async function start(configInput, version, tabId, expectedUrl) {
         ...(Number.isSafeInteger(result.optionCount) ? { optionCount: result.optionCount } : {}),
         ...(Array.isArray(result.evidenceFlags) ? { evidence: result.evidenceFlags } : {}),
       }));
-    if (Number.isInteger(job.tabId)) pingDialogObserver(job.tabId, true, job.url);
+    if (Number.isInteger(job.tabId)) {
+      pingDialogObserver(job.tabId, true, job.url);
+      if (job.preventDiscard !== false) syncTabKeepWarm(job.tabId, true);
+    }
     await updateBadge(job);
     return { ok: true, job };
   });
@@ -2466,6 +2673,7 @@ async function resume(version) {
           jobLogContext(current, null, { code: 'alarm-unavailable', trigger: 'user' }));
         throw fail(t('无法创建后台计时器。'));
       }
+      if (Number.isInteger(current.tabId) && current.preventDiscard !== false) syncTabKeepWarm(current.tabId, true);
       return { ok: true, job: current };
     }
     for (const key of exceptionDedupMap.keys()) {
@@ -2492,7 +2700,10 @@ async function resume(version) {
     }
     await recordActivityEvent('resumed', t('已使用原提示词与原设置继续任务。'),
       jobLogContext(job, null, { code: 'task-resumed', trigger: 'user' }));
-    if (Number.isInteger(job.tabId)) pingDialogObserver(job.tabId, true, job.url);
+    if (Number.isInteger(job.tabId)) {
+      pingDialogObserver(job.tabId, true, job.url);
+      if (job.preventDiscard !== false) syncTabKeepWarm(job.tabId, true);
+    }
     await updateBadge(job);
     return { ok: true, job };
   });
@@ -2553,7 +2764,7 @@ function waitForRunSignal(runId, delayMs) {
   });
 }
 async function waitRun(message, sender) {
-  if (![50, 60, 150, 180, 1_000, 10_000].includes(message.delayMs)) return { ok: false, allowed: false };
+  if (![30, 50, 60, 120, 150, 180, 1_000, 10_000].includes(message.delayMs)) return { ok: false, allowed: false };
   const before = await checkRun(message.runId, sender, message.renew !== false);
   if (!before.allowed) return before;
   await waitForRunSignal(message.runId, message.delayMs);
@@ -2849,10 +3060,16 @@ async function resolveTarget(snapshot) {
     const changed = await transact(async () => {
       const current = await getJob();
       if (!current?.enabled || current.runId !== snapshot.runId) return false;
+      const prevTabId = current.tabId;
       await restoreDiscard(current);
+      if (Number.isInteger(prevTabId)) {
+        syncTabKeepWarm(prevTabId, false);
+        pendingDiscardWakeTabIds.delete(prevTabId);
+      }
       const protection = await protectFromDiscard(tab, current.preventDiscard);
       Object.assign(snapshot, protection, { tabId: tab.id });
       await setJob({ ...current, ...protection, tabId: tab.id });
+      if (current.preventDiscard !== false) syncTabKeepWarm(tab.id, true);
       return true;
     });
     if (!changed) return { status: 'cancelled', message: t('本次检查已取消。') };
@@ -2918,6 +3135,9 @@ async function applyDecisionActionExecuted(targetJob, result, buildDiagFn, now =
 async function finishRound(snapshot, result, delivery = null) {
   const res = await transact(() => finishRoundLocked(snapshot, result, delivery));
   maybePingObserverAfterSettlement(res);
+  if (res?.scheduleFastDiscardWake && res.scheduleFastDiscardWake.version === intentVersion) {
+    scheduleFastWakeRun(res.scheduleFastDiscardWake.jobId, res.scheduleFastDiscardWake.version, res.scheduleFastDiscardWake.wakeAt);
+  }
   return { ok: Boolean(res?.ok), job: res?.job };
 }
 async function finishRoundLocked(snapshot, result, delivery = null) {
@@ -2939,6 +3159,7 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
     const roundDurationMs = Number.isFinite(snapshot.lastRunAt) ? Math.max(0, now - snapshot.lastRunAt) : undefined;
     const manualUnconfirmed = (current.manualSubmissionPending || result.manualSubmission) && result.status !== 'manual-sent';
     const job = { ...current, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, runDeadline: null, needsAttention: false };
+    let scheduleFastDiscardWake = null;
     const clearRecoveryState = () => {
       job.pendingRecovery = undefined;
     };
@@ -3257,6 +3478,19 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
         ? job.intervalMinutes * 60_000
         : errorBackoff ? Math.max(RETRY_MS, job.intervalMinutes * 60_000) : RETRY_MS;
       job.nextAt = now + backoffMs;
+      if (result.status === 'busy' && Number.isInteger(job.tabId)) {
+        prunePendingDiscardWakes(now);
+        const pendingWake = pendingDiscardWakeTabIds.get(job.tabId);
+        if (pendingWake && pendingWake.completed === true && pendingWake.jobId === job.id
+            && pendingWake.version === intentVersion
+            && (delivery?.version === undefined || delivery.version === intentVersion)) {
+          pendingDiscardWakeTabIds.delete(job.tabId);
+          job.nextAt = now + 1500;
+          scheduleFastDiscardWake = { jobId: job.id, version: intentVersion, wakeAt: job.nextAt };
+        }
+      } else if (Number.isInteger(job.tabId)) {
+        pendingDiscardWakeTabIds.delete(job.tabId);
+      }
       job.needsAttention = ['blocked', 'error'].includes(result.status);
       job.statusText = (result.message || t('页面暂不可用。')) + (useInterval
         ? t(' 按原间隔再次检查，任务仍保持启用。') : t(' 一分钟后再检查，任务仍保持启用。'));
@@ -3293,9 +3527,12 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
     } else if (!job.pendingRecovery) {
       await clearRecoveryVerifyAlarm();
     }
-    return { ok: true, job, transitioned: true };
+    if (result.status !== 'busy' && Number.isInteger(job.tabId)) {
+      pendingDiscardWakeTabIds.delete(job.tabId);
+    }
+    return { ok: true, job, transitioned: true, ...(scheduleFastDiscardWake ? { scheduleFastDiscardWake } : {}) };
 }
-const TRACE_BUSY_REASONS = ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'hold-human-only'];
+const TRACE_BUSY_REASONS = ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'tab-frozen', 'hold-human-only'];
 const TRACE_BLOCKED_REASONS = ['composer-unavailable', 'oauth-required', 'captcha-required', 'pre-dispatch-storage', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'approval-unclickable'];
 const TRACE_UNKNOWN_REASONS = ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'composer-slow-write', 'document-replaced'];
 async function executeActiveSendLifecycle(initialSnapshot, version, delivery, trace, traceEpoch, buildStep) {
@@ -3309,16 +3546,20 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
       if (!resolved.tab) result = resolved;
       else if (!await runStillCurrent(snapshot) || !deliveryIntentCurrent(delivery) || hasDeliveryEvidence(delivery)) result = { status: 'cancelled' };
       else if (resolved.tab.discarded) {
+        recordPendingDiscardWake(resolved.tab.id, snapshot.id, version);
         try {
           await chrome.tabs.reload(resolved.tab.id);
           result = { status: 'busy', message: t('目标标签已休眠，正在自动唤醒刷新，一分钟后再检查。') };
         } catch {
+          pendingDiscardWakeTabIds.delete(resolved.tab.id);
           result = { status: 'busy', message: t('目标标签已冻结或休眠，请设置网站始终保持活动。') };
         }
       } else if (resolved.tab.frozen) {
         const protection = await protectFromDiscard(resolved.tab, snapshot.preventDiscard);
-        if (protection.autoDiscardableChanged !== snapshot.autoDiscardableChanged
-            || protection.discardProtection !== snapshot.discardProtection) {
+        const protectionChanged = protection.autoDiscardableChanged !== snapshot.autoDiscardableChanged
+          || protection.discardProtection !== snapshot.discardProtection;
+        Object.assign(snapshot, protection);
+        if (protectionChanged) {
           await transact(async () => {
             const current = await getJob();
             if (current?.id === snapshot.id && current.runId === snapshot.runId) {
@@ -3326,7 +3567,56 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
             }
           });
         }
-        result = { status: 'busy', message: t('目标标签已冻结或休眠，请设置网站始终保持活动。') };
+        const wakePingTabId = resolved.tab.id;
+        const wakePingPromise = Promise.resolve().then(() => chrome.tabs.sendMessage(wakePingTabId, { type: 'AC_WAKE_PING', keepWarm: snapshot.preventDiscard !== false }));
+        const wakeRace = await raceWithTimeout(wakePingPromise, 800);
+        if (wakeRace.timedOut) {
+          void wakePingPromise.then(resp => {
+            if (resp?.ok !== true || resp.keepWarm !== true) return;
+            if (!desiredKeepWarmTabs.has(wakePingTabId)) {
+              try {
+                Promise.resolve(chrome.tabs?.sendMessage?.(wakePingTabId, { type: 'AC_KEEP_WARM', active: false })).catch(() => undefined);
+              } catch {}
+            } else {
+              activeKeepWarmTabs.add(wakePingTabId);
+              while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
+            }
+          }, () => undefined);
+        }
+        const wakeResp = !wakeRace.timedOut && !wakeRace.error ? wakeRace.value : null;
+        let thawedTab = null;
+        let sameUrl = true;
+        if (wakeResp?.ok === true) {
+          const refreshedTab = await chrome.tabs.get(resolved.tab.id).catch(() => resolved.tab);
+          sameUrl = Boolean(refreshedTab && normalizeUrl(refreshedTab.url) === snapshot.url);
+          if (refreshedTab && !refreshedTab.frozen && !refreshedTab.discarded && sameUrl) {
+            thawedTab = refreshedTab;
+          }
+        }
+        const stillActive = await runStillCurrent(snapshot) && deliveryIntentCurrent(delivery) && !hasDeliveryEvidence(delivery);
+        if (wakeResp?.ok === true && wakeResp.keepWarm === true) {
+          if (!stillActive || !sameUrl || snapshot.preventDiscard === false) {
+            try {
+              Promise.resolve(chrome.tabs?.sendMessage?.(resolved.tab.id, { type: 'AC_KEEP_WARM', active: false })).catch(() => undefined);
+            } catch {}
+          } else {
+            desiredKeepWarmTabs.add(resolved.tab.id);
+            while (desiredKeepWarmTabs.size > 64) desiredKeepWarmTabs.delete(desiredKeepWarmTabs.values().next().value);
+            activeKeepWarmTabs.add(resolved.tab.id);
+            while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
+          }
+        }
+        if (thawedTab) {
+          if (!stillActive) {
+            result = { status: 'cancelled' };
+          } else {
+            result = await buildStep(thawedTab, snapshot);
+          }
+        } else if (!stillActive) {
+          result = { status: 'cancelled' };
+        } else {
+          result = { status: 'busy', diagnosticCode: 'tab-frozen', message: t('目标标签已冻结或休眠，请设置网站始终保持活动。') };
+        }
       } else {
         result = await buildStep(resolved.tab, snapshot);
       }
@@ -3337,7 +3627,7 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
     }
     if (!['send', 'takeover-reply'].includes(snapshot.runKind) || result?.retryable !== true || !await runStillCurrent(snapshot)) break;
     if ((result.status === 'blocked' && ['composer-unavailable', 'oauth-required', 'captcha-required', 'decision-blocked-safety', 'decision-still-blocked', 'approval-unclickable', 'chunk-mismatch', 'chunk-unconfirmed', 'chunk-attachment', 'composer-slow-write'].includes(result.diagnosticCode))
-        || (result.status === 'busy' && ['agent-paused', 'agent-busy', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(result.diagnosticCode))
+        || (result.status === 'busy' && ['agent-paused', 'agent-busy', 'tab-frozen', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(result.diagnosticCode))
         || (result.status === 'error' && (trace?.timings?.domWriteMs || 0) >= 5000)) break;
     sendAttemptCount++;
     if (sendAttemptCount >= MAX_PRE_SUBMISSION_RETRIES) break;
@@ -3743,12 +4033,12 @@ async function initialize() {
     await (async () => {
       const initDiagnosticEpoch = diagnosticEpoch;
       try {
-        const barrierRes = await raceWithTimeout(diagnosticClearBarrier.catch(() => undefined), 250);
+        const barrierRes = await raceWithTimeout(diagnosticClearBarrier.catch(() => undefined), 1000);
         if (barrierRes.timedOut || barrierRes.error || initDiagnosticEpoch !== diagnosticEpoch || incidentDiscardPrevious) {
           if (barrierRes.timedOut) diagnosticFailure(initDiagnosticEpoch);
           return;
         }
-        const readRes = await raceWithTimeout(readUntilInvalidated(() => chrome.storage.local.get('incidentDeliveries'), diagnosticReadInvalidation), 250);
+        const readRes = await raceWithTimeout(readUntilInvalidated(() => chrome.storage.local.get('incidentDeliveries'), diagnosticReadInvalidation), 1000);
         if (readRes.timedOut || readRes.error || readRes.value?.invalidated || readRes.value?.error || initDiagnosticEpoch !== diagnosticEpoch || incidentDiscardPrevious) {
           if (readRes.timedOut || readRes.error || readRes.value?.error) diagnosticFailure(initDiagnosticEpoch);
           return;
@@ -3765,7 +4055,7 @@ async function initialize() {
           if (initDiagnosticEpoch !== diagnosticEpoch || incidentDiscardPrevious) return;
           const initWrite = chrome.storage.local.set({ incidentDeliveries: cleanedInit });
           diagnosticStorageWrite = initWrite;
-          const writeRes = await raceWithTimeout(initWrite, 250);
+          const writeRes = await raceWithTimeout(initWrite, 1000);
           if (writeRes.timedOut || writeRes.error) {
             throw writeRes.error || new Error('init-incident-prune-timeout');
           }
@@ -3824,7 +4114,10 @@ async function initialize() {
         void finishRound(job, { status: 'unknown', diagnosticCode: 'execution-exception' }).catch(() => undefined);
       });
     }
-    if (job?.enabled && Number.isInteger(job.tabId)) pingDialogObserver(job.tabId, true, job.url);
+    if (job?.enabled && Number.isInteger(job.tabId)) {
+      pingDialogObserver(job.tabId, true, job.url);
+      if (job.preventDiscard !== false) syncTabKeepWarm(job.tabId, true);
+    }
   });
 }
 let initialized = initialize();
@@ -4629,7 +4922,7 @@ async function handleRecoveryVerifyAlarm(version = intentVersion) {
   }
 }
 
-async function rebindOrphanedJobIfUnique(version, expectedTabId = null) {
+async function rebindOrphanedJobIfUnique(version, expectedTabId = null, _options = {}) {
   if (version !== intentVersion) return false;
   const precheck = await getJob();
   if (!precheck?.enabled || precheck.tabId !== null || precheck.phase !== 'idle') return false;
@@ -4638,8 +4931,23 @@ async function rebindOrphanedJobIfUnique(version, expectedTabId = null) {
   const sameUrlTabs = allTabs.filter(item => validateTarget(item.url) && normalizeUrl(item.url) === precheck.url);
   if (sameUrlTabs.length !== 1) return false;
   const candidate = sameUrlTabs[0];
-  if (!Number.isInteger(candidate?.id) || candidate.status !== 'complete' || candidate.discarded || candidate.frozen) return false;
+  if (!Number.isInteger(candidate?.id)) return false;
   if (expectedTabId !== null && candidate.id !== expectedTabId) return false;
+  if (candidate.discarded === true) {
+    if (canAttemptOrphanWake(candidate.id)) {
+      Promise.resolve(chrome.tabs.reload?.(candidate.id)).catch(() => undefined);
+    }
+    return false;
+  }
+  if (candidate.frozen === true) {
+    if (canAttemptOrphanWake(candidate.id)) {
+      try {
+        Promise.resolve(chrome.tabs?.sendMessage?.(candidate.id, { type: 'AC_WAKE_PING', keepWarm: false })).catch(() => undefined);
+      } catch {}
+    }
+    return false;
+  }
+  if (candidate.status === 'loading') return false;
   // Verify the candidate page is hydrated and matches targetIdentity before
   // rebinding (avoids binding offline/error startup-restored tabs).
   let verified;
@@ -4655,7 +4963,7 @@ async function rebindOrphanedJobIfUnique(version, expectedTabId = null) {
     if (!job?.enabled || job.id !== precheck.id || job.tabId !== null || job.phase !== 'idle') return false;
     let tab;
     try { tab = await chrome.tabs.get(candidate.id); } catch { return false; }
-    if (!tab || normalizeUrl(tab.url) !== job.url || tab.status !== 'complete' || tab.discarded || tab.frozen) return false;
+    if (!tab || normalizeUrl(tab.url) !== job.url || tab.status === 'loading' || tab.discarded || tab.frozen) return false;
     const protection = await protectFromDiscard(tab, job.preventDiscard);
     const dueNow = !job.nextAt || job.nextAt <= Date.now();
     const rebound = { ...job, ...protection, tabId: tab.id, nextAt: dueNow ? Date.now() + 500 : job.nextAt,
@@ -4664,7 +4972,9 @@ async function rebindOrphanedJobIfUnique(version, expectedTabId = null) {
     await syncAlarm(rebound);
     await recordActivityEvent('restored', rebound.statusText, jobLogContext(rebound, null, { code: 'rebound-tab', trigger: 'rebind' }));
     await updateBadge(rebound);
+    clearSpaRebindTimer(tab.id);
     pingDialogObserver(tab.id, true, rebound.url);
+    if (rebound.preventDiscard !== false) syncTabKeepWarm(tab.id, true);
     return true;
   });
 }
@@ -4813,6 +5123,13 @@ async function dispatch(message, sender, version) {
         await setJob(null);
         verifiedTopDocuments.clear();
         lastDialogPingAt.clear();
+        for (const id of [...activeKeepWarmTabs]) syncTabKeepWarm(id, false);
+        activeKeepWarmTabs.clear();
+        desiredKeepWarmTabs.clear();
+        autoDiscardProtectAt.clear();
+        pendingDiscardWakeTabIds.clear();
+        orphanWakeAttempts.clear();
+        clearSpaRebindTimer();
         /* @cws-device-start */
         nativeBridgeDiagnosticTimes.clear();
         /* @cws-device-end */
@@ -4919,6 +5236,12 @@ chrome.alarms.onAlarm.addListener(alarm => {
 chrome.tabs.onRemoved.addListener(tabId => {
   clearVerifiedTopDocument(tabId);
   lastDialogPingAt.delete(tabId);
+  activeKeepWarmTabs.delete(tabId);
+  desiredKeepWarmTabs.delete(tabId);
+  autoDiscardProtectAt.delete(tabId);
+  pendingDiscardWakeTabIds.delete(tabId);
+  orphanWakeAttempts.delete(tabId);
+  clearSpaRebindTimer(tabId);
   ensureInitialized().then(() => transact(async () => {
     const job = await getJob();
     if (job?.tabId !== tabId) return;
@@ -4948,12 +5271,51 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const wasVerifiedTopDocument = verifiedTopDocuments.has(tabId);
   if (changeInfo.status === 'loading') { clearVerifiedTopDocument(tabId); lastDialogPingAt.delete(tabId); }
   else if (changeInfo.url && verifiedTopDocuments.get(tabId)?.url !== normalizeUrl(changeInfo.url)) clearVerifiedTopDocument(tabId);
-  if (!changeInfo.url && changeInfo.status !== 'complete') return;
+  const hasUrlChange = Boolean(changeInfo.url);
+  const isComplete = changeInfo.status === 'complete';
+  const isAutoDiscardReset = changeInfo.autoDiscardable === true;
+  const isWakeTransition = changeInfo.discarded === false || changeInfo.frozen === false;
+  if (!hasUrlChange && !isComplete && !isAutoDiscardReset && !isWakeTransition) return;
   const candidateUrl = changeInfo.url || tab?.url || '';
-  if (!changeInfo.url && candidateUrl && !isSupportedSiteOrigin(candidateUrl) && !wasVerifiedTopDocument) return;
+  if (!hasUrlChange && !isAutoDiscardReset && !isWakeTransition && candidateUrl && !isSupportedSiteOrigin(candidateUrl) && !wasVerifiedTopDocument) return;
   const version = intentVersion;
   ensureInitialized().then(async () => {
-    if (changeInfo.url) {
+    if (isAutoDiscardReset) {
+      await transact(async () => {
+        if (version !== intentVersion || pendingStopIntents > 0) return;
+        const job = await getJob();
+        if (!job?.enabled || job.tabId !== tabId || job.preventDiscard === false) return;
+        const now = Date.now();
+        if (now - (autoDiscardProtectAt.get(tabId) || 0) < AUTO_DISCARD_PROTECT_COOLDOWN_MS) return;
+        let liveTab;
+        try { liveTab = await chrome.tabs.get(tabId); } catch { return; }
+        if (!liveTab || normalizeUrl(liveTab.url) !== job.url || liveTab.autoDiscardable !== true) return;
+        autoDiscardProtectAt.delete(tabId);
+        autoDiscardProtectAt.set(tabId, now);
+        while (autoDiscardProtectAt.size > 64) autoDiscardProtectAt.delete(autoDiscardProtectAt.keys().next().value);
+        const protection = await protectFromDiscard(liveTab, job.preventDiscard);
+        const current = await getJob();
+        if (!current?.enabled || current.id !== job.id || current.tabId !== tabId) return;
+        const nextProtection = {
+          ...protection,
+          ...(typeof current.originalAutoDiscardable === 'boolean' ? { originalAutoDiscardable: current.originalAutoDiscardable } : {}),
+        };
+        if (nextProtection.autoDiscardableChanged !== current.autoDiscardableChanged
+            || nextProtection.discardProtection !== current.discardProtection
+            || nextProtection.originalAutoDiscardable !== current.originalAutoDiscardable) {
+          await setJob({ ...current, ...nextProtection });
+        }
+      });
+    }
+    let attemptedRebind = false;
+    const maybeScheduleReboundRun = async () => {
+      if (version !== intentVersion) return;
+      const after = await getJob();
+      if (after?.enabled && after.tabId === tabId && (!after.nextAt || after.nextAt <= Date.now() + 600)) {
+        scheduleFastWakeRun(after.id, version, after.nextAt || (Date.now() + 500));
+      }
+    };
+    if (hasUrlChange) {
       const zeroWriteCounterKeys = ['fillCalls', 'modelWrites', 'domWrites', 'dispatchAttempts', 'manualIntents', 'rejectedChunks', 'attachmentsRemoved'];
       const hasRecordedSendMutation = (job, pending) => !pending
         || job.editorCommitRunId === job.runId
@@ -4976,6 +5338,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         const interrupted = hasInterruptedSubmission(job);
         if (!interrupted) {
           await restoreDiscard(job);
+          syncTabKeepWarm(tabId, false);
+          pendingDiscardWakeTabIds.delete(tabId);
           const waiting = { ...job, tabId: null, runId: token(), runDeadline: null, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, nextAt: Math.max(job.nextAt || 0, Date.now() + RETRY_MS), autoDiscardableChanged: false, discardProtection: 'pending', statusText: t('原目标页面已离开；等待原地址重新打开，不会给其他会话发送。') };
           await setJob(waiting);
           await recordActivityEvent('target-closed', waiting.statusText,
@@ -4987,6 +5351,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         const pending = activePending.length === 1 ? activePending[0] : null;
         if (hasRecordedSendMutation(job, pending)) {
           if (job.fullAutoApproval === true) {
+            syncTabKeepWarm(tabId, false);
+            pendingDiscardWakeTabIds.delete(tabId);
             await holdUnknownLocked(job, t('本周期结果未知；未立即重试，将在下一正常周期继续。'),
               jobLogContext(job, null, { code: 'target-changed', trigger: 'tab-updated' }), Date.now(),
               { tabId: null, discardProtection: 'pending' });
@@ -5034,6 +5400,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
             if (pending.delivery) pending.delivery.cancelReason = 'target-changed';
             pending.resolve({ status: 'cancelled' });
             await restoreDiscard(current);
+            syncTabKeepWarm(tabId, false);
+            pendingDiscardWakeTabIds.delete(tabId);
             const waiting = { ...current, tabId: null, runId: token(), runDeadline: null, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, nextAt: Math.max(current.nextAt || 0, Date.now() + RETRY_MS), autoDiscardableChanged: false, discardProtection: 'pending', statusText: t('原目标页面已离开；等待原地址重新打开，不会给其他会话发送。') };
             await setJob(waiting);
             await syncAlarm(waiting);
@@ -5045,6 +5413,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
           }
           if (stillInterrupted) {
             if (current.fullAutoApproval === true) {
+              syncTabKeepWarm(tabId, false);
+              pendingDiscardWakeTabIds.delete(tabId);
               await holdUnknownLocked(current, t('本周期结果未知；未立即重试，将在下一正常周期继续。'),
                 jobLogContext(current, null, { code: 'target-changed', trigger: 'tab-updated' }), Date.now(),
                 { tabId: null, discardProtection: 'pending' });
@@ -5059,10 +5429,114 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         });
         if (leftTarget) return;
       }
+      const orphanJob = await getJob();
+      if (orphanJob?.enabled && orphanJob.tabId === null && orphanJob.phase === 'idle'
+          && normalizeUrl(changeInfo.url) === orphanJob.url && version === intentVersion) {
+        attemptedRebind = true;
+        const rebound = await rebindOrphanedJobIfUnique(version, tabId, { allowSpa: true });
+        if (rebound) {
+          await maybeScheduleReboundRun();
+        } else if (version === intentVersion && !spaRebindTimers.has(tabId)) {
+          const retryTimer = setTimeout(() => {
+            spaRebindTimers.delete(tabId);
+            if (version !== intentVersion) return;
+            ensureInitialized().then(async () => {
+              const latest = await getJob();
+              if (version !== intentVersion || !latest?.enabled || latest.tabId !== null || latest.phase !== 'idle') return;
+              const retryRebound = await rebindOrphanedJobIfUnique(version, tabId, { allowSpa: true });
+              if (retryRebound && version === intentVersion) {
+                await maybeScheduleReboundRun();
+              }
+            }).catch(() => undefined);
+          }, 1500);
+          spaRebindTimers.set(tabId, retryTimer);
+        }
+      }
     }
-    if (changeInfo.status === 'complete') {
-      const rebound = await rebindOrphanedJobIfUnique(version, tabId);
-      if (rebound && version === intentVersion) setTimeout(() => runRound(false, null, version).catch(() => undefined), 500);
+    if (isComplete) {
+      const boundOutcome = await transact(async () => {
+        const job = await getJob();
+        if (!job?.enabled || job.tabId !== tabId) return { bound: false };
+        let liveTab;
+        try { liveTab = await chrome.tabs.get(tabId); } catch { return { bound: true }; }
+        if (!liveTab || normalizeUrl(liveTab.url) !== job.url) return { bound: true };
+        if (job.preventDiscard !== false && version === intentVersion && pendingStopIntents === 0) syncTabKeepWarm(tabId, true);
+        const now = Date.now();
+        prunePendingDiscardWakes(now);
+        const pendingWake = pendingDiscardWakeTabIds.get(tabId);
+        if (!pendingWake || job.id !== pendingWake.jobId || intentVersion !== pendingWake.version || pendingStopIntents > 0) {
+          return { bound: true };
+        }
+        if (liveTab.discarded || liveTab.frozen) return { bound: true };
+        const protection = await protectFromDiscard(liveTab, job.preventDiscard);
+        const nextProtection = {
+          ...protection,
+          ...(typeof job.originalAutoDiscardable === 'boolean' ? { originalAutoDiscardable: job.originalAutoDiscardable } : {}),
+        };
+        if (job.phase === 'sending') {
+          pendingWake.completed = true;
+          if (nextProtection.autoDiscardableChanged !== job.autoDiscardableChanged
+              || nextProtection.discardProtection !== job.discardProtection
+              || nextProtection.originalAutoDiscardable !== job.originalAutoDiscardable) {
+            await setJob({ ...job, ...nextProtection });
+          }
+          return { bound: true };
+        }
+        if (job.phase === 'idle') {
+          pendingDiscardWakeTabIds.delete(tabId);
+          const wakeAt = now + 1500;
+          const nextAt = Number.isFinite(job.nextAt) ? Math.min(job.nextAt, wakeAt) : wakeAt;
+          const updated = { ...job, ...nextProtection, nextAt };
+          await setJob(updated);
+          await syncAlarm(updated);
+          return { bound: true, fastWake: { jobId: updated.id, version: pendingWake.version, wakeAt: nextAt } };
+        }
+        return { bound: true };
+      });
+      if (boundOutcome?.fastWake && boundOutcome.fastWake.version === intentVersion) {
+        scheduleFastWakeRun(boundOutcome.fastWake.jobId, boundOutcome.fastWake.version, boundOutcome.fastWake.wakeAt);
+      }
+      if (!boundOutcome?.bound && !attemptedRebind) {
+        attemptedRebind = true;
+        const rebound = await rebindOrphanedJobIfUnique(version, tabId);
+        if (rebound) await maybeScheduleReboundRun();
+      }
+    }
+    if (isWakeTransition) {
+      let handledBound = false;
+      if (changeInfo.frozen === false) {
+        const thawOutcome = await transact(async () => {
+          if (version !== intentVersion || pendingStopIntents > 0) return { bound: false };
+          const job = await getJob();
+          if (!job?.enabled || job.tabId !== tabId) return { bound: false };
+          let liveTab;
+          try { liveTab = await chrome.tabs.get(tabId); } catch { return { bound: true }; }
+          if (!liveTab || liveTab.frozen || liveTab.discarded || normalizeUrl(liveTab.url) !== job.url) return { bound: true };
+          if (job.preventDiscard !== false && version === intentVersion && pendingStopIntents === 0) syncTabKeepWarm(tabId, true);
+          if (job.phase === 'idle' && job.lastDiagnosticCode === 'tab-frozen') {
+            const now = Date.now();
+            const wakeAt = now + 1500;
+            const nextAt = Number.isFinite(job.nextAt) ? Math.min(job.nextAt, wakeAt) : wakeAt;
+            const updated = { ...job, nextAt };
+            await setJob(updated);
+            await syncAlarm(updated);
+            return { bound: true, fastWake: { jobId: updated.id, version, wakeAt: nextAt } };
+          }
+          return { bound: true };
+        });
+        handledBound = Boolean(thawOutcome?.bound);
+        if (thawOutcome?.fastWake && thawOutcome.fastWake.version === intentVersion) {
+          scheduleFastWakeRun(thawOutcome.fastWake.jobId, thawOutcome.fastWake.version, thawOutcome.fastWake.wakeAt);
+        }
+      }
+      if (!handledBound && !attemptedRebind) {
+        const orphanJob = await getJob();
+        if (orphanJob?.enabled && orphanJob.tabId === null && orphanJob.phase === 'idle') {
+          attemptedRebind = true;
+          const rebound = await rebindOrphanedJobIfUnique(version, tabId);
+          if (rebound) await maybeScheduleReboundRun();
+        }
+      }
     }
   }).catch(() => undefined);
 });

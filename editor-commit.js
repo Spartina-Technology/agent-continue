@@ -11,14 +11,51 @@ export function editorCommit(args) {
   let receiptState;
   let receiptStates;
   let createdReceiptState = false;
+  const resolveTimerFn = name => {
+    if (typeof window !== 'undefined' && typeof window[name] === 'function') {
+      return window[name].bind(window);
+    }
+    const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+    return desc && typeof desc.value === 'function' ? desc.value : null;
+  };
+  const scheduleTimer = resolveTimerFn('setTimeout');
+  const cancelTimer = resolveTimerFn('clearTimeout');
+  const clearExpiryTimer = state => {
+    if (!state || state.expiryTimer == null) return;
+    const timerId = state.expiryTimer;
+    state.expiryTimer = null;
+    try { cancelTimer?.(timerId); } catch {}
+  };
   const releaseReceiptRefs = state => {
     if (!state) return;
+    clearExpiryTimer(state);
     state.releaseManualObserver?.();
     state.releaseManualObserver = null;
     state.preparedEditor = null;
     state.preparedComposer = null;
     state.preparedView = null;
     state.manualEditor = null;
+  };
+  const scheduleExpiryCleanup = (statesMap, token, state) => {
+    if (!statesMap || !state || !scheduleTimer || state.dispatched || state.manualSubmission) return;
+    clearExpiryTimer(state);
+    const delay = Math.min(2_147_483_647, Math.max(0, state.deadline - Date.now()) + 1000);
+    try {
+      const timerId = scheduleTimer(() => {
+        state.expiryTimer = null;
+        if (state.dispatched || state.manualSubmission) return;
+        if (Date.now() < state.deadline) {
+          scheduleExpiryCleanup(statesMap, token, state);
+          return;
+        }
+        releaseReceiptRefs(state);
+        if (statesMap.get(token) === state && !state.dispatched && !state.manualSubmission) {
+          statesMap.delete(token);
+        }
+      }, delay);
+      timerId?.unref?.();
+      state.expiryTimer = timerId;
+    } catch {}
   };
   const observations = { hidden: document.hidden };
   const result = (code, extra = {}) => ({ supported, dispatched, method, code, ...extra,
@@ -92,6 +129,34 @@ export function editorCommit(args) {
       const key = Symbol.for('agent-continue.editor-commit.v1');
       const states = globalThis[key] ??= new Map();
       if (!(states instanceof Map)) return result('commit-state-unavailable', { supported: true });
+      const pagehideKey = Symbol.for('agentContinue.editorCommitPagehideInstalled');
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !globalThis[pagehideKey]) {
+        try {
+          window.addEventListener('pagehide', () => {
+            const map = globalThis[key];
+            if (!(map instanceof Map)) return;
+            for (const [token, st] of map) {
+              try {
+                if (st?.expiryTimer != null) {
+                  const tid = st.expiryTimer;
+                  st.expiryTimer = null;
+                  try { cancelTimer?.(tid); } catch {}
+                }
+                st?.releaseManualObserver?.();
+                if (st) {
+                  st.releaseManualObserver = null;
+                  st.preparedEditor = null;
+                  st.preparedComposer = null;
+                  st.preparedView = null;
+                  st.manualEditor = null;
+                }
+              } catch {}
+              map.delete(token);
+            }
+          });
+          globalThis[pagehideKey] = true;
+        } catch {}
+      }
       receiptStates = states;
       for (const [token, state] of states)
         if (token !== args.receiptBoundaryToken && state.deadline <= Date.now()) {
@@ -106,7 +171,11 @@ export function editorCommit(args) {
         states.set(args.receiptBoundaryToken, receiptState);
         createdReceiptState = true;
       }
+      const prevDeadline = receiptState.deadline;
       receiptState.deadline = Math.max(receiptState.deadline, args.deadline);
+      if (receiptState.expiryTimer != null && receiptState.deadline > prevDeadline) {
+        scheduleExpiryCleanup(states, args.receiptBoundaryToken, receiptState);
+      }
       if (receiptState.dispatched) return result('already-dispatched',
         { supported: true, dispatched: true, method: receiptState.method });
       if (receiptState.manualSubmission) return result('manual-submission',
@@ -375,6 +444,7 @@ export function editorCommit(args) {
         for (const type of ['click', 'keydown']) document.removeEventListener(type, manualIntent, true);
       };
       receiptState.manualEditor = editor;
+      scheduleExpiryCleanup(receiptStates, args.receiptBoundaryToken, receiptState);
     }
     const samePreparedBinding = receiptState?.prepared === true && receiptState.preparedEditor === editor
       && receiptState.preparedComposer === composer && receiptState.preparedView === view;
@@ -474,9 +544,12 @@ export function editorCommit(args) {
     }
     if (failure) return result(failure);
     if (phase === 'prepare') {
-      if (receiptState) Object.assign(receiptState, {
-        prepared: true, preparedEditor: editor, preparedComposer: composer, preparedView: view,
-      });
+      if (receiptState) {
+        Object.assign(receiptState, {
+          prepared: true, preparedEditor: editor, preparedComposer: composer, preparedView: view,
+        });
+        scheduleExpiryCleanup(receiptStates, args.receiptBoundaryToken, receiptState);
+      }
       return result('prepared', { hasSend: initiallyHasSend || sendControls().length > 0 });
     }
 

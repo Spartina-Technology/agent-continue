@@ -498,7 +498,7 @@ test('Computer Use validation, live bridge-policy.json gating, and Win32 GUI/scr
 
 test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks sensitive paths/commands, and logs sanitized audit.jsonl', async t => {
   const { createWindowsFullMcpRuntime, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
-  assert.equal(SERVER_VERSION, '5.21.0');
+  assert.equal(SERVER_VERSION, '5.22.0');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-stdio-sec-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const policyFile = path.join(tmp, 'bridge-policy.json');
@@ -539,7 +539,7 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
   assert.equal(psTool.annotations.openWorldHint, true);
   assert.equal(psTool.annotations.destructiveHint, true);
   const discRes = await rpc('server/discover', {});
-  assert.equal(discRes.serverInfo.version, '5.21.0');
+  assert.equal(discRes.serverInfo.version, '5.22.0');
   assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
 
@@ -828,7 +828,7 @@ test('v5.12.1: desktop_browser_open exposes 13 Chrome/Edge/Firefox channels, kee
 test('CUA schemas keep TOOLS.length === 26 and expose additive properties on desktop_* tools', async () => {
   const { TOOLS, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
   assert.equal(TOOLS.length, 26);
-  assert.equal(SERVER_VERSION, '5.21.0');
+  assert.equal(SERVER_VERSION, '5.22.0');
 
   const shotTool = TOOLS.find(t => t.name === 'desktop_screenshot');
   assert.ok(shotTool);
@@ -1563,7 +1563,7 @@ test('desktop_mouse action=batch keeps 26 tools, validates pre-spawn, enforces g
   assert.equal(abortRes.result.structuredContent.stoppedAtIndex, 1);
 });
 
-test('v5.21.0 stdio federation parity: tools/list, server/discover, legacy+modern tools/call, Kill Switch, managed scope, audit, hot-add, and fallback', async t => {
+test('v5.22.0 stdio federation parity: tools/list, server/discover, legacy+modern tools/call, Kill Switch, managed scope, audit, hot-add, and fallback', async t => {
   const http = await import('node:http');
   const { createWindowsFullMcpRuntime, startStdioServer, TOOLS } = await import('./windows-full-mcp.mjs');
   assert.equal(TOOLS.length, 26);
@@ -1890,7 +1890,7 @@ test('v5.21.0 stdio federation parity: tools/list, server/discover, legacy+moder
   assert.match(launcherSrc, /process\.env\.AC_BRIDGE_FEDERATION_DATA_DIR\s*=\s*resolvedInstallDir/);
 });
 
-test('v5.21.0 resilient CUA upgrades: additive schemas, waitForMs/set_value validation, UIA cascade, readiness telemetry, and structured errors', async t => {
+test('v5.22.0 resilient CUA upgrades: additive schemas, waitForMs/set_value validation, UIA cascade, readiness telemetry, and structured errors', async t => {
   const { createWindowsFullMcpRuntime, validateDesktopMouseBatch, validateDesktopTargetSelector, TOOLS } = await import('./windows-full-mcp.mjs');
   assert.equal(TOOLS.length, 26);
 
@@ -2036,7 +2036,7 @@ test('v5.21.0 resilient CUA upgrades: additive schemas, waitForMs/set_value vali
   }
 });
 
-test('v5.21.0 Win32 C# diagnostic classes compile and return additive readiness fields', { skip: process.platform !== 'win32' }, async () => {
+test('v5.22.0 Win32 C# diagnostic classes compile and return additive readiness fields', { skip: process.platform !== 'win32' }, async () => {
   const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
   const runtime = createWindowsFullMcpRuntime({ fullAccess: true });
 
@@ -2077,7 +2077,7 @@ test('v5.21.0 Win32 C# diagnostic classes compile and return additive readiness 
   assert.ok(Array.isArray(mouseMiss.result.structuredContent.availableWindows));
 });
 
-test('v5.21.0 M1/M2/M5: federated non-object arguments rejected with -32602, hasConfiguredFederation, post-wait policy re-check', async () => {
+test('v5.22.0 M1/M2/M5: federated non-object arguments rejected with -32602, hasConfiguredFederation, post-wait policy re-check', async () => {
   const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-fed-'));
   try {

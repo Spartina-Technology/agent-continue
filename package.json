@@ -1,6 +1,6 @@
 {
   "name": "agent-continue",
-  "version": "5.21.0",
+  "version": "5.22.0",
   "description": "Consent-gated CLI for Agent Continue device setup with the official OpenAI MCP tunnel",
   "license": "MIT",
   "type": "module",
@@ -77,7 +77,7 @@
     "test:admin-control-ledger": "node --test tests/windows-admin-control-ledger-tests.mjs tests/windows-admin-control-observation-bridge-tests.mjs",
     "test:current-account-setup": "node --test tests/current-account-setup-tests.mjs tests/current-account-native-protocol-tests.mjs tests/current-account-setup-integration-tests.mjs tests/current-account-installer-runner-tests.mjs",
     "test:setup": "node --test tests/setup-model-tests.mjs tests/setup-handoff-source-tests.mjs tests/setup-handoff-tests.mjs tests/setup-controller-tests.mjs tests/setup-controller-integration-tests.mjs tests/setup-pause-integration-tests.mjs tests/setup-client-tests.mjs tests/setup-payload-audit-tests.mjs tests/setup-entry-release-tests.mjs tests/setup-entry-command-tests.mjs tests/hosted-read-acceptance-tests.mjs && npm run test:current-account-setup && node tests/setup-ui-tests.mjs && node --test tests/loopback-extension-tests.mjs",
-    "test": "npm run check && npm run test:safety && node --test tests/approval-boundary-tests.mjs && node --test tests/auto-allow-optin-tests.mjs && node --test tests/decision-unblock-tests.mjs && node --test tests/multi-site-adapters-tests.mjs && node --test tests/cross-browser-tests.mjs && npm run test:support && npm run test:devices && npm run test:setup && node tests/run-adapter-tests.mjs && node tests/dot-adapter-tests.mjs && node tests/dot-keyboard-tests.mjs && node tests/file-import-tests.mjs && node tests/ui-v2-tests.mjs && node tests/mv3-integration-tests.mjs && node tests/prosemirror-keyboard-tests.mjs && node tests/editor-commit-browser-tests.mjs",
+    "test": "npm run check && npm run test:safety && node --test tests/approval-boundary-tests.mjs && node --test tests/auto-allow-optin-tests.mjs && node --test tests/decision-unblock-tests.mjs && node --test tests/multi-site-adapters-tests.mjs && node --test tests/cross-browser-tests.mjs && node --test tests/v522-resilience-perf-tests.mjs && npm run test:support && npm run test:devices && npm run test:setup && node tests/run-adapter-tests.mjs && node tests/dot-adapter-tests.mjs && node tests/dot-keyboard-tests.mjs && node tests/file-import-tests.mjs && node tests/ui-v2-tests.mjs && node tests/mv3-integration-tests.mjs && node tests/prosemirror-keyboard-tests.mjs && node tests/editor-commit-browser-tests.mjs",
     "vendor": "node scripts/vendor-pdfjs.mjs",
     "test:pdf-vendor": "node --test tests/pdf-vendor-tests.mjs"
   },

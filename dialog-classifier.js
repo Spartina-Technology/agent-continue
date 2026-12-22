@@ -95,6 +95,33 @@
 
   const excludedDialogAncestorSelector = 'article.message-row, [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"], model-response, [data-is-streaming], .font-claude-response, .font-claude-message, nav, aside, header, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
 
+  const isPxUnder = (val, limit) => {
+    const s = String(val || '').trim().toLowerCase();
+    if (!s.endsWith('px')) return false;
+    const n = parseFloat(s);
+    return Number.isFinite(n) && n < limit;
+  };
+
+  const isExplicitTinyPx = (val, maxPx = 2) => {
+    const s = String(val || '').trim().toLowerCase();
+    if (!s) return false;
+    if (s === '0') return true;
+    if (!s.endsWith('px')) return false;
+    const n = parseFloat(s);
+    return Number.isFinite(n) && n >= 0 && n <= maxPx;
+  };
+
+  const isFullCollapseClip = (styleObj, inlineObj) => {
+    for (const s of [styleObj, inlineObj]) {
+      if (!s) continue;
+      const clip = String(s.clip || '').replace(/\s+/g, '').toLowerCase();
+      if (clip === 'rect(0px,0px,0px,0px)' || clip === 'rect(0,0,0,0)') return true;
+      const clipPath = String(s.clipPath || '').trim();
+      if (clipPath && /^inset\(\s*(?:100%|50%(?:\s+50%){0,3})\s*\)/i.test(clipPath)) return true;
+    }
+    return false;
+  };
+
   function isVisibleBlockingDialog(dialog, styleCache = null) {
     if (!dialog || dialog.isConnected === false) return false;
     if (dialog.closest?.(excludedDialogAncestorSelector)) {
@@ -108,13 +135,32 @@
       if (node === dialog) {
         try {
           dialogStyle = getCachedStyle(node, styleCache);
-          if (dialogStyle?.pointerEvents === 'none') return false;
+          if (dialogStyle?.pointerEvents === 'none' || dialog.style?.pointerEvents === 'none') return false;
         } catch {
           return false;
         }
       }
     }
+    const inlineStyle = dialog.style;
+    if (isFullCollapseClip(dialogStyle, inlineStyle)) return false;
+    const pos = String(dialogStyle?.position || inlineStyle?.position || '').toLowerCase();
+    if (pos === 'fixed' || pos === 'absolute') {
+      if (isPxUnder(dialogStyle?.left, -500) || isPxUnder(inlineStyle?.left, -500)
+          || isPxUnder(dialogStyle?.top, -500) || isPxUnder(inlineStyle?.top, -500)) {
+        return false;
+      }
+    }
+    if (inlineStyle && dialogStyle?.display !== 'contents') {
+      if (isExplicitTinyPx(inlineStyle.width, 2) || isExplicitTinyPx(inlineStyle.height, 2)
+          || isExplicitTinyPx(inlineStyle.maxWidth, 2) || isExplicitTinyPx(inlineStyle.maxHeight, 2)) {
+        return false;
+      }
+    }
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      const hasText = String(dialog.textContent || '').trim().length > 0;
+      if (!hasText && !dialog.querySelector?.('button, a[href], input, select, textarea, [role="button"], [role="radio"], [role="option"], iframe, svg, canvas, img[alt]')) {
+        return false;
+      }
       return true;
     }
     if (typeof dialog.getBoundingClientRect === 'function') {

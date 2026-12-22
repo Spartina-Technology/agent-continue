@@ -478,7 +478,7 @@
     const dialogs = [];
     for (let i = 0; i < rawDialogs.length; i++) {
       const d = rawDialogs[i];
-      if (isVisibleNonOverlay(d, { allowOverlay: true, overlayRoots, styleCache })) dialogs.push(d);
+      if (isVisibleNonOverlay(d, { allowOverlay: true, overlayRoots, styleCache }) && !isExplicitlyHiddenOrOffscreen(d, styleCache)) dialogs.push(d);
     }
     if (scanCache) scanCache.dialogs = dialogs;
     return dialogs;
@@ -568,11 +568,186 @@
     return String(node.textContent || '').replace(/\s+/g, ' ').trim();
   }
 
+  const isStrictlyBefore = (beforeNode, afterNode) => Boolean(
+    beforeNode && afterNode
+    && beforeNode !== afterNode
+    && !afterNode.contains?.(beforeNode)
+    && typeof beforeNode.compareDocumentPosition === 'function'
+    && typeof Node !== 'undefined'
+    && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
+  );
+
+  const parsePxValue = value => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (trimmed === '0') return 0;
+    if (!/^-?(?:\d+\.?\d*|\.\d+)px$/.test(trimmed)) return null;
+    const num = parseFloat(trimmed);
+    return Number.isFinite(num) ? num : null;
+  };
+
+  const parseHtmlAttrPx = value => {
+    if (value === null || value === undefined) return null;
+    const trimmed = String(value).trim().toLowerCase();
+    if (!trimmed) return null;
+    if (!/^\d+(?:\.\d+)?(?:px)?$/.test(trimmed)) return null;
+    const num = parseFloat(trimmed);
+    return Number.isFinite(num) ? num : null;
+  };
+
+  function isExplicitlyHiddenOrOffscreen(el, styleCache = null) {
+    if (!el || el.isConnected === false) return true;
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hasAttribute?.('hidden') || cur.hasAttribute?.('inert')) return true;
+      if (cur.getAttribute?.('aria-hidden') === 'true') return true;
+      if (cur.getAttribute?.('data-state') === 'closed' || cur.getAttribute?.('data-open') === 'false') return true;
+      try {
+        const curStyle = getCachedStyle(cur, styleCache);
+        const curInline = cur.style || null;
+        const disp = curStyle?.display || curInline?.display || '';
+        const vis = curStyle?.visibility || curInline?.visibility || '';
+        const op = (curStyle && curStyle.opacity !== undefined && curStyle.opacity !== '') ? curStyle.opacity : curInline?.opacity;
+        if (disp === 'none' || vis === 'hidden' || vis === 'collapse') return true;
+        if (op === '0' || op === 0 || (typeof op === 'string' && op.trim() !== '' && Number(op) === 0)) return true;
+      } catch {
+        return true;
+      }
+    }
+    let style = null;
+    try {
+      style = getCachedStyle(el, styleCache);
+    } catch {
+      return true;
+    }
+    const inlineStyle = el.style || null;
+    const pointerEvents = style?.pointerEvents || inlineStyle?.pointerEvents || '';
+    if (pointerEvents === 'none') return true;
+    const clip = String(style?.clip || inlineStyle?.clip || '').replace(/\s+/g, '').toLowerCase();
+    if (clip === 'rect(0px,0px,0px,0px)' || clip === 'rect(0,0,0,0)') return true;
+    const clipPath = String(style?.clipPath || inlineStyle?.clipPath || '').trim();
+    if (/^inset\(\s*(?:100%|50%(?:\s+50%){0,3})\s*\)/i.test(clipPath)) return true;
+    const pos = style?.position || inlineStyle?.position || '';
+    if (pos === 'fixed' || pos === 'absolute') {
+      const coords = [style?.left, style?.top, inlineStyle?.left, inlineStyle?.top];
+      for (let i = 0; i < coords.length; i++) {
+        const px = parsePxValue(coords[i]);
+        if (px !== null && px < -500) return true;
+      }
+    }
+    if (inlineStyle && style?.display !== 'contents' && inlineStyle.display !== 'contents') {
+      const inlineDims = [inlineStyle.width, inlineStyle.height, inlineStyle.maxWidth, inlineStyle.maxHeight];
+      for (let i = 0; i < inlineDims.length; i++) {
+        const px = parsePxValue(inlineDims[i]);
+        if (px !== null && px <= 2) return true;
+      }
+    }
+    return false;
+  }
+
   const captchaWidgetSelector = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .cf-turnstile, .g-recaptcha';
-  const getHasGlobalCaptcha = (scanCache = null) => {
+  const challengeInputSelector = 'input[type="password"], input[autocomplete="one-time-code"]';
+
+  function isVisibleBlockingCaptchaWidget(el, styleCache = null) {
+    if (isExplicitlyHiddenOrOffscreen(el, styleCache)) return false;
+    if (el.matches?.('.grecaptcha-badge') || el.closest?.('.grecaptcha-badge')) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'IFRAME') {
+      const src = String(el.getAttribute?.('src') || '');
+      if (!/bframe/i.test(src) && (/[?&]size=invisible\b/i.test(src)
+          || String(el.getAttribute?.('data-size') || '').toLowerCase() === 'invisible'
+          || Boolean(el.closest?.('[data-size="invisible"]')))) {
+        return false;
+      }
+      const attrW = parseHtmlAttrPx(el.getAttribute?.('width'));
+      const attrH = parseHtmlAttrPx(el.getAttribute?.('height'));
+      if ((attrW !== null && attrW <= 2) || (attrH !== null && attrH <= 2)) return false;
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        try {
+          const style = getCachedStyle(el, styleCache);
+          const styleW = parsePxValue(style?.width);
+          const styleH = parsePxValue(style?.height);
+          if ((styleW !== null && styleW <= 2) || (styleH !== null && styleH <= 2)) return false;
+        } catch {
+          return false;
+        }
+        if (typeof el.getBoundingClientRect === 'function') {
+          let rect = null;
+          try { rect = el.getBoundingClientRect(); } catch { return false; }
+          if (!rect || !(rect.width >= 16 && rect.height >= 16)) return false;
+          if (typeof rect.right === 'number' && rect.right <= 0) return false;
+        }
+      }
+      return true;
+    }
+    if (String(el.getAttribute?.('data-size') || '').toLowerCase() === 'invisible' || el.closest?.('[data-size="invisible"]')) {
+      return false;
+    }
+    const childFrame = el.querySelector?.('iframe');
+    if (childFrame) {
+      if (isVisibleBlockingCaptchaWidget(childFrame, styleCache)) return true;
+      if (typeof el.querySelectorAll === 'function') {
+        const frames = el.querySelectorAll('iframe');
+        for (let i = 0; i < frames.length; i++) {
+          if (frames[i] !== childFrame && isVisibleBlockingCaptchaWidget(frames[i], styleCache)) return true;
+        }
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function findVisibleBlockingCaptchaWidget(doc = document, styleCache = null) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    const first = doc.querySelector(captchaWidgetSelector);
+    if (!first) return null;
+    if (isVisibleBlockingCaptchaWidget(first, styleCache)) return first;
+    if (typeof doc.querySelectorAll !== 'function') return null;
+    const nodes = doc.querySelectorAll(captchaWidgetSelector);
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i] !== first && isVisibleBlockingCaptchaWidget(nodes[i], styleCache)) return nodes[i];
+    }
+    return null;
+  }
+
+  function isVisibleInteractiveChallengeInput(el, styleCache = null) {
+    if (!el || el.isConnected === false || el.disabled || el.readOnly) return false;
+    if (el.closest?.(sidebarSelector)) return false;
+    if (isExplicitlyHiddenOrOffscreen(el, styleCache)) return false;
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      if (typeof el.getBoundingClientRect === 'function') {
+        let rect = null;
+        try { rect = el.getBoundingClientRect(); } catch { return false; }
+        if (!rect || rect.width <= 2 || rect.height <= 2) return false;
+        if (typeof rect.right === 'number' && rect.right <= 0) return false;
+      }
+    }
+    return true;
+  }
+
+  function findVisibleInteractiveChallengeInput(root, styleCache = null) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    const first = root.querySelector(challengeInputSelector);
+    if (!first) return null;
+    if (isVisibleInteractiveChallengeInput(first, styleCache)) return first;
+    if (typeof root.querySelectorAll !== 'function') return null;
+    const nodes = root.querySelectorAll(challengeInputSelector);
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i] !== first && isVisibleInteractiveChallengeInput(nodes[i], styleCache)) return nodes[i];
+    }
+    return null;
+  }
+
+  const getHasGlobalCaptcha = (scanCache = null, styleCache = null) => {
     if (scanCache && scanCache.hasGlobalCaptcha !== undefined) return scanCache.hasGlobalCaptcha;
-    const found = Boolean(document.querySelector(captchaWidgetSelector));
+    const found = Boolean(findVisibleBlockingCaptchaWidget(document, styleCache));
     if (scanCache) scanCache.hasGlobalCaptcha = found;
+    return found;
+  };
+  const getHasGlobalChallengeInput = (scanCache = null, styleCache = null) => {
+    if (scanCache && scanCache.hasGlobalChallengeInput !== undefined) return scanCache.hasGlobalChallengeInput;
+    const found = Boolean(findVisibleInteractiveChallengeInput(document, styleCache));
+    if (scanCache) scanCache.hasGlobalChallengeInput = found;
     return found;
   };
   const hasAnsweredReplyMarker = (rootEl, anchorEl = rootEl, scanCache = null) => {
@@ -604,15 +779,8 @@
     const isElementPointerNone = el => {
       try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
     };
-    const isStrictlyBefore = (beforeNode, afterNode) => Boolean(
-      beforeNode && afterNode
-      && beforeNode !== afterNode
-      && !afterNode.contains(beforeNode)
-      && typeof beforeNode.compareDocumentPosition === 'function'
-      && typeof Node !== 'undefined'
-      && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
-    );
-    const hasGlobalCaptchaWidget = getHasGlobalCaptcha(scanCache);
+    const hasGlobalCaptchaWidget = getHasGlobalCaptcha(scanCache, styleCache);
+    const hasGlobalChallengeInput = getHasGlobalChallengeInput(scanCache, styleCache);
     const dialogs = getVisibleDialogs(overlayRoots, styleCache, scanCache);
     const dialogSet = new Set(dialogs);
     const rawTurns = getAssistantScanNodes(scanCache);
@@ -738,7 +906,8 @@
       const rootText = getNodeText(root, scanCache).slice(0, 4000);
       const turnText = turnOrCardRoot === root ? rootText : getNodeText(turnOrCardRoot, scanCache).slice(0, 4000);
       if (hasGlobalCaptchaWidget
-          || root.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
+          || hasGlobalChallengeInput
+          || findVisibleInteractiveChallengeInput(root, styleCache)
           || captchaPattern.test(rootText) || captchaPattern.test(turnText)
           || bindingConsentPattern.test(rootText) || bindingConsentPattern.test(turnText)
           || containerDestructiveOrPaymentPattern.test(rootText) || containerDestructiveOrPaymentPattern.test(turnText)) {
@@ -991,18 +1160,61 @@
     const controlBtns = getAllControlNodes(scanCache);
     const handbackBtns = [];
     const signInBtns = [];
-    for (let i = 0; i < controlBtns.length; i++) {
-      const btn = controlBtns[i];
-      if (!btn?.isConnected || btn.disabled || btn.getAttribute('aria-disabled') === 'true' || btn.childElementCount > 4) continue;
-      if (String(btn.tagName || '').toUpperCase() !== 'BUTTON' && btn.getAttribute?.('role') !== 'button') continue;
+    const skipTurnSelector = sidebarSelector + ', [hidden], [inert]';
+    let firstUserTurn = null;
+    const rawUserTurns = getUserTurnNodes(scanCache);
+    for (let i = 0; i < rawUserTurns.length; i++) {
+      const el = rawUserTurns[i];
+      if (el && el.isConnected !== false && !el.closest?.(skipTurnSelector) && !isInOverlay(el, overlayRoots)) {
+        firstUserTurn = el;
+        break;
+      }
+    }
+    let firstAssistantTurn = null;
+    const rawAssistantTurns = getAssistantScanNodes(scanCache);
+    for (let i = 0; i < rawAssistantTurns.length; i++) {
+      const el = rawAssistantTurns[i];
+      if (el && el.isConnected !== false && !el.closest?.(skipTurnSelector) && !isInOverlay(el, overlayRoots)) {
+        firstAssistantTurn = el;
+        break;
+      }
+    }
+    const firstTurn = firstUserTurn && firstAssistantTurn
+      ? (isStrictlyBefore(firstAssistantTurn, firstUserTurn) ? firstAssistantTurn : firstUserTurn)
+      : (firstUserTurn || firstAssistantTurn || null);
+    const inspectControlBtn = btn => {
+      if (!btn?.isConnected || btn.disabled || btn.getAttribute?.('aria-disabled') === 'true' || btn.childElementCount > 4) return;
+      if (String(btn.tagName || '').toUpperCase() !== 'BUTTON' && btn.getAttribute?.('role') !== 'button') return;
       const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txt || txt.length > 48) continue;
+      if (!txt || txt.length > 48) return;
       const isHandback = handbackPattern.test(txt);
       const isSignIn = dotPage && signInButtonPattern.test(txt);
-      if (!isHandback && !isSignIn) continue;
-      if (!isVisibleNonOverlay(btn, { overlayRoots, styleCache })) continue;
+      if (!isHandback && !isSignIn) return;
+      if (!isVisibleNonOverlay(btn, { overlayRoots, styleCache })) return;
       if (isHandback) handbackBtns.push({ btn, txt });
       if (isSignIn) signInBtns.push(btn);
+    };
+    let phaseAEnd = 0;
+    for (let i = 0; i < controlBtns.length; i++) {
+      const btn = controlBtns[i];
+      if (firstTurn) {
+        if (btn?.contains?.(firstTurn)) {
+          phaseAEnd = i + 1;
+          continue;
+        }
+        if (!isStrictlyBefore(btn, firstTurn)) break;
+      }
+      phaseAEnd = i + 1;
+      inspectControlBtn(btn);
+    }
+    const lastUserTurnForScan = getLastUserTurn(overlayRoots, scanCache);
+    for (let i = controlBtns.length - 1; i >= phaseAEnd; i--) {
+      const btn = controlBtns[i];
+      if (lastUserTurnForScan && isStrictlyBefore(btn, lastUserTurnForScan)) {
+        if (!btn?.contains?.(lastUserTurnForScan)) break;
+        continue;
+      }
+      inspectControlBtn(btn);
     }
     if (handbackBtns.length === 1) {
       return { token: 'handover:' + handbackBtns[0].txt, isModal: false };
@@ -1119,10 +1331,12 @@
     if (!rawTc || captchaPattern.test(rawTc)) return null;
     const boundedTc = rawTc.length > 32768 ? rawTc.slice(-32768) : rawTc;
     const toolQuestionTc = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(rawTc);
-    if (!toolQuestionTc && !takeoverRequestPattern.test(boundedTc) && !closedSignInCardPattern.test(rawTc)) return null;
-    const rawText = (body.innerText ?? rawTc).trim();
-    if (!rawText || captchaPattern.test(rawText)) return null;
-    const text = stripClosedSignInLines(rawText).trim();
+    const hasClosedSignIn = closedSignInCardPattern.test(rawTc)
+      || /\bsign[\s-]?in\s+request\s+(?:closed|completed|canceled|cancelled|dismissed|done)/i.test(rawTc);
+    if (!toolQuestionTc && !takeoverRequestPattern.test(boundedTc) && !hasClosedSignIn) return null;
+    const rawText = (hasClosedSignIn ? (body.innerText ?? rawTc) : rawTc).trim();
+    if (!rawText || (hasClosedSignIn && captchaPattern.test(rawText))) return null;
+    const text = hasClosedSignIn ? stripClosedSignInLines(rawText).trim() : rawText;
     if (!text) return null;
     const boundedText = text.length > 32768 ? text.slice(-32768) : text;
     const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(text);
@@ -1164,7 +1378,7 @@
     }
     const assistantToken = latest ? (getTurnKey(latest) || null) : null;
     const body = latest?.querySelector?.('.message-body') || latest;
-    const assistantTextLen = body ? String(body.innerText ?? body.textContent ?? '').trim().length : 0;
+    const assistantTextLen = body ? getNodeText(body, scanCache).trim().length : 0;
     return { latest, assistantToken, assistantTextLen, agentStreaming };
   }
 
@@ -1182,14 +1396,6 @@
     }
     if (!latestTurn) return null;
     const lastUserTurn = getLastUserTurn(overlayRoots, scanCache);
-    const isStrictlyBefore = (beforeNode, afterNode) => Boolean(
-      beforeNode && afterNode
-      && beforeNode !== afterNode
-      && !afterNode.contains(beforeNode)
-      && typeof beforeNode.compareDocumentPosition === 'function'
-      && typeof Node !== 'undefined'
-      && (beforeNode.compareDocumentPosition(afterNode) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))
-    );
     if (lastUserTurn && isStrictlyBefore(latestTurn, lastUserTurn)) return null;
     if (hasAnsweredReplyMarker(latestTurn, latestTurn, scanCache)) return null;
 
@@ -1328,8 +1534,9 @@
         || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
       if (!hasPromptCue && !hasOptionMix) continue;
 
-      const hasCaptcha = Boolean(getHasGlobalCaptcha(scanCache)
-        || grp.container.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
+      const hasCaptcha = Boolean(getHasGlobalCaptcha(scanCache, styleCache)
+        || getHasGlobalChallengeInput(scanCache, styleCache)
+        || findVisibleInteractiveChallengeInput(grp.container, styleCache)
         || captchaPattern.test(scopeText));
       const hasOAuth = tagged.some(t => t.isAuthBtn);
       let requestType = 'alternative-choice';
@@ -1363,7 +1570,12 @@
   let activeScanId = 0;
   let lastScanAt = 0;
   let lastScanDurationMs = 0;
-  const getMinScanGapMs = () => (lastScanDurationMs > 50 ? Math.min(10000, Math.max(2000, Math.round(lastScanDurationMs * 40))) : 2000);
+  const getMinScanGapMs = () => {
+    const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const baseGap = isHidden ? 15000 : 2000;
+    const maxGap = isHidden ? 30000 : 10000;
+    return lastScanDurationMs > 50 ? Math.min(maxGap, Math.max(baseGap, Math.round(lastScanDurationMs * 40))) : baseGap;
+  };
   let lastKind = null;
   let lastRoutineApprovalAt = 0;
   let lastRoutineApprovalHandled = false;
@@ -1380,8 +1592,11 @@
     if (tornDown || typeof chrome === 'undefined' || !chrome.runtime?.id) return;
     // The queued callback reads the live DOM and current epoch, including resets.
     if (idleScanPending) return;
-    const waitMs = bypassMinGap ? Math.max(0, delay) : Math.max(delay, lastScanAt + getMinScanGapMs() - Date.now());
-    const targetAt = Date.now() + waitMs;
+    const nowMs = Date.now();
+    const waitMs = bypassMinGap
+      ? Math.max(0, delay)
+      : Math.max(delay, lastScanAt > 0 ? (lastScanAt + getMinScanGapMs() - nowMs) : 0);
+    const targetAt = nowMs + waitMs;
     if (scanTimer !== null) {
       if (targetAt + 25 >= scanTimerTargetAt) return;
       clearScheduledTimer(scanTimer);
@@ -1651,8 +1866,89 @@
     }, waitMs);
   }
 
+  const keepWarmLockName = 'agent-continue-keepwarm-' + ((typeof chrome !== 'undefined' && chrome.runtime?.id) || 'ac') + '-' + Math.random().toString(36).slice(2, 10);
+  let keepWarmDesired = false;
+  let keepWarmGen = 0;
+  let keepWarmRelease = null;
+  let keepWarmPending = false;
+  let keepWarmPendingGen = 0;
+  const hasWebLocks = () => typeof navigator !== 'undefined' && typeof navigator?.locks?.request === 'function';
+  const releaseKeepWarmLock = () => {
+    keepWarmDesired = false;
+    keepWarmGen++;
+    const release = keepWarmRelease;
+    keepWarmRelease = null;
+    if (typeof release === 'function') {
+      try { release(); } catch {}
+    }
+  };
+  const acquireKeepWarmLock = () => {
+    if (tornDown) return;
+    keepWarmDesired = true;
+    if (keepWarmRelease || !hasWebLocks()) return;
+    if (keepWarmPending && keepWarmPendingGen === keepWarmGen) return;
+    const gen = ++keepWarmGen;
+    keepWarmPending = true;
+    keepWarmPendingGen = gen;
+    try {
+      const req = navigator.locks.request(
+        keepWarmLockName,
+        { mode: 'exclusive' },
+        () => new Promise(resolve => {
+          if (keepWarmPendingGen === gen) keepWarmPending = false;
+          if (!keepWarmDesired || tornDown || gen !== keepWarmGen) {
+            resolve();
+            return;
+          }
+          keepWarmRelease = () => {
+            keepWarmRelease = null;
+            resolve();
+          };
+        })
+      );
+      if (req && typeof req.catch === 'function') {
+        req.catch(() => {
+          if (keepWarmPendingGen === gen) keepWarmPending = false;
+        });
+      }
+    } catch {
+      if (keepWarmPendingGen === gen) keepWarmPending = false;
+    }
+  };
+
   const onRuntimeMessage = (message, _sender, sendResponse) => {
     if (tornDown) return false;
+    if (message?.type === 'AC_KEEP_WARM') {
+      if (message.active === true) {
+        acquireKeepWarmLock();
+      } else {
+        releaseKeepWarmLock();
+      }
+      try {
+        sendResponse?.({
+          ok: true,
+          keepWarm: keepWarmDesired,
+          hasLocks: hasWebLocks(),
+        });
+      } catch {}
+      return false;
+    }
+    if (message?.type === 'AC_WAKE_PING') {
+      if (message.keepWarm === true) {
+        acquireKeepWarmLock();
+      } else if (message.keepWarm === false) {
+        releaseKeepWarmLock();
+      }
+      try {
+        sendResponse?.({
+          ok: true,
+          awake: true,
+          visibilityState: typeof document !== 'undefined' ? document.visibilityState : undefined,
+          keepWarm: keepWarmDesired,
+        });
+      } catch {}
+      return false;
+    }
     if (message?.type === 'SCAN_DIALOG_CONTEXT') {
       if (message.reset === true) {
         if (scanTimer !== null) {
@@ -1708,11 +2004,15 @@
       && Boolean(node.closest?.(approvalExemptSelector) || node.matches?.(approvalExemptSelector) || node.querySelector?.(approvalExemptSelector));
     mutationObserver = new MutationObserver(records => {
       if (tornDown) return;
+      if (scanInFlight) {
+        scanRescheduleQueued = true;
+        return;
+      }
       // The pending idle callback reads the live DOM; no mutation can advance it.
       if (idleScanPending) return;
       if (scanTimer !== null) {
         const nowMs = Date.now();
-        const nextPossibleAt = nowMs + Math.max(500, lastScanAt + getMinScanGapMs() - nowMs);
+        const nextPossibleAt = nowMs + Math.max(500, lastScanAt > 0 ? (lastScanAt + getMinScanGapMs() - nowMs) : 0);
         if (nextPossibleAt + 25 >= scanTimerTargetAt) return;
       }
       // A batch reports the final DOM. Reuse negative target checks only
@@ -1751,6 +2051,7 @@
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;
+    releaseKeepWarmLock();
     scanEpoch++;
     if (scanTimer !== null) {
       clearScheduledTimer(scanTimer);

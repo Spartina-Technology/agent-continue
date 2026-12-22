@@ -1,5 +1,29 @@
 # Changelog
 
+## [5.22.0] - 2026-12-22
+
+### Fixed & Hardened
+- **Precision CAPTCHA / 2FA & Hidden-Tab Modal Guards (`adapter.js`, `content.js`, `dialog-classifier.js`)**:
+  - Replaced bare `captchaWidgetSelector` and raw password/OTP `querySelector` calls across `adapter.js` and `content.js` with explicit visibility/geometry helpers (`isExplicitlyHiddenOrOffscreen`, `findVisibleBlockingCaptchaWidget`, `findVisibleInteractiveChallengeInput`), eliminating false-positive `hold-human-only` locks from hidden/`0x0`/offscreen/`size=invisible`/`data-size="invisible"` Sentinel/Turnstile/reCAPTCHA widgets and hidden-tab offscreen/`0px` modal portals while preserving 100% fail-closed blocking on real visible widgets, empty `.cf-turnstile` containers, scrolled-above-viewport widgets, visible password/OTP inputs, and non-explicitly-hidden hidden-tab modals.
+  - Made `detectCaptchaOr2FABlock` strictly live-only across all 9 call sites and scoped assistant-turn challenge detection (`hasImperativeTurnCaptchaOr2FA` + 64 KB `extractNonCodeText` skipping `pre/code/blockquote`) so technical prose/code mentioning `captcha`/`password`/`2FA`/`验证码` never self-locks a healthy composer, while real compound, 2-sentence, PIN, authenticator-app, and block-then-inline human handoffs remain strictly held with 0 clicks.
+  - Added global visible password/OTP suppression (`getHasGlobalChallengeInput`) and hidden-tab explicit-hide/empty filtering to `content.js` and `dialog-classifier.js` (preserving `<svg>` / `<canvas>` / `<img alt>` dialogs).
+- **Zero-Throttle Hidden-Tab Delivery, Adaptive `pre-html` & Faithful Mid-Batch Markdown Tolerance (`adapter.js`, `background.js`)**:
+  - Replaced hidden-tab `setTimeout(resolve, 0)` in `yieldFrame` with an in-function `MessageChannel` macrotask yield (eliminating 28–40.7 minute Chromium Intensive Wake-Up Throttling stalls; 28.5 KB hidden-tab send completes in < 200 ms with 0 clamped timer stalls) and added `visibilitychange` cleanup on visible tabs.
+  - Scaled healthy `pre-html` chunk sizes `1000 -> 3000 -> 9000 -> 12000` (with a swap-safe `1000` floor under `usedBatch`) so 28.5 KB–36.8 KB prompts complete in ~5 chunks instead of 22–65 chunks.
+  - Added `verifyFaithfulBatchCandidate` (verified receipt, chunk delta >= 70%, tail probe, and multi-line structure preservation) at both sync and async batch checks while preserving `batchedPayload`, eliminating 53×/101× `chunk-mismatch` loops on Dot WYSIWYG Markdown normalization without weakening replacement, truncation, or newline-flattening rejection.
+  - Fixed chunk-0 `isProbeChunk` async settlement (`needsAsyncProbeSettle` after `const chunkElapsed =`, gated on `previousPlainText === ''` and `offset === 0`) so rich editors like vanilla ProseMirror whose `DOMObserver.flushSoon()` collapses `\n` after 20 ms roll back cleanly to `insertText` preserving paragraph boundaries.
+  - Added `30` and `120` to `background.js` `waitRun` allowlist (fixing latent radio+confirm and Gemini auto-send rejections).
+- **Sleeping / Frozen / Discarded Tab Resilience & Zero-Dropout SPA Rebind (`background.js`, `content.js`, `delivery-diagnostics.js`, `activity-export.js`)**:
+  - Added race-free exclusive per-document Web Lock keep-warm (`AC_KEEP_WARM` / `AC_WAKE_PING`) inside existing `content.js` listeners (`onMessage === 1`, `pagehide === 1`) with fire-and-forget ACK-gated `syncTabKeepWarm` in `background.js` and 10s-cooldown `autoDiscardable: false` self-heal inside `transact()`.
+  - Added non-destructive `AC_WAKE_PING` thaw probe for frozen tabs (0 reloads, 0 focus steals, standard 60s retry if still frozen, instant thaw on `onUpdated { frozen: false }`, post-800ms late-ACK lock guard), wired `'tab-frozen'` across all 4 diagnostic allowlists, and added race-free `pendingDiscardWakeTabIds` fast post-reload recovery (`~1.5s`).
+  - Enabled SPA `changeInfo.url` + `discarded === false` / `frozen === false` orphan rebind (`status !== 'loading'`, preserving future schedules, bounded 1500 ms hydration retry, 60s rate-limited reload for discarded orphans, ping-only for frozen orphans).
+- **200-Turn DOM Performance, Memory Hygiene & Decoupled Storage Persistence (`adapter.js`, `content.js`, `editor-commit.js`, `background.js`)**:
+  - Eliminated `body.innerText` forced layout reflows in `content.js` `getAssistantSnapshot` (conditional fallback only for closed sign-in cards), added O(recent) / two-ended O(1) scans (`assistantState`, `rememberVisibleHistory`, `findBrowserHandback`, `checkAndHandleGenerationRecovery`, `findDotSignInCardToken`), enforced 15s hidden-tab `MutationObserver` min-gap with `scanRescheduleQueued`, and added idempotent `window` `pagehide` + bounded deadline TTL cleanup in `editor-commit.js`.
+  - Decoupled `incidentLogs`/`activityStats` writes into an independent coalescing queue (`drainIncidentStats`), added `logEventBatch` (`.slice(-200)` with per-entry `diagnosticFailure`), raised `newDeliveryTrace` and `initialize()` prune timeouts from `250 ms` to `1000 ms`, and flushed debounced readback write totals promptly (`writesAdvanced` + `recoverAdmission` flush).
+
+### Added
+- Permanent 25-test regression and 200-turn benchmark suite [`tests/v522-resilience-perf-tests.mjs`](tests/v522-resilience-perf-tests.mjs) covering AC-1..AC-7, wired into `npm test`, plus EGM design specification [`docs/DESIGN-v5.22.0-SLEEP-RESILIENCE-PERF-AND-FALSE-POSITIVE-FIXES.md`](docs/DESIGN-v5.22.0-SLEEP-RESILIENCE-PERF-AND-FALSE-POSITIVE-FIXES.md).
+
 ## [5.21.0] - 2026-12-21
 
 ### Fixed

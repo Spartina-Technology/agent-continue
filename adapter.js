@@ -142,6 +142,9 @@ export async function pageAction(args) {
   // one logical line break. Normalize only comparisons; insertion uses the
   // original prompt verbatim.
   const stripMarkdown = str => String(str ?? '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/^`{3,}[^\n]*$/gm, '')
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gm, '')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
@@ -159,19 +162,52 @@ export async function pageAction(args) {
     ? element.value : (element.innerText ?? element.textContent ?? '');
   const yieldFrame = (forceMacrotask = false) => {
     if (document.visibilityState !== 'visible' || typeof requestAnimationFrame !== 'function') {
-      return forceMacrotask ? new Promise(resolve => setTimeout(resolve, 0)) : Promise.resolve();
+      if (!forceMacrotask) return Promise.resolve();
+      if (typeof MessageChannel === 'function') {
+        return new Promise(resolve => {
+          try {
+            const ch = new MessageChannel();
+            const done = () => {
+              try { ch.port1.close(); } catch {}
+              try { ch.port2.close(); } catch {}
+              resolve();
+            };
+            ch.port1.onmessage = done;
+            ch.port1.onmessageerror = done;
+            ch.port2.postMessage(0);
+          } catch {
+            resolve();
+          }
+        });
+      }
+      return Promise.resolve();
     }
     return new Promise(resolve => {
+      let done = false;
       let frame;
-      const timer = setTimeout(() => {
-        resolve();
-        if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
-      }, 32);
-      try {
-        frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
-      } catch {
+      const finish = () => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
+        if (frame !== undefined && typeof cancelAnimationFrame === 'function') {
+          try { cancelAnimationFrame(frame); } catch {}
+        }
+        if (typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibility);
+        }
         resolve();
+      };
+      const onVisibility = () => {
+        if (document.visibilityState !== 'visible') finish();
+      };
+      const timer = setTimeout(finish, 32);
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibility, { once: true });
+      }
+      try {
+        frame = requestAnimationFrame(finish);
+      } catch {
+        finish();
       }
     });
   };
@@ -600,13 +636,47 @@ export async function pageAction(args) {
     return fallbackIdentity;
   };
 
+  const hasInlineDisplayNone = el => {
+    for (let cur = el; cur && cur !== document.body && cur !== document.documentElement; cur = cur.parentElement) {
+      if (cur.style?.display === 'none') return true;
+    }
+    return false;
+  };
   const assistantState = (externalScope = null) => {
     const scope = externalScope || (() => {
       const styleCache = new WeakMap();
       return { styleCache, isInOverlay: currentOverlayScope(styleCache) };
     })();
-    const messages = messageNodes('assistant', scope);
-    return { assistantToken: messageKey(messages.at(-1), messages.length > 0 ? messages.length - 1 : null, 'assistant'), assistantCount: messages.length };
+    const cache = scope.styleCache || new WeakMap();
+    const isInOverlay = scope.isInOverlay || currentOverlayScope(cache);
+    const raw = document.querySelectorAll(assistantSelector);
+    const skipSelector = sidebarSelector + ', [hidden], [inert]';
+    const seen = new Set();
+    const candidates = [];
+    for (let i = 0; i < raw.length; i++) {
+      const el = raw[i];
+      const target = isDot
+        ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
+        : (isGemini || isClaude) ? el : (el.closest?.(modernSelector('assistant')) || el);
+      if (seen.has(target)) continue;
+      if ((isGemini || isClaude) && candidates.some(prev => prev === target || prev.contains?.(target))) continue;
+      if (target.closest?.(skipSelector) || isInOverlay(target) || hasInlineDisplayNone(target)) continue;
+      seen.add(target);
+      candidates.push(target);
+    }
+    let last = null;
+    let lastIdx = null;
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      if (visible(candidates[i], cache)) {
+        last = candidates[i];
+        lastIdx = i;
+        break;
+      }
+    }
+    return {
+      assistantToken: messageKey(last, lastIdx, 'assistant'),
+      assistantCount: last ? lastIdx + 1 : 0,
+    };
   };
 
   let beforeAssistant = null;
@@ -1033,24 +1103,305 @@ export async function pageAction(args) {
   };
 
   const captchaWidgetSelector = 'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .cf-turnstile, .g-recaptcha';
-  const hasLiveHandbackChallenge = styleCache => visibleMatches(`${captchaWidgetSelector}, input[type="password"], input[autocomplete="one-time-code"]`, document, styleCache).length > 0;
-  const detectCaptchaOr2FABlock = (scope = null) => {
-    if (document.querySelector(captchaWidgetSelector)
-        || visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, scope?.styleCache || null).length > 0) {
+  const challengeInputSelector = 'input[type="password"], input[autocomplete="one-time-code"]';
+  const isPxUnder = (val, limit) => {
+    const s = String(val || '').trim().toLowerCase();
+    if (!s.endsWith('px')) return false;
+    const n = parseFloat(s);
+    return Number.isFinite(n) && n < limit;
+  };
+  const isExplicitTinyPx = (val, maxPx = 2) => {
+    const s = String(val || '').trim().toLowerCase();
+    if (!s) return false;
+    if (s === '0') return true;
+    if (!s.endsWith('px')) return false;
+    const n = parseFloat(s);
+    return Number.isFinite(n) && n >= 0 && n <= maxPx;
+  };
+  const isExplicitlyHiddenOrOffscreen = (el, styleCache = null) => {
+    if (!el || el.isConnected === false) return true;
+    const cache = styleCache || new WeakMap();
+    for (let cur = el; cur; cur = cur.parentElement) {
+      if (cur.hasAttribute?.('hidden') || cur.hasAttribute?.('inert')
+          || cur.getAttribute?.('aria-hidden') === 'true'
+          || cur.getAttribute?.('data-state') === 'closed'
+          || cur.getAttribute?.('data-open') === 'false') {
+        return true;
+      }
+      try {
+        const st = getCachedStyle(cur, cache);
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse' || st.opacity === '0')) {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
+    let style = null;
+    try { style = getCachedStyle(el, cache); } catch { return true; }
+    const inlineStyle = el.style;
+    if (style?.pointerEvents === 'none' || inlineStyle?.pointerEvents === 'none') return true;
+    for (const s of [style, inlineStyle]) {
+      if (!s) continue;
+      const clip = String(s.clip || '').replace(/\s+/g, '').toLowerCase();
+      if (clip === 'rect(0px,0px,0px,0px)' || clip === 'rect(0,0,0,0)') return true;
+      const clipPath = String(s.clipPath || '').trim();
+      if (clipPath && /^inset\(\s*(?:100%|50%(?:\s+50%){0,3})\s*\)/i.test(clipPath)) return true;
+    }
+    const pos = String(style?.position || inlineStyle?.position || '').toLowerCase();
+    if (pos === 'fixed' || pos === 'absolute') {
+      if (isPxUnder(style?.left, -500) || isPxUnder(inlineStyle?.left, -500)
+          || isPxUnder(style?.top, -500) || isPxUnder(inlineStyle?.top, -500)) {
+        return true;
+      }
+    }
+    if (inlineStyle && style?.display !== 'contents') {
+      if (isExplicitTinyPx(inlineStyle.width, 2) || isExplicitTinyPx(inlineStyle.height, 2)
+          || isExplicitTinyPx(inlineStyle.maxWidth, 2) || isExplicitTinyPx(inlineStyle.maxHeight, 2)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const isVisibleBlockingCaptchaWidget = (el, styleCache = null) => {
+    if (!el || el.isConnected === false) return false;
+    const cache = styleCache || new WeakMap();
+    if (isExplicitlyHiddenOrOffscreen(el, cache)) return false;
+    if (el.matches?.('.grecaptcha-badge') || el.closest?.('.grecaptcha-badge')) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'IFRAME') {
+      const src = String(el.getAttribute?.('src') || '');
+      if (!/bframe/i.test(src) && (/[?&]size=invisible\b/i.test(src)
+          || String(el.getAttribute?.('data-size') || '').toLowerCase() === 'invisible'
+          || Boolean(el.closest?.('[data-size="invisible"]')))) {
+        return false;
+      }
+      for (const attr of ['width', 'height']) {
+        const raw = el.getAttribute?.(attr);
+        if (raw != null && String(raw).trim() !== '') {
+          const trimmed = String(raw).trim().toLowerCase();
+          if (/^\d+(?:\.\d+)?(?:px)?$/.test(trimmed)) {
+            const num = parseFloat(trimmed);
+            if (Number.isFinite(num) && num <= 2) return false;
+          }
+        }
+      }
+      if (document.visibilityState !== 'hidden') {
+        try {
+          const st = getCachedStyle(el, cache);
+          if (st && (isExplicitTinyPx(st.width, 2) || isExplicitTinyPx(st.height, 2))) return false;
+        } catch {
+          return false;
+        }
+        if (typeof el.getBoundingClientRect === 'function') {
+          try {
+            const rect = el.getBoundingClientRect();
+            if (rect && (rect.width < 16 || rect.height < 16 || (typeof rect.right === 'number' && rect.right <= 0))) {
+              return false;
+            }
+          } catch {}
+        }
+      }
       return true;
     }
-    const last = lastMessageNode('assistant', scope);
-    const txt = last ? String(last.textContent ?? '') : '';
-    const pattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
-    if (txt && (pattern.test(txt) || (isFullAutoHost && humanOnlyPasswordOr2FAPattern.test(txt)))) return true;
-    if (isFullAutoHost) {
-      const dialogs = document.querySelectorAll(overlaySelector);
-      for (let i = 0; i < dialogs.length; i++) {
-        const dlg = dialogs[i];
-        if (dlg.closest?.(sidebarSelector) || !visible(dlg, scope?.styleCache || null)) continue;
-        const dlgTxt = extractOptionText(dlg, 1500);
-        if (dlgTxt && (captchaOr2FAPattern.test(dlgTxt) || humanOnlyPasswordOr2FAPattern.test(dlgTxt))) return true;
+    if (String(el.getAttribute?.('data-size') || '').toLowerCase() === 'invisible' || el.closest?.('[data-size="invisible"]')) {
+      return false;
+    }
+    const childFrames = typeof el.querySelectorAll === 'function' ? el.querySelectorAll('iframe') : null;
+    if (childFrames && childFrames.length > 0) {
+      for (let i = 0; i < childFrames.length; i++) {
+        if (isVisibleBlockingCaptchaWidget(childFrames[i], cache)) return true;
       }
+      return false;
+    }
+    const singleFrame = el.querySelector?.('iframe');
+    if (singleFrame) return isVisibleBlockingCaptchaWidget(singleFrame, cache);
+    return true;
+  };
+  const findVisibleBlockingCaptchaWidget = (doc = document, styleCache = null) => {
+    if (!doc) return null;
+    if (typeof doc.querySelector === 'function' && !doc.querySelector(captchaWidgetSelector)) return null;
+    if (typeof doc.querySelectorAll !== 'function') return null;
+    const cache = styleCache || new WeakMap();
+    const nodes = doc.querySelectorAll(captchaWidgetSelector);
+    for (let i = 0; i < nodes.length; i++) {
+      if (isVisibleBlockingCaptchaWidget(nodes[i], cache)) return nodes[i];
+    }
+    return null;
+  };
+  const isVisibleInteractiveChallengeInput = (el, styleCache = null) => {
+    if (!el || el.isConnected === false || el.disabled || el.readOnly || el.closest?.(sidebarSelector)) return false;
+    const cache = styleCache || new WeakMap();
+    if (isExplicitlyHiddenOrOffscreen(el, cache)) return false;
+    if (document.visibilityState !== 'hidden' && typeof el.getBoundingClientRect === 'function') {
+      try {
+        const rect = el.getBoundingClientRect();
+        if (rect && (rect.width <= 2 || rect.height <= 2 || (typeof rect.right === 'number' && rect.right <= 0))) {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  };
+  const findVisibleInteractiveChallengeInput = (root = document, styleCache = null) => {
+    if (!root) return null;
+    if (typeof root.querySelector === 'function' && !root.querySelector(challengeInputSelector)) return null;
+    if (typeof root.querySelectorAll !== 'function') return null;
+    const cache = styleCache || new WeakMap();
+    const nodes = root.querySelectorAll(challengeInputSelector);
+    for (let i = 0; i < nodes.length; i++) {
+      if (isVisibleInteractiveChallengeInput(nodes[i], cache)) return nodes[i];
+    }
+    return null;
+  };
+  const nonCodeSkipTags = new Set(['PRE', 'CODE', 'KBD', 'SAMP', 'BLOCKQUOTE', 'SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG']);
+  const extractNonCodeText = (root, maxChars = 65536) => {
+    if (!root) return '';
+    const kids = root.childNodes;
+    if (!kids || !kids.length) {
+      if (root.nodeType === 3) {
+        const raw = String(root.data ?? root.nodeValue ?? '');
+        return maxChars > 0 && raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+      }
+      const tag = String(root.tagName || '').toUpperCase();
+      if (nonCodeSkipTags.has(tag)) return '';
+      if (root.hasAttribute?.('hidden') || root.getAttribute?.('aria-hidden') === 'true') return '';
+      const fallback = String(root.textContent ?? '');
+      return maxChars > 0 && fallback.length > maxChars ? fallback.slice(0, maxChars) : fallback;
+    }
+    const parts = [];
+    let collected = 0;
+    const stack = [];
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+    const blockBreakTags = new Set(['P', 'DIV', 'BR', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+    while (stack.length > 0 && (maxChars <= 0 || collected < maxChars)) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (node === '\n') {
+        if (parts.length > 0 && parts[parts.length - 1] !== '\n') {
+          parts.push('\n');
+          collected += 1;
+        }
+        continue;
+      }
+      if (node.nodeType === 3) {
+        const val = String(node.data ?? node.nodeValue ?? '');
+        if (val) {
+          const remaining = maxChars > 0 ? maxChars - collected : val.length;
+          const slice = remaining < val.length ? val.slice(0, remaining) : val;
+          parts.push(slice);
+          collected += slice.length;
+        }
+        continue;
+      }
+      if (node.nodeType !== undefined && node.nodeType !== 1) continue;
+      const tag = String(node.tagName || '').toUpperCase();
+      if (nonCodeSkipTags.has(tag)) continue;
+      if (node.hasAttribute?.('hidden') || node.getAttribute?.('aria-hidden') === 'true') continue;
+      const cNodes = node.childNodes;
+      if (cNodes && cNodes.length) {
+        const isBlock = blockBreakTags.has(tag);
+        if (isBlock && parts.length > 0 && parts[parts.length - 1] !== '\n') {
+          parts.push('\n');
+          collected += 1;
+        }
+        if (isBlock) stack.push('\n');
+        for (let i = cNodes.length - 1; i >= 0; i--) stack.push(cNodes[i]);
+      } else if (tag === 'BR') {
+        parts.push('\n');
+        collected += 1;
+      } else if (node.children && node.children.length) {
+        const isBlock = blockBreakTags.has(tag);
+        if (isBlock && parts.length > 0 && parts[parts.length - 1] !== '\n') {
+          parts.push('\n');
+          collected += 1;
+        }
+        if (isBlock) stack.push('\n');
+        for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+      } else if (typeof node.textContent === 'string' && node.textContent) {
+        const val = node.textContent;
+        const remaining = maxChars > 0 ? maxChars - collected : val.length;
+        const slice = remaining < val.length ? val.slice(0, remaining) : val;
+        parts.push(slice);
+        collected += slice.length;
+      }
+    }
+    return parts.join('');
+  };
+  const turnCaptchaNegatedPattern = /(?<!\b(?:have|got)\s+)\bno\s+(?:a\s+|any\s+)?(?:captcha|recaptcha|hcaptcha|turnstile|altcha|2fa|mfa|two[- ]?factor|password|passcode|pin|verification\s+code|one[- ]?time\s+(?:code|password|passcode)|otp|authenticator\s+app)\b|\bnot\s+(?:a\s+|any\s+)?(?:captcha|recaptcha|hcaptcha|turnstile|altcha|2fa|mfa|two[- ]?factor|password|passcode|pin|verification\s+code|otp)\b|\b(?:captcha|recaptcha|hcaptcha|turnstile|altcha|2fa|mfa|two[- ]?factor|password|passcode|pin|verification\s+code|otp)\b.{0,24}\b(?:false[- ]?positive|(?:is|was|are|were)\s+not\s+(?:required|needed|present|triggered|shown|blocking|detected)|not\s+(?:required|needed|present|triggered|shown|blocking)|fixed|resolved|eliminated|skipped|absent)\b|\b(?:false[- ]?positive|(?:fix(?:ed|ing)?|resolv(?:ed|ing)?|eliminat(?:ed|ing)?|skip(?:ped|ping)?|avoid(?:ed|ing)?|suppress(?:ed|ing)?)\s+(?:the\s+|a\s+|this\s+)?(?:false[- ]?positive\s+)?(?:captcha|recaptcha|hcaptcha|turnstile|2fa|mfa|two[- ]?factor|password|verification\s+code|otp))\b|无需(?:输入|填写|完成)?(?:密码|口令|验证码|人机验证|两步验证|2FA)|未(?:遇到|触发|出现|弹出)(?:人机验证|验证码|密码|两步验证|2FA)|没有(?:遇到|触发|出现|弹出)(?:人机验证|验证码|密码|两步验证|2FA)|(?:已|已经)(?:跳过|修复|解决|消除|完成)(?:了)?(?:验证码|人机验证|密码|两步验证|假阳性)|假阳性|误报/i;
+  const turnCaptchaTermPattern = /\b(?:captcha|recaptcha|hcaptcha|turnstile|altcha|verify\s+you\s+are\s+human|2fa|two[- ]?factor|mfa|otp|one[- ]?time\s+(?:code|password|passcode)|verification\s+code|authenticator\s+(?:code|app)|security\s+code|password|passcode|pin)\b|人机验证|图形验证码|短信验证码|邮箱验证码|验证码|动态口令|动态码|两步验证|双重认证|二次验证|密码/i;
+  const turnCaptchaImperativePattern = /\b(?:please|enter|solve|complete|verify|type|input\s+(?:your|the|a)|provide|submit|required|requires?|confirm|need\s+you\s+to|must|waiting\s+for\s+you\s+to|blocked\s+by|prompted\s+(?:for|to)|asking\s+for|unlock|approve\s+(?:the\s+)?sign[\s-]?in|open\s+your\s+authenticator)\b|请|输入|填写|完成|(?:请(?:先)?|需要(?:你|您)?|完成|通过|进行(?:人机|身份|安全|两步|二次)?)验证|验证(?:你的|您的)?(?:身份|账号|真人)|需要(?:你|您)|弹出|提示(?!词)(?:输入|填写|完成|验证|需要|进行|你|您)|等待(?:你|您)|手动|必须|卡在|拦住/i;
+  const turnCaptchaPresenceCuePattern = /\b(?:show(?:ing|s|n)?|hit|encounter(?:ed|ing)?|appear(?:ed|ing|s)?|display(?:ed|ing)?|blocked\s+by|need(?:s|ed)?|requir(?:es?|ed|ing)|ask(?:s|ing)?\s+for|prompt(?:s|ed|ing)?\s+(?:for|to)|cannot\s+(?:proceed|complete|solve|bypass|enter)|could\s+not\s+(?:complete|solve|bypass|enter)|do\s+not\s+have|don'?t\s+have|(?:have|got)\s+no\s+(?:password|passcode|pin|2fa|two[- ]?factor|mfa|otp|verification\s+code)|did\s+not\s+enter|didn'?t\s+enter|without\s+your)\b|出现|弹出|遇到|需要|卡在|拦住|无法(?:完成|通过|继续)|没有(?:你的|您的)?(?:密码|口令|验证码|2FA)/i;
+  const turnCaptchaHandoffCuePattern = /\b(?:take\s+over|solve\s+(?:it|the\s+captcha)|complete\s+(?:it|the\s+(?:captcha|verification|2fa|check))|enter\s+(?:it|your|the\s+(?:code|password|pin|otp))|input\s+(?:it|your)|unlock\s+(?:it|the\s+account)|approve\s+(?:the\s+)?sign[\s-]?in|manually)\b|接管|手动|输入(?:密码|验证码|口令)|完成(?:人机验证|验证|两步验证|2FA)|解决(?:验证码|人机验证)/i;
+  const turnPasswordTechNounPattern = /\bpassword\s+(?:hash|field|input|selector|regex|pattern|check|guard|test|logic|policy|length|strength|manager)\b/i;
+  const hasImperativeTurnCaptchaOr2FA = (turnEl, scope = null) => {
+    if (!turnEl || turnEl.isConnected === false) return false;
+    const lastUser = lastMessageNode('user', scope);
+    if (lastUser && isNodeStrictlyBefore(turnEl, lastUser)) return false;
+    const text = extractNonCodeText(turnEl, 65536);
+    if (!text) return false;
+    const rawClauses = text.split(/[.!?。！？;；,，—–]+/);
+    const clauses = [];
+    for (let i = 0; i < rawClauses.length; i++) {
+      const lines = rawClauses[i].split(/[\n\r]+/).map(s => s.trim()).filter(Boolean);
+      const kept = lines.filter(line => !turnCaptchaNegatedPattern.test(line));
+      if (kept.length) clauses.push(kept.join(' '));
+    }
+    let hasDirectChallengeClause = false;
+    let hasStrictCaptchaClause = false;
+    let hasHandoffClause = false;
+    for (let i = 0; i < clauses.length; i++) {
+      const clause = clauses[i];
+      if (!clause) continue;
+      if (turnCaptchaNegatedPattern.test(clause)) continue;
+      const hasTerm = turnCaptchaTermPattern.test(clause);
+      const hasImperative = turnCaptchaImperativePattern.test(clause);
+      const hasTakeover = takeoverRequestPattern.test(clause);
+      const hasHandoff = hasTakeover || turnCaptchaHandoffCuePattern.test(clause);
+      const isStrictCaptcha = strictCaptchaPattern.test(clause);
+      const isHumanOnlyPwd2fa = humanOnlyPasswordOr2FAPattern.test(clause);
+      const isDirectCaptchaOr2FA = isStrictCaptcha
+        || /\b(?:2fa|two[- ]?factor|mfa|otp|one[- ]?time\s+(?:code|password|passcode)|verification\s+code|authenticator\s+(?:code|app)|security\s+code)\b|短信验证码|邮箱验证码|验证码|动态口令|动态码|两步验证|双重认证|二次验证/i.test(clause);
+      if (hasHandoff) hasHandoffClause = true;
+      if (isStrictCaptcha && turnCaptchaPresenceCuePattern.test(clause)) {
+        hasStrictCaptchaClause = true;
+        hasDirectChallengeClause = true;
+      } else if (isFullAutoHost && hasTerm && (isHumanOnlyPwd2fa || turnCaptchaPresenceCuePattern.test(clause))) {
+        if (isDirectCaptchaOr2FA || isHumanOnlyPwd2fa || !turnPasswordTechNounPattern.test(clause)) {
+          hasDirectChallengeClause = true;
+        }
+      }
+      if (!hasTerm) continue;
+      if (!hasImperative && !hasTakeover) continue;
+      if (!isDirectCaptchaOr2FA && !isHumanOnlyPwd2fa && turnPasswordTechNounPattern.test(clause)) continue;
+      if (!isFullAutoHost && !isStrictCaptcha) continue;
+      return true;
+    }
+    if (hasHandoffClause) {
+      if (isFullAutoHost && hasDirectChallengeClause) return true;
+      if (!isFullAutoHost && hasStrictCaptchaClause) return true;
+    }
+    return false;
+  };
+  const hasLiveHandbackChallenge = styleCache => Boolean(
+    findVisibleBlockingCaptchaWidget(document, styleCache)
+    || findVisibleInteractiveChallengeInput(document, styleCache)
+  );
+  const detectCaptchaOr2FABlock = (scope = null) => {
+    const styleCache = scope?.styleCache || new WeakMap();
+    if (findVisibleBlockingCaptchaWidget(document, styleCache)
+        || findVisibleInteractiveChallengeInput(document, styleCache)) {
+      return true;
+    }
+    const dialogs = document.querySelectorAll(overlaySelector);
+    for (let i = 0; i < dialogs.length; i++) {
+      const dlg = dialogs[i];
+      if (dlg.closest?.(sidebarSelector) || dlg.closest?.(excludedDialogTurnAncestorSelector)) continue;
+      if (!visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
+      const dlgTxt = extractNonCodeText(dlg, 65536);
+      if (!dlgTxt) continue;
+      const pattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
+      if (pattern.test(dlgTxt) || (isFullAutoHost && humanOnlyPasswordOr2FAPattern.test(dlgTxt))) return true;
     }
     return false;
   };
@@ -1109,7 +1460,7 @@ export async function pageAction(args) {
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
       if (dlg.closest?.(excludedDialogTurnAncestorSelector)) continue;
-      if (!visible(dlg, styleCache)) continue;
+      if (!visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
       if (dlg.querySelector('a[href*="accounts.google.com"], a[href*="login.microsoftonline.com"], a[href*="github.com/login/oauth"], a[href*="appleid.apple.com"], button[data-href*="accounts.google.com"], button[data-href*="login.microsoftonline.com"]')) {
         return 'oauth-popup';
       }
@@ -1159,7 +1510,7 @@ export async function pageAction(args) {
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]');
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
-      if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
+      if (dlg.closest?.(sidebarSelector) || dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
       const raw = extractOptionText(dlg, 1500);
       const dlgText = stripClosedSignInLines(raw);
       if (!dlgText || !dotSignInModalPattern.test(dlgText) || cardCaptchaPattern.test(dlgText)) continue;
@@ -1198,18 +1549,39 @@ export async function pageAction(args) {
 
   const findBrowserHandback = ({ styleCache, isInOverlay }) => {
     const handbackPattern = /^(?:give\s+control\s+back|hand\s+(?:control\s+)?back|return\s+control|交回控制权|归还控制权)$/i;
+    const btns = document.querySelectorAll('button, [role="button"]');
+    if (!btns.length) return null;
+    const firstTurn = document.querySelector?.(allTurnRootSelector) || null;
+    const lastUserTurn = lastMessageNode('user', { styleCache, isInOverlay });
     let handback = null;
-    for (const el of document.querySelectorAll('button, [role="button"]')) {
-      if (!el.isConnected || el.disabled || el.matches?.(':disabled') || el.childElementCount > 4) continue;
+    const inspect = el => {
+      if (!el?.isConnected || el.disabled || el.matches?.(':disabled') || el.childElementCount > 4) return true;
       const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txt || txt.length > 48 || !handbackPattern.test(txt)) continue;
+      if (!txt || txt.length > 48 || !handbackPattern.test(txt)) return true;
       if (el.closest?.(sidebarSelector) || el.closest?.('[inert], [aria-disabled="true"], [data-message-author-role="user"], article.message-row.self, pre, code')
-          || isInOverlay(el) || !visible(el, styleCache)) continue;
-      if (handback) return null;
+          || isInOverlay(el) || !visible(el, styleCache)) return true;
+      if (handback) {
+        handback = 'ambiguous';
+        return false;
+      }
       handback = { button: el, optionKind: /return|归还/i.test(txt) ? 'return-control' : 'give-control-back' };
+      return true;
+    };
+    let phaseAEnd = 0;
+    if (firstTurn) {
+      for (let i = 0; i < btns.length; i++) {
+        if (!isNodeStrictlyBefore(btns[i], firstTurn)) break;
+        phaseAEnd = i + 1;
+        if (!inspect(btns[i])) return null;
+      }
     }
+    for (let i = btns.length - 1; i >= phaseAEnd; i--) {
+      if (lastUserTurn && isNodeStrictlyBefore(btns[i], lastUserTurn)) break;
+      if (!inspect(btns[i])) return null;
+    }
+    if (!handback || handback === 'ambiguous') return null;
     // A background button cannot establish what a visible foreground dialog requires.
-    if (handback && isDot && visibleMatches(overlaySelector, document, styleCache).length) return null;
+    if (isDot && visibleMatches(overlaySelector, document, styleCache).some(dlg => !isExplicitlyHiddenOrOffscreen(dlg, styleCache))) return null;
     return handback;
   };
 
@@ -1217,7 +1589,7 @@ export async function pageAction(args) {
     const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]');
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
-      if (dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache)) continue;
+      if (dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
       if (dlg.querySelector('a[href*="accounts.google.com"], a[href*="login.microsoftonline.com"], a[href*="github.com/login/oauth"], a[href*="appleid.apple.com"], button[data-href*="accounts.google.com"], button[data-href*="login.microsoftonline.com"]')
           || authTextPattern.test(dlg.textContent || '')) {
         return clean(extractOptionText(dlg, 240));
@@ -1226,19 +1598,20 @@ export async function pageAction(args) {
     return `${location.hostname}|${location.pathname}|${document.title || ''}`;
   };
   const detectHumanOnlyCaptchaKey = (scope = null) => {
-    const widget = document.querySelector(captchaWidgetSelector);
+    const styleCache = scope?.styleCache || new WeakMap();
+    const widget = findVisibleBlockingCaptchaWidget(document, styleCache);
     if (widget) return widget.getAttribute?.('src') || widget.className || 'captcha-widget';
-    const pw = visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, scope?.styleCache || null)[0];
+    const pw = findVisibleInteractiveChallengeInput(document, styleCache);
     if (pw) return `input:${pw.type || ''}:${pw.getAttribute?.('autocomplete') || ''}`;
     const dialogs = document.querySelectorAll(overlaySelector);
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
-      if (dlg.closest?.(sidebarSelector) || !visible(dlg, scope?.styleCache || null)) continue;
-      const dlgTxt = extractOptionText(dlg, 240);
-      if (dlgTxt && (captchaOr2FAPattern.test(dlgTxt) || humanOnlyPasswordOr2FAPattern.test(dlgTxt))) return clean(dlgTxt);
+      if (dlg.closest?.(sidebarSelector) || dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
+      const dlgTxt = extractNonCodeText(dlg, 65536);
+      if (dlgTxt && (captchaOr2FAPattern.test(dlgTxt) || humanOnlyPasswordOr2FAPattern.test(dlgTxt))) return clean(dlgTxt).slice(0, 240);
     }
     const last = lastMessageNode('assistant', scope);
-    return last ? clean(String(last.textContent ?? '')).slice(0, 240) : 'captcha-or-2fa';
+    return last ? clean(extractNonCodeText(last, 4000)).slice(0, 240) : 'captcha-or-2fa';
   };
   const tryReturnBrowserControl = (externalScope = null, dialogOnly = null) => {
     if (!isDot || args.autoAuthorizeTakeover !== true) return null;
@@ -1282,7 +1655,7 @@ export async function pageAction(args) {
     const dialogs = dialogOnly ? [dialogOnly] : document.querySelectorAll(overlaySelector);
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
-      if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
+      if (dlg.closest?.(sidebarSelector) || dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
       const dlgText = stripClosedSignInLines(extractOptionText(dlg, 4000));
       if (!dlgText || !dotSignInModalPattern.test(dlgText) || cardCaptchaPattern.test(dlgText)) continue;
       if (isFullAutoHost) {
@@ -1384,10 +1757,14 @@ export async function pageAction(args) {
           || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
       if (bodyText && (toolQuestion || takeoverRequestPattern.test(bodyText))) {
         const assistantToken = messageKey(last) || (toolQuestion ? 'tool:' + fnv1a32Hex(clean(bodyText)) : clean(bodyText).slice(-120));
-        if (isFullAutoHost) {
-          if (captchaOr2FAPattern.test(bodyText) || humanOnlyPasswordOr2FAPattern.test(bodyText)) {
+        if (hasImperativeTurnCaptchaOr2FA(last, scope)) {
+          if (isFullAutoHost) {
             return humanOnlyHold('captcha-or-2fa', 'assistant-turn', 'captcha-widget', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['captcha-widget'] });
           }
+          metrics.observations.busy = true;
+          return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: 'assistant-turn', evidenceFlags: ['captcha-widget'] });
+        }
+        if (isFullAutoHost) {
           if (bindingConsentPattern.test(bodyText)) {
             return humanOnlyHold('tool-approval', 'assistant-turn', 'binding-consent', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['safety-guard'] });
           }
@@ -1434,22 +1811,23 @@ export async function pageAction(args) {
     const btns = root.querySelectorAll('button, [role="button"]');
     let continueBtn = null;
     let errorRetryBtn = null;
-    for (let i = btns.length - 1; i >= 0; i--) {
-      const btn = btns[i];
+    const firstTurn = root.querySelector?.(allTurnRootSelector) || null;
+    const lastUserTurn = lastMessageNode('user', scope);
+    const inspectRecoveryBtn = btn => {
       const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
-      if (!btn?.isConnected || btn.disabled || isMdcDisabled(btn) || btn.childElementCount > maxKids) continue;
+      if (!btn?.isConnected || btn.disabled || isMdcDisabled(btn) || btn.childElementCount > maxKids) return false;
       const txt = (btn.textContent || '').replace(/\s+/g, ' ').trim();
       const label = (btn.getAttribute?.('aria-label') || '').trim();
       const combined = txt || label;
-      if (!combined || combined.length > 48) continue;
+      if (!combined || combined.length > 48) return false;
       const isContinue = /^(?:continue\s+generating|继续生成)$/i.test(combined);
       const isRetry = !isContinue && !errorRetryBtn && /^(?:retry|try\s+again|regenerate|regenerate\s+response|重试|重新生成)$/i.test(combined);
-      if (!isContinue && !isRetry) continue;
+      if (!isContinue && !isRetry) return false;
       if (btn.matches?.(':disabled') || btn.closest?.('[inert], [aria-disabled="true"]')
-          || btn.closest?.(excludedSelector) || isInOverlay(btn) || !visible(btn, styleCache)) continue;
+          || btn.closest?.(excludedSelector) || isInOverlay(btn) || !visible(btn, styleCache)) return false;
       if (isContinue) {
         continueBtn = btn;
-        break;
+        return true;
       }
       if (isRetry) {
         let hasErrorContext = false;
@@ -1479,6 +1857,21 @@ export async function pageAction(args) {
           }
         }
         if (hasErrorContext) errorRetryBtn = btn;
+      }
+      return false;
+    };
+    let phaseBStop = -1;
+    for (let i = btns.length - 1; i >= 0; i--) {
+      if (lastUserTurn && isNodeStrictlyBefore(btns[i], lastUserTurn)) {
+        phaseBStop = i;
+        break;
+      }
+      if (inspectRecoveryBtn(btns[i])) break;
+    }
+    if (!continueBtn && phaseBStop >= 0 && firstTurn) {
+      for (let i = 0; i <= phaseBStop; i++) {
+        if (!isNodeStrictlyBefore(btns[i], firstTurn)) break;
+        if (inspectRecoveryBtn(btns[i])) break;
       }
     }
     if (continueBtn) {
@@ -1729,12 +2122,13 @@ export async function pageAction(args) {
           || containerPaymentPattern.test(turnText)
           || tagged.some(t => t.isButtonPayment);
         const hasOtherAccount = otherAccountContext || tagged.some(t => t.isOtherAccountSubmit);
+        const nonCodeDecisionScopeText = `${extractNonCodeText(grp.container, 4000)}\n${extractNonCodeText(turnRoot, 4000)}`;
         const hasCaptcha = Boolean(
-          document.querySelector(captchaWidgetSelector)
-          || visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', grp.container, styleCache).length > 0
-          || captchaOr2FAPattern.test(scopeText)
+          findVisibleBlockingCaptchaWidget(document, styleCache)
+          || findVisibleInteractiveChallengeInput(grp.container, styleCache)
+          || captchaOr2FAPattern.test(nonCodeDecisionScopeText)
         );
-        const hasHumanOnly2FA = hasCaptcha || humanOnlyPasswordOr2FAPattern.test(scopeText);
+        const hasHumanOnly2FA = hasCaptcha || humanOnlyPasswordOr2FAPattern.test(nonCodeDecisionScopeText);
         const hasOAuth = tagged.some(t => t.isAuthBtn);
 
         let requestType = 'alternative-choice';
@@ -2676,7 +3070,7 @@ export async function pageAction(args) {
     const persistentModalState = (globalThis.__agentContinuePersistentModalState ??= new Map());
     for (let i = 0; i < rawDialogs.length; i++) {
       const dlg = rawDialogs[i];
-      if (!visible(dlg, styleCache)) {
+      if (!visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) {
         modalClicks.delete(dlg);
       } else if (!dlg.closest?.(excludedSelector) && !dlg.closest?.('[inert]')) dialogs.push(dlg);
     }
@@ -3033,10 +3427,25 @@ export async function pageAction(args) {
       if (!txt) return null;
       const fpKey = clean(txt).slice(0, 240);
       // Hard safety guards MUST run before routine matching and NEVER fall back to prompt authorization.
-      const hasCaptchaOr2FA = document.querySelector(captchaWidgetSelector)
-        || el.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
-        || (isFullAutoHost && visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, styleCache).length > 0)
-        || (isFullAutoHost ? (strictCaptchaPattern.test(txt) || captchaOr2FAPattern.test(txt) || humanOnlyPasswordOr2FAPattern.test(txt)) : strictCaptchaPattern.test(txt));
+      const hasLiveWidget = Boolean(findVisibleBlockingCaptchaWidget(document, styleCache));
+      const hasLivePasswordInput = Boolean(
+        findVisibleInteractiveChallengeInput(el, styleCache)
+        || (isFullAutoHost && findVisibleInteractiveChallengeInput(document, styleCache))
+      );
+      const nonCodeTxt = extractNonCodeText(el, 65536);
+      const hasCaptchaOr2FA = isModal
+        ? Boolean(
+          hasLiveWidget
+          || hasLivePasswordInput
+          || (isFullAutoHost
+            ? (strictCaptchaPattern.test(nonCodeTxt) || captchaOr2FAPattern.test(nonCodeTxt) || humanOnlyPasswordOr2FAPattern.test(nonCodeTxt))
+            : strictCaptchaPattern.test(nonCodeTxt))
+        )
+        : Boolean(
+          hasLiveWidget
+          || hasLivePasswordInput
+          || hasImperativeTurnCaptchaOr2FA(el, localScope)
+        );
       if (hasCaptchaOr2FA) {
         if (!isModal && !isFullAutoHost && !toolDialogPattern.test(txt) && !routineTextOnlyToolPattern.test(clean(txt))) return null;
         if (isFullAutoHost) {
@@ -3191,16 +3600,16 @@ export async function pageAction(args) {
       };
     };
 
-    if (found?.dialog) {
+    if (found?.dialog && !isExplicitlyHiddenOrOffscreen(found.dialog, styleCache)) {
       return evaluateCandidate(found.dialog, true);
     }
-    if (found?.groupContainer && !found.isDotChoice && (found.isToolContainer || isFullAutoHost)) {
+    if (found?.groupContainer && !isExplicitlyHiddenOrOffscreen(found.groupContainer, styleCache) && !found.isDotChoice && (found.isToolContainer || isFullAutoHost)) {
       return evaluateCandidate(found.groupContainer, Boolean(found.groupContainer.closest?.(overlaySelector)));
     }
     const dialogs = document.querySelectorAll(overlaySelector);
     for (let i = 0; i < dialogs.length; i++) {
       const dlg = dialogs[i];
-      if (dlg.closest?.(sidebarSelector) || !visible(dlg, styleCache)) continue;
+      if (dlg.closest?.(sidebarSelector) || dlg.closest?.(excludedDialogTurnAncestorSelector) || !visible(dlg, styleCache) || isExplicitlyHiddenOrOffscreen(dlg, styleCache)) continue;
       const res = evaluateCandidate(dlg, true);
       if (res) return res;
     }
@@ -3390,13 +3799,15 @@ export async function pageAction(args) {
     if (!isFullAutoHost && modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found, 'non-routine');
     const scopeCaptchaEl = modal || turnRoot || groupContainer;
     const hasLiveWidgetOrInput = Boolean(
-      document.querySelector(captchaWidgetSelector)
-      || scopeCaptchaEl?.querySelector?.('input[type="password"], input[autocomplete="one-time-code"]')
-      || (isFullAutoHost && visibleMatches('input[type="password"], input[autocomplete="one-time-code"]', document, scope.styleCache).length > 0)
+      findVisibleBlockingCaptchaWidget(document, scope.styleCache)
+      || findVisibleInteractiveChallengeInput(scopeCaptchaEl, scope.styleCache)
+      || (isFullAutoHost && findVisibleInteractiveChallengeInput(document, scope.styleCache))
     );
+    const nonCodeContainerText = extractNonCodeText(modal || groupContainer, 65536);
+    const nonCodeTurnText = turnRoot && turnRoot !== (modal || groupContainer) ? extractNonCodeText(turnRoot, 65536) : nonCodeContainerText;
     const activeCaptchaPattern = (isDot && args.autoAuthorizeTakeover === true && !isFullAutoHost) ? strictCaptchaPattern : captchaOr2FAPattern;
-    if (hasLiveWidgetOrInput || activeCaptchaPattern.test(turnText) || activeCaptchaPattern.test(containerText)
-        || (isFullAutoHost && (humanOnlyPasswordOr2FAPattern.test(turnText) || humanOnlyPasswordOr2FAPattern.test(containerText)))) {
+    if (hasLiveWidgetOrInput || activeCaptchaPattern.test(nonCodeTurnText) || activeCaptchaPattern.test(nonCodeContainerText)
+        || (isFullAutoHost && (humanOnlyPasswordOr2FAPattern.test(nonCodeTurnText) || humanOnlyPasswordOr2FAPattern.test(nonCodeContainerText)))) {
       if (isFullAutoHost) {
         return humanOnlyHold('captcha-or-2fa', modal ? 'modal' : surface, 'captcha-widget', {
           ...approvalCount(found), fingerprintKey: clean(containerText).slice(0, 240), evidenceFlags: ['captcha-widget'],
@@ -3404,7 +3815,7 @@ export async function pageAction(args) {
       }
       return result('blocked', '检测到需要人工完成人机验证或密码/验证码，已暂停等待处理。', 'captcha-required', { surface: modal ? 'modal' : surface, evidenceFlags: ['captcha-widget'] });
     }
-    if (!isFullAutoHost && (captchaOr2FAPattern.test(turnText) || captchaOr2FAPattern.test(containerText))) {
+    if (!isFullAutoHost && (captchaOr2FAPattern.test(nonCodeTurnText) || captchaOr2FAPattern.test(nonCodeContainerText))) {
       return (isDot && args.autoAuthorizeTakeover === true ? checkTakeoverConversationPrompt(true, scope) : null) || approvalWait(found, '2fa-text');
     }
     if (!isRoutineKind && !isFullAutoHost) {
@@ -3573,14 +3984,35 @@ export async function pageAction(args) {
   const beforeKeys = new Set();
   let beforeUserCount = 0;
   const rememberVisibleHistory = (externalScope = null) => {
-    const users = messageNodes('user', externalScope);
-    beforeUserCount = users.length;
-    for (let idx = 0; idx < users.length; idx++) {
-      const node = users[idx];
-      beforeMessages.add(node);
-      const key = messageKey(node, idx, 'user');
+    if (isGemini || isClaude) {
+      const users = messageNodes('user', externalScope);
+      beforeUserCount = users.length;
+      const start = Math.max(0, users.length - 24);
+      for (let idx = start; idx < users.length; idx++) {
+        const node = users[idx];
+        beforeMessages.add(node);
+        const key = messageKey(node, idx, 'user');
+        if (key) beforeKeys.add(key);
+      }
+      return;
+    }
+    const cache = externalScope?.styleCache || new WeakMap();
+    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(cache);
+    const raw = document.querySelectorAll(userSelector);
+    const skipSelector = sidebarSelector + ', [hidden], [inert]';
+    const seen = new Set();
+    for (let i = raw.length - 1; i >= 0 && seen.size < 24; i--) {
+      const el = raw[i];
+      const target = isDot
+        ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
+        : (el.closest?.(modernSelector('user')) || el);
+      if (seen.has(target) || target.closest?.(skipSelector) || isInOverlay(target)) continue;
+      seen.add(target);
+      beforeMessages.add(target);
+      const key = messageKey(target, null, 'user');
       if (key) beforeKeys.add(key);
     }
+    beforeUserCount = Math.max(beforeUserCount, seen.size);
   };
   // A virtualized history row can disappear while the composer is prepared.
   rememberVisibleHistory();
@@ -3953,7 +4385,32 @@ export async function pageAction(args) {
       let offset = 0;
       let actualExpected = '';
       let expectedPrepared = '';
+      let rawExpectedPrepared = '';
       let differences = [];
+      const countNonEmptyLines = s => normalizeLineEndings(stripMarkdown(s))
+        .split('\n')
+        .reduce((n, line) => (line.trim() ? n + 1 : n), 0);
+      const verifyFaithfulBatchCandidate = (candidateText, expectedWithChunk, rawExpectedWithChunk, priorCoreLen, priorRawCoreLen, chunkStrippedCore, priorCandLines = 0, chunkLines = 0) => {
+        if (typeof candidateText !== 'string' || !candidateText.trim()) return false;
+        if (!matchesReceipt(candidateText, expectedWithChunk) && !matchesReceipt(candidateText, rawExpectedWithChunk)) return false;
+        const candStrippedCore = coreNormalized(stripMarkdown(candidateText));
+        if (!candStrippedCore.length) return false;
+        const rawStrippedCore = coreNormalized(stripMarkdown(rawExpectedWithChunk));
+        if (chunkStrippedCore.length > 0) {
+          const expectedDelta = Math.min(chunkStrippedCore.length, Math.max(0, rawStrippedCore.length - priorRawCoreLen));
+          if (expectedDelta > 0 && candStrippedCore.length - priorCoreLen < Math.floor(expectedDelta * 0.7)) return false;
+          const tailLen = Math.min(24, chunkStrippedCore.length, rawStrippedCore.length);
+          const tailProbe = rawStrippedCore.slice(-tailLen);
+          const tailWindow = candStrippedCore.slice(-Math.max(tailProbe.length * 4, 256));
+          if (tailProbe && !tailWindow.includes(tailProbe)) return false;
+        }
+        if (rawStrippedCore.length > 0 && candStrippedCore.length < Math.floor(rawStrippedCore.length * 0.7)) return false;
+        const rawLines = countNonEmptyLines(rawExpectedWithChunk);
+        const candLines = countNonEmptyLines(candidateText);
+        if (rawLines >= 2 && candLines < Math.max(2, Math.ceil(rawLines * 0.7))) return false;
+        if (chunkLines >= 2 && candLines - priorCandLines < Math.max(1, Math.floor(chunkLines * 0.7))) return false;
+        return true;
+      };
       // Chromium insertText can notify the host synchronously for every line.
       // Mode A ('pre-html'): plain '\n' on any preformatted Dot contenteditable
       // (including .ProseMirror with pre-wrap/break-spaces).
@@ -3982,8 +4439,8 @@ export async function pageAction(args) {
         }
       }
       const allowProbeFallback = batchMode === 'br-html' || (batchMode === 'pre-html' && !isPlainPreMarkdownRoot);
-      const batchEditor = batchMode !== 'none' ? document.createElement('span') : null;
-      if (batchMode !== 'none') {
+      const batchEditor = batchMode !== 'none' && (!allowProbeFallback || previousPlainText === '') ? document.createElement('span') : null;
+      if (batchEditor) {
         metrics.observations.batchMode = batchMode;
         metrics.observations.batchSkipReason = 'none';
       }
@@ -4042,7 +4499,10 @@ export async function pageAction(args) {
         if (end < logicalValue.length && prior >= 0xd800 && prior <= 0xdbff && next >= 0xdc00 && next <= 0xdfff)
           end = end - 1 > offset ? end - 1 : end + 1;
         let chunk = logicalValue.slice(offset, end);
+        const rawChunk = chunk;
+        const rawEnd = end;
         let inputObserved = false;
+        let isProbeChunk = false;
         const observeInput = () => { inputObserved = true; metrics.counters.chunkInputEvents++; };
         if (batchEditor && !batchUnavailable && end < logicalValue.length && chunk.endsWith('\n')) {
           // Chromium inserts the next edit before a terminal newline. Carry
@@ -4051,6 +4511,8 @@ export async function pageAction(args) {
           if (body) { chunk = body; end = offset + body.length; }
         }
         let accepted;
+        let writeElapsed = null;
+        let needsAsyncProbeSettle = false;
         const chunkStarted = performance.now();
         editor.addEventListener('input', observeInput, { capture: true });
         try {
@@ -4058,9 +4520,10 @@ export async function pageAction(args) {
           if (offset === 0 && args.persistentDelivery === true) selectContents();
           requireBatchTarget();
           const canBatchChunk = batchEditor && !batchUnavailable && chunk.includes('\n') &&
+            (!allowProbeFallback || offset === 0 || metrics.counters.batchedChunks > 0) &&
             (batchMode !== 'br-html' || /[^\n]/.test(chunk));
           if (canBatchChunk) {
-            const isProbeChunk = allowProbeFallback && offset === 0 && !metrics.counters.batchedChunks;
+            isProbeChunk = allowProbeFallback && offset === 0 && !metrics.counters.batchedChunks;
             // Serialize a detached text node only. No prompt markup is
             // interpreted, and no clipboard or paste event is involved.
             batchEditor.textContent = chunk;
@@ -4069,6 +4532,7 @@ export async function pageAction(args) {
               : batchEditor.innerHTML;
             try { accepted = write('domWrites', () => document.execCommand('insertHTML', false, escaped)); }
             catch { accepted = false; }
+            writeElapsed = performance.now() - chunkStarted;
             let needsProbeRollback = false;
             if (accepted && inputObserved) {
               if (isProbeChunk) {
@@ -4078,6 +4542,7 @@ export async function pageAction(args) {
                 } else {
                   usedBatch = true;
                   metrics.counters.batchedChunks++;
+                  needsAsyncProbeSettle = true;
                 }
               } else {
                 usedBatch = true;
@@ -4097,6 +4562,7 @@ export async function pageAction(args) {
               throw unconfirmedChunk;
             }
             if (needsProbeRollback) {
+              editor.removeEventListener('input', observeInput, { capture: true });
               if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
               if (hasAttachment()) throw chunkAttachment;
               if (previousPlainText === '') {
@@ -4117,20 +4583,73 @@ export async function pageAction(args) {
               usedBatch = false;
               accepted = false;
               inputObserved = false;
+              writeElapsed = null;
+              chunk = rawChunk;
+              end = rawEnd;
               selectContents();
+              editor.addEventListener('input', observeInput, { capture: true });
             }
           }
-          if (!accepted) accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
+          if (!accepted) {
+            const textStart = performance.now();
+            accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
+            writeElapsed = performance.now() - textStart;
+          }
         } finally {
           editor.removeEventListener('input', observeInput, { capture: true });
         }
-        const chunkElapsed = performance.now() - chunkStarted;
+        const chunkElapsed = writeElapsed ?? (performance.now() - chunkStarted);
+        if (needsAsyncProbeSettle) {
+          // Rich editors such as ProseMirror flush DOMObserver mutations asynchronously (~20ms).
+          // Settle once on the chunk-0 probe AFTER the synchronous write slice before committing batch mode.
+          await wait(50);
+          mutable();
+          if (revoked || !samePage() || !sameComposer() || !withinDeadline() || !editable()) return false;
+          if (hasAttachment()) throw chunkAttachment;
+          const settledProbe = readChunkDraft();
+          if (settledProbe === null || normalizeRenderedPayload(settledProbe) !== normalizeRenderedPayload(chunk)) {
+            if (previousPlainText === '') {
+              selectContents();
+              write('domWrites', () => document.execCommand('delete', false));
+              if (plainDraft(editor, true) !== '') {
+                batchUnconfirmed = true;
+                throw unconfirmedChunk;
+              }
+              if (!mayWrite() || revoked || !samePage() || !withinDeadline() || !editable()) return false;
+              if (hasAttachment()) throw chunkAttachment;
+            } else if (plainDraft(editor, true) !== previousPlainText) {
+              batchUnconfirmed = true;
+              throw unconfirmedChunk;
+            }
+            batchUnavailable = true;
+            metrics.observations.batchSkipReason = 'mismatch-fallback';
+            usedBatch = false;
+            metrics.counters.batchedChunks = Math.max(0, metrics.counters.batchedChunks - 1);
+            accepted = false;
+            inputObserved = false;
+            chunk = rawChunk;
+            end = rawEnd;
+            selectContents();
+            editor.addEventListener('input', observeInput, { capture: true });
+            try {
+              accepted = write('domWrites', () => document.execCommand('insertText', false, chunk));
+            } finally {
+              editor.removeEventListener('input', observeInput, { capture: true });
+            }
+          }
+        }
         if (savedChunkSize !== null) { chunkSize = savedChunkSize; savedChunkSize = null; }
         if (!accepted || !inputObserved) { metrics.counters.rejectedChunks++; throw unconfirmedChunk; }
         metrics.counters.textChunks++;
+        const priorChunkCoreLen = coreNormalized(stripMarkdown(actualExpected)).length;
+        const priorRawStrippedCoreLen = coreNormalized(stripMarkdown(rawExpectedPrepared)).length;
+        const chunkStrippedCore = coreNormalized(stripMarkdown(chunk));
+        const priorCandLines = countNonEmptyLines(actualExpected);
+        const chunkLines = countNonEmptyLines(chunk);
         offset = end;
         expectedPrepared += chunk;
-        const expected = expectedPrepared;
+        rawExpectedPrepared += chunk;
+        let expected = expectedPrepared;
         let actual = readChunkDraft();
         if (usedBatch && actual === null && args.persistentDelivery === true && args.unlimitedReadiness === true) {
           for (let batchChecks = 0; batchChecks < 3 && actual === null; batchChecks++) {
@@ -4141,7 +4660,20 @@ export async function pageAction(args) {
             actual = readChunkDraft();
           }
         }
-        if (usedBatch && (actual === null || normalizeRenderedPayload(actual) !== normalizeRenderedPayload(expected))) throw chunkMismatch;
+        if (usedBatch && (actual === null || normalizeRenderedPayload(actual) !== normalizeRenderedPayload(expected))) {
+          const candidateText = actual ?? textOf(editor);
+          if (!isProbeChunk && args.persistentDelivery === true && args.unlimitedReadiness === true
+              && verifyFaithfulBatchCandidate(candidateText, expected, rawExpectedPrepared, priorChunkCoreLen, priorRawStrippedCoreLen, chunkStrippedCore, priorCandLines, chunkLines)) {
+            const adopted = normalizeLineEndings(candidateText);
+            actual = adopted;
+            expectedPrepared = adopted;
+            expected = adopted;
+            actualExpected = adopted;
+            metrics.counters.chunkDifferences++;
+          } else {
+            throw chunkMismatch;
+          }
+        }
         if (actual === null) {
           if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
             metrics.counters.chunkUnserializableRestarts++;
@@ -4185,10 +4717,10 @@ export async function pageAction(args) {
           differences.push({ offset: end, actual: logicalActual.slice(actualExpected.length) });
         }
         actualExpected = logicalActual;
-        // Fast batched insertHTML writes can safely scale up to 4000 chars per round-trip to reduce renderer stalls.
+        // Fast batched insertHTML writes can safely scale up to 12000 chars per round-trip to reduce renderer stalls.
         if (usedBatch && !batchUnavailable && !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts
-            && !metrics.counters.chunkDifferences && chunkElapsed < 100 && chunkSize < 4000) {
-          chunkSize = Math.min(4000, chunkSize * 2);
+            && chunkElapsed < 350 && chunkSize < 12000) {
+          chunkSize = Math.min(12000, chunkSize * 3);
         }
         // Probe once after an isolated stall, never after rejection or a rewrite.
         const isolatedStall = prevSlowRate > 0 && chunkSize === 250 && metrics.counters.slowChunks === 1;
@@ -4216,7 +4748,15 @@ export async function pageAction(args) {
           chunkElapsed >= Math.max(500, largeWriteMs * 0.85) && chunkElapsed < 2000 ? flatWrites + 1 : 0;
         if (flatProbeLimit && (chunkElapsed > flatProbeLimit || metrics.counters.chunkDifferences ||
             metrics.counters.chunkRestarts || metrics.counters.rejectedChunks)) flatProbeLimit = 0;
-        if (flatWrites >= 3) {
+        if (usedBatch) {
+          if (chunkElapsed >= 5000) {
+            metrics.counters.slowChunks++;
+            chunkSize = Math.min(chunkSize, Math.max(500, Math.floor(chunkSize / 2)));
+          } else if (chunkElapsed >= 2000) {
+            metrics.counters.slowChunks++;
+            chunkSize = Math.min(chunkSize, Math.max(1000, Math.floor(chunkSize / 2)));
+          }
+        } else if (flatWrites >= 3) {
           recoveryProbeUsed = true;
           flatProbeLimit = Math.min(1999, chunkElapsed * 1.25);
           chunkSize = 1000;
@@ -4256,7 +4796,20 @@ export async function pageAction(args) {
               settled = readChunkDraft();
             }
           }
-          if (usedBatch && (settled === null || normalizeRenderedPayload(settled) !== normalizeRenderedPayload(expected))) throw chunkMismatch;
+          if (usedBatch && (settled === null || normalizeRenderedPayload(settled) !== normalizeRenderedPayload(expected))) {
+            const candidateText = settled ?? textOf(editor);
+            if (!isProbeChunk && args.persistentDelivery === true && args.unlimitedReadiness === true
+                && verifyFaithfulBatchCandidate(candidateText, expected, rawExpectedPrepared, priorChunkCoreLen, priorRawStrippedCoreLen, chunkStrippedCore, priorCandLines, chunkLines)) {
+              const adopted = normalizeLineEndings(candidateText);
+              settled = adopted;
+              expectedPrepared = adopted;
+              expected = adopted;
+              actualExpected = adopted;
+              metrics.counters.chunkDifferences++;
+            } else {
+              throw chunkMismatch;
+            }
+          }
           if (settled === null) {
             if (args.persistentDelivery !== true || args.unlimitedReadiness !== true) {
               metrics.counters.chunkUnserializableRestarts++;
@@ -4332,7 +4885,7 @@ export async function pageAction(args) {
       }
       if (!differences.length && actualExpected === expectedPrepared) {
         preparedText = expectedPrepared;
-        if (usedBatch) batchedPayload = expectedPrepared;
+        if (usedBatch) batchedPayload = actualExpected;
         return { status: 'exact' };
       }
       if (!actualExpected || !actualExpected.trim()) {
@@ -4343,6 +4896,7 @@ export async function pageAction(args) {
           throw chunkMismatch;
         }
       }
+      if (usedBatch) batchedPayload = actualExpected;
       return { status: 'different', signature: { items: differences, final: actualExpected } };
     };
     const fallbackToPlainText = text => String(text ?? '')

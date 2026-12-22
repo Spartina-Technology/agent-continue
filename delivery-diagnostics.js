@@ -32,7 +32,7 @@ const CHANNELS = new Set(['none', 'execute-script', 'extension-message', 'page-r
 const REASONS = new Set([
   'starting', 'prepared', 'ready', 'waiting-send', 'empty-composer', 'send-unavailable', 'send-ambiguous',
   'unsupported-view', 'composer-unavailable', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'view-changed', 'not-editable',
-  'attachments', 'busy', 'agent-paused', 'agent-busy', 'expired', 'page-mismatch', 'target-mismatch', 'invalid-arguments',
+  'attachments', 'busy', 'agent-paused', 'agent-busy', 'tab-frozen', 'expired', 'page-mismatch', 'target-mismatch', 'invalid-arguments',
   'invalid-method', 'invalid-phase', 'invalid-url', 'empty-payload', 'commit-state-unavailable',
   'model-not-synchronous', 'receipt-unavailable', 'dispatched', 'already-dispatched', 'dispatch-error',
   'commit-error', 'manual-submission', 'cancelled', 'transport-pending', 'transport-rejected',

@@ -1517,11 +1517,11 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 5.21.0
+  // Confirm upstream received clientInfo version 5.22.0
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '5.21.0');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '5.22.0');
 
-  // 4b. Oversized probe body returns 413 payload_too_large (v5.21.0 M3)
+  // 4b. Oversized probe body returns 413 payload_too_large (v5.22.0 M3)
   const bigRes = await fetch(`${base}/api/federation/probe`, {
     method: 'POST',
     headers: localHeaders,
@@ -1530,7 +1530,7 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.equal(bigRes.status, 413);
   assert.equal((await bigRes.json()).error, 'payload_too_large');
 
-  // 4c. Failing upstream probe records first failing error in audit reason (v5.21.0 M3)
+  // 4c. Failing upstream probe records first failing error in audit reason (v5.22.0 M3)
   await mockUpstream.close();
   const failProbeRes = await fetch(`${base}/api/federation/probe`, {
     method: 'POST',
