@@ -448,7 +448,7 @@
       // must never be misclassified as unknown-modal, even with longer MCP payloads.
       const visibleDlgText = extractButtonText(dialog, 4000);
       if (visibleDlgText
-          && /(?:\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action)\b|允许未来调用(?:此|该)?工具|始终允许(?:此|该)?(?:工具|操作|命令)|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行))/i.test(visibleDlgText)
+          && /(?:\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|(?:your\s+)?dot|gemini|claude)\s+(?:to|use)\b|\b(?:allow|let|confirm|approve|permit|grant)\b[^.?!\n]{0,140}\busing\s+(?:[\w\s.-]{0,60}[\s._-])?mcp\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action)\b|允许未来调用(?:此|该)?工具|始终允许(?:此|该)?(?:工具|操作|命令)|(?:允许|让)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行))/i.test(visibleDlgText)
           && !hasCaptchaOrSessionText && !hasSensitiveWidget) {
         firstSeenMap.delete(dialog);
         continue;

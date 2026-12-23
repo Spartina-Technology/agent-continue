@@ -375,7 +375,6 @@ for (const [name, alter, args] of [
   ['attachments', state => state.addAttachment()],
   ['hidden selected file', state => state.files.push({ files: [{}] })],
   ['scoped Stop', state => state.addStop()],
-  ['multiple editors', state => state.addEditor()],
   ['hidden editor', state => { state.editor.style.display = 'none'; }],
   ['readonly editor', state => { state.editor.isContentEditable = false; }],
   ['noneditable view', state => { state.view.editable = false; }],
@@ -885,6 +884,55 @@ test('sole visible overlay editor refuses to hijack when a non-overlay main edit
   assert.equal(result.dispatched, false);
   assert.equal(result.code, 'composer-unavailable');
   noDispatch(h);
+});
+
+test('multiple visible editors disambiguate primary composer over stray, inline turn, and higher editors', () => {
+  // 1. Stray secondary editor without composer controls does not block main composer
+  {
+    const h = fixture({ dot: true });
+    h.state.addEditor();
+    const result = h.run();
+    assert.equal(result.dispatched, true);
+    assert.equal(result.code, 'dispatched');
+    assert.equal(h.state.metrics.clicks, 1);
+  }
+  // 2. Inline turn editor inside article[data-turn] is excluded in favor of primary composer
+  {
+    const h = fixture({ dot: false });
+    h.state.addEditor();
+    const inlineTurnEditor = h.state.document.querySelectorAll('#prompt-textarea')[1];
+    inlineTurnEditor.closest = selector => selector.includes('article[data-turn]') ? {} : null;
+    inlineTurnEditor.getBoundingClientRect = () => ({ top: 900, width: 300, height: 40 });
+    h.state.editor.getBoundingClientRect = () => ({ top: 500, width: 300, height: 40 });
+    const result = h.run();
+    assert.equal(result.dispatched, true);
+    assert.equal(result.code, 'dispatched');
+    assert.equal(h.state.metrics.clicks, 1);
+  }
+  // 3. Bottom-most / antisymmetric tie-break picks primary editor when both have composer signals
+  {
+    const h = fixture({ dot: false });
+    h.state.addEditor();
+    const otherEditor = h.state.document.querySelectorAll('#prompt-textarea')[1];
+    otherEditor.closest = selector => selector.includes('form[data-chatgpt-composer]') ? {} : null;
+    otherEditor.getBoundingClientRect = () => ({ top: 100, width: 300, height: 40 });
+    h.state.editor.getBoundingClientRect = () => ({ top: 600, width: 300, height: 40 });
+    const result = h.run();
+    assert.equal(result.dispatched, true);
+    assert.equal(h.state.metrics.clicks, 1);
+  }
+  // 4. Mock elements without getBoundingClientRect or compareDocumentPosition tie-break antisymmetrically via reverse pool index
+  {
+    const h = fixture({ dot: false, noSend: true });
+    h.state.addEditor();
+    const later = h.state.document.querySelectorAll('#prompt-textarea')[1];
+    h.state.editor.closest = () => null;
+    later.closest = () => null;
+    // With equal top=0 and no compareDocumentPosition, later DOM index wins (not h.state.editor -> unsupported-view/composer-unavailable, never crashes)
+    const result = h.run({ sendMethod: 'ctrl-enter' });
+    assert.equal(result.dispatched, false);
+    assert.ok(['composer-unavailable', 'unsupported-view'].includes(result.code), JSON.stringify(result));
+  }
 });
 
 test('Dot trailing icon-only SVG button inside [data-composer-footer-responsive] is clicked without promoting left +/attach buttons', () => {

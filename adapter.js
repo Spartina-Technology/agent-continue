@@ -348,9 +348,10 @@ export async function pageAction(args) {
   const expectedParsed = new URL(args.expectedUrl);
   const isGemini = expectedParsed.hostname === 'gemini.google.com';
   const isClaude = expectedParsed.hostname === 'claude.ai';
-  const isDot = !isGemini && !isClaude && expectedParsed.pathname.startsWith('/dots/');
+  const isChatGptHost = !isGemini && !isClaude;
+  const isDot = isChatGptHost && expectedParsed.pathname.startsWith('/dots/');
   const fullAuto = args.fullAutoApproval === true;
-  const isFullAutoHost = fullAuto && !isGemini && !isClaude;
+  const isFullAutoHost = fullAuto && isChatGptHost;
   const expectedUrl = normalizeUrl(args.expectedUrl);
 
   // Auto prefers the scoped Send button. Without one, Dot uses Ctrl+Enter
@@ -372,17 +373,49 @@ export async function pageAction(args) {
     ? 'user-query, user-query-content, model-response, model-response-content'
     : isClaude
       ? '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]'
-      : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"]';
+      : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
   const assistantTurnBoundarySelector = isGemini
     ? 'model-response, model-response-content'
     : isClaude
       ? '[data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"], [data-message-author-role="assistant"]'
       : 'article.message-row:not(.self), [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]';
-  const userExcludedSelector = '[data-message-author-role="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"]';
+  const userExcludedSelector = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"]';
   const excludedDialogTurnAncestorSelector = 'article.message-row, [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"], model-response, [data-is-streaming], .font-claude-response, .font-claude-message';
-  const allTurnRootSelector = 'article.message-row, [data-message-author-role], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
+  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
   const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
   const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
+  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风)/i;
+  const isExcludedNonSendButton = btn => {
+    if (!btn) return true;
+    const aria = btn.getAttribute?.('aria-label') || '';
+    const tid = btn.getAttribute?.('data-testid') || '';
+    const title = btn.getAttribute?.('title') || '';
+    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(btn.matches?.(stopSelector));
+  };
+  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button';
+  const hasVisibleSendOrStop = (scope, styleCache = null) => {
+    if (!scope || typeof scope.querySelectorAll !== 'function') return false;
+    if ([...scope.querySelectorAll(sendSelector)].some(btn => !isExcludedNonSendButton(btn) && visible(btn, styleCache))) return true;
+    return [...scope.querySelectorAll(stopSelector)].some(btn => visible(btn, styleCache));
+  };
+  const hasPrimaryComposerSignal = (el, styleCache = null) => {
+    if (!el) return false;
+    if (el.id === 'prompt-textarea' || el.matches?.('#prompt-textarea')) return true;
+    if (el.closest?.('[data-composer-root], form[data-chatgpt-composer]')) return true;
+    let node = el.parentElement;
+    for (let depth = 0; depth < 6 && node; depth++, node = node.parentElement) {
+      const tag = node.tagName?.toUpperCase?.() || '';
+      if (node === document.body || node === document.documentElement || tag === 'MAIN') break;
+      if (node.matches?.(turnBoundarySelector) || node.closest?.(turnBoundarySelector)) break;
+      if (node.closest?.(overlaySelector) || node.closest?.(sidebarSelector)) break;
+      if (typeof node.querySelectorAll === 'function') {
+        if ([...node.querySelectorAll(editorSelector)].filter(e => visible(e, styleCache)).length > 1) break;
+        if (node.querySelectorAll(turnBoundarySelector).length > 0) break;
+        if (hasVisibleSendOrStop(node, styleCache)) return true;
+      }
+    }
+    return false;
+  };
   const hasFixedAncestor = (element, styleCache = null) => {
     for (let node = element?.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
       try {
@@ -396,39 +429,47 @@ export async function pageAction(args) {
     const rawEditors = [...document.querySelectorAll(editorSelector)];
     const editors = [...new Set(rawEditors.filter(el => !el.closest?.(sidebarSelector) && visible(el, cache)))];
     if (!editors.length) return { editor: null, allEditors: editors };
-    if (editors.length === 1) {
-      const only = editors[0];
-      if (only.closest?.(overlaySelector) && rawEditors.some(el => !el.closest?.(overlaySelector))) {
-        return { editor: null, allEditors: editors };
-      }
-      return { editor: only, allEditors: editors };
+    let pool = editors.filter(el => !el.closest?.(overlaySelector) && !el.closest?.(sidebarSelector));
+    if (!pool.length) return { editor: null, allEditors: editors };
+    if (pool.length > 1) {
+      const nonTurn = pool.filter(el => !el.closest?.(turnBoundarySelector));
+      if (nonTurn.length > 0) pool = nonTurn;
     }
-    let pool = editors.filter(el => !el.closest?.(overlaySelector));
-    if (!pool.length) pool = editors;
+    if (pool.length > 1) {
+      const withSignals = pool.filter(el => hasPrimaryComposerSignal(el, cache));
+      if (withSignals.length > 0) pool = withSignals;
+    }
     if (pool.length > 1) {
       const inMain = pool.filter(el => el.closest?.('main'));
-      if (inMain.length === 1) pool = inMain;
+      if (inMain.length > 0) pool = inMain;
     }
     if (pool.length > 1) {
       const nonFixed = pool.filter(el => !hasFixedAncestor(el, cache));
-      if (nonFixed.length === 1) pool = nonFixed;
+      if (nonFixed.length > 0) pool = nonFixed;
     }
     if (pool.length > 1) {
-      const activeIndex = pool.indexOf(document.activeElement);
+      const activeEl = document.activeElement;
+      const activeIndex = activeEl ? pool.findIndex(el => el === activeEl || el.contains?.(activeEl)) : -1;
       if (activeIndex >= 0) pool = [pool[activeIndex]];
     }
     if (pool.length > 1) {
       // Product policy: multiple visible composers must never block a send.
       // Prefer the bottom-most editor (normally the main composer), then DOM order.
+      const FOLLOWING = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
+      const poolIndex = new Map(pool.map((el, idx) => [el, idx]));
       pool = [...pool].sort((a, b) => {
+        if (a === b) return 0;
         const ar = a.getBoundingClientRect?.();
         const br = b.getBoundingClientRect?.();
         const byPosition = (br?.top || 0) - (ar?.top || 0);
         if (byPosition) return byPosition;
-        return a.compareDocumentPosition?.(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+        const aToB = typeof a.compareDocumentPosition === 'function' ? a.compareDocumentPosition(b) : 0;
+        if (aToB & FOLLOWING) return 1;
+        const bToA = typeof b.compareDocumentPosition === 'function' ? b.compareDocumentPosition(a) : 0;
+        if (bToA & FOLLOWING) return -1;
+        return (poolIndex.get(b) ?? 0) - (poolIndex.get(a) ?? 0);
       });
     }
-    if (!pool.length) return { editor: null, allEditors: editors };
     return { editor: pool[0], allEditors: editors };
   };
   const currentOverlayScope = (styleCache = null) => {
@@ -441,13 +482,18 @@ export async function pageAction(args) {
     if (mainEditor && allEditors.length > 1) {
       for (const candidate of allEditors) {
         if (candidate === mainEditor) continue;
+        if (candidate.closest?.(turnBoundarySelector)) continue;
         let top = candidate;
         let parent = top.parentElement;
-        while (parent && parent !== document.body && parent !== document.documentElement && !parent.contains(mainEditor)) {
+        while (parent
+            && parent !== document.body
+            && parent !== document.documentElement
+            && parent.tagName !== 'MAIN'
+            && !parent.contains(mainEditor)) {
           top = parent;
           parent = top.parentElement;
         }
-        if (top && !top.contains(mainEditor) && !roots.includes(top)) roots.push(top);
+        if (top && top.tagName !== 'MAIN' && !top.contains(mainEditor) && !roots.includes(top)) roots.push(top);
       }
     }
     return el => Boolean(el?.closest?.(overlaySelector) || (roots.length > 0 && roots.some(root => root.contains(el))));
@@ -494,15 +540,6 @@ export async function pageAction(args) {
       return false;
     } catch { return false; }
   };
-  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风)/i;
-  const isExcludedNonSendButton = btn => {
-    if (!btn) return true;
-    const aria = btn.getAttribute?.('aria-label') || '';
-    const tid = btn.getAttribute?.('data-testid') || '';
-    const title = btn.getAttribute?.('title') || '';
-    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(btn.matches?.(stopSelector));
-  };
-  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button';
   const takeoverIdleSendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="发送"], button[aria-label="提交"], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"]:not([aria-label*="feedback" i]):not([aria-label*="反馈"])';
   const dotFooterNonSendPattern = /(?:attach|upload|add|plus|voice|mic|dictat|speech|audio|stop|pause|resume|cancel|close|feedback|model|tool|search|reason|think|canvas|image|photo|camera|file|menu|more|option|setting|附件|上传|添加|语音|麦克风|停止|暂停|继续|取消|关闭|反馈|模型|工具|搜索|思考|菜单|更多|设置)/i;
   const extractNonSvgText = node => {
@@ -545,7 +582,7 @@ export async function pageAction(args) {
       ? 'user-query, user-query-content'
       : isClaude
         ? '[data-testid="user-message"], [data-message-author-role="user"]'
-        : `[data-message-author-role="user"], ${modernSelector('user')}`;
+        : `[data-message-author-role="user"], ${modernSelector('user')}, article[data-turn="user"]`;
   const assistantSelector = isDot
     ? '[data-message-author-role="assistant"], article.message-row:not(.self) .message-body'
     : isGemini
@@ -580,10 +617,40 @@ export async function pageAction(args) {
     }
     return null;
   };
-  const messageNodes = (role, scope = null) => {
+  const resolveUserTurnTarget = el => {
+    if (isDot) return el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el);
+    if (isGemini || isClaude) return el;
+    if (el.tagName === 'ARTICLE' && el.getAttribute?.('data-turn') === 'user') {
+      const innerModern = el.querySelector?.(modernSelector('user'));
+      if (innerModern) return innerModern;
+      const innerRole = el.querySelector?.('[data-message-author-role="user"]');
+      if (innerRole) return innerRole.closest?.(modernSelector('user')) || innerRole;
+    }
+    return el.closest?.(modernSelector('user')) || el;
+  };
+  const collectUserNodes = (scope = null) => {
     const cache = scope?.styleCache || new WeakMap();
     const isInOverlay = scope?.isInOverlay || currentOverlayScope(cache);
-    const raw = document.querySelectorAll(role === 'user' ? userSelector : assistantSelector);
+    const raw = document.querySelectorAll(userSelector);
+    const nodes = [];
+    const seen = new Set();
+    const skipSelector = sidebarSelector + ', [hidden], [inert]';
+    for (let i = 0; i < raw.length; i++) {
+      const el = raw[i];
+      const target = resolveUserTurnTarget(el);
+      if ((isGemini || isClaude) && nodes.some(prev => prev === target || prev.contains?.(target))) continue;
+      if (!seen.has(target) && !target.closest?.(skipSelector) && !isInOverlay(target)) {
+        seen.add(target);
+        nodes.push(target);
+      }
+    }
+    return nodes;
+  };
+  const messageNodes = (role, scope = null) => {
+    if (role === 'user') return collectUserNodes(scope);
+    const cache = scope?.styleCache || new WeakMap();
+    const isInOverlay = scope?.isInOverlay || currentOverlayScope(cache);
+    const raw = document.querySelectorAll(assistantSelector);
     const nodes = [];
     const seen = new Set();
     const skipSelector = sidebarSelector + ', [hidden], [inert]';
@@ -596,7 +663,7 @@ export async function pageAction(args) {
       if (!seen.has(target)
           && !target.closest?.(skipSelector)
           && !isInOverlay(target)
-          && (role !== 'assistant' || visible(target, cache))) {
+          && visible(target, cache)) {
         seen.add(target);
         nodes.push(target);
       }
@@ -611,9 +678,11 @@ export async function pageAction(args) {
     const skipSelector = sidebarSelector + ', [hidden], [inert]';
     for (let i = raw.length - 1; i >= 0; i--) {
       const el = raw[i];
-      const target = isDot
-        ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
-        : (el.closest?.(modernSelector(role)) || el);
+      const target = role === 'user'
+        ? resolveUserTurnTarget(el)
+        : (isDot
+          ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
+          : (el.closest?.(modernSelector(role)) || el));
       if (!target.closest?.(skipSelector)
           && !isInOverlay(target)
           && (role !== 'assistant' || visible(target, cache))) {
@@ -748,7 +817,7 @@ export async function pageAction(args) {
       : false;
     const anyPauseControl = !streaming ? hasVisibleMainMatch(pauseSelector, document, scope) : true;
     metrics.observations.busy = paused || streaming || anyPauseControl;
-    if (args.isTakeoverReply === true && isDot && !activeStop) return false;
+    if (args.isTakeoverReply === true && isDot && !activeStop && !(args.waitForIdle === true && streaming)) return false;
     if (args.isTakeoverReply === true && paused && !streaming) return false;
     return paused || (!forceInterrupt && metrics.observations.busy);
   };
@@ -1011,7 +1080,9 @@ export async function pageAction(args) {
     for (const sel of candidateSelectors) {
       const candidate = editor.closest?.(sel);
       if (candidate && candidate !== document.body && candidate !== document.documentElement
-          && !candidate.querySelectorAll?.(turnBoundarySelector)?.length) {
+          && !candidate.matches?.(turnBoundarySelector) && !candidate.closest?.(turnBoundarySelector)
+          && !candidate.querySelectorAll?.(turnBoundarySelector)?.length
+          && ([...(candidate.querySelectorAll?.(editorSelector) || [])].filter(el => visible(el, styleCache)).length <= 1)) {
         composer = candidate;
         break;
       }
@@ -1022,19 +1093,22 @@ export async function pageAction(args) {
       return el?.getAttribute?.('data-composer-root') != null || tag === 'FORM' || tag === 'INPUT-AREA-V2'
         || tag === 'FIELDSET' || Boolean(el?.classList?.contains?.('input-area'));
     };
+    const composerHasControl = hasVisibleSendOrStop(composer, styleCache);
     if (composer && !isNamedComposerContainer(composer)) {
       let wrapper = composer.parentElement;
-      for (let step = 0; step < 4 && wrapper; step++, wrapper = wrapper.parentElement) {
+      for (let step = 0; step < 6 && wrapper; step++, wrapper = wrapper.parentElement) {
         const tag = wrapper.tagName?.toUpperCase?.() || '';
         if (!wrapper.isConnected || wrapper === document.body || wrapper === document.documentElement
             || ['MAIN', 'HEADER', 'NAV', 'ASIDE'].includes(tag)
+            || wrapper.matches?.(turnBoundarySelector) || wrapper.closest?.(turnBoundarySelector)
             || wrapper.closest?.(sidebarSelector) || wrapper.closest?.(overlaySelector)
             || !visible(wrapper, styleCache)) break;
         if (typeof wrapper.querySelectorAll === 'function') {
-          if (wrapper.querySelectorAll(editorSelector).length > 1) break;
+          if ([...wrapper.querySelectorAll(editorSelector)].filter(el => visible(el, styleCache)).length > 1) break;
           if (wrapper.querySelectorAll(turnBoundarySelector).length > 0) break;
           if (isNamedComposerContainer(wrapper)
-              || wrapper.querySelectorAll('[data-composer-footer-responsive]').length > 0) {
+              || wrapper.querySelectorAll('[data-composer-footer-responsive]').length > 0
+              || (!composerHasControl && hasVisibleSendOrStop(wrapper, styleCache))) {
             composer = wrapper;
             break;
           }
@@ -1422,7 +1496,7 @@ export async function pageAction(args) {
     return false;
   };
 
-  const toolDialogPattern = /\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\ballow\s+access\s+to\b|\bgrant\s+permission\s+to\b|\btool\s+permission\b|\buse\s+(?:the\s+)?tool\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action|request|operation)\b|始终允许(?:此|该)?(?:工具|操作|命令)|允许未来调用(?:此|该)?工具|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行)|工具权限|允许使用(?:此|该)?工具|允许调用|是否允许调用|请求使用工具|请求工具权限/i;
+  const toolDialogPattern = /\balways\s+allow\s+(?:this\s+(?:tool|action|command|server)|future\s+calls)\b|\ballow\s+future\s+calls\s+to\s+(?:this|the)\s+tool\b|\b(?:allow|let)\s+(?:chatgpt|(?:your\s+)?dot|gemini|claude)\s+(?:to|use)\b|\b(?:allow|let|confirm|approve|permit|grant)\b[^.?!\n]{0,140}\busing\s+(?:[\w\s.-]{0,60}[\s._-])?mcp\b|\ballow\s+(?:upload|download)\s+(?:to|from)\b|\ballow\s+access\s+to\b|\bgrant\s+permission\s+to\b|\btool\s+permission\b|\buse\s+(?:the\s+)?tool\b|\bwants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|\bpermission\s+to\s+(?:use|run|access|connect|read|write|execute)\b|\bconfirm\s+(?:this\s+)?(?:tool|command|action|request|operation)\b|始终允许(?:此|该)?(?:工具|操作|命令)|允许未来调用(?:此|该)?工具|(?:允许|让)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude)\s*(?:使用|访问|调用|运行|执行)|工具权限|允许使用(?:此|该)?工具|允许调用|是否允许调用|请求使用工具|请求工具权限/i;
   const authTextPattern = /\b(?:sign[\s-]?in(?:\s+with|\s+to)?|log[\s-]?in(?:\s+with|\s+to)?|login|oauth|re-?authorize|account[\s-]?linking|requires?\s+account[\s-]?linking|authorize\s+(?:this\s+)?(?:app|with|account|connector|integration|workspace|repo|repository|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox)|connect\s+(?:to|with|(?:your\s+)?[a-z0-9_.\s-]{0,30}\s*(?:account|integration|connector|workspace|app|repo|repository))|allow\s+connection|link\s+(?:your\s+)?(?:account|accounts|repo|repository)|session\s+expired|continue\s+with\s+\S+|api[\s-]?key|access[\s-]?token|password|2fa|two-factor)\b|使用\s*(?:Google|Apple|Microsoft|GitHub|Anthropic|Okta|GitLab)\s*登录|(?:通过|使用)\s*.+\s*账号登录|第三方\s*(?:sso|oauth|登录|授权)|会话已过期|重新登录|授权登录|同意登录|同意并登录|去登录|去授权|重新授权|授权给\s*\S+|授予权限|连接账号|关联账号|绑定账号|允许连接|连接仓库/i;
 
   const detectSessionExpiredOrOffSite = (styleCache = null) => {
@@ -1977,7 +2051,7 @@ export async function pageAction(args) {
   };
 
   const findStructuredDecisionCandidate = (externalScope = null) => {
-    if ((!isDot && !isFullAutoHost) || !document.body) return null;
+    if (!isChatGptHost || !document.body) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
@@ -2224,7 +2298,7 @@ export async function pageAction(args) {
   };
 
   const checkAndHandleStructuredDecision = (externalScope = null) => {
-    if ((!isDot && !isFullAutoHost) || args.isTakeoverReply === true) return null;
+    if (!isChatGptHost || args.isTakeoverReply === true) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
@@ -2537,7 +2611,7 @@ export async function pageAction(args) {
     }
     const noComposerRecovery = checkAndHandleGenerationRecovery(bootScope);
     if (noComposerRecovery) return noComposerRecovery;
-    if ((isDot || isFullAutoHost) && args.isTakeoverReply !== true) {
+    if (isChatGptHost && args.isTakeoverReply !== true) {
       const noComposerDecision = checkAndHandleStructuredDecision(bootScope);
       if (noComposerDecision) return noComposerDecision;
     }
@@ -2546,9 +2620,6 @@ export async function pageAction(args) {
       if (noComposerUnclickable) return noComposerUnclickable;
     }
     const visibleEditorsCount = [...new Set(visibleMatches(editorSelector, document, bootStyleCache))].length;
-    if (visibleEditorsCount > 1) {
-      return result('blocked', '检测到多个同时可见的输入框（如开启了引用或子对话浮层），暂不发送以免误发。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['multiple-composers'] });
-    }
     if (isDot && args.mode === 'check' && args.autoAuthorizeTakeover !== true && visibleEditorsCount === 0 && identity(bootScope)) {
       const handback = findBrowserHandback(bootScope);
       // Old assistant text can describe verification that the user already completed.
@@ -2625,7 +2696,27 @@ export async function pageAction(args) {
     if (node !== root && !['DIV', 'P', 'SPAN'].includes(node.tagName) && !(allowFormatting && (inlineFormatting.has(node.tagName) || markdownBlocks.has(node.tagName)))) return null;
     const children = node.childNodes;
     if (node === root && children.length === 1 && children[0].nodeName === 'BR') return '';
-    if (node !== root && (['DIV', 'P'].includes(node.tagName) || (allowFormatting && markdownBlocks.has(node.tagName))) && children.length === 1 && children[0].nodeName === 'BR') return '';
+    if (node !== root && (['DIV', 'P'].includes(node.tagName) || (allowFormatting && markdownBlocks.has(node.tagName)))) {
+      let brCount = 0;
+      let onlyPlaceholder = true;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (child.data.length > 0) { onlyPlaceholder = false; break; }
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE) { onlyPlaceholder = false; break; }
+        if (child.tagName === 'BR' || child.nodeName === 'BR') {
+          if (++brCount > 1) { onlyPlaceholder = false; break; }
+          continue;
+        }
+        if (decorativeNodes.has(child.tagName)) continue;
+        if (child.getAttribute?.('contenteditable') === 'false' && !(child.textContent ?? '').trim()) continue;
+        onlyPlaceholder = false;
+        break;
+      }
+      if (onlyPlaceholder && brCount === 1) return '';
+    }
     let value = '';
     let previousBlock = false;
     for (let index = 0; index < children.length; index++) {
@@ -2672,7 +2763,7 @@ export async function pageAction(args) {
     const excludedSelector = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
-    const approvalPromptPattern = /(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)\b|wants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|authorize\s+.+\s+to\b|requires?\s+(?:authorization|authentication|permission|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)|(?:connect|link|sign\s+in\s+to|log\s+in\s+to|authorize)\s+(?:your\s+)?[a-z0-9_.\s-]{1,40}\s*(?:account|workspace|integration|connector|app)?|to\s+continue,?\s+(?:please\s+)?(?:sign\s+in|log\s+in|connect|authorize|allow|confirm)|confirm\s+(?:this\s+)?(?:action|request|tool|command|operation)|always\s+allow\s+(?:this\s+(?:tool|action|command)|future\s+calls)|allow\s+future\s+calls\s+to\s+(?:this|the)\s+tool|\b(?:do\s+you\s+authorize\s+me|authorize\s+me\s+to|should\s+i\s+(?:merge|deploy|publish|release|proceed)|would\s+you\s+like\s+me\s+to)\b|是否(?:允许|授权)\s*(?:chatgpt|dot|gemini|claude|我)|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)\s*(?:使用|访问|调用|搜索|读取|执行|连接|查看|修改)|(?:需要|请求|请先?)\s*(?:授权|登录|连接|确认权限|允许访问)|(?:连接|关联|绑定|登录|授权)\s*(?:你的|您的)?\s*[^\s，。！？]{1,30}\s*(?:账号|账户|工作区|应用|服务)?|始终允许(?:此|该)?(?:工具|操作)|允许未来调用(?:此|该)?工具/i;
+    const approvalPromptPattern = /(?:allow|let)\s+(?:chatgpt|(?:your\s+)?dot|gemini|claude)\s+(?:to|use)\b|\b(?:allow|let|confirm|approve|permit|grant)\b[^.?!\n]{0,140}\busing\s+(?:[\w\s.-]{0,60}[\s._-])?mcp\b|wants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|authorize\s+.+\s+to\b|requires?\s+(?:authorization|authentication|permission|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)|(?:connect|link|sign\s+in\s+to|log\s+in\s+to|authorize)\s+(?:your\s+)?[a-z0-9_.\s-]{1,40}\s*(?:account|workspace|integration|connector|app)?|to\s+continue,?\s+(?:please\s+)?(?:sign\s+in|log\s+in|connect|authorize|allow|confirm)|confirm\s+(?:this\s+)?(?:action|request|tool|command|operation)|always\s+allow\s+(?:this\s+(?:tool|action|command)|future\s+calls)|allow\s+future\s+calls\s+to\s+(?:this|the)\s+tool|\b(?:do\s+you\s+authorize\s+me|authorize\s+me\s+to|should\s+i\s+(?:merge|deploy|publish|release|proceed)|would\s+you\s+like\s+me\s+to)\b|是否(?:允许|授权)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude|我)|(?:允许|让)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude)\s*(?:使用|访问|调用|搜索|读取|执行|连接|查看|修改)|(?:需要|请求|请先?)\s*(?:授权|登录|连接|确认权限|允许访问)|(?:连接|关联|绑定|登录|授权)\s*(?:你的|您的)?\s*[^\s，。！？]{1,30}\s*(?:账号|账户|工作区|应用|服务)?|始终允许(?:此|该)?(?:工具|操作)|允许未来调用(?:此|该)?工具/i;
     const assistantOrDialogSelector = `${assistantTurnBoundarySelector}, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]${isGemini || isClaude ? ', remy-confirmation-card-v2, action-card, [data-testid="tool-use-approval"]' : ''}`;
     const resolveSafeTurnRoot = (node, modalEl = null) => {
       if (modalEl) return modalEl;
@@ -3670,7 +3761,7 @@ export async function pageAction(args) {
       const handover = tryReturnBrowserControl(scope);
       if (handover) return handover;
       const pendingApproval = findApprovalPrompt(scope);
-      if (pendingApproval?.isDotChoice && isDot && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
+      if (pendingApproval?.isDotChoice && isChatGptHost && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
         const structured = findStructuredDecisionCandidate(scope);
         if (structured && (!pendingApproval.groupContainer || structured.container === pendingApproval.groupContainer || structured.container.contains?.(pendingApproval.groupContainer) || pendingApproval.groupContainer.contains?.(structured.container))) {
           return null;
@@ -3706,7 +3797,7 @@ export async function pageAction(args) {
       }
       return tryReturnBrowserControl(scope) || tryBuildUnclickableRoutineFallback(scope, null);
     }
-    if (found.isDotChoice && (isDot || isFullAutoHost) && args.isTakeoverReply !== true && (args.decisionPolicy?.enabled === true || isFullAutoHost)) {
+    if (found.isDotChoice && isChatGptHost && args.isTakeoverReply !== true && (args.decisionPolicy?.enabled === true || isFullAutoHost)) {
       const structured = findStructuredDecisionCandidate(scope);
       if (structured && (!found.groupContainer || structured.container === found.groupContainer || structured.container.contains?.(found.groupContainer) || found.groupContainer.contains?.(structured.container))) {
         return null;
@@ -3989,37 +4080,26 @@ export async function pageAction(args) {
   // Keep membership for remounted rows without pinning detached message trees.
   const beforeMessages = new WeakSet();
   const beforeKeys = new Set();
-  let beforeUserCount = 0;
+  const history = {
+    beforeUserCount: 0,
+    beforeTotalUserCount: 0,
+    beforeLastUserText: '',
+  };
   const rememberVisibleHistory = (externalScope = null) => {
-    if (isGemini || isClaude) {
-      const users = messageNodes('user', externalScope);
-      beforeUserCount = users.length;
-      const start = Math.max(0, users.length - 24);
-      for (let idx = start; idx < users.length; idx++) {
-        const node = users[idx];
-        beforeMessages.add(node);
-        const key = messageKey(node, idx, 'user');
-        if (key) beforeKeys.add(key);
-      }
-      return;
-    }
-    const cache = externalScope?.styleCache || new WeakMap();
-    const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(cache);
-    const raw = document.querySelectorAll(userSelector);
-    const skipSelector = sidebarSelector + ', [hidden], [inert]';
-    const seen = new Set();
-    for (let i = raw.length - 1; i >= 0 && seen.size < 24; i--) {
-      const el = raw[i];
-      const target = isDot
-        ? (el.classList?.contains?.('message-body') ? el : (el.querySelector?.('.message-body') || el))
-        : (el.closest?.(modernSelector('user')) || el);
-      if (seen.has(target) || target.closest?.(skipSelector) || isInOverlay(target)) continue;
-      seen.add(target);
-      beforeMessages.add(target);
-      const key = messageKey(target, null, 'user');
+    const users = collectUserNodes(externalScope);
+    history.beforeUserCount = users.length;
+    history.beforeTotalUserCount = users.length;
+    const start = Math.max(0, users.length - 24);
+    for (let idx = start; idx < users.length; idx++) {
+      const node = users[idx];
+      beforeMessages.add(node);
+      const key = messageKey(node, idx, 'user');
       if (key) beforeKeys.add(key);
     }
-    beforeUserCount = Math.max(beforeUserCount, seen.size);
+    const lastUser = users.at(-1) || null;
+    history.beforeLastUserText = lastUser
+      ? clean(plainDraft(lastUser, true, lastUser) ?? turnTextOf(lastUser, 'user'))
+      : '';
   };
   // A virtualized history row can disappear while the composer is prepared.
   rememberVisibleHistory();
@@ -5093,6 +5173,8 @@ export async function pageAction(args) {
   const confirmSubmission = async () => {
     progress('receipt', manualPending ? 'manual-submission' : 'awaiting-receipt');
     const confirmDeadline = Math.min(Date.now() + 6500, args.runDeadline);
+    let mismatchStreak = 0;
+    let mismatchCandidate = null;
     while (args.unlimitedReadiness === true || Date.now() < confirmDeadline) {
       metrics.counters.receiptChecks++;
       if (revoked) return result('cancelled', '已暂停，本次未提交。');
@@ -5106,7 +5188,7 @@ export async function pageAction(args) {
       const modernReceipt = !isDot && !isGemini && !isClaude && last?.getAttribute('data-chatgpt-search-unit-key')?.endsWith(':user');
       const newReceipt = last && (!modernReceipt || modernMessageKey(last)) && !beforeMessages.has(last)
         && (!lastKey || !beforeKeys.has(lastKey))
-        && (!manualPending || Boolean(lastKey) || ((isGemini || isClaude) && currentUserNodes.length > beforeUserCount));
+        && (!manualPending || Boolean(lastKey) || ((isGemini || isClaude) && currentUserNodes.length > history.beforeUserCount));
       const receiptText = newReceipt ? (plainDraft(last, true, last) ?? turnTextOf(last, 'user')) : null;
       const expectedText = manualPending ? prompt : preparedText;
       const matched = newReceipt && (matchesReceipt(receiptText, expectedText)
@@ -5119,15 +5201,38 @@ export async function pageAction(args) {
         if (manualPending) return result('manual-sent', '已确认手动提交本轮提示词。');
         return result('sent', useKeyboardOnly ? '已通过 Ctrl+Enter 提交，并在会话中确认新消息。' : '已确认发送并在会话中确认新消息。');
       }
-      if (newReceipt && receiptText !== null && clean(receiptText) && !matched && normalizeRenderedPayload(receiptText) === normalizeRenderedPayload(expectedText)) {
-        return result('unknown', '消息回执与提示词存在无法确认的空格差异；已暂停，请检查会话。', 'receipt-ambiguous');
+      const candidateComparable = (newReceipt && receiptText !== null) ? clean(receiptText) : '';
+      let isKeylessRemountOfPriorLast = false;
+      if (newReceipt && receiptText !== null && !matched && candidateComparable && !lastKey && history.beforeLastUserText && candidateComparable === history.beforeLastUserText) {
+        const currentVisibleUserCount = currentUserNodes ? currentUserNodes.length : messageNodes('user').length;
+        isKeylessRemountOfPriorLast = currentVisibleUserCount <= history.beforeTotalUserCount;
       }
-      if (manualPending && newReceipt && receiptText !== null && clean(receiptText) && !matched) return result('unknown', '手动提交内容与本轮提示词不同；请检查会话。');
-      if (submitted && newReceipt && receiptText !== null && clean(receiptText) && !matched) return result('unknown', '新消息与配置的提示词不同；已暂停，请检查会话后再继续。', 'receipt-mismatch');
+      if (isKeylessRemountOfPriorLast) {
+        mismatchStreak = 0;
+        mismatchCandidate = null;
+      } else if (newReceipt && receiptText !== null && candidateComparable && !matched) {
+        if (normalizeRenderedPayload(receiptText) === normalizeRenderedPayload(expectedText)) {
+          return result('unknown', '消息回执与提示词存在无法确认的空格差异；已暂停，请检查会话。', 'receipt-ambiguous');
+        }
+        if (manualPending) return result('unknown', '手动提交内容与本轮提示词不同；请检查会话。');
+        if (submitted) {
+          if (candidateComparable === mismatchCandidate) mismatchStreak++;
+          else {
+            mismatchCandidate = candidateComparable;
+            mismatchStreak = 1;
+          }
+          if (mismatchStreak >= 3) {
+            return result('unknown', '新消息与配置的提示词不同；已暂停，请检查会话后再继续。', 'receipt-mismatch');
+          }
+        }
+      } else {
+        mismatchStreak = 0;
+        mismatchCandidate = null;
+      }
       // Follow normal delivery promptly. Once the original turn has been
       // unchanged for 36 waits, use the worker's interruptible one-second
       // wait. A new, still hydrating row gets the fast cadence again.
-      const receiptDelay = isDot && args.unlimitedReadiness === true && !newReceipt &&
+      const receiptDelay = isDot && args.unlimitedReadiness === true && (!newReceipt || isKeylessRemountOfPriorLast) &&
         metrics.counters.receiptChecks > 36 ? 1000 : 180;
       try {
         await wait(receiptDelay);

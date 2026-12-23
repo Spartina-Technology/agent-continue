@@ -118,7 +118,7 @@ export const HOST_SUPPORT_MATRIX = deepFreeze({
     autoAllow: true,
     takeoverDelegation: false,
     decisionPolicy: 'supported',
-    decisionPolicyDomUnblock: false,
+    decisionPolicyDomUnblock: true,
     optionalHostPermission: false,
     originPattern: 'https://chatgpt.com/*',
     mcpTransport: 'openai-official-tunnel-or-public-https-oauth',

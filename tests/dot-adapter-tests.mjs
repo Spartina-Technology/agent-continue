@@ -2998,6 +2998,219 @@ try {
     assert.equal(mismatched.diagnosticCode, 'chunk-mismatch');
     assert.equal(mismatchedState.sends, 0);
   });
+
+  await scenario('v6.1.0: serializeDraft preserves whitespace-only <p>   </p> and matches Allow your dot / anchored MCP approvals', async ({ page, args }) => {
+    // 1. Whitespace-only <p>   </p> must NOT collapse to empty string (so pre-html probe fallback sees non-empty draft)
+    const text = Array.from({ length: 30 }, (_, i) => `Space check line ${i}: keep whitespace\n`).join('');
+    await page.evaluate(() => {
+      const el = document.querySelector('[data-composer-markdown]');
+      el.removeAttribute('data-composer-markdown');
+      el.classList.add('ProseMirror');
+      el.style.whiteSpace = 'break-spaces';
+      el.innerHTML = '<p>   </p>';
+      const old = el.cloneNode(true);
+      el.replaceWith(old);
+      const origSend = document.querySelector('button[aria-label="Send"]');
+      const send = origSend.cloneNode(true);
+      origSend.replaceWith(send);
+      old.addEventListener('input', () => {
+        if (send) send.disabled = !old.innerText.trim();
+      });
+      send.addEventListener('click', () => {
+        fixture.sends++;
+        const sent = old.innerText;
+        fixture.sentTexts.push(sent);
+        old.innerHTML = '<p><br></p>';
+        send.disabled = true;
+        appendMessage(sent, 'acct~dot~Msg~ws-' + fixture.sends);
+      });
+    });
+    const wsOutcome = await page.evaluate(pageAction, { ...args, prompt: text, persistentDelivery: true, unlimitedReadiness: true, runDeadline: Date.now() + 30_000, runId: 'v610-ws-preserve' });
+    assert.equal(wsOutcome.status, 'sent', JSON.stringify(wsOutcome));
+    assert.equal(wsOutcome.diagnosticProgress.observations.batchMode, 'none', 'whitespace-only <p>   </p> must not be collapsed to empty string');
+
+    // 2. "Allow your dot to ..." and Chinese "允许你的 dot ..." and anchored MCP clause auto-allow; bare "using MCP" does not
+    for (const [label, copyText, expectAllow] of [
+      ['en-your-dot', 'Allow your dot to run desktop command?', true],
+      ['zh-your-dot', '是否允许你的 dot 调用本地工具？', true],
+      ['anchored-mcp', 'Confirm running desktop_click using Agent Continue Windows MCP', true],
+      ['bare-mcp-non-approval', 'I finished using Agent Continue Windows MCP in the background.', false],
+    ]) {
+      await page.evaluate(({ copyText }) => {
+        document.querySelectorAll('.v610-test-modal').forEach(n => n.remove());
+        window.__v610Clicked = [];
+        const dlg = document.createElement('div');
+        dlg.className = 'v610-test-modal';
+        dlg.setAttribute('role', 'dialog');
+        dlg.setAttribute('aria-modal', 'true');
+        dlg.innerHTML = `<p>${copyText}</p><button type="button">Always allow</button><button type="button">Deny</button>`;
+        dlg.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__v610Clicked.push(b.textContent)));
+        document.body.appendChild(dlg);
+      }, { copyText });
+      const res = await page.evaluate(pageAction, { ...args, mode: 'check', autoAllow: true, runId: 'v610-' + label });
+      const clicked = await page.evaluate(() => window.__v610Clicked);
+      if (expectAllow) {
+        assert.equal(res.diagnosticCode, 'auto-allowed-prompt', `${label}: ${JSON.stringify(res)}`);
+        assert.deepEqual(clicked, ['Always allow'], label);
+      } else {
+        assert.notEqual(res.diagnosticCode, 'auto-allowed-prompt', `${label} bare MCP prose must not auto-click`);
+        assert.deepEqual(clicked, [], label);
+      }
+    }
+  });
+
+  await scenario('v6.1.0: ChatGPT multi-composer disambiguation, keyless React remount immunity, mismatchStreak >= 3, ordinary option cards, and waitForIdle streaming guard', async () => {
+    const ctx = await browser.newContext();
+    const chatUrl = 'https://chatgpt.com/c/v610-resilience';
+    try {
+      await ctx.route('**/*', route => route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><style>[contenteditable]{min-height:40px;white-space:pre-wrap;}</style></head><body>
+          <main id="chat"></main>
+          <form data-chatgpt-composer>
+            <div id="prompt-textarea" class="ProseMirror" contenteditable="true" role="textbox"><p><br></p></div>
+            <button type="button" data-testid="send-button" disabled>Send</button>
+          </form>
+        </body></html>`,
+      }));
+      const cpage = await ctx.newPage();
+      await cpage.goto(chatUrl);
+      await cpage.evaluate(() => {
+        window.chrome = { runtime: { sendMessage: async m => m.type === 'CHECK_RUN' ? { ok: true, allowed: true, runDeadline: Date.now() + 30_000 } : { ok: true } } };
+        const chat = document.getElementById('chat');
+        for (let i = 1; i <= 28; i++) {
+          const art = document.createElement('article');
+          art.setAttribute('data-turn', 'user');
+          const inner = document.createElement('div');
+          inner.setAttribute('data-message-author-role', 'user');
+          inner.textContent = `Historical user turn ${i}`;
+          art.appendChild(inner);
+          chat.appendChild(art);
+        }
+        // Add an inline turn editor inside an article[data-turn="user"] to test multi-composer disambiguation
+        const inlineEditor = document.createElement('div');
+        inlineEditor.className = 'ProseMirror';
+        inlineEditor.setAttribute('contenteditable', 'true');
+        inlineEditor.textContent = 'inline edit draft';
+        chat.firstElementChild.appendChild(inlineEditor);
+
+        const editor = document.getElementById('prompt-textarea');
+        const send = document.querySelector('[data-testid="send-button"]');
+        editor.addEventListener('input', () => { send.disabled = !editor.innerText.trim(); });
+        window.__mode = 'remount-then-deliver';
+        window.__sends = 0;
+        send.addEventListener('click', () => {
+          window.__sends++;
+          const txt = editor.innerText.trim();
+          editor.innerHTML = '<p><br></p>';
+          send.disabled = true;
+          if (window.__mode === 'remount-then-deliver') {
+            // Replace the 28th user turn with a brand new keyless DOM node holding the prior text
+            const lastArt = chat.querySelectorAll('article[data-turn="user"]')[27];
+            const remounted = document.createElement('article');
+            remounted.setAttribute('data-turn', 'user');
+            const inner = document.createElement('div');
+            inner.setAttribute('data-message-author-role', 'user');
+            inner.textContent = 'Historical user turn 28';
+            remounted.appendChild(inner);
+            lastArt.replaceWith(remounted);
+            // Deliver real 29th user turn 750ms later
+            setTimeout(() => {
+              const nextArt = document.createElement('article');
+              nextArt.setAttribute('data-turn', 'user');
+              const nextInner = document.createElement('div');
+              nextInner.setAttribute('data-message-author-role', 'user');
+              nextInner.textContent = txt;
+              nextArt.appendChild(nextInner);
+              chat.appendChild(nextArt);
+            }, 750);
+          } else if (window.__mode === 'transient-2-check-mismatch') {
+            const art = document.createElement('article');
+            art.setAttribute('data-turn', 'user');
+            art.textContent = 'TRANSIENT_HYDRATION_TEXT';
+            chat.appendChild(art);
+            setTimeout(() => { art.textContent = txt; }, 220);
+          } else if (window.__mode === 'sustained-mismatch') {
+            const art = document.createElement('article');
+            art.setAttribute('data-turn', 'user');
+            art.textContent = 'PERMANENT_WRONG_MESSAGE';
+            chat.appendChild(art);
+          }
+        });
+      });
+
+      const base = { expectedUrl: chatUrl, mode: 'send', sendMethod: 'button', stopMarkers: [], runDeadline: Date.now() + 15_000 };
+      // 1. Multi-composer + >24 turns keyless React remount of turn 28 -> must confirm sent cleanly
+      const remountRes = await cpage.evaluate(pageAction, { ...base, prompt: 'New v610 message after remount', runId: 'cg-remount' });
+      assert.equal(remountRes.status, 'sent', JSON.stringify(remountRes));
+      assert.equal(await cpage.evaluate(() => window.__sends), 1);
+
+      // 2. Transient 1-2 check hydration mismatch (< 3 consecutive checks) -> must recover and confirm sent
+      await cpage.evaluate(() => { window.__mode = 'transient-2-check-mismatch'; });
+      const transientRes = await cpage.evaluate(pageAction, { ...base, prompt: 'Transient recovery prompt', runId: 'cg-transient' });
+      assert.equal(transientRes.status, 'sent', JSON.stringify(transientRes));
+
+      // 3. Sustained 3+ consecutive checks of genuine new mismatch turn -> must emit receipt-mismatch
+      await cpage.evaluate(() => { window.__mode = 'sustained-mismatch'; });
+      const sustainedRes = await cpage.evaluate(pageAction, { ...base, prompt: 'Expected prompt that mismatched', runId: 'cg-sustained' });
+      assert.equal(sustainedRes.status, 'unknown', JSON.stringify(sustainedRes));
+      assert.equal(sustainedRes.diagnosticCode, 'receipt-mismatch');
+
+      // 4. Ordinary ChatGPT standalone sibling option card after lastUserTurn (no assistant turn) works with decisionPolicy
+      await cpage.evaluate(() => {
+        window.__optClicks = [];
+        const card = document.createElement('div');
+        card.id = 'standalone-decision-card';
+        card.innerHTML = '<p>How would you like me to proceed?</p>'
+          + '<button type="button" id="opt-local">Use local fallback</button>'
+          + '<button type="button" id="opt-wait">Wait for now</button>';
+        card.querySelectorAll('button').forEach(b => b.addEventListener('click', () => window.__optClicks.push(b.id)));
+        document.getElementById('chat').appendChild(card);
+      });
+      const decRes = await cpage.evaluate(pageAction, {
+        expectedUrl: chatUrl, mode: 'check', sendMethod: 'auto', stopMarkers: [], runId: 'cg-decision',
+        runDeadline: Date.now() + 10_000,
+        decisionPolicy: { enabled: true, allowLocalFallback: true, allowContinueInvestigation: false, allowContinueDev: false, releasePolicy: 'ask', blockOtherAccountSubmit: true },
+      });
+      assert.equal(decRes.status, 'busy', JSON.stringify(decRes));
+      assert.equal(decRes.diagnosticCode, 'decision-policy-acted');
+      assert.deepEqual(await cpage.evaluate(() => window.__optClicks), ['opt-local']);
+
+      // 5. decision-selected follow-up with waitForIdle: true must NOT interrupt active streaming on ChatGPT
+      await cpage.evaluate(() => {
+        document.getElementById('standalone-decision-card')?.remove();
+        const stopBtn = document.createElement('button');
+        stopBtn.setAttribute('data-testid', 'stop-button');
+        stopBtn.textContent = 'Stop';
+        document.querySelector('form[data-chatgpt-composer]').appendChild(stopBtn);
+      });
+      const busyFollowUp = await cpage.evaluate(pageAction, {
+        expectedUrl: chatUrl, mode: 'send', isTakeoverReply: true, waitForIdle: true, prompt: 'Continue',
+        sendMethod: 'auto', stopMarkers: [], runId: 'cg-wait-idle', runDeadline: Date.now() + 10_000,
+      });
+      assert.equal(busyFollowUp.status, 'busy', JSON.stringify(busyFollowUp));
+      assert.equal(busyFollowUp.diagnosticCode, 'agent-busy');
+
+      // 6. Sole visible overlay editor refusal when primary composer is hidden (never emits multiple-composers)
+      await cpage.evaluate(() => {
+        document.querySelector('[data-testid="stop-button"]')?.remove();
+        document.querySelectorAll('.ProseMirror').forEach(el => { el.style.display = 'none'; });
+        const dlg = document.createElement('div');
+        dlg.setAttribute('role', 'dialog');
+        dlg.innerHTML = '<div class="ProseMirror" contenteditable="true">overlay only</div>';
+        document.body.appendChild(dlg);
+      });
+      const overlayOnlyRes = await cpage.evaluate(pageAction, {
+        expectedUrl: chatUrl, mode: 'check', sendMethod: 'auto', stopMarkers: [], runId: 'cg-overlay-only', runDeadline: Date.now() + 10_000,
+      });
+      assert.equal(overlayOnlyRes.status, 'blocked', JSON.stringify(overlayOnlyRes));
+      assert.equal(overlayOnlyRes.diagnosticCode, 'composer-unavailable');
+      assert.equal(overlayOnlyRes.evidenceFlags?.includes('multiple-composers'), false);
+    } finally {
+      await ctx.close();
+    }
+  });
 } finally { await browser.close(); }
 console.log(`RESULT ${passed}/${passed + failed} Dot adapter scenarios passed`);
 process.exitCode = failed ? 1 : 0;

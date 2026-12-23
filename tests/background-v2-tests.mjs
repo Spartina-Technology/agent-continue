@@ -6306,6 +6306,160 @@ await scenario('Test B: Pre-admission transport-rejected with repeated probe err
   });
 });
 
+for (const fullAutoApproval of [false, true]) {
+  await scenario(`v6.1.0: queue-loop advances past item 1 on dispatched receipt-mismatch (fullAutoApproval=${fullAutoApproval})`, async () => {
+    const h = await harness();
+    await h.start({
+      mode: 'queue-loop',
+      fullAutoApproval,
+      queue: [{ text: 'SYNTHETIC_Q1' }, { text: 'SYNTHETIC_Q2' }],
+    });
+    h.pageResult = async args => {
+      if (args.mode !== 'send') return { status: 'ready' };
+      if (h.sends().length === 1) {
+        return {
+          status: 'unknown',
+          diagnosticCode: 'receipt-mismatch',
+          diagnosticProgress: { stage: 'receipt', counters: { dispatchAttempts: 1, manualIntents: 0 } },
+        };
+      }
+      return { status: 'sent' };
+    };
+    const first = await h.message({ type: 'SEND_NOW' });
+    assert.equal(first.job.enabled, true, 'queue-loop must stay enabled after dispatched receipt-mismatch');
+    assert.equal(first.job.queueIndex, 1, 'queue-loop must advance to item 2');
+    assert.equal(first.job.unknownCount, 1);
+    assert.equal(first.job.lastDiagnosticCode, 'receipt-mismatch');
+    const second = await h.message({ type: 'SEND_NOW' });
+    assert.equal(second.ok, true);
+    assert.equal(h.sends().length, 2);
+    assert.equal(h.sends()[1].args[0].prompt, 'SYNTHETIC_Q2');
+    assert.equal(second.job.queueIndex, 0);
+    await h.message({ type: 'PAUSE' });
+  });
+}
+
+await scenario('v6.1.0: ordinary ChatGPT decision-selected passes waitForIdle:true, preserves verifying-recovery on busy, passes fullAutoApproval to verify-recovery, and clears recovery alarm on sent', async () => {
+  const h = await harness();
+  const chatUrl = 'https://chatgpt.com/c/v610-bg-options';
+  h.state.tabs.get(7).url = chatUrl;
+  await h.start({
+    targetUrl: chatUrl,
+    mode: 'queue-loop',
+    fullAutoApproval: true,
+    queue: [{ text: 'SYNTHETIC_OPT_1' }, { text: 'SYNTHETIC_OPT_2' }],
+  });
+  const sender = { id: 'synthetic-extension', tab: { id: 7, url: chatUrl }, frameId: 0, url: chatUrl };
+
+  // 1. Observer detects option card -> decision-policy-acted -> triggers decision-selected with waitForIdle: true -> returns busy -> preserves verifying-recovery + alarm
+  let verifyRecoveryArgs = null;
+  let takeoverSendArgs = null;
+  h.pageResult = async args => {
+    if (args.mode === 'verify-recovery') {
+      verifyRecoveryArgs = copy(args);
+      return { status: 'ready', diagnosticCode: 'recovery-probe', cardDismissed: true, agentResumed: true, progressObserved: true, assistantToken: 'a-next', assistantTextLen: 200 };
+    }
+    if (args.isTakeoverReply === true) {
+      takeoverSendArgs = copy(args);
+      return { status: 'busy', retryable: true, diagnosticCode: 'agent-busy', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+    }
+    if (args.mode === 'check') {
+      return {
+        status: 'busy',
+        diagnosticCode: 'decision-policy-acted',
+        surface: 'inline-card',
+        requestType: 'alternative-choice',
+        policyOutcome: 'matched-click',
+        decisionFingerprint: 'abcd1234',
+        optionCount: 2,
+        assistantToken: 'a-prev',
+        assistantTextLen: 50,
+        takeoverLanguage: 'en',
+        evidenceFlags: ['decision-card', 'policy-matched'],
+      };
+    }
+    return { status: 'sent' };
+  };
+
+  const obs = await h.message({ type: 'DECISION_CARD_OBSERVED', fingerprint: 'abcd1234', requestType: 'alternative-choice', optionCount: 2 }, sender);
+  assert.equal(obs.ok, true);
+  assert.ok(takeoverSendArgs, 'decision-selected follow-up must run on ordinary ChatGPT');
+  assert.equal(takeoverSendArgs.waitForIdle, true, 'decision-selected follow-up must pass waitForIdle: true');
+  assert.equal(h.state.session.job.agentStatus.state, 'verifying-recovery', 'busy decision-selected must preserve verifying-recovery');
+  assert.equal(h.state.session.job.pendingRecovery?.decisionFingerprint, 'abcd1234', 'busy decision-selected must preserve pendingRecovery');
+  assert.equal(h.state.alarms.has('ac-decision-recovery-verify'), true, 'busy decision-selected must keep recovery verify alarm');
+
+  // Trigger the recovery verify alarm -> must pass fullAutoApproval: true to verify-recovery
+  h.chrome.alarms.onAlarm.emit({ name: 'ac-decision-recovery-verify' });
+  await until(() => verifyRecoveryArgs !== null && h.state.session.job.pendingRecovery === undefined, 'recovery verify completion');
+  assert.ok(verifyRecoveryArgs, 'verify-recovery must execute on alarm');
+  assert.equal(verifyRecoveryArgs.fullAutoApproval, true, 'verify-recovery must receive fullAutoApproval: true');
+  assert.equal(h.state.session.job.pendingRecovery, undefined, 'recovered job clears pendingRecovery');
+  assert.equal(h.state.alarms.has('ac-decision-recovery-verify'), false, 'recovered job clears recovery verify alarm');
+
+  // 2. When decision-selected settles as sent, recovery verify alarm is cleared immediately
+  takeoverSendArgs = null;
+  h.pageResult = async args => {
+    if (args.isTakeoverReply === true) {
+      takeoverSendArgs = copy(args);
+      return { status: 'sent', assistantToken: 'a-sent', assistantCount: 3 };
+    }
+    if (args.mode === 'check') {
+      return {
+        status: 'busy',
+        diagnosticCode: 'decision-policy-acted',
+        surface: 'inline-card',
+        requestType: 'alternative-choice',
+        policyOutcome: 'matched-click',
+        decisionFingerprint: 'beef5678',
+        optionCount: 2,
+        assistantToken: 'a-prev2',
+        assistantTextLen: 60,
+        takeoverLanguage: 'en',
+        evidenceFlags: ['decision-card', 'policy-matched'],
+      };
+    }
+    return { status: 'sent' };
+  };
+  const obs2 = await h.message({ type: 'DECISION_CARD_OBSERVED', fingerprint: 'beef5678', requestType: 'alternative-choice', optionCount: 2 }, sender);
+  assert.equal(obs2.ok, true);
+  assert.equal(takeoverSendArgs?.waitForIdle, true);
+  assert.equal(h.state.session.job.lastTakeoverToken, 'decision-fp:beef5678');
+  assert.equal(h.state.session.job.pendingRecovery, undefined);
+  assert.equal(h.state.alarms.has('ac-decision-recovery-verify'), false, 'confirmed sent decision-selected must clear recovery verify alarm');
+
+  // 3. Dispatched unknown during takeover-reply on a queue-loop job must NOT advance queueIndex
+  const qIndexBefore = h.state.session.job.queueIndex;
+  h.pageResult = async args => {
+    if (args.isTakeoverReply === true) {
+      return {
+        status: 'unknown',
+        diagnosticCode: 'receipt-mismatch',
+        diagnosticProgress: { stage: 'receipt', counters: { dispatchAttempts: 1, manualIntents: 0 } },
+      };
+    }
+    if (args.mode === 'check') {
+      return {
+        status: 'busy',
+        diagnosticCode: 'decision-policy-acted',
+        surface: 'inline-card',
+        requestType: 'alternative-choice',
+        policyOutcome: 'matched-click',
+        decisionFingerprint: 'cafe9012',
+        optionCount: 2,
+        assistantToken: 'a-prev3',
+        assistantTextLen: 70,
+        takeoverLanguage: 'en',
+        evidenceFlags: ['decision-card', 'policy-matched'],
+      };
+    }
+    return { status: 'sent' };
+  };
+  await h.message({ type: 'DECISION_CARD_OBSERVED', fingerprint: 'cafe9012', requestType: 'alternative-choice', optionCount: 2 }, sender);
+  assert.equal(h.state.session.job.queueIndex, qIndexBefore, 'takeover-reply dispatched unknown must never advance queue-loop queueIndex');
+  await h.message({ type: 'PAUSE' });
+});
+
 const failed = results.filter(result => result.status === 'FAIL');
 console.log(`RESULT ${results.length - failed.length}/${results.length} background v2 scenarios passed`);
 for (const result of failed) console.error(result.error);

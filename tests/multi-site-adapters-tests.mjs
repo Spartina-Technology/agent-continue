@@ -818,7 +818,7 @@ test('config.js exports deep-frozen HOST_SUPPORT_MATRIX and getHostSupportScope 
 
   assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicy, 'supported');
   assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicy, 'supported');
-  assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicyDomUnblock, false);
+  assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicyDomUnblock, true);
   assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicyDomUnblock, true);
   assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicy, 'unverified-manual-only');
   assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicyDomUnblock, false);
@@ -964,4 +964,92 @@ test('background.js enforces Claude optional permission, Dot-only takeover isola
   assert.ok(exported.logs.some(l => l.diagnostic?.targetKind === 'claude' && l.diagnostic?.taskId === 'forge.claude_1:job'));
   assert.ok(exported.logs.some(l => l.diagnostic?.targetKind === 'chatgpt' && l.diagnostic?.taskId === 'forge.chatgpt_2:job'));
   assert.ok(exported.logs.some(l => l.diagnostic?.targetKind === 'dot' && l.diagnostic?.taskId === 'forge.dot_3:job'));
+
+  // 6. Ordinary ChatGPT with fullAutoApproval: true accepts DECISION_CARD_OBSERVED while keeping TAKEOVER_PROMPT_OBSERVED & oauth-popup Dot-only
+  const chatFullAuto = await h.send({
+    type: 'START',
+    tabId: 10,
+    targetUrl: h.tabsList[0].url,
+    config: { intervalMinutes: 20, prompt: 'SYNTHETIC CHATGPT FULL AUTO', fullAutoApproval: true },
+  });
+  assert.equal(chatFullAuto.ok, true, JSON.stringify(chatFullAuto));
+  pageCalls.length = 0;
+  const chatTakeoverDenied = await h.send(
+    { type: 'TAKEOVER_PROMPT_OBSERVED' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[0]), frameId: 0, documentId: 'doc-10', url: h.tabsList[0].url }
+  );
+  assert.equal(chatTakeoverDenied.ok, false, 'ordinary ChatGPT TAKEOVER_PROMPT_OBSERVED must stay rejected even under fullAutoApproval');
+  const chatOauthHold = await h.send(
+    { type: 'DIALOG_EXCEPTION', kind: 'oauth-popup' },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[0]), frameId: 0, documentId: 'doc-10', url: h.tabsList[0].url }
+  );
+  assert.equal(chatOauthHold.ok, true);
+  assert.equal((await h.send({ type: 'GET_STATE' })).job.agentStatus.state, 'waiting-human', 'ordinary ChatGPT oauth-popup under fullAutoApproval must hold human-only, not delegate Dot takeover');
+  assert.equal(pageCalls.some(c => c.isTakeoverReply === true), false);
+
+  const chatDecisionObs = await h.send(
+    { type: 'DECISION_CARD_OBSERVED', fingerprint: '11223344', requestType: 'alternative-choice', optionCount: 2 },
+    { id: 'ext-multi-site', tab: copy(h.tabsList[0]), frameId: 0, documentId: 'doc-10', url: h.tabsList[0].url }
+  );
+  assert.equal(chatDecisionObs.ok, true, 'ordinary ChatGPT DECISION_CARD_OBSERVED must be accepted');
+});
+
+test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSERVED for standalone sibling card after lastUserTurn without emitting TAKEOVER_PROMPT_OBSERVED, and matches Allow your dot / anchored MCP', async () => {
+  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
+  const contentScript = fs.readFileSync(path.join(root, 'content.js'), 'utf8');
+  const classifierScript = fs.readFileSync(path.join(root, 'dialog-classifier.js'), 'utf8');
+
+  try {
+    const ctx = await browser.newContext();
+    await ctx.route('**/*', route => route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: `<!doctype html><html><body>
+        <main id="m">
+          <article data-turn="user"><div data-message-author-role="user">Please proceed</div></article>
+          <div id="sibling-card">
+            <p>How would you like me to proceed?</p>
+            <button type="button">Use local fallback</button>
+            <button type="button">Wait for now</button>
+          </div>
+        </main>
+        <form data-chatgpt-composer>
+          <div id="prompt-textarea" class="ProseMirror" contenteditable="true" role="textbox"></div>
+          <button type="button" data-testid="send-button">Send</button>
+        </form>
+      </body></html>`,
+    }));
+    const page = await ctx.newPage();
+    await page.addInitScript(() => {
+      window.__ipcMessages = [];
+      window.__onMsg = [];
+      window.chrome = { runtime: { id: 'obs-chatgpt', onMessage: { addListener(fn) { window.__onMsg.push(fn); } }, sendMessage: async m => { window.__ipcMessages.push(m.type); return { ok: true, handled: true }; } } };
+    });
+    await page.goto('https://chatgpt.com/c/v610-observer-card');
+    await page.addScriptTag({ content: classifierScript });
+    await page.addScriptTag({ content: contentScript });
+    await page.waitForTimeout(750);
+    const msgs1 = await page.evaluate(() => [...window.__ipcMessages]);
+    assert.equal(msgs1.includes('DECISION_CARD_OBSERVED'), true, 'standalone sibling card after lastUserTurn with no assistant turn must emit DECISION_CARD_OBSERVED: ' + JSON.stringify(msgs1));
+    assert.equal(msgs1.includes('TAKEOVER_PROMPT_OBSERVED'), false, 'ordinary ChatGPT must never emit TAKEOVER_PROMPT_OBSERVED');
+
+    // Routine "Allow your dot ... using ... MCP" wakes ROUTINE_APPROVAL_OBSERVED and is NOT flagged as unknown-modal
+    await page.evaluate(() => {
+      window.__ipcMessages = [];
+      document.getElementById('sibling-card')?.remove();
+      const dlg = document.createElement('div');
+      dlg.setAttribute('role', 'dialog');
+      dlg.setAttribute('aria-modal', 'true');
+      dlg.innerHTML = '<p>Allow your dot to run powershell using Agent Continue Windows MCP?</p><button type="button">Always allow</button><button type="button">Deny</button>';
+      document.body.appendChild(dlg);
+      for (const fn of window.__onMsg) fn({ type: 'SCAN_DIALOG_CONTEXT', reset: true }, { id: 'obs-chatgpt' }, () => {});
+    });
+    await page.waitForTimeout(250);
+    const msgs2 = await page.evaluate(() => [...window.__ipcMessages]);
+    assert.equal(msgs2.includes('ROUTINE_APPROVAL_OBSERVED'), true, 'Allow your dot + MCP dialog must wake ROUTINE_APPROVAL_OBSERVED: ' + JSON.stringify(msgs2));
+    assert.equal(msgs2.includes('DIALOG_EXCEPTION'), false, 'Allow your dot + MCP dialog must never emit DIALOG_EXCEPTION');
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
 });

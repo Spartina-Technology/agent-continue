@@ -203,9 +203,42 @@ export function editorCommit(args) {
       ? 'user-query, user-query-content, model-response, model-response-content'
       : isClaude
         ? '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]'
-        : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"]';
+        : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
     const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
     const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
+    const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="\u505c\u6b62\u751f\u6210"], button[aria-label="\u505c\u6b62\u8f93\u51fa"], button[aria-label="\u505c\u6b62\u6d41\u5f0f\u4f20\u8f93"], button[aria-label*="Stop" i], button[aria-label*="\u505c\u6b62" i], button.stop-button';
+    const nonSendButtonPattern = /(?:feedback|\u53cd\u9988|stop|\u505c\u6b62|attach|\u9644\u4ef6|voice|mic|dictat|speech|\u8bed\u97f3|\u9ea6\u514b\u98ce)/i;
+    const isExcludedNonSendButton = button => {
+      if (!button) return true;
+      const aria = button.getAttribute?.('aria-label') || '';
+      const tid = button.getAttribute?.('data-testid') || '';
+      const title = button.getAttribute?.('title') || '';
+      return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(button.matches?.(stopSelector));
+    };
+    const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="\u53d1\u9001\u63d0\u793a"], button[aria-label="\u53d1\u9001\u6d88\u606f"], button[aria-label="\u53d1\u9001"], button[aria-label="\u63d0\u4ea4"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="\u53d1\u9001" i], button[aria-label*="\u63d0\u4ea4" i], button[title*="Send" i], button[title*="Submit" i], button[title*="\u53d1\u9001" i], button[title*="\u63d0\u4ea4" i], button[type="submit"], button.send-button';
+    const hasVisibleSendOrStop = scope => {
+      if (!scope || typeof scope.querySelectorAll !== 'function') return false;
+      if ([...scope.querySelectorAll(sendSelector)].some(btn => !isExcludedNonSendButton(btn) && visible(btn))) return true;
+      return [...scope.querySelectorAll(stopSelector)].some(visible);
+    };
+    const hasPrimaryComposerSignal = el => {
+      if (!el) return false;
+      if (el.id === 'prompt-textarea' || el.matches?.('#prompt-textarea')) return true;
+      if (el.closest?.('[data-composer-root], form[data-chatgpt-composer]')) return true;
+      let node = el.parentElement;
+      for (let depth = 0; depth < 6 && node; depth++, node = node.parentElement) {
+        const tag = node.tagName?.toUpperCase?.() || '';
+        if (node === document.body || node === document.documentElement || tag === 'MAIN') break;
+        if (node.matches?.(turnBoundarySelector) || node.closest?.(turnBoundarySelector)) break;
+        if (node.closest?.(overlaySelector) || node.closest?.(sidebarSelector)) break;
+        if (typeof node.querySelectorAll === 'function') {
+          if ([...node.querySelectorAll(editorSelector)].filter(visible).length > 1) break;
+          if (node.querySelectorAll(turnBoundarySelector).length > 0) break;
+          if (hasVisibleSendOrStop(node)) return true;
+        }
+      }
+      return false;
+    };
     const hasFixedAncestor = element => {
       for (let node = element?.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
         try {
@@ -216,31 +249,56 @@ export function editorCommit(args) {
     };
     const findComposer = () => {
       const rawEditors = [...document.querySelectorAll(editorSelector)];
-      const editors = [...new Set(rawEditors.filter(visible))];
+      const editors = [...new Set(rawEditors.filter(el => !el.closest?.(sidebarSelector) && visible(el)))];
       if (!editors.length) return null;
-      let editor = null;
-      if (editors.length === 1) {
-        if (editors[0].closest?.(overlaySelector) && rawEditors.some(el => !el.closest?.(overlaySelector))) return null;
-        editor = editors[0];
-      } else {
-        let pool = editors.filter(el => !el.closest?.(overlaySelector));
-        if (pool.length > 1) {
-          const inMain = pool.filter(el => el.closest?.('main'));
-          if (inMain.length === 1) pool = inMain;
-        }
-        if (pool.length > 1) {
-          const nonFixed = pool.filter(el => !hasFixedAncestor(el));
-          if (nonFixed.length === 1) pool = nonFixed;
-        }
-        if (pool.length !== 1) return null;
-        editor = pool[0];
+      let pool = editors.filter(el => !el.closest?.(overlaySelector) && !el.closest?.(sidebarSelector));
+      if (!pool.length) return null;
+      if (pool.length > 1) {
+        const nonTurn = pool.filter(el => !el.closest?.(turnBoundarySelector));
+        if (nonTurn.length > 0) pool = nonTurn;
       }
+      if (pool.length > 1) {
+        const withSignals = pool.filter(hasPrimaryComposerSignal);
+        if (withSignals.length > 0) pool = withSignals;
+      }
+      if (pool.length > 1) {
+        const inMain = pool.filter(el => el.closest?.('main'));
+        if (inMain.length > 0) pool = inMain;
+      }
+      if (pool.length > 1) {
+        const nonFixed = pool.filter(el => !hasFixedAncestor(el));
+        if (nonFixed.length > 0) pool = nonFixed;
+      }
+      if (pool.length > 1) {
+        const activeEl = document.activeElement;
+        const activeIndex = activeEl ? pool.findIndex(el => el === activeEl || el.contains?.(activeEl)) : -1;
+        if (activeIndex >= 0) pool = [pool[activeIndex]];
+      }
+      if (pool.length > 1) {
+        const FOLLOWING = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
+        const poolIndex = new Map(pool.map((el, idx) => [el, idx]));
+        pool = [...pool].sort((a, b) => {
+          if (a === b) return 0;
+          const ar = a.getBoundingClientRect?.();
+          const br = b.getBoundingClientRect?.();
+          const byPosition = (br?.top || 0) - (ar?.top || 0);
+          if (byPosition) return byPosition;
+          const aToB = typeof a.compareDocumentPosition === 'function' ? a.compareDocumentPosition(b) : 0;
+          if (aToB & FOLLOWING) return 1;
+          const bToA = typeof b.compareDocumentPosition === 'function' ? b.compareDocumentPosition(a) : 0;
+          if (bToA & FOLLOWING) return -1;
+          return (poolIndex.get(b) ?? 0) - (poolIndex.get(a) ?? 0);
+        });
+      }
+      const editor = pool[0];
       const candidateSelectors = ['[data-composer-root]', 'input-area-v2', '.input-area', 'fieldset', 'form', '[data-composer-body]', '[data-composer-footer-responsive]'];
       let composer = null;
       for (const sel of candidateSelectors) {
         const candidate = editor.closest?.(sel);
         if (candidate && candidate !== document.body && candidate !== document.documentElement
-            && !candidate.querySelectorAll?.(turnBoundarySelector)?.length) {
+            && !candidate.matches?.(turnBoundarySelector) && !candidate.closest?.(turnBoundarySelector)
+            && !candidate.querySelectorAll?.(turnBoundarySelector)?.length
+            && ([...(candidate.querySelectorAll?.(editorSelector) || [])].filter(visible).length <= 1)) {
           composer = candidate;
           break;
         }
@@ -251,19 +309,22 @@ export function editorCommit(args) {
         return el?.getAttribute?.('data-composer-root') != null || tag === 'FORM' || tag === 'INPUT-AREA-V2'
           || tag === 'FIELDSET' || Boolean(el?.classList?.contains?.('input-area'));
       };
+      const composerHasControl = hasVisibleSendOrStop(composer);
       if (composer && !isNamedComposerContainer(composer)) {
         let wrapper = composer.parentElement;
-        for (let step = 0; step < 4 && wrapper; step++, wrapper = wrapper.parentElement) {
+        for (let step = 0; step < 6 && wrapper; step++, wrapper = wrapper.parentElement) {
           const tag = wrapper.tagName?.toUpperCase?.() || '';
           if (!wrapper.isConnected || wrapper === document.body || wrapper === document.documentElement
               || ['MAIN', 'HEADER', 'NAV', 'ASIDE'].includes(tag)
+              || wrapper.matches?.(turnBoundarySelector) || wrapper.closest?.(turnBoundarySelector)
               || wrapper.closest?.(sidebarSelector) || wrapper.closest?.(overlaySelector)
               || !visible(wrapper)) break;
           if (typeof wrapper.querySelectorAll === 'function') {
-            if (wrapper.querySelectorAll(editorSelector).length > 1) break;
+            if ([...wrapper.querySelectorAll(editorSelector)].filter(visible).length > 1) break;
             if (wrapper.querySelectorAll(turnBoundarySelector).length > 0) break;
             if (isNamedComposerContainer(wrapper)
-                || wrapper.querySelectorAll('[data-composer-footer-responsive]').length > 0) {
+                || wrapper.querySelectorAll('[data-composer-footer-responsive]').length > 0
+                || (!composerHasControl && hasVisibleSendOrStop(wrapper))) {
               composer = wrapper;
               break;
             }
@@ -315,7 +376,6 @@ export function editorCommit(args) {
     }
     const { view } = resolvedView;
     observations.modelCommitKind = resolvedView.kind;
-    const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="\u505c\u6b62\u751f\u6210"], button[aria-label="\u505c\u6b62\u8f93\u51fa"], button[aria-label="\u505c\u6b62\u6d41\u5f0f\u4f20\u8f93"], button[aria-label*="Stop" i], button[aria-label*="\u505c\u6b62" i], button.stop-button';
     const attachmentSelector = '[data-testid*="attachment"], [data-file-id], button[aria-label^="Remove file"], button[aria-label^="Remove attachment"], button[aria-label^="\u79fb\u9664\u6587\u4ef6"], button[aria-label^="\u5220\u9664\u9644\u4ef6"]';
     const guard = () => {
       const pageFailure = pageGuard();
@@ -337,15 +397,6 @@ export function editorCommit(args) {
     if (initialFailure) return result(initialFailure);
     // A present but disabled Send is not permission to fall back to a keyboard
     // event. Controlled frameworks may enable it in their next render.
-    const nonSendButtonPattern = /(?:feedback|\u53cd\u9988|stop|\u505c\u6b62|attach|\u9644\u4ef6|voice|mic|dictat|speech|\u8bed\u97f3|\u9ea6\u514b\u98ce)/i;
-    const isExcludedNonSendButton = button => {
-      if (!button) return true;
-      const aria = button.getAttribute?.('aria-label') || '';
-      const tid = button.getAttribute?.('data-testid') || '';
-      const title = button.getAttribute?.('title') || '';
-      return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(button.matches?.(stopSelector));
-    };
-    const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="\u53d1\u9001\u63d0\u793a"], button[aria-label="\u53d1\u9001\u6d88\u606f"], button[aria-label="\u53d1\u9001"], button[aria-label="\u63d0\u4ea4"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="\u53d1\u9001" i], button[aria-label*="\u63d0\u4ea4" i], button[title*="Send" i], button[title*="Submit" i], button[title*="\u53d1\u9001" i], button[title*="\u63d0\u4ea4" i], button[type="submit"], button.send-button';
     const dotFooterNonSendPattern = /(?:attach|upload|add|plus|voice|mic|dictat|speech|audio|stop|pause|resume|cancel|close|feedback|model|tool|search|reason|think|canvas|image|photo|camera|file|menu|more|option|setting|\u9644\u4ef6|\u4e0a\u4f20|\u6dfb\u52a0|\u8bed\u97f3|\u9ea6\u514b\u98ce|\u505c\u6b62|\u6682\u505c|\u7ee7\u7eed|\u53d6\u6d88|\u5173\u95ed|\u53cd\u9988|\u6a21\u578b|\u5de5\u5177|\u641c\u7d22|\u601d\u8003|\u83dc\u5355|\u66f4\u591a|\u8bbe\u7f6e)/i;
     const extractNonSvgText = node => {
       if (!node) return '';

@@ -159,7 +159,7 @@
   const authOrLoginCardPattern = /\b(?:sign[\s-]?in|log[\s-]?in|login|oauth|re-?authorize|account[\s-]?linking|requires?\s+account[\s-]?linking|authorize\s+(?:this\s+)?(?:app|account|connector|integration|workspace|repo|repository|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox|with)|continue\s+with\s+\S+|connect\s+(?:account|your|to|with)|link\s+(?:your\s+)?(?:account|accounts|repo|repository)|allow\s+connection|api[\s-]?key|access[\s-]?token|password|2fa|two-factor)\b|登录|授权登录|同意登录|去授权|重新授权|授权给\s*\S+|授予权限|连接账号|关联账号|绑定账号|允许连接|连接仓库|密码/i;
   const routineNonAuthAuthorizePattern = /^(?:(?:yes,?\s+)?authorize\s+(?:(?:and|&|to)\s+)?(?:merge|deploy|publish|release|push|commit|run|fix|apply|pr\b)|(?:授权|确认授权|同意授权|再授权)(?:我)?(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|并(?:合并|发布|上线|部署|执行|继续|提交|推送|修复)))/i;
   const oauthKeywordPattern = /\b(?:oauth|sign[\s-]?in|log[\s-]?in|login|account|sso|app|connector|integration|workspace|repo|repository|api[\s-]?key|access[\s-]?token|oauth[\s-]?token|pat|github|google|microsoft|apple|vercel|gitlab|stripe|okta|slack|notion|linear|jira|figma|dropbox|box|drive|gmail|calendar)\b|账号|账户|登录|绑定|关联|应用|工作区|仓库|密钥|令牌|凭证/i;
-  const toolPromptPattern = /\b(?:always\s+allow|allow\s+once|allow\s+this\s+(?:time|action)|allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|(?:allow|let)\s+(?:chatgpt|dot|gemini|claude)\s+(?:to|use)|allow\s+(?:upload|download)|allow\s+future\s+calls|wants\s+to\s+(?:use|call|run|access|read|write|execute|connect)|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|confirm\s+(?:this\s+)?(?:tool|command|action))\b|始终允许|总是允许|允许一次|本次允许|仅允许一次|(?:允许|让)\s*(?:chatgpt|dot|gemini|claude)|允许(?:使用|访问|调用|运行|执行|上传|下载|此工具|此网站)|允许未来调用(?:此|该)?工具|本(?:会话|对话)允许|此(?:对话|会话|聊天)允许/i;
+  const toolPromptPattern = /\b(?:always\s+allow|allow\s+once|allow\s+this\s+(?:time|action)|allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|(?:allow|let)\s+(?:chatgpt|(?:your\s+)?dot|gemini|claude)\s+(?:to|use)|allow\s+(?:upload|download)|allow\s+future\s+calls|wants\s+to\s+(?:use|call|run|access|read|write|execute|connect)|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|confirm\s+(?:this\s+)?(?:tool|command|action))\b|\b(?:allow|let|confirm|approve|permit|grant)\b[^.?!\n]{0,140}\busing\s+(?:[\w\s.-]{0,60}[\s._-])?mcp\b|始终允许|总是允许|允许一次|本次允许|仅允许一次|(?:允许|让)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude)|允许(?:使用|访问|调用|运行|执行|上传|下载|此工具|此网站)|允许未来调用(?:此|该)?工具|本(?:会话|对话)允许|此(?:对话|会话|聊天)允许/i;
   const decisionPromptPattern = /是否(?:授权|允许|同意|确认|继续|合并|发布|上线|部署|执行|推进|提交|推送|处理)|请(?:你|您)?(?:授权|确认|决定|选择)|需要(?:你|您)?(?:授权|确认|决定|选择)|要我.{0,40}吗[？?]?|\b(?:should\s+i|would\s+you\s+like\s+me\s+to|do\s+you\s+(?:authorize|approve|want\s+me\s+to)|may\s+i|shall\s+i|ready\s+to\s+(?:merge|deploy|publish|release|proceed))\b/i;
   const bindingConsentPattern = /\b(?:legally binding|(?:electronic|digital) signature|signature required|(?:sign|e-sign) (?:this|the) (?:agreement|document|contract)|(?:accept|agree\s+to|agree\s+and|consent\s+to|review\s+and\s+accept)\b.{0,40}\b(?:terms\s*(?:of\s+service|(?:and|&)\s*conditions|of\s+use)|licen[cs]e\s+agreement|privacy\s+policy|eula))\b|电子签名|必须签署|具有法律约束力|签署(?:此|该)?(?:合同|协议|文件)|(?:同意|接受|签署)(?:.{0,12})(?:服务条款|许可协议|隐私政策|用户协议|使用条款)/i;
   const chromeButtonPattern = /^(?:copy(?:\s+code)?|good(?:\s+response)?|bad(?:\s+response)?|thumbs?\s+(?:up|down)|share|retry|try\s+again|regenerate(?:\s+response)?|edit(?:\s+message)?|read\s+aloud|speak|more(?:\s+actions)?|branch(?:\s+in\s+new\s+chat)?|switch\s+model|(?:show|hide)\s+thinking|sources?|citations?|reply|replies|view\s+repl(?:y|ies)|\d+\s+repl(?:y|ies)|\d+\s*条回复|stop|pause|resume|send|attach|upload|voice|continue\s+generating|继续生成|复制|赞|踩|分享|重试|重新生成|编辑|朗读|更多|引用|来源|回复|思考过程|停止|暂停|发送)$/i;
@@ -186,11 +186,21 @@
   const captchaPattern = /\b(?:captcha|recaptcha|hcaptcha|turnstile|altcha|verify\s+you\s+are\s+human)\b|人机验证|图形验证码/i;
   const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
   const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
-  const stopControlSelector = 'button[data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="停止" i], button.stop-button';
+  const stopControlSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="停止生成"], button[aria-label="停止输出"], button[aria-label="停止流式传输"], button[aria-label*="Stop" i], button[aria-label*="停止" i], button.stop-button';
+  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风)/i;
+  const isExcludedNonSendButton = btn => {
+    if (!btn) return true;
+    const aria = btn.getAttribute?.('aria-label') || '';
+    const tid = btn.getAttribute?.('data-testid') || '';
+    const title = btn.getAttribute?.('title') || '';
+    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(btn.matches?.(stopControlSelector));
+  };
+  const composerSendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button';
   const pauseControlSelector = 'button[aria-label*="Resume" i], button[aria-label*="Pause" i], button[aria-label*="继续" i], button[aria-label*="暂停" i], [data-testid*="resume" i], [data-testid*="pause" i], [data-testid*="paused" i]';
   const takeoverIdleSendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="fruitjuice-send-button"], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="发送"], button[type="submit"]:not([aria-label*="feedback" i]):not([aria-label*="反馈"])';
   const isGeminiSite = () => typeof window !== 'undefined' && window.location?.hostname === 'gemini.google.com';
   const isClaudeSite = () => typeof window !== 'undefined' && window.location?.hostname === 'claude.ai';
+  const isChatGptHostPage = () => typeof window !== 'undefined' && !isGeminiSite() && !isClaudeSite();
   const isDotPage = () => typeof window !== 'undefined'
     && !isGeminiSite() && !isClaudeSite()
     && typeof window.location?.pathname === 'string' && window.location.pathname.startsWith('/dots/');
@@ -199,6 +209,11 @@
     if (isGeminiSite()) return 'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], div[contenteditable="true"][aria-label*="Gemini" i]';
     if (isClaudeSite()) return 'div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], [contenteditable="true"][role="textbox"]';
     return '#prompt-textarea, form[data-chatgpt-composer] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]';
+  };
+  const getTurnBoundarySelector = () => {
+    if (isGeminiSite()) return 'user-query, user-query-content, model-response, model-response-content';
+    if (isClaudeSite()) return '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]';
+    return 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
   };
   const wrapWeakNode = node => (node && typeof WeakRef === 'function' && typeof node === 'object' ? new WeakRef(node) : node);
   const unwrapWeakNode = ref => (ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref);
@@ -245,8 +260,8 @@
     return body.id || turnEl.id || '';
   }
 
-  const userTurnSelector = 'article.message-row.self, [data-message-author-role="user"], article.self, [data-chatgpt-search-unit-key$=":user"], user-query, user-query-content, [data-testid="user-message"]';
-  const allTurnRootSelector = 'article.message-row, [data-message-author-role], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
+  const userTurnSelector = 'article.message-row.self, [data-message-author-role="user"], article.self, [data-chatgpt-search-unit-key$=":user"], article[data-turn="user"], user-query, user-query-content, [data-testid="user-message"]';
+  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
   const assistantTurnScanSelector = 'article.message-row:not(.self), [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids], model-response, model-response-content, [data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"]';
 
   function getCachedStyle(node, styleCache) {
@@ -380,43 +395,93 @@
     return false;
   }
 
+  function hasPrimaryComposerSignal(el, editorSel, turnSel, styleCache = null) {
+    if (!el) return false;
+    if (el.id === 'prompt-textarea' || el.matches?.('#prompt-textarea')) return true;
+    if (el.closest?.('[data-composer-root], form[data-chatgpt-composer]')) return true;
+    let node = el.parentElement;
+    for (let depth = 0; depth < 6 && node; depth++, node = node.parentElement) {
+      const tag = node.tagName?.toUpperCase?.() || '';
+      if (node === document.body || node === document.documentElement || tag === 'MAIN') break;
+      if (node.matches?.(turnSel) || node.closest?.(turnSel)) break;
+      if (node.closest?.(overlaySelector) || node.closest?.(sidebarSelector)) break;
+      if (typeof node.querySelectorAll === 'function') {
+        if ([...node.querySelectorAll(editorSel)].filter(e => isElementVisible(e, styleCache)).length > 1) break;
+        if (node.querySelectorAll(turnSel).length > 0) break;
+        if ([...node.querySelectorAll(composerSendSelector)].some(btn => !isExcludedNonSendButton(btn) && isElementVisible(btn, styleCache))) return true;
+        if ([...node.querySelectorAll(stopControlSelector)].some(btn => isElementVisible(btn, styleCache))) return true;
+      }
+    }
+    return false;
+  }
+
   function resolveMainEditor(styleCache = null) {
-    const rawEditors = [...document.querySelectorAll(getEditorSelector())];
+    const editorSel = getEditorSelector();
+    const turnSel = getTurnBoundarySelector();
+    const rawEditors = [...document.querySelectorAll(editorSel)];
     const editors = [...new Set(rawEditors.filter(el => !el.closest?.(sidebarSelector) && isElementVisible(el, styleCache)))];
     if (!editors.length) return { editor: null, allEditors: editors };
-    if (editors.length === 1) {
-      const only = editors[0];
-      if (only.closest?.(overlaySelector) && rawEditors.some(el => !el.closest?.(overlaySelector))) {
-        return { editor: null, allEditors: editors };
-      }
-      return { editor: only, allEditors: editors };
+    let pool = editors.filter(el => !el.closest?.(overlaySelector) && !el.closest?.(sidebarSelector));
+    if (!pool.length) return { editor: null, allEditors: editors };
+    if (pool.length > 1) {
+      const nonTurn = pool.filter(el => !el.closest?.(turnSel));
+      if (nonTurn.length > 0) pool = nonTurn;
     }
-    let pool = editors.filter(el => !el.closest?.(overlaySelector));
+    if (pool.length > 1) {
+      const withSignals = pool.filter(el => hasPrimaryComposerSignal(el, editorSel, turnSel, styleCache));
+      if (withSignals.length > 0) pool = withSignals;
+    }
     if (pool.length > 1) {
       const inMain = pool.filter(el => el.closest?.('main'));
-      if (inMain.length === 1) pool = inMain;
+      if (inMain.length > 0) pool = inMain;
     }
     if (pool.length > 1) {
       const nonFixed = pool.filter(el => !hasFixedAncestor(el, styleCache));
-      if (nonFixed.length === 1) pool = nonFixed;
+      if (nonFixed.length > 0) pool = nonFixed;
     }
-    if (pool.length !== 1) return { editor: null, allEditors: editors };
+    if (pool.length > 1) {
+      const activeEl = document.activeElement;
+      const activeIndex = activeEl ? pool.findIndex(el => el === activeEl || el.contains?.(activeEl)) : -1;
+      if (activeIndex >= 0) pool = [pool[activeIndex]];
+    }
+    if (pool.length > 1) {
+      const FOLLOWING = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
+      const poolIndex = new Map(pool.map((el, idx) => [el, idx]));
+      pool = [...pool].sort((a, b) => {
+        if (a === b) return 0;
+        const ar = a.getBoundingClientRect?.();
+        const br = b.getBoundingClientRect?.();
+        const byPosition = (br?.top || 0) - (ar?.top || 0);
+        if (byPosition) return byPosition;
+        const aToB = typeof a.compareDocumentPosition === 'function' ? a.compareDocumentPosition(b) : 0;
+        if (aToB & FOLLOWING) return 1;
+        const bToA = typeof b.compareDocumentPosition === 'function' ? b.compareDocumentPosition(a) : 0;
+        if (bToA & FOLLOWING) return -1;
+        return (poolIndex.get(b) ?? 0) - (poolIndex.get(a) ?? 0);
+      });
+    }
     return { editor: pool[0], allEditors: editors };
   }
 
   function getOverlayContext(styleCache = null) {
     const { editor: mainEditor, allEditors } = resolveMainEditor(styleCache);
+    const turnSel = getTurnBoundarySelector();
     const roots = [];
     if (mainEditor && allEditors.length > 1) {
       for (const candidate of allEditors) {
         if (candidate === mainEditor) continue;
+        if (candidate.closest?.(turnSel)) continue;
         let top = candidate;
         let parent = top.parentElement;
-        while (parent && parent !== document.body && parent !== document.documentElement && !parent.contains(mainEditor)) {
+        while (parent
+            && parent !== document.body
+            && parent !== document.documentElement
+            && parent.tagName !== 'MAIN'
+            && !parent.contains(mainEditor)) {
           top = parent;
           parent = top.parentElement;
         }
-        if (top && !top.contains(mainEditor) && !roots.includes(top)) roots.push(top);
+        if (top && top.tagName !== 'MAIN' && !top.contains(mainEditor) && !roots.includes(top)) roots.push(top);
       }
     }
     return { mainEditor, overlayRoots: roots };
@@ -813,7 +878,7 @@
     const latestTurn = recentTurns.at(-1) || null;
     const inlineRoots = [];
     const controlSel = allControlsSelector;
-    const excludedRoot = '[data-message-author-role="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
+    const excludedRoot = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
     const allButtons = getAllControlNodes(scanCache);
     const isMdcDisabled = el => {
       if (!el) return false;
@@ -1383,8 +1448,10 @@
   }
 
   function observeStructuredDecisionCard(overlayCtx, styleCache, scanCache = null) {
-    if (!document.body || !isDotPage()) return null;
-    const { overlayRoots } = overlayCtx;
+    if (!document.body || !isChatGptHostPage()) return null;
+    const { overlayRoots, mainEditor } = overlayCtx;
+    const rawComposer = mainEditor?.closest?.('[data-composer-root], form[data-chatgpt-composer], form, [data-composer-body]') || mainEditor?.parentElement || null;
+    const mainComposer = rawComposer && rawComposer !== document.body && rawComposer !== document.documentElement && rawComposer.tagName !== 'MAIN' ? rawComposer : null;
     const rawTurns = getAssistantScanNodes(scanCache);
     let latestTurn = null;
     for (let i = rawTurns.length - 1; i >= 0; i--) {
@@ -1394,15 +1461,13 @@
         break;
       }
     }
-    if (!latestTurn) return null;
     const lastUserTurn = getLastUserTurn(overlayRoots, scanCache);
-    if (lastUserTurn && isStrictlyBefore(latestTurn, lastUserTurn)) return null;
-    if (hasAnsweredReplyMarker(latestTurn, latestTurn, scanCache)) return null;
+    if (latestTurn && lastUserTurn && isStrictlyBefore(latestTurn, lastUserTurn)) {
+      latestTurn = null;
+    }
 
     const controlSel = 'button, [role="button"], [role="option"], [role="radio"]';
-    const rawBtns = latestTurn.querySelectorAll?.(controlSel);
-    if (!rawBtns || rawBtns.length < 2) return null;
-    const excludedRoot = '[data-message-author-role="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
+    const excludedRoot = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
     const isMdcDisabled = el => {
       if (!el) return false;
       if (el.classList?.contains?.('mat-mdc-button-disabled') || el.classList?.contains?.('gem-button-disabled')) return true;
@@ -1412,70 +1477,6 @@
     const isElementPointerNone = el => {
       try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
     };
-    const candidates = [];
-    for (let i = 0; i < rawBtns.length; i++) {
-      const btn = rawBtns[i];
-      const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
-      if (!btn?.isConnected || btn.childElementCount > maxKids || btn.closest?.(excludedRoot)) continue;
-      const rawTxt = String(btn.textContent || '');
-      if (rawTxt.length > 180) continue;
-      let txt = readButtonText(btn);
-      if (!txt) txt = String(btn.getAttribute?.('aria-label') || '').trim();
-      if (!txt || txt.length > 140 || chromeButtonPattern.test(txt) || OUTER_GUARD_WORDS.test(txt)) continue;
-      const badgeNormalized = txt.replace(/[\s✓✔☑→›↗]+$/g, '').replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
-      const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
-      const core = badgeFree.replace(recommendationSuffixPattern, '').trim();
-      if (!core || chromeButtonPattern.test(badgeFree) || OUTER_GUARD_WORDS.test(badgeFree) || utilityChipPattern.test(core)) continue;
-      if (!isVisibleNonOverlay(btn, { overlayRoots, styleCache })) continue;
-      const completedOrDisabled = Boolean(
-        btn.disabled || btn.getAttribute?.('aria-disabled') === 'true' || isMdcDisabled(btn)
-        || btn.closest?.('[inert], [aria-disabled="true"]')
-        || btn.getAttribute?.('aria-busy') === 'true' || btn.getAttribute?.('data-loading') === 'true'
-        || ['aria-checked', 'aria-pressed', 'aria-selected'].some(a => btn.getAttribute?.(a) === 'true')
-        || ['checked', 'selected', 'active'].includes(btn.getAttribute?.('data-state'))
-        || btn.getAttribute?.('data-selected') === 'true'
-        || /[✓✔☑]/.test(rawTxt)
-        || isElementPointerNone(btn)
-      );
-      candidates.push({
-        el: btn,
-        label: txt,
-        normLabel: txt.replace(/\s+/g, ' ').trim().toLowerCase(),
-        core,
-        badgeFree,
-        completedOrDisabled,
-        index: candidates.length,
-      });
-    }
-    if (candidates.length < 2) return null;
-
-    const tail = candidates.slice(-16);
-    const tried = new Set();
-    const groups = [];
-    for (let i = tail.length - 1; i >= 1; i--) {
-      for (let j = i - 1; j >= 0; j--) {
-        let lca = null;
-        for (let curr = tail[i].el; curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; curr = curr.parentElement) {
-          if (curr.contains(tail[j].el)) { lca = curr; break; }
-        }
-        if (!lca || tried.has(lca) || !latestTurn.contains(lca)) continue;
-        tried.add(lca);
-        const grpItems = tail.filter(c => lca.contains(c.el));
-        if (grpItems.length < 2 || grpItems.length > 4) continue;
-        if (lca.querySelectorAll(allTurnRootSelector).length > 1) continue;
-        if (isInOverlay(lca, overlayRoots) || lca.closest?.(excludedRoot)) continue;
-        groups.push({ container: lca, items: grpItems });
-      }
-    }
-    if (!groups.length) return null;
-    groups.sort((a, b) => {
-      const endDiff = b.items.at(-1).index - a.items.at(-1).index;
-      if (endDiff !== 0) return endDiff;
-      if (a.container.contains(b.container)) return 1;
-      if (b.container.contains(a.container)) return -1;
-      return a.items.length - b.items.length;
-    });
-
     const hasCheckSvg = pillEl => {
       const svgs = pillEl.querySelectorAll?.('svg') || [];
       for (let s = 0; s < svgs.length; s++) {
@@ -1487,76 +1488,179 @@
       return false;
     };
 
-    const turnText = getNodeText(latestTurn, scanCache).slice(0, 4000);
-    const turnKey = getTurnKey(latestTurn);
-    for (const grp of groups) {
-      if (grp.items.some(c => c.completedOrDisabled)) continue;
-      if (grp.items.some(c => hasCheckSvg(c.el)) && grp.items.some(c => (c.el.querySelectorAll?.('svg')?.length || 0) === 0)) continue;
-      if (hasAnsweredReplyMarker(latestTurn, grp.container, scanCache)) continue;
-      if (grp.container.getAttribute?.('data-agent-continue-choice-clicked') === '1'
-          || grp.items.some(c => c.el.getAttribute?.('data-agent-continue-choice-clicked') === '1')) continue;
-      if (lastUserTurn && isStrictlyBefore(grp.container, lastUserTurn)) continue;
-
-      const grpText = getNodeText(grp.container, scanCache).slice(0, 4000);
-      const scopeText = `${grpText}\n${turnText}`;
-      const otherAccountContext = decisionOtherAccountContextPattern.test(scopeText);
-      const toolUnavailableContext = decisionToolUnavailablePattern.test(scopeText);
-      const hasPromptCue = decisionPromptPattern.test(scopeText) || extendedDecisionPromptPattern.test(scopeText);
-
-      const tagged = grp.items.map(c => {
-        const isAuthBtn = !routineNonAuthAuthorizePattern.test(c.core) && (
-          /^(?:authorize|re-?authorize|sign\s*in|log\s*in|login|connect\s+account|link\s+account|授权|批准授权|去授权|重新授权|授权登录|去登录|连接账号|关联账号|绑定账号)$/i.test(c.core)
-          || ((/\b(?:authoriz(?:e|ation)|grant\s+(?:access|permission)|connect|link)\b|授权|连接|绑定|关联/i.test(c.core)) && oauthKeywordPattern.test(c.core))
+    const scanCandidateRoot = (scanRoot, turnContext) => {
+      if (!scanRoot || !scanRoot.isConnected || scanRoot.closest?.(sidebarSelector) || isInOverlay(scanRoot, overlayRoots)) return null;
+      const rawBtns = scanRoot.querySelectorAll?.(controlSel);
+      if (!rawBtns || rawBtns.length < 2) return null;
+      const candidates = [];
+      for (let i = 0; i < rawBtns.length; i++) {
+        const btn = rawBtns[i];
+        const maxKids = btn?.matches?.('button, [role="button"], gem-button') ? 10 : 4;
+        if (!btn?.isConnected || btn.childElementCount > maxKids || btn.closest?.(excludedRoot)) continue;
+        if (mainEditor && (btn === mainEditor || mainEditor.contains?.(btn))) continue;
+        if (mainComposer && (btn === mainComposer || mainComposer.contains?.(btn))) continue;
+        const rawTxt = String(btn.textContent || '');
+        if (rawTxt.length > 180) continue;
+        let txt = readButtonText(btn);
+        if (!txt) txt = String(btn.getAttribute?.('aria-label') || '').trim();
+        if (!txt || txt.length > 140 || chromeButtonPattern.test(txt) || OUTER_GUARD_WORDS.test(txt)) continue;
+        const badgeNormalized = txt.replace(/[\s✓✔☑→›↗]+$/g, '').replace(/^([A-D1-4])(?=[\u4e00-\u9fa5])/, '$1 ');
+        const badgeFree = badgeNormalized.replace(/^(?:\([A-D1-4]\)\s*|[A-D1-4][.):\-、]+\s*|[A-D1-4]\s+(?=[\u4e00-\u9fa5]|[A-Z][a-z]))/, '').trim();
+        const core = badgeFree.replace(recommendationSuffixPattern, '').trim();
+        if (!core || chromeButtonPattern.test(badgeFree) || OUTER_GUARD_WORDS.test(badgeFree) || utilityChipPattern.test(core)) continue;
+        if (!isVisibleNonOverlay(btn, { overlayRoots, styleCache })) continue;
+        const completedOrDisabled = Boolean(
+          btn.disabled || btn.getAttribute?.('aria-disabled') === 'true' || isMdcDisabled(btn)
+          || btn.closest?.('[inert], [aria-disabled="true"]')
+          || btn.getAttribute?.('aria-busy') === 'true' || btn.getAttribute?.('data-loading') === 'true'
+          || ['aria-checked', 'aria-pressed', 'aria-selected'].some(a => btn.getAttribute?.(a) === 'true')
+          || ['checked', 'selected', 'active'].includes(btn.getAttribute?.('data-state'))
+          || btn.getAttribute?.('data-selected') === 'true'
+          || /[✓✔☑]/.test(rawTxt)
+          || isElementPointerNone(btn)
         );
-        const isWaitDefer = denyOptionRegex.test(c.core) || decisionWaitDeferPattern.test(c.core);
-        const isOtherAccountSubmit = decisionOtherAccountOptPattern.test(c.core)
-          || (otherAccountContext && !decisionLocalFallbackPattern.test(c.core) && !isWaitDefer
-            && /\b(?:current(?:ly)?\s+(?:signed[- ]in|logged[- ]in)?\s*account|this\s+account)\b|(?:当前|这个|该)(?:已登录)?账号/i.test(c.core));
-        const isLocalFallback = decisionLocalFallbackPattern.test(c.core);
-        const isProductionRelease = highRiskActionOptionPattern.test(c.core) || decisionReleasePattern.test(c.core);
-        const isContinueInvestigation = decisionContinueInvPattern.test(c.core);
-        const isContinueDev = decisionContinueDevPattern.test(c.core);
-        const isTestFixRetry = decisionTestFixRetryPattern.test(c.core);
-        return {
-          ...c,
-          isAuthBtn,
-          isWaitDefer,
-          isOtherAccountSubmit,
-          isLocalFallback,
-          isProductionRelease,
-          isContinueInvestigation,
-          isContinueDev,
-          isTestFixRetry,
-        };
+        candidates.push({
+          el: btn,
+          label: txt,
+          normLabel: txt.replace(/\s+/g, ' ').trim().toLowerCase(),
+          core,
+          badgeFree,
+          completedOrDisabled,
+          index: candidates.length,
+        });
+      }
+      if (candidates.length < 2) return null;
+
+      const tail = candidates.slice(-16);
+      const tried = new Set();
+      const groups = [];
+      for (let i = tail.length - 1; i >= 1; i--) {
+        for (let j = i - 1; j >= 0; j--) {
+          let lca = null;
+          for (let curr = tail[i].el; curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; curr = curr.parentElement) {
+            if (curr.contains(tail[j].el)) { lca = curr; break; }
+          }
+          if (!lca || tried.has(lca) || !scanRoot.contains(lca)) continue;
+          tried.add(lca);
+          const grpItems = tail.filter(c => lca.contains(c.el));
+          if (grpItems.length < 2 || grpItems.length > 4) continue;
+          if (lca.querySelectorAll(allTurnRootSelector).length > 1) continue;
+          if (isInOverlay(lca, overlayRoots) || lca.closest?.(excludedRoot)) continue;
+          groups.push({ container: lca, items: grpItems });
+        }
+      }
+      if (!groups.length) return null;
+      groups.sort((a, b) => {
+        const endDiff = b.items.at(-1).index - a.items.at(-1).index;
+        if (endDiff !== 0) return endDiff;
+        if (a.container.contains(b.container)) return 1;
+        if (b.container.contains(a.container)) return -1;
+        return a.items.length - b.items.length;
       });
 
-      const hasOptionMix = tagged.some(t => t.isLocalFallback || t.isWaitDefer || t.isProductionRelease
-        || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
-      if (!hasPromptCue && !hasOptionMix) continue;
+      const turnRoot = turnContext || scanRoot;
+      const turnText = getNodeText(turnRoot, scanCache).slice(0, 4000);
+      const turnKey = getTurnKey(turnRoot);
+      for (const grp of groups) {
+        if (grp.items.some(c => c.completedOrDisabled)) continue;
+        if (grp.items.some(c => hasCheckSvg(c.el)) && grp.items.some(c => (c.el.querySelectorAll?.('svg')?.length || 0) === 0)) continue;
+        if (hasAnsweredReplyMarker(turnRoot, grp.container, scanCache)) continue;
+        if (grp.container.getAttribute?.('data-agent-continue-choice-clicked') === '1'
+            || grp.items.some(c => c.el.getAttribute?.('data-agent-continue-choice-clicked') === '1')) continue;
+        if (lastUserTurn && isStrictlyBefore(grp.container, lastUserTurn)) continue;
 
-      const hasCaptcha = Boolean(getHasGlobalCaptcha(scanCache, styleCache)
-        || getHasGlobalChallengeInput(scanCache, styleCache)
-        || findVisibleInteractiveChallengeInput(grp.container, styleCache)
-        || captchaPattern.test(scopeText));
-      const hasOAuth = tagged.some(t => t.isAuthBtn);
-      let requestType = 'alternative-choice';
-      if (hasCaptcha) requestType = 'captcha-or-2fa';
-      else if (hasOAuth) requestType = 'oauth-or-login';
-      else if (tagged.some(t => t.isProductionRelease)) requestType = 'release-decision';
-      else if (tagged.some(t => t.isOtherAccountSubmit) || (otherAccountContext && !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation))) requestType = 'account-mismatch';
-      else if (tagged.some(t => t.isTestFixRetry)) requestType = 'test-fix-retry';
-      else if (tagged.some(t => t.isContinueDev)) requestType = 'continue-dev';
-      else if (tagged.some(t => t.isContinueInvestigation)) requestType = 'continue-investigation';
-      else if (tagged.some(t => t.isLocalFallback) || toolUnavailableContext) requestType = 'fallback-tool';
+        const grpText = getNodeText(grp.container, scanCache).slice(0, 4000);
+        const scopeText = `${grpText}\n${turnText}`;
+        const otherAccountContext = decisionOtherAccountContextPattern.test(scopeText);
+        const toolUnavailableContext = decisionToolUnavailablePattern.test(scopeText);
+        const hasPromptCue = decisionPromptPattern.test(scopeText) || extendedDecisionPromptPattern.test(scopeText);
 
-      const optionCount = grp.items.length;
-      const fingerprint = fnv1a32Hex(`${turnKey}|${optionCount}|${grp.items.map(it => it.normLabel).join('|')}`);
-      return {
-        fingerprint,
-        requestType,
-        optionCount,
-        container: grp.container,
-      };
+        const tagged = grp.items.map(c => {
+          const isAuthBtn = !routineNonAuthAuthorizePattern.test(c.core) && (
+            /^(?:authorize|re-?authorize|sign\s*in|log\s*in|login|connect\s+account|link\s+account|授权|批准授权|去授权|重新授权|授权登录|去登录|连接账号|关联账号|绑定账号)$/i.test(c.core)
+            || ((/\b(?:authoriz(?:e|ation)|grant\s+(?:access|permission)|connect|link)\b|授权|连接|绑定|关联/i.test(c.core)) && oauthKeywordPattern.test(c.core))
+          );
+          const isWaitDefer = denyOptionRegex.test(c.core) || decisionWaitDeferPattern.test(c.core);
+          const isOtherAccountSubmit = decisionOtherAccountOptPattern.test(c.core)
+            || (otherAccountContext && !decisionLocalFallbackPattern.test(c.core) && !isWaitDefer
+              && /\b(?:current(?:ly)?\s+(?:signed[- ]in|logged[- ]in)?\s*account|this\s+account)\b|(?:当前|这个|该)(?:已登录)?账号/i.test(c.core));
+          const isLocalFallback = decisionLocalFallbackPattern.test(c.core);
+          const isProductionRelease = highRiskActionOptionPattern.test(c.core) || decisionReleasePattern.test(c.core);
+          const isContinueInvestigation = decisionContinueInvPattern.test(c.core);
+          const isContinueDev = decisionContinueDevPattern.test(c.core);
+          const isTestFixRetry = decisionTestFixRetryPattern.test(c.core);
+          return {
+            ...c,
+            isAuthBtn,
+            isWaitDefer,
+            isOtherAccountSubmit,
+            isLocalFallback,
+            isProductionRelease,
+            isContinueInvestigation,
+            isContinueDev,
+            isTestFixRetry,
+          };
+        });
+
+        const hasOptionMix = tagged.some(t => t.isLocalFallback || t.isWaitDefer || t.isProductionRelease
+          || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
+        if (!hasPromptCue && !hasOptionMix) continue;
+
+        const hasCaptcha = Boolean(getHasGlobalCaptcha(scanCache, styleCache)
+          || getHasGlobalChallengeInput(scanCache, styleCache)
+          || findVisibleInteractiveChallengeInput(grp.container, styleCache)
+          || captchaPattern.test(scopeText));
+        const hasOAuth = tagged.some(t => t.isAuthBtn);
+        let requestType = 'alternative-choice';
+        if (hasCaptcha) requestType = 'captcha-or-2fa';
+        else if (hasOAuth) requestType = 'oauth-or-login';
+        else if (tagged.some(t => t.isProductionRelease)) requestType = 'release-decision';
+        else if (tagged.some(t => t.isOtherAccountSubmit) || (otherAccountContext && !tagged.some(t => t.isLocalFallback || t.isContinueInvestigation))) requestType = 'account-mismatch';
+        else if (tagged.some(t => t.isTestFixRetry)) requestType = 'test-fix-retry';
+        else if (tagged.some(t => t.isContinueDev)) requestType = 'continue-dev';
+        else if (tagged.some(t => t.isContinueInvestigation)) requestType = 'continue-investigation';
+        else if (tagged.some(t => t.isLocalFallback) || toolUnavailableContext) requestType = 'fallback-tool';
+
+        const optionCount = grp.items.length;
+        const fingerprint = fnv1a32Hex(`${turnKey}|${optionCount}|${grp.items.map(it => it.normLabel).join('|')}`);
+        return {
+          fingerprint,
+          requestType,
+          optionCount,
+          container: grp.container,
+        };
+      }
+      return null;
+    };
+
+    if (latestTurn && !hasAnsweredReplyMarker(latestTurn, latestTurn, scanCache)) {
+      const fromLatest = scanCandidateRoot(latestTurn, latestTurn);
+      if (fromLatest) return fromLatest;
+    }
+    const feedNode = latestTurn?.parentElement?.closest?.('main')
+      || latestTurn?.parentElement
+      || document.querySelector?.('main')
+      || document.body;
+    const standaloneBtns = feedNode?.querySelectorAll?.(controlSel) || [];
+    const triedStandalone = new Set();
+    for (let i = standaloneBtns.length - 1; i >= 0 && triedStandalone.size < 12; i--) {
+      const btn = standaloneBtns[i];
+      if (!btn?.isConnected || btn.closest?.(excludedRoot) || isInOverlay(btn, overlayRoots) || !isVisibleNonOverlay(btn, { overlayRoots, styleCache })) continue;
+      if (mainEditor && (btn === mainEditor || mainEditor.contains?.(btn))) continue;
+      if (mainComposer && (btn === mainComposer || mainComposer.contains?.(btn))) continue;
+      if (lastUserTurn && isStrictlyBefore(btn, lastUserTurn)) break;
+      if (latestTurn && isStrictlyBefore(btn, latestTurn)) break;
+      let curr = btn.parentElement;
+      for (let depth = 0; depth < 6 && curr && curr !== document.body && curr !== document.documentElement && curr.tagName !== 'MAIN'; depth++, curr = curr.parentElement) {
+        if (triedStandalone.has(curr) || curr.closest?.(excludedRoot) || isInOverlay(curr, overlayRoots)) break;
+        if (getNodeText(curr, scanCache).length > 4000 || curr.querySelectorAll(allTurnRootSelector).length > 1) break;
+        if (curr.querySelectorAll(controlSel).length >= 2) {
+          triedStandalone.add(curr);
+          const fromStandalone = scanCandidateRoot(curr, curr);
+          if (fromStandalone) return fromStandalone;
+          break;
+        }
+      }
     }
     return null;
   }
@@ -1721,7 +1825,7 @@
               scheduleDialogCheck(routineCard.recheckAfterMs);
             }
           }
-          if (isDotPage() && activeDecisionObs) {
+          if (isChatGptHostPage() && activeDecisionObs) {
             const currentDecision = observeStructuredDecisionCard(overlayCtx, styleCache, scanCache);
             const snap = getAssistantSnapshot(overlayCtx, styleCache, scanCache);
             const cardDismissed = !currentDecision || currentDecision.fingerprint !== activeDecisionObs.fingerprint;
@@ -1761,7 +1865,7 @@
             }
           }
           let decisionHandledThisTick = false;
-          if (isDotPage() && notBlockedByAuth && !routineHandledThisTick) {
+          if (isChatGptHostPage() && notBlockedByAuth && !routineHandledThisTick) {
             const decisionObs = observeStructuredDecisionCard(overlayCtx, styleCache, scanCache);
             if (decisionObs && !observedDecisionFingerprints.has(decisionObs.fingerprint)) {
               const decElapsed = Date.now() - lastDecisionObservedAt;
