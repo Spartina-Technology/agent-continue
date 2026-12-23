@@ -162,6 +162,8 @@ export function parseBridgeCliArgs(argv) {
     upstream: '',
     preset: '',
     configPath: '',
+    toolApprovalMode: '',
+    computerUse: '',
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -233,6 +235,12 @@ export function parseBridgeCliArgs(argv) {
     }
     else if (flag === '--config' || flag.startsWith('--config=')) {
       opts.configPath = flag === '--config' ? String(args[++i] ?? '') : flag.slice('--config='.length);
+    }
+    else if (flag === '--tool-approval' || flag.startsWith('--tool-approval=')) {
+      opts.toolApprovalMode = flag === '--tool-approval' ? String(args[++i] ?? '') : flag.slice('--tool-approval='.length);
+    }
+    else if (flag === '--computer-use' || flag.startsWith('--computer-use=')) {
+      opts.computerUse = flag === '--computer-use' ? String(args[++i] ?? '') : flag.slice('--computer-use='.length);
     }
     else if (command === 'review-install' && flag === '--summary') {
       opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
@@ -382,8 +390,8 @@ async function localControlRequest(dataDir, port, method, apiPath, bodyObj = nul
     await res.body?.cancel().catch(() => {});
     throw Object.assign(new Error('one_click_http_error'), {status:res.status});
   }
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data });
   return data;
 }
 
@@ -988,6 +996,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
       tunnelMode: status.tunnelMode,
       tunnelDetail: status.tunnelDetail,
       paused: status.security.paused,
+      toolApprovalMode: status.security.toolApprovalMode,
       clients: status.clients.length,
       totalCalls: status.security.totalCalls,
       blockedCalls: status.security.blockedCalls,
@@ -1002,6 +1011,178 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
   if (opts.command === 'pause' || opts.command === 'resume' || opts.command === 'rotate-pin') {
     const out = await localControlRequest(opts.dataDir, controlPort, 'POST', `/api/${opts.command}`);
     console.log(JSON.stringify(out, null, 2));
+    return;
+  }
+
+  if (opts.command === 'policy') {
+    const hasToolApproval = opts.toolApprovalMode !== '';
+    const hasComputerUse = opts.computerUse !== '';
+    if (hasToolApproval && opts.toolApprovalMode !== 'auto' && opts.toolApprovalMode !== 'strict') {
+      console.log(JSON.stringify({
+        ok: false,
+        command: 'policy',
+        error: 'invalid_tool_approval_mode',
+        message: 'Use --tool-approval auto or --tool-approval strict.',
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    if (hasComputerUse && opts.computerUse !== 'on' && opts.computerUse !== 'off') {
+      console.log(JSON.stringify({
+        ok: false,
+        command: 'policy',
+        error: 'invalid_computer_use_flag',
+        message: 'Use --computer-use on or --computer-use off.',
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+    const isUpdate = hasToolApproval || hasComputerUse;
+    const body = isUpdate
+      ? {
+          ...(hasToolApproval ? { toolApprovalMode: opts.toolApprovalMode } : {}),
+          ...(hasComputerUse ? { computerUseEnabled: opts.computerUse === 'on' } : {}),
+        }
+      : null;
+
+    try {
+      const liveRes = isUpdate
+        ? await localControlRequest(opts.dataDir, controlPort, 'POST', '/api/policy', body, 5000)
+        : await localControlRequest(opts.dataDir, controlPort, 'GET', '/api/policy', null, 5000);
+      console.log(JSON.stringify({ ...liveRes, command: 'policy', offline: false }, null, 2));
+      return;
+    } catch (error) {
+      const noTokenFile = error?.code === 'ENOENT' && error?.syscall === 'open' &&
+        error?.path === path.join(opts.dataDir, 'local-control-token.txt');
+      const refused = error?.cause?.code === 'ECONNREFUSED' && error?.cause?.syscall === 'connect' &&
+        error?.cause?.address === '127.0.0.1' && error?.cause?.port === controlPort;
+      if (Number.isInteger(error?.status) || (!noTokenFile && !refused)) {
+        console.log(JSON.stringify({
+          ok: false,
+          command: 'policy',
+          offline: false,
+          ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+          error: sanitizeAuditString(error?.message || 'policy_request_failed', 120),
+        }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    let savedCfg = {};
+    let configCorrupt = false;
+    try {
+      savedCfg = readStartupConfig(configFile);
+      if (!savedCfg || typeof savedCfg !== 'object' || Array.isArray(savedCfg)) {
+        configCorrupt = true;
+      }
+    } catch {
+      configCorrupt = true;
+    }
+    const hasSavedRoots = Array.isArray(savedCfg.workspaceRoots) && savedCfg.workspaceRoots.length > 0;
+    const isRestrictedConfig = configCorrupt
+      || savedCfg.fullAccess === false
+      || savedCfg.workspaceReadOnly === true
+      || (hasSavedRoots && savedCfg.fullAccess !== true);
+    if (isUpdate && isRestrictedConfig &&
+        ((hasToolApproval && opts.toolApprovalMode === 'auto') || (hasComputerUse && opts.computerUse === 'on'))) {
+      console.log(JSON.stringify({
+        ok: false,
+        command: 'policy',
+        offline: true,
+        error: configCorrupt ? 'invalid_bridge_config' : 'workspace_scope_only',
+        message: configCorrupt
+          ? 'Refusing offline permissive policy update because bridge-config.json is corrupt or unreadable.'
+          : 'Workspace-scoped bridge does not allow --tool-approval auto or --computer-use on.',
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+
+    const policyFile = path.join(opts.dataDir, 'bridge-policy.json');
+    let existing = null;
+    let policyReadFailed = false;
+    let policySymlink = false;
+    try {
+      if (fs.existsSync(policyFile)) {
+        const st = fs.lstatSync(policyFile);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          policySymlink = st.isSymbolicLink();
+          policyReadFailed = true;
+        } else {
+          const parsed = JSON.parse(fs.readFileSync(policyFile, 'utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+              (parsed.toolApprovalMode === undefined || parsed.toolApprovalMode === 'auto' || parsed.toolApprovalMode === 'strict')) {
+            existing = parsed;
+          } else {
+            policyReadFailed = true;
+          }
+        }
+      }
+    } catch {
+      policyReadFailed = true;
+    }
+
+    if (isUpdate && policySymlink) {
+      console.log(JSON.stringify({
+        ok: false,
+        command: 'policy',
+        offline: true,
+        error: 'policy_symlink_rejected',
+      }, null, 2));
+      process.exitCode = 1;
+      return;
+    }
+
+    const paused = policyReadFailed ? true : (existing?.paused === true);
+    let computerUseEnabled = policyReadFailed ? false : (existing?.computerUseEnabled !== false);
+    let configuredToolApprovalMode = policyReadFailed
+      ? 'strict'
+      : (existing?.toolApprovalMode === 'strict' ? 'strict' : 'auto');
+
+    if (isUpdate) {
+      if (hasToolApproval) configuredToolApprovalMode = opts.toolApprovalMode;
+      if (hasComputerUse) computerUseEnabled = opts.computerUse === 'on';
+      fs.mkdirSync(opts.dataDir, { recursive: true });
+      const tmp = `${policyFile}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+      const nextBody = JSON.stringify({
+        paused,
+        computerUseEnabled,
+        toolApprovalMode: configuredToolApprovalMode,
+        updatedAt: Date.now(),
+      }, null, 2) + '\n';
+      try {
+        fs.writeFileSync(tmp, nextBody, { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmp, policyFile);
+        if (process.platform !== 'win32') {
+          try { fs.chmodSync(policyFile, 0o600); } catch { /* ignore */ }
+        }
+        policyReadFailed = false;
+      } catch (writeErr) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        console.log(JSON.stringify({
+          ok: false,
+          command: 'policy',
+          offline: true,
+          error: sanitizeAuditString(writeErr?.message || 'policy_write_failed', 120),
+        }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+    }
+
+    const effectiveMode = (policyReadFailed || paused || isRestrictedConfig) ? 'strict' : configuredToolApprovalMode;
+    console.log(JSON.stringify({
+      ok: !policyReadFailed,
+      command: 'policy',
+      offline: true,
+      paused,
+      computerUseEnabled,
+      toolApprovalMode: effectiveMode,
+      configuredToolApprovalMode,
+      policyReadFailed,
+    }, null, 2));
+    if (policyReadFailed) process.exitCode = 1;
     return;
   }
 

@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  createWindowsFullMcpRuntime, resolveWorkspaceScope, workspaceCallAllowed, inspectMcpRequest, completeMcpResult, formatSshAuditArgs,
+  createWindowsFullMcpRuntime, resolveWorkspaceScope, workspaceCallAllowed, inspectMcpRequest, completeMcpResult, formatSshAuditArgs, validatePowerShellCallArgs,
 } from '../native/desktop-commander/windows-full-mcp.mjs';
 import {
   COMPUTER_USE_TOOLS,
@@ -352,6 +352,7 @@ export function createStreamableHttpBridge(options = {}) {
     workspaceRoots: options.workspaceRoots,
     paused: options.paused === true,
     computerUseEnabled: typeof options.computerUseEnabled === 'boolean' ? options.computerUseEnabled : undefined,
+    ...(typeof options.toolApprovalMode === 'string' ? { toolApprovalMode: options.toolApprovalMode } : {}),
     policyFilePath,
     auditLogPath: path.join(dataDir, 'audit.jsonl'),
     ...(Number.isFinite(options.maxAuditFileBytes) ? { maxAuditFileBytes: options.maxAuditFileBytes } : {}),
@@ -382,12 +383,43 @@ export function createStreamableHttpBridge(options = {}) {
     enforceSecurity: false,
   });
   const sessions = new Map();
+  const activeSseStreams = new Set();
   const selfTestTokens = new Map();
   let selfTestInFlight = false;
   let lastSelfTest = null;
   let lastRevocationCheck = null;
   let lastRevokeAt = null;
   let boundPort = port;
+
+  function broadcastToolsListChanged() {
+    const payload = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`;
+    for (const entry of [...activeSseStreams]) {
+      if (entry.res.writableEnded || entry.res.destroyed) {
+        if (entry.timer) clearInterval(entry.timer);
+        activeSseStreams.delete(entry);
+        continue;
+      }
+      try {
+        entry.res.write(payload);
+      } catch {
+        if (entry.timer) clearInterval(entry.timer);
+        activeSseStreams.delete(entry);
+      }
+    }
+  }
+
+  function closeAllSseStreams() {
+    for (const entry of [...activeSseStreams]) {
+      if (entry.timer) {
+        clearInterval(entry.timer);
+        entry.timer = null;
+      }
+      activeSseStreams.delete(entry);
+      try {
+        if (!entry.res.writableEnded) entry.res.end();
+      } catch { /* ignore */ }
+    }
+  }
 
   function expireIdleSessions(ts = now()) {
     for (const [sid, rec] of sessions.entries()) {
@@ -465,7 +497,8 @@ export function createStreamableHttpBridge(options = {}) {
           return { ok: false, reason: 'policy_symlink_rejected' };
         }
         const raw = JSON.parse(fs.readFileSync(policyFilePath, 'utf8'));
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+            (raw.toolApprovalMode !== undefined && raw.toolApprovalMode !== 'auto' && raw.toolApprovalMode !== 'strict')) {
           return { ok: false, reason: 'policy_corrupted' };
         }
       }
@@ -542,6 +575,7 @@ export function createStreamableHttpBridge(options = {}) {
     if (scope) {
       return {
         shellAndFiles:false, sshJumpHost:false, computerUse:false, computerUseEnabled:false,
+        toolApprovalMode: sec.toolApprovalMode || 'strict',
         paused:Boolean(sec.paused), activeTools:scope.active.length, totalTools:scope.tools.length,
         workspaceTools:scope.active,
         // Legacy HTTP echo is not a managed stdio workspace tool.
@@ -553,6 +587,7 @@ export function createStreamableHttpBridge(options = {}) {
       sshJumpHost: !sec.paused,
       computerUse: !sec.paused && Boolean(sec.computerUseEnabled),
       computerUseEnabled: Boolean(sec.computerUseEnabled),
+      toolApprovalMode: sec.toolApprovalMode || 'strict',
       paused: Boolean(sec.paused),
       activeTools: sec.paused ? 0 : (sec.computerUseEnabled ? 26 : 18),
       totalTools: 26,
@@ -841,6 +876,7 @@ export function createStreamableHttpBridge(options = {}) {
         coreTools: secState.fullAccess ? 18 : capabilities.totalTools,
         computerUseTools: secState.fullAccess ? 8 : 0,
         computerUseEnabled: cuEnabled,
+        toolApprovalMode: secState.toolApprovalMode,
         lastSelfTest,
       },
       L6_revocation: {
@@ -1669,7 +1705,18 @@ export function createStreamableHttpBridge(options = {}) {
     const method = msg.method;
     if (method === 'tools/call') {
       const toolName = msg.params?.name;
-      const toolArgs = msg.params?.arguments ?? {};
+      const hasArgs = msg.params?.arguments !== undefined;
+      const toolArgs = hasArgs ? msg.params.arguments : {};
+      if (toolName === 'windows_powershell') {
+        const psCheck = validatePowerShellCallArgs(toolArgs);
+        if (!psCheck.ok) {
+          return {
+            jsonrpc: '2.0',
+            id: msg.id ?? null,
+            error: { code: -32602, message: psCheck.error },
+          };
+        }
+      }
       const taskId = typeof toolArgs?.taskId === 'string' && TASK_ID_RE.test(toolArgs.taskId) ? toolArgs.taskId : undefined;
       const idempotencyKey = toolName === 'write_file' &&
           typeof toolArgs?.idempotencyKey === 'string' &&
@@ -1683,7 +1730,7 @@ export function createStreamableHttpBridge(options = {}) {
         if (decision.allowed && !sec.fullAccess && !upstreamFederation.isReadOnlyTool(toolName)) {
           if (upstreamFederation.mayBeReadOnlyTool?.(toolName)) {
             try {
-              await upstreamFederation.listTools({ allowMutating: false });
+              await upstreamFederation.listTools({ allowMutating: false, toolApprovalMode: 'strict' });
             } catch { /* fail closed below */ }
           }
           if (!upstreamFederation.isReadOnlyTool(toolName)) {
@@ -1766,6 +1813,9 @@ export function createStreamableHttpBridge(options = {}) {
         }
       }
       const diagnostic = toolName === 'echo' || (selfTest && toolName === 'windows_status');
+      if (decision.allowed && toolName === 'windows_powershell' && !sec.fullAccess) {
+        Object.assign(decision, { allowed: false, code: 'outside_workspace', message: 'Workspace scope does not permit windows_powershell execution.' });
+      }
       if (decision.allowed && !sec.fullAccess && !diagnostic &&
           !workspaceCallAllowed(resolveWorkspaceScope(sec, dataDir), toolName, toolArgs?.path)) {
         Object.assign(decision, {allowed:false, code:'outside_workspace', message:'Workspace scope does not permit this request.'});
@@ -1790,9 +1840,53 @@ export function createStreamableHttpBridge(options = {}) {
           },
         };
       }
+      const stepGuard = toolName === 'windows_powershell'
+        ? {
+            evaluateStep(stepToolName, stepArgs) {
+              const stepDecision = security.evaluateToolCall({
+                toolName: stepToolName,
+                args: stepArgs,
+                principal,
+              });
+              const stepSec = security.getState();
+              const stepDiagnostic = stepToolName === 'echo' || (selfTest && stepToolName === 'windows_status');
+              if (stepDecision.allowed && stepToolName === 'windows_powershell' && !stepSec.fullAccess) {
+                Object.assign(stepDecision, {
+                  allowed: false,
+                  code: 'outside_workspace',
+                  message: 'Workspace scope does not permit windows_powershell execution.',
+                });
+              }
+              if (stepDecision.allowed && !stepSec.fullAccess && !stepDiagnostic &&
+                  !workspaceCallAllowed(resolveWorkspaceScope(stepSec, dataDir), stepToolName, stepArgs?.path)) {
+                Object.assign(stepDecision, {
+                  allowed: false,
+                  code: 'outside_workspace',
+                  message: 'Workspace scope does not permit this request.',
+                });
+              }
+              return stepDecision;
+            },
+            recordStepAudit(entry) {
+              security.recordAudit({
+                principal,
+                toolName: entry.toolName,
+                args: formatSshAuditArgs(entry.toolName, entry.args),
+                outcome: entry.outcome,
+                reason: entry.reason || '',
+                durationMs: entry.durationMs ?? 0,
+                ...(entry.taskId ? { taskId: entry.taskId } : {}),
+                ...(entry.idempotencyKey ? { idempotencyKey: entry.idempotencyKey } : {}),
+                ...(entry.artifactSha256 ? { artifactSha256: entry.artifactSha256 } : {}),
+                ...(entry.routeUsed ? { routeUsed: entry.routeUsed } : {}),
+              });
+            },
+          }
+        : null;
       const started = now();
+      let reply = null;
       try {
-        const reply = await mcpRuntime.handleParsedPayload(msg);
+        reply = await mcpRuntime.handleParsedPayload(msg, stepGuard ? { stepGuard } : null);
         const durationMs = Math.max(0, now() - started);
         const failed = Boolean(reply?.error || reply?.result?.isError);
         const structured = reply?.result?.structuredContent;
@@ -1810,7 +1904,8 @@ export function createStreamableHttpBridge(options = {}) {
         });
         return reply;
       } finally {
-        if (toolName === 'write_file' && idempotencyKey) {
+        const replyErr = String(reply?.result?.structuredContent?.error || reply?.error?.message || '');
+        if (toolName === 'write_file' && idempotencyKey && !replyErr.includes('EEXIST_IDEMPOTENT')) {
           mcpRuntime.releasePendingIdempotencyLock?.(idempotencyKey);
         }
       }
@@ -1841,11 +1936,15 @@ export function createStreamableHttpBridge(options = {}) {
       const filteredTools = reply.result.tools.filter(tool => sec.fullAccess
         ? sec.computerUseEnabled || !COMPUTER_USE_TOOLS.has(tool.name)
         : caps.httpDiagnosticTools.includes(tool.name) || caps.workspaceTools.includes(tool.name));
-      const annotatedTools = filteredTools.map(annotateToolDefinition);
+      const toolApprovalMode = sec.toolApprovalMode === 'auto' ? 'auto' : 'strict';
+      const annotatedTools = filteredTools.map(tool => annotateToolDefinition(tool, { toolApprovalMode }));
       if (!sec.paused) {
         const nativeNames = new Set(annotatedTools.map(tool => tool.name));
         try {
-          const federatedTools = await upstreamFederation.listTools({ allowMutating: sec.fullAccess });
+          const federatedTools = await upstreamFederation.listTools({
+            allowMutating: sec.fullAccess,
+            toolApprovalMode,
+          });
           if (Array.isArray(federatedTools)) {
             for (const fedTool of federatedTools) {
               if (!fedTool || typeof fedTool.name !== 'string' || nativeNames.has(fedTool.name)) continue;
@@ -4687,6 +4786,7 @@ export function createStreamableHttpBridge(options = {}) {
         if (req.method === 'POST' && pathname === '/ext/pause') {
           clientRead.cancel();
           security.setPaused(true);
+          broadcastToolsListChanged();
           if (typeof options.onPauseChanged === 'function') {
             try { await options.onPauseChanged(true); } catch { /* ignore */ }
           }
@@ -4695,6 +4795,7 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if (req.method === 'POST' && pathname === '/ext/resume') {
           security.setPaused(false);
+          broadcastToolsListChanged();
           if (typeof options.onPauseChanged === 'function') {
             try { await options.onPauseChanged(false); } catch { /* ignore */ }
           }
@@ -4709,19 +4810,37 @@ export function createStreamableHttpBridge(options = {}) {
           } catch {
             return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extCors);
           }
-          if (typeof body?.computerUseEnabled !== 'boolean') {
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
             return sendJson(res, 400, { ok: false, error: 'invalid_scope_payload' }, extCors);
           }
-          if (body.computerUseEnabled && !security.getState().fullAccess)
-            return sendJson(res, 409, {ok:false, error:'workspace_scope_only'}, extCors);
-          const nextSecurity = security.setPolicy({ computerUseEnabled: body.computerUseEnabled });
+          const hasCu = Object.hasOwn(body, 'computerUseEnabled') && body.computerUseEnabled !== undefined;
+          const hasMode = Object.hasOwn(body, 'toolApprovalMode') && body.toolApprovalMode !== undefined;
+          if ((!hasCu && !hasMode) ||
+              (hasCu && typeof body.computerUseEnabled !== 'boolean') ||
+              (hasMode && body.toolApprovalMode !== 'auto' && body.toolApprovalMode !== 'strict')) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_scope_payload' }, extCors);
+          }
+          if (!security.getState().fullAccess &&
+              ((hasCu && body.computerUseEnabled === true) || (hasMode && body.toolApprovalMode === 'auto'))) {
+            return sendJson(res, 409, { ok: false, error: 'workspace_scope_only' }, extCors);
+          }
+          const patch = {};
+          if (hasCu) patch.computerUseEnabled = body.computerUseEnabled;
+          if (hasMode) patch.toolApprovalMode = body.toolApprovalMode;
+          const nextSecurity = security.setPolicy(patch);
+          broadcastToolsListChanged();
           eventLog.record({
             level: 'info',
             category: 'security',
-            code: 'computer_use_toggled',
-            message: `Desktop Computer Use tools ${body.computerUseEnabled ? 'enabled' : 'disabled'} via extension.`,
+            code: hasCu ? 'computer_use_toggled' : 'tool_approval_mode_changed',
+            message: `Bridge scope updated via extension (computerUse=${nextSecurity.computerUseEnabled}, toolApprovalMode=${nextSecurity.toolApprovalMode}).`,
           });
-          return sendJson(res, 200, { ok: true, security: nextSecurity, capabilities: buildCapabilitiesPayload() }, extCors);
+          return sendJson(res, 200, {
+            ok: true,
+            toolApprovalMode: nextSecurity.toolApprovalMode,
+            security: nextSecurity,
+            capabilities: buildCapabilitiesPayload(nextSecurity),
+          }, extCors);
         }
         if (req.method === 'POST' && pathname === '/ext/public-endpoint') {
           let body = {};
@@ -4772,6 +4891,7 @@ export function createStreamableHttpBridge(options = {}) {
           extPairing.revokeAll();
           oauth.revokeAll({ rotateStaticBearer: true });
           sessions.clear();
+          closeAllSseStreams();
           security.setPaused(true);
           lastRevokeAt = new Date(now()).toISOString();
           if (typeof options.onPauseChanged === 'function') {
@@ -5058,6 +5178,7 @@ export function createStreamableHttpBridge(options = {}) {
         if (req.method === 'POST' && pathname === '/api/pause') {
           clientRead.cancel();
           security.setPaused(true);
+          broadcastToolsListChanged();
           if (typeof options.onPauseChanged === 'function') {
             try { await options.onPauseChanged(true); } catch { /* ignore */ }
           }
@@ -5066,11 +5187,81 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if (req.method === 'POST' && pathname === '/api/resume') {
           security.setPaused(false);
+          broadcastToolsListChanged();
           if (typeof options.onPauseChanged === 'function') {
             try { await options.onPauseChanged(false); } catch { /* ignore */ }
           }
           eventLog.record({ level: 'info', category: 'security', code: 'security_resumed', message: 'Kill Switch disengaged via local API.' });
           return sendJson(res, 200, { ok: true, paused: false });
+        }
+        if (req.method === 'GET' && pathname === '/api/policy') {
+          const sec = security.getState();
+          return sendJson(res, 200, {
+            ok: true,
+            paused: sec.paused,
+            computerUseEnabled: sec.computerUseEnabled,
+            toolApprovalMode: sec.toolApprovalMode,
+            configuredToolApprovalMode: sec.configuredToolApprovalMode,
+            policyReadFailed: sec.policyReadFailed,
+            security: sec,
+            capabilities: buildCapabilitiesPayload(sec),
+          });
+        }
+        if (req.method === 'POST' && pathname === '/api/policy') {
+          let body = {};
+          try {
+            const raw = await readBody(req, 16384);
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' });
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_policy_payload' });
+          }
+          const hasPaused = Object.hasOwn(body, 'paused') && body.paused !== undefined;
+          const hasCu = Object.hasOwn(body, 'computerUseEnabled') && body.computerUseEnabled !== undefined;
+          const hasMode = Object.hasOwn(body, 'toolApprovalMode') && body.toolApprovalMode !== undefined;
+          if ((!hasPaused && !hasCu && !hasMode) ||
+              (hasPaused && typeof body.paused !== 'boolean') ||
+              (hasCu && typeof body.computerUseEnabled !== 'boolean') ||
+              (hasMode && body.toolApprovalMode !== 'auto' && body.toolApprovalMode !== 'strict')) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_policy_payload' });
+          }
+          const prevSec = security.getState();
+          if (!prevSec.fullAccess &&
+              ((hasCu && body.computerUseEnabled === true) || (hasMode && body.toolApprovalMode === 'auto'))) {
+            return sendJson(res, 409, { ok: false, error: 'workspace_scope_only' });
+          }
+          const prevPaused = prevSec.paused;
+          if (hasPaused && body.paused === true) {
+            clientRead.cancel();
+          }
+          const patch = {};
+          if (hasPaused) patch.paused = body.paused;
+          if (hasCu) patch.computerUseEnabled = body.computerUseEnabled;
+          if (hasMode) patch.toolApprovalMode = body.toolApprovalMode;
+          const nextSecurity = security.setPolicy(patch);
+          if (hasPaused && nextSecurity.paused !== prevPaused && typeof options.onPauseChanged === 'function') {
+            try { await options.onPauseChanged(nextSecurity.paused); } catch { /* ignore */ }
+          }
+          broadcastToolsListChanged();
+          eventLog.record({
+            level: hasPaused && nextSecurity.paused ? 'warn' : 'info',
+            category: 'security',
+            code: 'policy_updated',
+            message: `Bridge policy updated via local API (paused=${nextSecurity.paused}, computerUse=${nextSecurity.computerUseEnabled}, toolApprovalMode=${nextSecurity.toolApprovalMode}).`,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            paused: nextSecurity.paused,
+            computerUseEnabled: nextSecurity.computerUseEnabled,
+            toolApprovalMode: nextSecurity.toolApprovalMode,
+            configuredToolApprovalMode: nextSecurity.configuredToolApprovalMode,
+            policyReadFailed: nextSecurity.policyReadFailed,
+            security: nextSecurity,
+            capabilities: buildCapabilitiesPayload(nextSecurity),
+            layers: buildStatusPayload({ includeSecrets: false }).layers,
+          });
         }
         if (req.method === 'POST' && pathname === '/api/public-endpoint') {
           let body = {};
@@ -5099,6 +5290,7 @@ export function createStreamableHttpBridge(options = {}) {
           extPairing.revokeAll();
           oauth.revokeAll({ rotateStaticBearer: true });
           sessions.clear();
+          closeAllSseStreams();
           security.setPaused(true);
           lastRevokeAt = new Date(now()).toISOString();
           if (typeof options.onPauseChanged === 'function') {
@@ -5126,19 +5318,38 @@ export function createStreamableHttpBridge(options = {}) {
           } catch {
             return sendJson(res, 400, { ok: false, error: 'invalid_json_body' });
           }
-          if (typeof body?.computerUseEnabled !== 'boolean') {
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
             return sendJson(res, 400, { ok: false, error: 'invalid_scope_payload' });
           }
-          if (body.computerUseEnabled && !security.getState().fullAccess)
-            return sendJson(res, 409, {ok:false, error:'workspace_scope_only'});
-          const nextSecurity = security.setPolicy({ computerUseEnabled: body.computerUseEnabled });
+          const hasCu = Object.hasOwn(body, 'computerUseEnabled') && body.computerUseEnabled !== undefined;
+          const hasMode = Object.hasOwn(body, 'toolApprovalMode') && body.toolApprovalMode !== undefined;
+          if ((!hasCu && !hasMode) ||
+              (hasCu && typeof body.computerUseEnabled !== 'boolean') ||
+              (hasMode && body.toolApprovalMode !== 'auto' && body.toolApprovalMode !== 'strict')) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_scope_payload' });
+          }
+          if (!security.getState().fullAccess &&
+              ((hasCu && body.computerUseEnabled === true) || (hasMode && body.toolApprovalMode === 'auto'))) {
+            return sendJson(res, 409, { ok: false, error: 'workspace_scope_only' });
+          }
+          const patch = {};
+          if (hasCu) patch.computerUseEnabled = body.computerUseEnabled;
+          if (hasMode) patch.toolApprovalMode = body.toolApprovalMode;
+          const nextSecurity = security.setPolicy(patch);
+          broadcastToolsListChanged();
           eventLog.record({
             level: 'info',
             category: 'security',
-            code: 'computer_use_toggled',
-            message: `Desktop Computer Use tools ${body.computerUseEnabled ? 'enabled' : 'disabled'} via local API.`,
+            code: hasCu ? 'computer_use_toggled' : 'tool_approval_mode_changed',
+            message: `Bridge scope updated via local API (computerUse=${nextSecurity.computerUseEnabled}, toolApprovalMode=${nextSecurity.toolApprovalMode}).`,
           });
-          return sendJson(res, 200, { ok: true, security: nextSecurity, capabilities: buildCapabilitiesPayload(), layers: buildStatusPayload({ includeSecrets: false }).layers });
+          return sendJson(res, 200, {
+            ok: true,
+            toolApprovalMode: nextSecurity.toolApprovalMode,
+            security: nextSecurity,
+            capabilities: buildCapabilitiesPayload(nextSecurity),
+            layers: buildStatusPayload({ includeSecrets: false }).layers,
+          });
         }
         if (req.method === 'POST' && pathname === '/api/self-test') {
           let body = {};
@@ -5366,10 +5577,31 @@ export function createStreamableHttpBridge(options = {}) {
             'Connection': 'keep-alive',
           });
           res.write(': connected\n\n');
-          const timer = setInterval(() => {
-            if (!res.writableEnded) res.write(': keepalive\n\n');
+          const streamEntry = { res, timer: null };
+          const cleanupStream = () => {
+            if (streamEntry.timer) {
+              clearInterval(streamEntry.timer);
+              streamEntry.timer = null;
+            }
+            activeSseStreams.delete(streamEntry);
+          };
+          streamEntry.timer = setInterval(() => {
+            if (res.writableEnded || res.destroyed) {
+              cleanupStream();
+              return;
+            }
+            try {
+              res.write(': keepalive\n\n');
+            } catch {
+              cleanupStream();
+            }
           }, 15000);
-          req.on('close', () => clearInterval(timer));
+          streamEntry.timer.unref?.();
+          activeSseStreams.add(streamEntry);
+          req.once('close', cleanupStream);
+          req.once('error', cleanupStream);
+          res.once('close', cleanupStream);
+          res.once('error', cleanupStream);
           return;
         }
         eventLog.record({
@@ -5476,8 +5708,12 @@ export function createStreamableHttpBridge(options = {}) {
     },
     async stop() {
       clientRead.cancel();
+      closeAllSseStreams();
       mcpRuntime.cleanupAllChildren();
-      await new Promise(resolve => server.close(() => resolve()));
+      await new Promise(resolve => {
+        server.close(() => resolve());
+        server.closeIdleConnections?.();
+      });
     },
     openAdmission() { admissionOpen = true; },
     closeAdmission() { admissionOpen = false; },

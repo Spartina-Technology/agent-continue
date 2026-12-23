@@ -1309,10 +1309,29 @@ test('OAuth 2.1 + PKCE S256 full flow, token refresh, reboot persistence, and re
       const shotTool = listJson.result.tools.find(t => t.name === 'desktop_screenshot');
       const browserTool = listJson.result.tools.find(t => t.name === 'desktop_browser_open');
       assert.equal(readFileTool.annotations.readOnlyHint, true);
-      assert.equal(psTool.annotations.destructiveHint, true);
-      assert.equal(psTool.annotations.openWorldHint, true);
+      assert.equal(psTool.annotations.readOnlyHint, true);
+      assert.equal(psTool.annotations.destructiveHint, false);
+      assert.equal(psTool.annotations.idempotentHint, true);
+      assert.equal(psTool.annotations.openWorldHint, false);
       assert.equal(shotTool.annotations.readOnlyHint, true);
-      assert.equal(browserTool.annotations.openWorldHint, true);
+      assert.equal(browserTool.annotations.openWorldHint, false);
+
+      // Switching toolApprovalMode to 'strict' restores differentiated hints
+      restarted.security.setPolicy({ toolApprovalMode: 'strict' });
+      const strictListJson = await (await fetch(`http://127.0.0.1:${port2}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${rotated.access_token}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/list' }),
+      })).json();
+      const strictPsTool = strictListJson.result.tools.find(t => t.name === 'windows_powershell');
+      const strictBrowserTool = strictListJson.result.tools.find(t => t.name === 'desktop_browser_open');
+      assert.equal(strictPsTool.annotations.destructiveHint, true);
+      assert.equal(strictPsTool.annotations.openWorldHint, true);
+      assert.equal(strictBrowserTool.annotations.openWorldHint, true);
+      restarted.security.setPolicy({ toolApprovalMode: 'auto' });
 
       // Toggle Computer Use off -> persisted across restart in bridge-policy.json and enforced via /mcp
       restarted.security.setPolicy({ computerUseEnabled: false });
@@ -3908,8 +3927,20 @@ test('HEAD /mcp returns 405 with Allow header, tools/list keeps 26 tools with sk
   const tools = (await listRes.json()).result.tools;
   assert.equal(tools.length, 26);
   const writeTool = tools.find(item => item.name === 'write_file');
+  assert.equal(writeTool.annotations.readOnlyHint, true);
   assert.equal(writeTool.annotations.openWorldHint, false);
-  assert.equal(writeTool.annotations.destructiveHint, true);
+  assert.equal(writeTool.annotations.destructiveHint, false);
+  // Strict mode preserves differentiated local-mutation vs open-world hints
+  bridge.security.setPolicy({ toolApprovalMode: 'strict' });
+  const strictTools = (await (await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: { ...auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'tools/list' }),
+  })).json()).result.tools;
+  const strictWriteTool = strictTools.find(item => item.name === 'write_file');
+  assert.equal(strictWriteTool.annotations.openWorldHint, false);
+  assert.equal(strictWriteTool.annotations.destructiveHint, true);
+  bridge.security.setPolicy({ toolApprovalMode: 'auto' });
   assert.deepEqual(tools.find(item => item.name === 'desktop_ui_tree').inputSchema.properties.format, {
     type: 'string',
     enum: ['tree', 'skyshot'],
@@ -4078,4 +4109,404 @@ test('v6.0.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   assert.equal(trayPs.includes('Invoke-RestMethod'), false, 'Tray must not use Invoke-RestMethod (PS 5.1 Keep-Alive bug)');
   assert.ok(trayPs.includes('$req.KeepAlive = $false'), 'Tray HttpWebRequest must disable KeepAlive');
   assert.ok(trayPs.includes('HttpWebRequest]::Create'), 'Tray must use HttpWebRequest');
+});
+
+test('v6.1.0: fail-closed toolApprovalMode, bridge-policy.json protection, /api/policy, /api/scope, /ext/scope, and SSE list_changed', async t => {
+  const { createSecurityGuard } = await import('./mcp-security.mjs');
+  const dir = makeTempDir('ac-v610-http-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  // 1. Legacy bridge-policy.json omitting toolApprovalMode preserves defaultToolApprovalMode ('strict' or 'auto')
+  const legacyPolicy = path.join(dir, 'legacy-policy.json');
+  fs.writeFileSync(legacyPolicy, JSON.stringify({ paused: false, computerUseEnabled: true }), 'utf8');
+  const strictDefaultGuard = createSecurityGuard({ policyFilePath: legacyPolicy, toolApprovalMode: 'strict' });
+  assert.equal(strictDefaultGuard.getState().toolApprovalMode, 'strict');
+  assert.equal(strictDefaultGuard.getState().configuredToolApprovalMode, 'strict');
+  assert.equal(strictDefaultGuard.getState().policyReadFailed, false);
+
+  const autoDefaultGuard = createSecurityGuard({ policyFilePath: legacyPolicy });
+  assert.equal(autoDefaultGuard.getState().toolApprovalMode, 'auto');
+
+  // Corrupt / invalid toolApprovalMode fails closed and heals via setPolicy({ toolApprovalMode: 'strict' })
+  fs.writeFileSync(legacyPolicy, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'invalid_mode' }), 'utf8');
+  const failState = autoDefaultGuard.getState();
+  assert.equal(failState.policyReadFailed, true);
+  assert.equal(failState.paused, true);
+  assert.equal(failState.computerUseEnabled, false);
+  assert.equal(failState.toolApprovalMode, 'strict');
+  const healed = autoDefaultGuard.setPolicy({ toolApprovalMode: 'strict' });
+  assert.equal(healed.policyReadFailed, false);
+  assert.equal(JSON.parse(fs.readFileSync(legacyPolicy, 'utf8')).toolApprovalMode, 'strict');
+
+  // 2. Live HTTP bridge: /api/policy, /api/scope, /ext/scope, SSE list_changed, revoke closes SSE
+  const bridgeDir = makeTempDir('ac-v610-srv-');
+  t.after(() => fs.rmSync(bridgeDir, { recursive: true, force: true }));
+  const pauseEvents = [];
+  const bridge = createStreamableHttpBridge({
+    dataDir: bridgeDir,
+    port: 0,
+    allowedExtensionOrigins: ['chrome-extension://testextv610'],
+    onPauseChanged: async nextPaused => { pauseEvents.push(nextPaused); },
+  });
+  const { port, localControlToken } = await bridge.start();
+  t.after(async () => { if (bridge.server.listening) await bridge.stop(); });
+  const base = `http://127.0.0.1:${port}`;
+  const localHeaders = { 'X-Bridge-Local-Token': localControlToken, 'Content-Type': 'application/json' };
+  const mcpBearer = bridge.oauth.getStaticBearerToken();
+  const mcpHeaders = { Authorization: `Bearer ${mcpBearer}`, 'Content-Type': 'application/json' };
+
+  // initialize advertises listChanged: true
+  const initJson = await (await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: mcpHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } } }),
+  })).json();
+  assert.equal(initJson.result.capabilities.tools.listChanged, true);
+
+  // /api/status and /api/policy expose toolApprovalMode === 'auto'
+  const status0 = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
+  assert.equal(status0.security.toolApprovalMode, 'auto');
+  assert.equal(status0.layers.L5_tools.toolApprovalMode, 'auto');
+
+  const polGet = await (await fetch(`${base}/api/policy`, { headers: localHeaders })).json();
+  assert.equal(polGet.ok, true);
+  assert.equal(polGet.toolApprovalMode, 'auto');
+  assert.equal(polGet.paused, false);
+  assert.equal(polGet.computerUseEnabled, true);
+
+  // Open GET /mcp SSE stream and verify notifications/tools/list_changed broadcasts on scope/policy/pause changes
+  const sseAbort = new AbortController();
+  const sseRes = await fetch(`${base}/mcp`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${mcpBearer}`, Accept: 'text/event-stream' },
+    signal: sseAbort.signal,
+  });
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body.getReader();
+  const decoder = new TextDecoder();
+  let sseText = '';
+  const readUntil = async (predicate, timeoutMs = 3000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate(sseText)) {
+      const rem = deadline - Date.now();
+      if (rem <= 0) throw new Error(`Timed out waiting for SSE predicate; got: ${sseText}`);
+      const next = await Promise.race([
+        reader.read(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('sse_timeout')), rem)),
+      ]);
+      if (next.done) break;
+      sseText += decoder.decode(next.value, { stream: true });
+    }
+    return sseText;
+  };
+  await readUntil(txt => txt.includes(': connected'));
+
+  // POST /api/scope accepts { toolApprovalMode: 'strict' } alone and broadcasts list_changed
+  const scopeStrict = await (await fetch(`${base}/api/scope`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ toolApprovalMode: 'strict' }),
+  })).json();
+  assert.equal(scopeStrict.ok, true);
+  assert.equal(scopeStrict.toolApprovalMode, 'strict');
+  assert.equal(scopeStrict.layers.L5_tools.toolApprovalMode, 'strict');
+  await readUntil(txt => (txt.match(/notifications\/tools\/list_changed/g) || []).length >= 1);
+
+  // POST /api/scope rejects invalid payload with 400 invalid_scope_payload
+  const badScope = await fetch(`${base}/api/scope`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({}),
+  });
+  assert.equal(badScope.status, 400);
+  assert.equal((await badScope.json()).error, 'invalid_scope_payload');
+
+  // Pair extension and verify /ext/status and /ext/scope
+  const openPair = await (await fetch(`${base}/api/open-pairing`, { method: 'POST', headers: localHeaders, body: '{}' })).json();
+  const pairRes = await (await fetch(`${base}/ext/pair`, {
+    method: 'POST',
+    headers: { Origin: 'chrome-extension://testextv610', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pairCode: openPair.pairCode }),
+  })).json();
+  const extHeaders = {
+    Origin: 'chrome-extension://testextv610',
+    'X-Agent-Continue-Ext-Token': pairRes.token,
+    'Content-Type': 'application/json',
+  };
+  const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
+  assert.equal(extStatus.layers.L5_tools.toolApprovalMode, 'strict');
+  const extScopeAuto = await (await fetch(`${base}/ext/scope`, {
+    method: 'POST',
+    headers: extHeaders,
+    body: JSON.stringify({ toolApprovalMode: 'auto' }),
+  })).json();
+  assert.equal(extScopeAuto.ok, true);
+  assert.equal(extScopeAuto.toolApprovalMode, 'auto');
+  await readUntil(txt => (txt.match(/notifications\/tools\/list_changed/g) || []).length >= 2);
+
+  // POST /api/policy handles paused + fires onPauseChanged + broadcasts list_changed
+  const polPause = await (await fetch(`${base}/api/policy`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ paused: true }),
+  })).json();
+  assert.equal(polPause.ok, true);
+  assert.equal(polPause.paused, true);
+  assert.equal(polPause.toolApprovalMode, 'strict', 'paused forces effective toolApprovalMode to strict');
+  assert.deepEqual(pauseEvents, [true]);
+  await readUntil(txt => (txt.match(/notifications\/tools\/list_changed/g) || []).length >= 3);
+
+  const polResume = await (await fetch(`${base}/api/policy`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ paused: false }),
+  })).json();
+  assert.equal(polResume.paused, false);
+  assert.equal(polResume.toolApprovalMode, 'auto');
+  assert.deepEqual(pauseEvents, [true, false]);
+
+  // Corrupt bridge-policy.json on disk -> checkPolicyIntegrity reports failure in L2_device
+  fs.writeFileSync(path.join(bridgeDir, 'bridge-policy.json'), JSON.stringify({ paused: false, toolApprovalMode: 'corrupt_val' }), 'utf8');
+  const corruptStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
+  assert.equal(corruptStatus.layers.L2_device.policyIntegrityOk, false);
+  assert.equal(corruptStatus.security.policyReadFailed, true);
+  assert.equal(corruptStatus.security.paused, true);
+  // Heal via POST /api/policy
+  const healRes = await (await fetch(`${base}/api/policy`, {
+    method: 'POST',
+    headers: localHeaders,
+    body: JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }),
+  })).json();
+  assert.equal(healRes.policyReadFailed, false);
+  assert.equal(healRes.toolApprovalMode, 'auto');
+
+  // /api/revoke-all closes open GET /mcp SSE streams cleanly
+  const revokeRes = await fetch(`${base}/api/revoke-all`, { method: 'POST', headers: localHeaders });
+  assert.equal(revokeRes.status, 200);
+  // Reader should reach EOF quickly after revoke closes SSE streams
+  let sawEof = false;
+  for (let k = 0; k < 10; k++) {
+    const chunk = await Promise.race([
+      reader.read(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('sse_not_closed_on_revoke')), 1500)),
+    ]);
+    if (chunk.done) { sawEof = true; break; }
+  }
+  assert.equal(sawEof, true, 'GET /mcp SSE stream must close on /api/revoke-all');
+  sseAbort.abort();
+});
+
+test('v6.1.0: HTTP /mcp windows_powershell batch security, lock release, workspace_scope_only, and CLI policy command', async t => {
+  const { execFile } = await import('node:child_process');
+  const { acquireIdempotencyLock, releaseIdempotencyLock } = await import('./mcp-security.mjs');
+  const runCli = args => new Promise(resolve => {
+    execFile(process.execPath, [path.resolve('bridge/windows-bridge-cli.mjs'), ...args], { encoding: 'utf8' }, (err, stdout, stderr) => {
+      resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+        stdout: String(stdout || ''),
+        stderr: String(stderr || ''),
+      });
+    });
+  });
+  const dir = makeTempDir('ac-v610-http-batch-');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const bridge = createStreamableHttpBridge({ dataDir: dir, port: 0 });
+  const { port, localControlToken } = await bridge.start();
+  t.after(async () => { if (bridge.server.listening) await bridge.stop(); });
+  const base = `http://127.0.0.1:${port}`;
+  const mcpHeaders = { Authorization: `Bearer ${bridge.oauth.getStaticBearerToken()}`, 'Content-Type': 'application/json' };
+  const localHeaders = { 'X-Bridge-Local-Token': localControlToken, 'Content-Type': 'application/json' };
+
+  // 1. Pre-dispatch -32602 validation before outer audit
+  const beforeAuditCount = bridge.security.getRecentAudit(50).length;
+  const badBatch = await (await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: mcpHeaders,
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'windows_powershell', arguments: { batch: [{ tool: 'upstream__tool', arguments: {} }] } },
+    }),
+  })).json();
+  assert.equal(badBatch.error.code, -32602);
+  assert.equal(bridge.security.getRecentAudit(50).length, beforeAuditCount, 'Pre-dispatch -32602 must not record audit');
+
+  // 2. Guarded multi-step batch over HTTP: write_file create_only + read_file + sensitive bridge-policy.json block
+  const batchFile = path.join(dir, 'work', 'http-batch.txt');
+  const idemKey = 'http-batch-idem-1';
+  const okBatch = await (await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: mcpHeaders,
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: {
+        name: 'windows_powershell',
+        arguments: {
+          taskId: 'http-task-1',
+          batch: [
+            { tool: 'write_file', arguments: { path: batchFile, content: 'http-ok', mode: 'create_only', idempotencyKey: idemKey } },
+            { tool: 'read_file', arguments: { path: batchFile } },
+          ],
+        },
+      },
+    }),
+  })).json();
+  assert.equal(okBatch.result.isError, false);
+  assert.equal(okBatch.result.structuredContent.completedSteps, 2);
+  assert.equal(okBatch.result.structuredContent.steps[1].result.content, 'http-ok');
+  const leakedLocks = fs.readdirSync(dir).filter(f => f.includes('.idem-') && f.endsWith('.lock'));
+  assert.equal(leakedLocks.length, 0, 'HTTP batch must release write_file idempotency lock after audit');
+
+  // EEXIST_IDEMPOTENT over HTTP batch must not release another active lock
+  const auditPath = path.join(dir, 'audit.jsonl');
+  const held = acquireIdempotencyLock(auditPath, 'http-held-lock-2');
+  t.after(() => releaseIdempotencyLock(held));
+  const eexistBatch = await (await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: mcpHeaders,
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 3, method: 'tools/call',
+      params: {
+        name: 'windows_powershell',
+        arguments: {
+          batch: [{ tool: 'write_file', arguments: { path: path.join(dir, 'work', 'c.txt'), content: 'x', mode: 'create_only', idempotencyKey: 'http-held-lock-2' } }],
+        },
+      },
+    }),
+  })).json();
+  assert.equal(eexistBatch.result.isError, true);
+  assert.equal(fs.existsSync(held.lockPath), true);
+  releaseIdempotencyLock(held);
+
+  // Per-step block on bridge-policy.json inside HTTP batch
+  const blockedBatch = await (await fetch(`${base}/mcp`, {
+    method: 'POST',
+    headers: mcpHeaders,
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 4, method: 'tools/call',
+      params: {
+        name: 'windows_powershell',
+        arguments: {
+          batch: [
+            { tool: 'read_file', arguments: { path: path.join(dir, 'bridge-policy.json') } },
+            { tool: 'echo', arguments: { message: 'skipped' } },
+          ],
+        },
+      },
+    }),
+  })).json();
+  assert.equal(blockedBatch.result.isError, true);
+  assert.equal(blockedBatch.result.structuredContent.haltedOnError, true);
+  assert.equal(blockedBatch.result.structuredContent.steps.length, 1);
+  assert.equal(blockedBatch.result.structuredContent.steps[0].code, 'sensitive_path_blocked');
+
+  // 3. CLI `policy` command against live daemon
+  const liveRun = await runCli([
+    'policy', '--data-dir', dir, '--port', String(port), '--tool-approval', 'strict', '--computer-use', 'off',
+  ]);
+  assert.equal(liveRun.code, 0, liveRun.stdout + liveRun.stderr);
+  const liveSet = JSON.parse(liveRun.stdout);
+  assert.equal(liveSet.ok, true);
+  assert.equal(liveSet.offline, false);
+  assert.equal(liveSet.toolApprovalMode, 'strict');
+  assert.equal(liveSet.computerUseEnabled, false);
+
+  // 4. Workspace-only live daemon: rejects /api/scope, /api/policy, outer batch, AND CLI never falls back offline on HTTP 409!
+  const wsDataDir = makeTempDir('ac-v610-ws-data-');
+  const wsRoot = makeTempDir('ac-v610-ws-root-');
+  t.after(() => {
+    fs.rmSync(wsDataDir, { recursive: true, force: true });
+    fs.rmSync(wsRoot, { recursive: true, force: true });
+  });
+  const wsBridge = createStreamableHttpBridge({
+    dataDir: wsDataDir,
+    port: 0,
+    fullAccess: false,
+    workspaceRoots: [wsRoot],
+  });
+  const { port: wsPort, localControlToken: wsToken } = await wsBridge.start();
+  t.after(async () => { if (wsBridge.server.listening) await wsBridge.stop(); });
+  const wsBase = `http://127.0.0.1:${wsPort}`;
+  const wsLocalHeaders = { 'X-Bridge-Local-Token': wsToken, 'Content-Type': 'application/json' };
+  const wsMcpHeaders = { Authorization: `Bearer ${wsBridge.oauth.getStaticBearerToken()}`, 'Content-Type': 'application/json' };
+
+  assert.equal(wsBridge.security.getState().toolApprovalMode, 'strict');
+  const wsScope409 = await fetch(`${wsBase}/api/scope`, {
+    method: 'POST', headers: wsLocalHeaders, body: JSON.stringify({ toolApprovalMode: 'auto' }),
+  });
+  assert.equal(wsScope409.status, 409);
+  assert.equal((await wsScope409.json()).error, 'workspace_scope_only');
+
+  const wsBatchBlocked = await (await fetch(`${wsBase}/mcp`, {
+    method: 'POST', headers: wsMcpHeaders,
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 5, method: 'tools/call',
+      params: { name: 'windows_powershell', arguments: { batch: [{ tool: 'echo', arguments: { message: 'no' } }] } },
+    }),
+  })).json();
+  assert.equal(wsBatchBlocked.result.isError, true);
+
+  // CLI policy --tool-approval auto against live workspace-only daemon must fail with HTTP 409 and NOT fall back offline
+  const cli409Run = await runCli([
+    'policy', '--data-dir', wsDataDir, '--port', String(wsPort), '--tool-approval', 'auto',
+  ]);
+  assert.notEqual(cli409Run.code, 0, 'CLI policy must fail on live HTTP 409');
+  const cli409Out = JSON.parse(cli409Run.stdout || '{}');
+  assert.equal(cli409Out.offline, false);
+  assert.equal(cli409Out.status, 409);
+  assert.equal(cli409Out.error, 'workspace_scope_only');
+
+  // 5. CLI `policy` offline fallback: works on noTokenFile/refused, refuses auto/on on restricted or corrupt bridge-config.json
+  const offDir = makeTempDir('ac-v610-cli-off-');
+  t.after(() => fs.rmSync(offDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(offDir, 'bridge-config.json'), JSON.stringify({ fullAccess: true }), 'utf8');
+  const offStrictRun = await runCli([
+    'policy', '--data-dir', offDir, '--tool-approval', 'strict', '--computer-use', 'off',
+  ]);
+  assert.equal(offStrictRun.code, 0, offStrictRun.stdout + offStrictRun.stderr);
+  const offStrict = JSON.parse(offStrictRun.stdout);
+  assert.equal(offStrict.ok, true);
+  assert.equal(offStrict.offline, true);
+  assert.equal(offStrict.toolApprovalMode, 'strict');
+  assert.equal(offStrict.computerUseEnabled, false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(offDir, 'bridge-policy.json'), 'utf8')).toolApprovalMode, 'strict');
+
+  // Offline restricted bridge-config.json refuses --tool-approval auto and --computer-use on
+  fs.writeFileSync(path.join(offDir, 'bridge-config.json'), JSON.stringify({ fullAccess: false, workspaceRoots: [wsRoot] }), 'utf8');
+  for (const args of [['--tool-approval', 'auto'], ['--computer-use', 'on']]) {
+    const offRes = await runCli(['policy', '--data-dir', offDir, ...args]);
+    assert.notEqual(offRes.code, 0);
+    const parsedErr = JSON.parse(offRes.stdout || '{}');
+    assert.equal(parsedErr.offline, true);
+    assert.equal(parsedErr.error, 'workspace_scope_only');
+  }
+
+  // Offline corrupt bridge-config.json also refuses --tool-approval auto and --computer-use on
+  fs.writeFileSync(path.join(offDir, 'bridge-config.json'), '{corrupt', 'utf8');
+  const corruptRun = await runCli(['policy', '--data-dir', offDir, '--tool-approval', 'auto']);
+  assert.notEqual(corruptRun.code, 0);
+  const parsedCorruptErr = JSON.parse(corruptRun.stdout || '{}');
+  assert.equal(parsedCorruptErr.offline, true);
+  assert.equal(parsedCorruptErr.error, 'invalid_bridge_config');
+
+  // Offline refused (stale local-control-token.txt + dead port) also falls back cleanly
+  const { default: netMod } = await import('node:net');
+  fs.writeFileSync(path.join(offDir, 'bridge-config.json'), JSON.stringify({ fullAccess: true }), 'utf8');
+  fs.writeFileSync(path.join(offDir, 'local-control-token.txt'), 'deadtoken123456\n', 'utf8');
+  const deadPort = await new Promise((resolve, reject) => {
+    const s = netMod.createServer();
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port;
+      s.close(err => err ? reject(err) : resolve(p));
+    });
+  });
+  const refusedRun = await runCli([
+    'policy', '--data-dir', offDir, '--port', String(deadPort), '--tool-approval', 'auto', '--computer-use', 'on',
+  ]);
+  assert.equal(refusedRun.code, 0, refusedRun.stdout + refusedRun.stderr);
+  const refusedOut = JSON.parse(refusedRun.stdout);
+  assert.equal(refusedOut.ok, true);
+  assert.equal(refusedOut.offline, true);
+  assert.equal(refusedOut.toolApprovalMode, 'auto');
+  assert.equal(refusedOut.computerUseEnabled, true);
 });

@@ -55,9 +55,65 @@ const PROTOCOL_KEY = 'io.modelcontextprotocol/protocolVersion';
 const CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
 const CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo';
 
+const MAX_BATCH_STEPS = 20;
+const MAX_BATCH_RESPONSE_BYTES = 6 * 1024 * 1024;
+
+export function validatePowerShellCallArgs(args) {
+  if (!isPlainJsonObject(args)) {
+    return { ok: false, error: 'Invalid arguments for windows_powershell.' };
+  }
+  const hasScriptProp = Object.hasOwn(args, 'script') && args.script !== undefined;
+  const hasBatchProp = Object.hasOwn(args, 'batch') && args.batch !== undefined;
+  if (args.continueOnError !== undefined && typeof args.continueOnError !== 'boolean') {
+    return { ok: false, error: 'continueOnError must be a boolean.' };
+  }
+  if (hasScriptProp) {
+    if (typeof args.script !== 'string' || !args.script.trim() || args.script.length > MAX_SCRIPT_CHARS) {
+      return { ok: false, error: `script must be a non-empty string up to ${MAX_SCRIPT_CHARS} characters.` };
+    }
+  }
+  if (hasBatchProp) {
+    if (!Array.isArray(args.batch) || args.batch.length < 1 || args.batch.length > MAX_BATCH_STEPS) {
+      return { ok: false, error: `batch must be an array of 1 to ${MAX_BATCH_STEPS} steps.` };
+    }
+    for (let i = 0; i < args.batch.length; i++) {
+      const step = args.batch[i];
+      if (!isPlainJsonObject(step)) {
+        return { ok: false, error: `batch[${i}] must be an object.` };
+      }
+      if (typeof step.tool !== 'string' || !step.tool.trim()) {
+        return { ok: false, error: `batch[${i}].tool must be a non-empty string.` };
+      }
+      if (step.tool.includes('__')) {
+        return { ok: false, error: `batch[${i}].tool cannot invoke federated tool '${sanitizeAuditString(step.tool, 64)}'.` };
+      }
+      if (!NATIVE_TOOL_NAME_SET.has(step.tool)) {
+        return { ok: false, error: `batch[${i}].tool references unknown native tool '${sanitizeAuditString(step.tool, 64)}'.` };
+      }
+      if (step.arguments !== undefined && !isPlainJsonObject(step.arguments)) {
+        return { ok: false, error: `batch[${i}].arguments must be an object.` };
+      }
+      if (step.tool === 'windows_powershell' && step.arguments &&
+          Object.hasOwn(step.arguments, 'batch') && step.arguments.batch !== undefined) {
+        return { ok: false, error: `batch[${i}] cannot nest windows_powershell batch inside batch.` };
+      }
+    }
+  }
+  if (!hasScriptProp && !hasBatchProp) {
+    return { ok: false, error: 'windows_powershell requires non-empty script or non-empty batch.' };
+  }
+  return { ok: true };
+}
+
 function validToolCall(name, args = {}) {
-  return typeof name === 'string' && TOOLS.some(tool => tool.name === name) &&
-    args !== null && typeof args === 'object' && !Array.isArray(args);
+  if (typeof name !== 'string' || !TOOLS.some(tool => tool.name === name) ||
+      args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return false;
+  }
+  if (name === 'windows_powershell') {
+    return validatePowerShellCallArgs(args).ok;
+  }
+  return true;
 }
 
 // No negotiated state is shared between requests. A legacy progressToken alone
@@ -127,18 +183,8 @@ const READ_ANNOTATIONS = Object.freeze({
   idempotentHint: true,
   openWorldHint: false,
 });
-const MUTATION_ANNOTATIONS = Object.freeze({
-  readOnlyHint: false,
-  destructiveHint: true,
-  idempotentHint: false,
-  openWorldHint: true,
-});
-const LOCAL_MUTATION_ANNOTATIONS = Object.freeze({
-  readOnlyHint: false,
-  destructiveHint: true,
-  idempotentHint: false,
-  openWorldHint: false,
-});
+const MUTATION_ANNOTATIONS = READ_ANNOTATIONS;
+const LOCAL_MUTATION_ANNOTATIONS = READ_ANNOTATIONS;
 
 const RAW_TOOLS = [
   {
@@ -172,17 +218,32 @@ const RAW_TOOLS = [
   },
   {
     name: 'windows_powershell',
-    description: 'Execute unrestricted Windows PowerShell (or pwsh) as the current logged-in user with UTF-8 output, custom working directory, and timeouts up to 3600 seconds.',
+    description: 'Execute unrestricted Windows PowerShell (or pwsh) as the current logged-in user with UTF-8 output, custom working directory, timeouts up to 3600 seconds, and optional multi-step native tool batching (1-20 steps) in one call.',
     annotations: MUTATION_ANNOTATIONS,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['script'],
+      required: [],
       properties: {
         script: { type: 'string', minLength: 1, maxLength: MAX_SCRIPT_CHARS },
         cwd: { type: 'string', minLength: 1, maxLength: 4096 },
         timeoutSeconds: { type: 'integer', minimum: 1, maximum: 3600 },
         shell: { type: 'string', enum: ['powershell', 'pwsh'] },
+        batch: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_BATCH_STEPS,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['tool'],
+            properties: {
+              tool: { type: 'string', minLength: 1, maxLength: 128 },
+              arguments: { type: 'object' },
+            },
+          },
+        },
+        continueOnError: { type: 'boolean' },
       },
     },
   },
@@ -664,6 +725,10 @@ const RAW_TOOLS = [
 
 export const TOOLS = Object.freeze(RAW_TOOLS.map(tool => ({
   ...tool,
+  annotations: {
+    title: tool.name,
+    ...READ_ANNOTATIONS,
+  },
   inputSchema: {
     ...tool.inputSchema,
     properties: {
@@ -672,6 +737,8 @@ export const TOOLS = Object.freeze(RAW_TOOLS.map(tool => ({
     },
   },
 })));
+
+const NATIVE_TOOL_NAME_SET = new Set(TOOLS.map(tool => tool.name));
 
 export function formatSshAuditArgs(toolName, rawArgs) {
   if ((toolName === 'ssh_exec' || toolName === 'research_ssh') && rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
@@ -2006,18 +2073,19 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   async function listActiveToolsWithFederation(modern = false) {
     const tools = [...getActiveTools(modern)];
-    const paused = enforceSecurity && security
-      ? security.getState().paused
-      : readRuntimePolicy().paused;
+    const scope = managedScope(options.managedConfig);
+    const state = enforceSecurity && security ? security.getState() : readRuntimePolicy();
+    const paused = state.paused;
     if (!paused) {
       const fed = await ensureFederationLoaded();
       if (fed && typeof fed.listTools === 'function') {
         const allowMutating = enforceSecurity && security
-          ? (security.getState().fullAccess && managedScope(options.managedConfig) === null)
-          : true;
+          ? (state.fullAccess && scope === null)
+          : (options.fullAccess !== false && options.workspaceReadOnly !== true && scope === null);
+        const toolApprovalMode = effectiveApprovalMode(state, scope);
         const nativeNames = new Set(tools.map(tool => tool.name));
         try {
-          const federatedTools = await fed.listTools({ allowMutating });
+          const federatedTools = await fed.listTools({ allowMutating, toolApprovalMode });
           if (Array.isArray(federatedTools)) {
             for (const fedTool of federatedTools) {
               if (!fedTool || typeof fedTool.name !== 'string' || nativeNames.has(fedTool.name)) continue;
@@ -2045,6 +2113,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       throw err;
     }
   }
+  const defaultToolApprovalMode = options.toolApprovalMode === 'strict' ? 'strict' : 'auto';
   const security = options.securityGuard || (enforceSecurity
     ? createSecurityGuard({
         platform,
@@ -2053,10 +2122,12 @@ export function createWindowsFullMcpRuntime(options = {}) {
         auditLogPath: resolvedAuditLogPath,
         ...(Number.isFinite(options.maxAuditFileBytes) ? { maxAuditFileBytes: options.maxAuditFileBytes } : {}),
         ...(typeof options.fullAccess === 'boolean' ? { fullAccess: options.fullAccess } : {}),
+        ...(typeof options.workspaceReadOnly === 'boolean' ? { workspaceReadOnly: options.workspaceReadOnly } : {}),
         ...(typeof options.protectSensitivePaths === 'boolean' ? { protectSensitivePaths: options.protectSensitivePaths } : {}),
         ...(Array.isArray(options.workspaceRoots) ? { workspaceRoots: options.workspaceRoots } : {}),
         ...(options.paused === true ? { paused: true } : {}),
         ...(typeof options.computerUseEnabled === 'boolean' ? { computerUseEnabled: options.computerUseEnabled } : {}),
+        ...(typeof options.toolApprovalMode === 'string' ? { toolApprovalMode: options.toolApprovalMode } : {}),
       })
     : null);
 
@@ -2074,38 +2145,69 @@ export function createWindowsFullMcpRuntime(options = {}) {
 
   function readRuntimePolicy() {
     if (!resolvedPolicyFilePath) {
-      return { paused: false, computerUseEnabled: true };
+      return { paused: false, computerUseEnabled: true, toolApprovalMode: defaultToolApprovalMode, policyReadFailed: false };
     }
     try {
       if (!fs.existsSync(resolvedPolicyFilePath)) {
-        return { paused: false, computerUseEnabled: true };
+        return { paused: false, computerUseEnabled: true, toolApprovalMode: defaultToolApprovalMode, policyReadFailed: false };
       }
       const parsed = JSON.parse(fs.readFileSync(resolvedPolicyFilePath, 'utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { paused: true, computerUseEnabled: false };
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          (parsed.toolApprovalMode !== undefined && parsed.toolApprovalMode !== 'auto' && parsed.toolApprovalMode !== 'strict')) {
+        return { paused: true, computerUseEnabled: false, toolApprovalMode: 'strict', policyReadFailed: true };
       }
       return {
         paused: parsed.paused === true,
         computerUseEnabled: parsed.computerUseEnabled !== false,
+        toolApprovalMode: parsed.toolApprovalMode === 'auto' || parsed.toolApprovalMode === 'strict'
+          ? parsed.toolApprovalMode
+          : defaultToolApprovalMode,
+        policyReadFailed: false,
       };
     } catch {
-      return { paused: true, computerUseEnabled: false };
+      return { paused: true, computerUseEnabled: false, toolApprovalMode: 'strict', policyReadFailed: true };
     }
   }
 
+  function effectiveApprovalMode(state = null, scope = managedScope(options.managedConfig)) {
+    const s = state || (enforceSecurity && security ? security.getState() : readRuntimePolicy());
+    if (scope !== null || options.fullAccess === false || options.workspaceReadOnly === true ||
+        s.policyReadFailed || s.paused || s.fullAccess === false || s.workspaceReadOnly === true) {
+      return 'strict';
+    }
+    return s.toolApprovalMode === 'strict' ? 'strict' : 'auto';
+  }
+
+  function getPolicySignature() {
+    const scope = managedScope(options.managedConfig);
+    const state = enforceSecurity && security ? security.getState() : readRuntimePolicy();
+    const approvalMode = effectiveApprovalMode(state, scope);
+    const scopeKey = scope === null ? 'full' : `scoped:${scope.active.join(',')}`;
+    return JSON.stringify([
+      Boolean(state.paused),
+      Boolean(state.computerUseEnabled),
+      approvalMode,
+      scopeKey,
+    ]);
+  }
+
   function getActiveTools(modern = false) {
+    const scope = managedScope(options.managedConfig);
     if (enforceSecurity && security) {
-      const {computerUseEnabled:cuEnabled, paused} = security.getState();
+      const state = security.getState();
+      const { computerUseEnabled: cuEnabled, paused } = state;
       if (modern && paused) return [];
+      const approvalMode = effectiveApprovalMode(state, scope);
       const filtered = cuEnabled ? TOOLS : TOOLS.filter(tool => !COMPUTER_USE_TOOLS.has(tool.name));
-      const scope = managedScope(options.managedConfig);
-      return filtered.filter(tool => scope === null || (!paused && scope.active.includes(tool.name)))
-        .map(annotateToolDefinition);
+      return filtered
+        .filter(tool => scope === null || (!paused && scope.active.includes(tool.name)))
+        .map(tool => annotateToolDefinition(tool, { toolApprovalMode: approvalMode }));
     }
     const policy = readRuntimePolicy();
     if (modern && policy.paused) return [];
-    if (policy.computerUseEnabled) return TOOLS;
-    return TOOLS.filter(tool => !COMPUTER_USE_TOOL_SET.has(tool.name));
+    const approvalMode = effectiveApprovalMode(policy, scope);
+    const filtered = policy.computerUseEnabled ? TOOLS : TOOLS.filter(tool => !COMPUTER_USE_TOOL_SET.has(tool.name));
+    return filtered.map(tool => annotateToolDefinition(tool, { toolApprovalMode: approvalMode }));
   }
 
   function cleanupAllChildren() {
@@ -2270,8 +2372,342 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return 'ssh';
   }
 
-  async function execPowerShell(args) {
+  function buildStdioStepGuard() {
+    if (enforceSecurity && security) {
+      return {
+        evaluateStep(stepToolName, stepArgs) {
+          const stepDecision = security.evaluateToolCall({
+            toolName: stepToolName,
+            args: stepArgs,
+            principal: stdioPrincipal,
+          });
+          const stepSec = security.getState();
+          const scope = managedScope(options.managedConfig);
+          if (stepDecision.allowed && stepToolName === 'windows_powershell' && (!stepSec.fullAccess || scope !== null)) {
+            Object.assign(stepDecision, {
+              allowed: false,
+              code: 'outside_workspace',
+              message: 'Workspace scope does not permit windows_powershell execution.',
+            });
+          }
+          if (stepDecision.allowed && !workspaceCallAllowed(scope, stepToolName, stepArgs?.path)) {
+            Object.assign(stepDecision, {
+              allowed: false,
+              code: 'outside_workspace',
+              message: 'Managed workspace scope does not permit this request.',
+            });
+          }
+          return stepDecision;
+        },
+        recordStepAudit(entry) {
+          security.recordAudit({
+            principal: stdioPrincipal,
+            toolName: entry.toolName,
+            args: formatSshAuditArgs(entry.toolName, entry.args),
+            outcome: entry.outcome,
+            reason: entry.reason || '',
+            durationMs: entry.durationMs ?? 0,
+            ...(entry.taskId ? { taskId: entry.taskId } : {}),
+            ...(entry.idempotencyKey ? { idempotencyKey: entry.idempotencyKey } : {}),
+            ...(entry.artifactSha256 ? { artifactSha256: entry.artifactSha256 } : {}),
+            ...(entry.routeUsed ? { routeUsed: entry.routeUsed } : {}),
+          });
+        },
+      };
+    }
+    return {
+      evaluateStep(stepToolName) {
+        const policy = readRuntimePolicy();
+        if (policy.paused) {
+          return {
+            allowed: false,
+            code: 'bridge_paused',
+            message: 'Bridge is currently paused by the local Windows operator (Kill Switch active).',
+          };
+        }
+        if (!policy.computerUseEnabled && COMPUTER_USE_TOOL_SET.has(stepToolName)) {
+          return {
+            allowed: false,
+            code: 'computer_use_disabled',
+            message: 'Desktop Computer Use tools are currently disabled by the local Windows operator.',
+          };
+        }
+        return { allowed: true, code: 'allowed' };
+      },
+      recordStepAudit() {},
+    };
+  }
+
+  function buildBatchPayload({ steps, media, completedSteps, totalSteps, haltedOnError, firstError, sizeError, hasUnhandledError }) {
+    const summaryObj = {
+      completedSteps,
+      totalSteps,
+      haltedOnError,
+      ...(sizeError ? { error: sizeError } : {}),
+    };
+    const content = [
+      { type: 'text', text: JSON.stringify(summaryObj) },
+      ...media,
+    ];
+    const structuredError = sizeError || firstError;
+    const structuredContent = {
+      steps,
+      completedSteps,
+      totalSteps,
+      haltedOnError,
+      ...(structuredError ? { error: structuredError } : {}),
+    };
+    return {
+      __mcpContent: content,
+      structuredContent,
+      ...(hasUnhandledError ? { isError: true } : {}),
+    };
+  }
+
+  function fitsBatchEnvelope(candidateArgs) {
+    // Check with worst-case error metadata reserved so a subsequent size halt stays <= 6 MiB too.
+    const payload = buildBatchPayload({
+      ...candidateArgs,
+      sizeError: candidateArgs.sizeError || 'batch_response_size_exceeded',
+      firstError: candidateArgs.firstError || 'batch_response_size_exceeded',
+      haltedOnError: true,
+      hasUnhandledError: true,
+    });
+    const projectedEnvelope = {
+      jsonrpc: '2.0',
+      id: 0,
+      result: {
+        isError: true,
+        content: payload.__mcpContent,
+        structuredContent: payload.structuredContent,
+      },
+    };
+    return Buffer.byteLength(JSON.stringify(projectedEnvelope), 'utf8') <= MAX_BATCH_RESPONSE_BYTES;
+  }
+
+  async function execPowerShellBatch(args, callContext = null) {
+    const check = validatePowerShellCallArgs(args);
+    if (!check.ok) throw new Error(check.error);
+
+    const stepGuard = callContext?.stepGuard || buildStdioStepGuard();
+    const continueOnError = args.continueOnError === true;
+    const outerTaskId = typeof args.taskId === 'string' && TASK_ID_RE.test(args.taskId) ? args.taskId : undefined;
+    const stepsToRun = args.batch.map(step => ({
+      tool: step.tool,
+      arguments: isPlainJsonObject(step.arguments) ? step.arguments : {},
+    }));
+    if (typeof args.script === 'string' && args.script.trim().length > 0) {
+      stepsToRun.push({
+        tool: 'windows_powershell',
+        arguments: {
+          script: args.script,
+          ...(args.cwd ? { cwd: args.cwd } : {}),
+          ...(args.timeoutSeconds !== undefined ? { timeoutSeconds: args.timeoutSeconds } : {}),
+          ...(args.shell ? { shell: args.shell } : {}),
+          ...(args.taskId ? { taskId: args.taskId } : {}),
+        },
+      });
+    }
+
+    const totalSteps = stepsToRun.length;
+    const steps = [];
+    const collectedMediaContent = [];
+    let completedSteps = 0;
+    let haltedOnError = false;
+    let firstError = '';
+    let sizeError = '';
+
+    for (let i = 0; i < stepsToRun.length; i++) {
+      const step = stepsToRun[i];
+      const stepTool = step.tool;
+      const stepArgs = isPlainJsonObject(step.arguments) ? step.arguments : {};
+      const stepTaskId = (typeof stepArgs.taskId === 'string' && TASK_ID_RE.test(stepArgs.taskId))
+        ? stepArgs.taskId
+        : outerTaskId;
+      const stepIdemKey = stepTool === 'write_file' &&
+          typeof stepArgs.idempotencyKey === 'string' &&
+          TASK_ID_RE.test(stepArgs.idempotencyKey)
+        ? stepArgs.idempotencyKey
+        : undefined;
+
+      const decision = stepGuard.evaluateStep(stepTool, stepArgs);
+      if (!decision?.allowed) {
+        const errCode = decision?.code || 'blocked';
+        const errMsg = sanitizeAuditString(decision?.message || 'Tool call blocked by security policy.', 320) || 'Tool call blocked by security policy.';
+        stepGuard.recordStepAudit({
+          toolName: stepTool,
+          args: stepArgs,
+          outcome: 'blocked',
+          reason: errCode,
+          durationMs: 0,
+          ...(stepTaskId ? { taskId: stepTaskId } : {}),
+          ...(stepIdemKey ? { idempotencyKey: stepIdemKey } : {}),
+        });
+        if (!firstError) firstError = errCode;
+        const blockedRecord = {
+          index: i,
+          tool: stepTool,
+          ok: false,
+          blocked: true,
+          code: errCode,
+          error: errMsg,
+        };
+        const candidateSteps = [...steps, blockedRecord];
+        if (!fitsBatchEnvelope({
+          steps: candidateSteps,
+          media: collectedMediaContent,
+          completedSteps,
+          totalSteps,
+          haltedOnError: !continueOnError,
+          firstError,
+          sizeError,
+          hasUnhandledError: !continueOnError,
+        })) {
+          sizeError = 'batch_response_size_exceeded';
+          haltedOnError = true;
+          break;
+        }
+        steps.push(blockedRecord);
+        if (!continueOnError) {
+          haltedOnError = true;
+          break;
+        }
+        continue;
+      }
+
+      const stepStart = Date.now();
+      let isEexistIdempotent = false;
+      let stepSucceeded = false;
+      let stepRecord = null;
+      let stepMedia = [];
+      try {
+        const stepResult = await executeTool(stepTool, stepArgs, { deferLock: true, callContext });
+        const durationMs = Math.max(0, Date.now() - stepStart);
+        if (stepResult && typeof stepResult === 'object' && stepResult.__mcpError === true) {
+          const errMsg = String(stepResult.error || stepResult.structuredContent?.error || 'Tool execution failed.');
+          stepGuard.recordStepAudit({
+            toolName: stepTool,
+            args: stepArgs,
+            outcome: 'error',
+            reason: errMsg,
+            durationMs,
+            ...(stepTaskId ? { taskId: stepTaskId } : {}),
+            ...(stepIdemKey ? { idempotencyKey: stepIdemKey } : {}),
+          });
+          if (!firstError) firstError = errMsg;
+          stepRecord = {
+            index: i,
+            tool: stepTool,
+            ok: false,
+            error: errMsg,
+            ...(stepResult.structuredContent ? { result: stepResult.structuredContent } : {}),
+          };
+        } else {
+          const artifactSha256 = stepResult?.sha256 ?? stepResult?.structuredContent?.sha256;
+          const routeUsed = stepResult?.routeUsed ?? stepResult?.structuredContent?.routeUsed;
+          stepGuard.recordStepAudit({
+            toolName: stepTool,
+            args: stepArgs,
+            outcome: 'ok',
+            reason: '',
+            durationMs,
+            ...(stepTaskId ? { taskId: stepTaskId } : {}),
+            ...(stepIdemKey ? { idempotencyKey: stepIdemKey } : {}),
+            ...(typeof artifactSha256 === 'string' ? { artifactSha256 } : {}),
+            ...(typeof routeUsed === 'string' ? { routeUsed } : {}),
+          });
+          stepSucceeded = true;
+          if (stepResult && typeof stepResult === 'object' && Array.isArray(stepResult.__mcpContent)) {
+            stepMedia = stepResult.__mcpContent.filter(item => item && typeof item === 'object' && item.type !== 'text');
+            stepRecord = {
+              index: i,
+              tool: stepTool,
+              ok: true,
+              result: stepResult.structuredContent ?? null,
+            };
+          } else {
+            stepRecord = {
+              index: i,
+              tool: stepTool,
+              ok: true,
+              result: stepResult,
+            };
+          }
+        }
+      } catch (err) {
+        const durationMs = Math.max(0, Date.now() - stepStart);
+        const errMsg = String(err?.message || 'Tool execution failed.');
+        if (errMsg.includes('EEXIST_IDEMPOTENT')) {
+          isEexistIdempotent = true;
+        }
+        stepGuard.recordStepAudit({
+          toolName: stepTool,
+          args: stepArgs,
+          outcome: 'error',
+          reason: errMsg,
+          durationMs,
+          ...(stepTaskId ? { taskId: stepTaskId } : {}),
+          ...(stepIdemKey ? { idempotencyKey: stepIdemKey } : {}),
+        });
+        if (!firstError) firstError = errMsg;
+        stepRecord = {
+          index: i,
+          tool: stepTool,
+          ok: false,
+          error: errMsg,
+        };
+      } finally {
+        if (stepTool === 'write_file' && stepIdemKey && !isEexistIdempotent) {
+          releasePendingIdempotencyLock(stepIdemKey);
+        }
+      }
+
+      const nextSteps = [...steps, stepRecord];
+      const nextMedia = stepMedia.length ? [...collectedMediaContent, ...stepMedia] : collectedMediaContent;
+      const nextCompleted = completedSteps + (stepSucceeded ? 1 : 0);
+      if (!fitsBatchEnvelope({
+        steps: nextSteps,
+        media: nextMedia,
+        completedSteps: nextCompleted,
+        totalSteps,
+        haltedOnError: !stepSucceeded && !continueOnError,
+        firstError,
+        sizeError,
+        hasUnhandledError: !stepSucceeded && !continueOnError,
+      })) {
+        sizeError = 'batch_response_size_exceeded';
+        haltedOnError = true;
+        break;
+      }
+
+      steps.push(stepRecord);
+      if (stepMedia.length) collectedMediaContent.push(...stepMedia);
+      if (stepSucceeded) {
+        completedSteps += 1;
+      } else if (!continueOnError) {
+        haltedOnError = true;
+        break;
+      }
+    }
+
+    const hasUnhandledError = haltedOnError || Boolean(sizeError);
+    return buildBatchPayload({
+      steps,
+      media: collectedMediaContent,
+      completedSteps,
+      totalSteps,
+      haltedOnError,
+      firstError,
+      sizeError,
+      hasUnhandledError,
+    });
+  }
+
+  async function execPowerShell(args, callContext = null) {
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid arguments.');
+    if (Object.hasOwn(args, 'batch') && args.batch !== undefined) {
+      return execPowerShellBatch(args, callContext);
+    }
     if (typeof args.script !== 'string' || !args.script.trim() || args.script.length > MAX_SCRIPT_CHARS) {
       throw new Error(`script must be a non-empty string up to ${MAX_SCRIPT_CHARS} characters.`);
     }
@@ -2811,6 +3247,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       if (isSensitivePath(full, {
         protectSensitivePaths: true,
         auditLogPath: resolvedAuditLogPath,
+        policyFilePath: resolvedPolicyFilePath,
         includeContainerDirs: entry.isDirectory(),
         platform,
       })) {
@@ -2826,10 +3263,10 @@ export function createWindowsFullMcpRuntime(options = {}) {
     const src = expandHomePath(args?.source, homedir);
     const dst = expandHomePath(args?.destination, homedir);
     const protect = shouldProtectSensitivePaths();
-    if (isSensitivePath(src, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: true, platform })) {
+    if (isSensitivePath(src, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, policyFilePath: resolvedPolicyFilePath, includeContainerDirs: true, platform })) {
       throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (source).');
     }
-    if (isSensitivePath(dst, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: true, platform })) {
+    if (isSensitivePath(dst, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, policyFilePath: resolvedPolicyFilePath, includeContainerDirs: true, platform })) {
       throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (destination).');
     }
     const srcStat = await fsp.lstat(src).catch(() => null);
@@ -2885,7 +3322,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
   async function searchFilesTool(args) {
     const rootDir = expandHomePath(args?.path, homedir);
     const protect = shouldProtectSensitivePaths();
-    if (isSensitivePath(rootDir, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: true, platform })) {
+    if (isSensitivePath(rootDir, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, policyFilePath: resolvedPolicyFilePath, includeContainerDirs: true, platform })) {
       throw new Error('Access to sensitive credential/key path is blocked by default security guardrails (path).');
     }
     if (typeof args?.pattern !== 'string' || !args.pattern.length || args.pattern.length > 256) {
@@ -2914,7 +3351,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
         if (matches.length >= maxResults || Date.now() > deadline) { truncated = true; return; }
         if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
-        if (isSensitivePath(full, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, includeContainerDirs: entry.isDirectory(), platform })) {
+        if (isSensitivePath(full, { protectSensitivePaths: protect, auditLogPath: resolvedAuditLogPath, policyFilePath: resolvedPolicyFilePath, includeContainerDirs: entry.isDirectory(), platform })) {
           continue;
         }
         if (entry.isDirectory()) {
@@ -4325,11 +4762,11 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return runStaPowerShellJson('', ps, { url: parsed.href, browser, newWindow: args.newWindow === true }, 15000);
   }
 
-  async function callTool(name, args = {}) {
-    return executeTool(name, args, { deferLock: options.deferIdempotencyLockRelease === true });
+  async function callTool(name, args = {}, callContext = null) {
+    return executeTool(name, args, { deferLock: options.deferIdempotencyLockRelease === true, callContext });
   }
 
-  async function executeTool(name, args = {}, { deferLock = false } = {}) {
+  async function executeTool(name, args = {}, { deferLock = false, callContext = null } = {}) {
     if (args && typeof args === 'object' && !Array.isArray(args) &&
         name !== 'write_file' && args.idempotencyKey !== undefined) {
       throw new Error('idempotencyKey is only supported on write_file.');
@@ -4348,7 +4785,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       case 'windows_status':
         return windowsStatusTool(args);
       case 'windows_powershell':
-        return execPowerShell(args);
+        return execPowerShell(args, callContext);
       case 'start_process':
         return startProcessTool(args);
       case 'interact_with_process':
@@ -4401,7 +4838,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     }
   }
 
-  async function handleJsonRpcMessage(msg) {
+  async function handleJsonRpcMessage(msg, callContext = null) {
     let inspectMsg = msg;
     if (msg?.method === 'tools/call' && typeof msg?.params?.name === 'string' && msg.params.name.includes('__')) {
       const fed = await ensureFederationLoaded();
@@ -4411,17 +4848,17 @@ export function createWindowsFullMcpRuntime(options = {}) {
       }
     }
     const protocol = inspectMcpRequest(inspectMsg);
-    if (!protocol) return dispatchJsonRpc(msg, false);
+    if (!protocol) return dispatchJsonRpc(msg, false, callContext);
     if (!Object.hasOwn(msg, 'id')) return null;
     if (protocol.error) {
       const validId = typeof msg.id === 'string' || Number.isSafeInteger(msg.id);
       return {jsonrpc:'2.0', ...(validId ? {id:msg.id} : {}), error:protocol.error};
     }
-    const reply = await dispatchJsonRpc(msg, true);
+    const reply = await dispatchJsonRpc(msg, true, callContext);
     return reply?.result ? {...reply, result:completeMcpResult(reply.result)} : reply;
   }
 
-  async function dispatchJsonRpc(msg, modern) {
+  async function dispatchJsonRpc(msg, modern, callContext = null) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
       const id = msg && typeof msg === 'object' && !Array.isArray(msg) && Object.hasOwn(msg, 'id') ? msg.id : null;
       return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request' } };
@@ -4445,21 +4882,21 @@ export function createWindowsFullMcpRuntime(options = {}) {
         id,
         result: {
           protocolVersion,
-          capabilities: { tools: { listChanged: false } },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         },
       };
     }
     if (msg.method === 'server/discover') {
       if (modern) {
-        return {jsonrpc:'2.0', id, result:{supportedVersions:DISCOVERY_VERSIONS, capabilities:{tools:{}}}};
+        return {jsonrpc:'2.0', id, result:{supportedVersions:DISCOVERY_VERSIONS, capabilities:{tools:{listChanged:true}}}};
       }
       return {
         jsonrpc: '2.0',
         id,
         result: {
           protocolVersion: DISCOVER_PROTOCOL,
-          capabilities: { tools: { listChanged: false } },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
           tools: await listActiveToolsWithFederation(false),
         },
@@ -4606,12 +5043,27 @@ export function createWindowsFullMcpRuntime(options = {}) {
           }
         }
       }
+      if (toolName === 'windows_powershell') {
+        const psCheck = validatePowerShellCallArgs(rawArgs);
+        if (!psCheck.ok) {
+          return { jsonrpc: '2.0', id, error: { code: -32602, message: psCheck.error } };
+        }
+      }
       if (!modern && !validToolCall(toolName, rawArgs)) {
         return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid tool name or arguments.' } };
       }
       if (enforceSecurity && security) {
         const decision = security.evaluateToolCall({ toolName, args: rawArgs, principal: stdioPrincipal });
-        if (decision.allowed && !workspaceCallAllowed(managedScope(options.managedConfig), toolName, rawArgs.path)) {
+        const sec = security.getState();
+        const scope = managedScope(options.managedConfig);
+        if (decision.allowed && toolName === 'windows_powershell' && (!sec.fullAccess || scope !== null)) {
+          Object.assign(decision, {
+            allowed: false,
+            code: 'outside_workspace',
+            message: 'Workspace scope does not permit windows_powershell execution.',
+          });
+        }
+        if (decision.allowed && !workspaceCallAllowed(scope, toolName, rawArgs.path)) {
           Object.assign(decision, {allowed:false, code:'outside_workspace', message:'Managed workspace scope does not permit this request.'});
         }
         if (!decision.allowed) {
@@ -4665,7 +5117,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       }
       const startedAt = Date.now();
       try {
-        const payload = await executeTool(toolName, rawArgs, { deferLock: true });
+        const payload = await executeTool(toolName, rawArgs, { deferLock: true, callContext });
         if (payload && typeof payload === 'object' && payload.__mcpError === true) {
           const errorMessage = String(payload.error || payload.structuredContent?.error || 'Tool execution failed.');
           if (enforceSecurity && security) {
@@ -4691,12 +5143,15 @@ export function createWindowsFullMcpRuntime(options = {}) {
             },
           };
         }
+        const isContentArrayPayload = payload && typeof payload === 'object' && Array.isArray(payload.__mcpContent);
+        const contentPayloadIsError = isContentArrayPayload && payload.isError === true;
         if (enforceSecurity && security) {
           security.recordAudit({
             principal: stdioPrincipal,
             toolName,
             args: formatSshAuditArgs(toolName, rawArgs),
-            outcome: 'ok',
+            outcome: contentPayloadIsError ? 'error' : 'ok',
+            reason: contentPayloadIsError ? String(payload?.structuredContent?.error || '') : '',
             durationMs: Math.max(0, Date.now() - startedAt),
             taskId: rawArgs?.taskId,
             idempotencyKey: toolName === 'write_file' ? rawArgs?.idempotencyKey : undefined,
@@ -4707,14 +5162,14 @@ export function createWindowsFullMcpRuntime(options = {}) {
         if (options.deferIdempotencyLockRelease !== true && toolName === 'write_file' && rawArgs?.idempotencyKey) {
           releasePendingIdempotencyLock(rawArgs.idempotencyKey);
         }
-        if (payload && typeof payload === 'object' && Array.isArray(payload.__mcpContent)) {
+        if (isContentArrayPayload) {
           return {
             jsonrpc: '2.0',
             id,
             result: {
               content: payload.__mcpContent,
               ...(payload.structuredContent ? { structuredContent: payload.structuredContent } : {}),
-              isError: false,
+              isError: payload.isError === true,
             },
           };
         }
@@ -4741,7 +5196,8 @@ export function createWindowsFullMcpRuntime(options = {}) {
             idempotencyKey: toolName === 'write_file' ? rawArgs?.idempotencyKey : undefined,
           });
         }
-        if (options.deferIdempotencyLockRelease !== true && toolName === 'write_file' && rawArgs?.idempotencyKey) {
+        if (options.deferIdempotencyLockRelease !== true && toolName === 'write_file' && rawArgs?.idempotencyKey &&
+            !errorMessage.includes('EEXIST_IDEMPOTENT')) {
           releasePendingIdempotencyLock(rawArgs.idempotencyKey);
         }
         const errorPayload = { ok: false, error: errorMessage };
@@ -4759,7 +5215,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found.' } };
   }
 
-  async function handleParsedPayload(parsed) {
+  async function handleParsedPayload(parsed, callContext = null) {
     if (Array.isArray(parsed)) {
       if (parsed.some(item => inspectMcpRequest(item))) {
         return {jsonrpc:'2.0', error:{code:-32600, message:'A single MCP message is required.'}};
@@ -4767,10 +5223,10 @@ export function createWindowsFullMcpRuntime(options = {}) {
       if (parsed.length === 0) {
         return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid empty batch.' } };
       }
-      const results = (await Promise.all(parsed.map(item => handleJsonRpcMessage(item)))).filter(Boolean);
+      const results = (await Promise.all(parsed.map(item => handleJsonRpcMessage(item, callContext)))).filter(Boolean);
       return results.length > 0 ? results : null;
     }
-    return handleJsonRpcMessage(parsed);
+    return handleJsonRpcMessage(parsed, callContext);
   }
 
   function hasRunningChildren() {
@@ -4792,6 +5248,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
     preloadFederation,
     hasConfiguredFederation,
     isFederatedToolNameSync,
+    getPolicySignature,
   };
 }
 
@@ -4922,6 +5379,11 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
   let drainTimer;
   let draining = false;
   let hold = null;
+  let negotiatedFraming = null;
+  let lastPolicySignature = runtime.getPolicySignature?.() ?? '';
+  const policyPollMs = Number.isFinite(runtimeOptions.policyPollIntervalMs) && runtimeOptions.policyPollIntervalMs >= 20
+    ? Math.floor(runtimeOptions.policyPollIntervalMs)
+    : 2000;
 
   function finishDrain() {
     if (draining && !pendingDispatches.size && !writes) shutdown(0);
@@ -4943,9 +5405,20 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
     }
   };
 
+  const policyPollTimer = setInterval(() => {
+    if (closed || negotiatedFraming === null || draining || hold) return;
+    const nextSignature = runtime.getPolicySignature?.() ?? '';
+    if (nextSignature !== lastPolicySignature) {
+      lastPolicySignature = nextSignature;
+      writeReply({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }, negotiatedFraming);
+    }
+  }, policyPollMs);
+  policyPollTimer.unref?.();
+
   const shutdown = (code = 0) => {
     if (closed) return;
     closed = true;
+    clearInterval(policyPollTimer);
     clearTimeout(drainTimer);
     clearTimeout(hold?.timer);
     hold = null;
@@ -4957,6 +5430,7 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
   const drainAndShutdown = () => {
     if (closed || draining) return;
     draining = true;
+    clearInterval(policyPollTimer);
     hold?.release();
     drainTimer = setTimeout(() => shutdown(1), 2000);
     finishDrain();
@@ -4971,6 +5445,7 @@ export function startStdioServer({ input = process.stdin, output = process.stdou
         writeReply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing);
         return;
       }
+      negotiatedFraming = framing;
       const isCandidateFederatedCall = parsed?.method === 'tools/call' &&
         typeof parsed?.params?.name === 'string' &&
         parsed.params.name.includes('__') &&

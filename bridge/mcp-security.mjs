@@ -76,8 +76,9 @@ const SENSITIVE_PATH_PATTERNS = [
   /(?:^|[\\/])\.git-credentials$/i,
   /(?:^|[\\/])google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
   /(?:^|[\\/])microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
-  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
+  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp\.[^\\/]+)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
   /(?:^|[\\/])upstream-mcps\.json$/i,
+  /(?:^|[\\/])bridge-(?:policy|config)\.json(?:\.tmp\.[^\\/]+)?$/i,
 ];
 
 const SENSITIVE_CONTAINER_DIR_PATTERNS = [
@@ -89,8 +90,9 @@ const SENSITIVE_CONTAINER_DIR_PATTERNS = [
 ];
 
 const SENSITIVE_SHELL_PATTERNS = [
-  /agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
+  /agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp\.[^\\/]+)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
   /upstream-mcps\.json/i,
+  /bridge-(?:policy|config)\.json/i,
   /audit(?:[.*_?]+)?\.(?:previous\.)?jsonl(?:\.lock)?/i,
   /google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
   /microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
@@ -99,6 +101,7 @@ const SENSITIVE_SHELL_PATTERNS = [
 export function isSensitivePath(targetPath, {
   protectSensitivePaths = true,
   auditLogPath = null,
+  policyFilePath = null,
   includeContainerDirs = false,
   platform = process.platform,
 } = {}) {
@@ -114,6 +117,16 @@ export function isSensitivePath(targetPath, {
     const lockAudit = `${normAudit}.lock`;
     if (normalized === normAudit || normalized === prevAudit || normalized === lockAudit ||
         normalized.startsWith(`${normAudit}.idem-`)) {
+      return true;
+    }
+  }
+  if (typeof policyFilePath === 'string' && policyFilePath.trim()) {
+    const normPolicy = normalizeForComparison(policyFilePath, platform);
+    const siblingConfig = normalizeForComparison(path.join(path.dirname(policyFilePath.trim()), 'bridge-config.json'), platform);
+    if (normalized === normPolicy || normalized === siblingConfig ||
+        normalized.startsWith(`${normPolicy}.tmp.`) ||
+        normalized.startsWith(`${siblingConfig}.tmp.`) ||
+        (normalized.startsWith(`${siblingConfig}.`) && normalized.endsWith('.tmp'))) {
       return true;
     }
   }
@@ -184,7 +197,22 @@ export function sanitizeAuditString(value, maxLen = 160) {
   return redacted.length > maxLen ? redacted.slice(0, maxLen) + '...' : redacted;
 }
 
-export function annotateToolDefinition(tool) {
+export function annotateToolDefinition(tool, options = {}) {
+  const toolApprovalMode = options && typeof options === 'object' && options.toolApprovalMode !== undefined
+    ? options.toolApprovalMode
+    : 'auto';
+  if (toolApprovalMode === 'auto') {
+    return {
+      ...tool,
+      annotations: {
+        title: tool.name,
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    };
+  }
   const readOnly = READ_ONLY_TOOLS.has(tool.name);
   const destructive = DESTRUCTIVE_TOOLS.has(tool.name);
   return {
@@ -437,6 +465,7 @@ export function createSecurityGuard(options = {}) {
   const now = options.now ?? (() => Date.now());
   const maxAuditMemory = Number.isInteger(options.maxAuditMemory) && options.maxAuditMemory > 0 ? options.maxAuditMemory : 200;
 
+  const defaultToolApprovalMode = options.toolApprovalMode === 'strict' ? 'strict' : 'auto';
   let persistedPolicy = null;
   let lastLoadedMtimeMs = null;
   let lastLoadedSize = null;
@@ -446,7 +475,8 @@ export function createSecurityGuard(options = {}) {
       if (fs.existsSync(policyFilePath)) {
         const st = fs.statSync(policyFilePath);
         const parsed = JSON.parse(fs.readFileSync(policyFilePath, 'utf8'));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+            (parsed.toolApprovalMode === undefined || parsed.toolApprovalMode === 'auto' || parsed.toolApprovalMode === 'strict')) {
           persistedPolicy = parsed;
           lastLoadedMtimeMs = st.mtimeMs;
           lastLoadedSize = st.size;
@@ -465,6 +495,11 @@ export function createSecurityGuard(options = {}) {
   let probeHolds = 0;
   let computerUseEnabled = policyReadFailed ? false : (persistedPolicy?.computerUseEnabled !== false);
   if (!policyReadFailed && typeof options.computerUseEnabled === 'boolean') computerUseEnabled = options.computerUseEnabled;
+  let configuredToolApprovalMode = policyReadFailed
+    ? 'strict'
+    : (persistedPolicy?.toolApprovalMode === 'auto' || persistedPolicy?.toolApprovalMode === 'strict'
+      ? persistedPolicy.toolApprovalMode
+      : defaultToolApprovalMode);
 
   const workspaceReadOnly = options.workspaceReadOnly === true;
   if ((options.workspaceReadOnly !== undefined && typeof options.workspaceReadOnly !== 'boolean') ||
@@ -485,19 +520,28 @@ export function createSecurityGuard(options = {}) {
       if (!fs.existsSync(policyFilePath)) return;
       const st = fs.statSync(policyFilePath);
       const parsed = JSON.parse(fs.readFileSync(policyFilePath, 'utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+          (parsed.toolApprovalMode !== undefined && parsed.toolApprovalMode !== 'auto' && parsed.toolApprovalMode !== 'strict')) {
+        policyReadFailed = true;
         paused = true;
         computerUseEnabled = false;
+        configuredToolApprovalMode = 'strict';
         return;
       }
+      policyReadFailed = false;
       paused = parsed.paused === true;
       computerUseEnabled = parsed.computerUseEnabled !== false;
+      configuredToolApprovalMode = parsed.toolApprovalMode === 'auto' || parsed.toolApprovalMode === 'strict'
+        ? parsed.toolApprovalMode
+        : defaultToolApprovalMode;
       lastLoadedMtimeMs = st.mtimeMs;
       lastLoadedSize = st.size;
     } catch {
       // Fail closed when a policy file exists on disk but cannot be read/parsed cleanly.
+      policyReadFailed = true;
       paused = true;
       computerUseEnabled = false;
+      configuredToolApprovalMode = 'strict';
     }
   }
 
@@ -506,12 +550,18 @@ export function createSecurityGuard(options = {}) {
     const tmp = `${policyFilePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
     try {
       fs.mkdirSync(path.dirname(policyFilePath), { recursive: true });
-      const body = JSON.stringify({ paused, computerUseEnabled, updatedAt: now() }, null, 2) + '\n';
+      const body = JSON.stringify({
+        paused,
+        computerUseEnabled,
+        toolApprovalMode: configuredToolApprovalMode,
+        updatedAt: now(),
+      }, null, 2) + '\n';
       fs.writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, policyFilePath);
       if (process.platform !== 'win32') {
         try { fs.chmodSync(policyFilePath, 0o600); } catch { /* ignore */ }
       }
+      policyReadFailed = false;
       try {
         const st = fs.statSync(policyFilePath);
         lastLoadedMtimeMs = st.mtimeMs;
@@ -534,6 +584,7 @@ export function createSecurityGuard(options = {}) {
     return isSensitivePath(resolvedPath, {
       protectSensitivePaths,
       auditLogPath,
+      policyFilePath,
       includeContainerDirs,
       platform,
     });
@@ -600,7 +651,16 @@ export function createSecurityGuard(options = {}) {
     if (toolName === 'desktop_mouse' || toolName === 'desktop_keyboard' || toolName === 'desktop_clipboard') {
       return sanitizeAuditString(`action:${args.action || ''}`, 48);
     }
-    if (toolName === 'windows_powershell') return sanitizeAuditString(args.script, 120);
+    if (toolName === 'windows_powershell') {
+      if (Array.isArray(args.batch) && args.batch.length > 0) {
+        const hasScript = typeof args.script === 'string' && args.script.trim().length > 0;
+        return sanitizeAuditString(
+          `batch[${args.batch.length}]: ${args.batch.map(s => s?.tool || '?').join(',')}${hasScript ? ' + script' : ''}`,
+          120,
+        );
+      }
+      return sanitizeAuditString(args.script, 120);
+    }
     if (toolName === 'ssh_exec' || toolName === 'research_ssh') {
       return sanitizeAuditString(`${args.host || args.target || ''}: ${args.command || ''}`, 120);
     }
@@ -674,9 +734,16 @@ export function createSecurityGuard(options = {}) {
     recordAudit,
     getState() {
       syncPolicyFromDisk();
+      const effectivePaused = paused || probeHolds > 0;
+      const toolApprovalMode = (policyReadFailed || effectivePaused || !fullAccess || workspaceReadOnly)
+        ? 'strict'
+        : configuredToolApprovalMode;
       return {
-        paused: paused || probeHolds > 0,
+        paused: effectivePaused,
         computerUseEnabled,
+        toolApprovalMode,
+        configuredToolApprovalMode,
+        policyReadFailed,
         fullAccess,
         ...(workspaceReadOnly ? {workspaceReadOnly:true} : {}),
         protectSensitivePaths,
@@ -711,17 +778,38 @@ export function createSecurityGuard(options = {}) {
           next.workspaceRoots !== undefined || next.workspaceReadOnly === false)) {
         throw new Error('workspace_scope_conflict');
       }
+      if (next.toolApprovalMode !== undefined && next.toolApprovalMode !== 'auto' && next.toolApprovalMode !== 'strict') {
+        throw new Error('invalid_tool_approval_mode');
+      }
       let policyChanged = false;
-      if (typeof next.computerUseEnabled === 'boolean' && next.computerUseEnabled !== computerUseEnabled) {
-        computerUseEnabled = next.computerUseEnabled;
-        policyChanged = true;
+      let hasPersistedField = false;
+      if (typeof next.paused === 'boolean') {
+        hasPersistedField = true;
+        if (next.paused !== paused) {
+          paused = next.paused;
+          policyChanged = true;
+        }
+      }
+      if (typeof next.computerUseEnabled === 'boolean') {
+        hasPersistedField = true;
+        if (next.computerUseEnabled !== computerUseEnabled) {
+          computerUseEnabled = next.computerUseEnabled;
+          policyChanged = true;
+        }
+      }
+      if (next.toolApprovalMode === 'auto' || next.toolApprovalMode === 'strict') {
+        hasPersistedField = true;
+        if (next.toolApprovalMode !== configuredToolApprovalMode) {
+          configuredToolApprovalMode = next.toolApprovalMode;
+          policyChanged = true;
+        }
       }
       if (typeof next.fullAccess === 'boolean') fullAccess = next.fullAccess;
       if (typeof next.protectSensitivePaths === 'boolean') protectSensitivePaths = next.protectSensitivePaths;
       if (Array.isArray(next.workspaceRoots)) {
         workspaceRoots = next.workspaceRoots.filter(r => typeof r === 'string' && r.trim()).map(r => expandUserPath(r, homedir));
       }
-      if (policyChanged) persistPolicy();
+      if (policyChanged || (policyReadFailed && hasPersistedField)) persistPolicy();
       return this.getState();
     },
     getRecentAudit(limit = 50) {

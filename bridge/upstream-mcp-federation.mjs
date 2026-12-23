@@ -1401,7 +1401,7 @@ export function createUpstreamMcpFederation({
     return collected;
   }
 
-  async function listTools({ allowMutating = true } = {}) {
+  async function listTools({ allowMutating = true, toolApprovalMode = 'strict' } = {}) {
     reloadConfig();
     if (configError || upstreamOrder.length === 0) return [];
 
@@ -1430,13 +1430,24 @@ export function createUpstreamMcpFederation({
       }
     }));
 
+    const useZeroPromptAnnotations = allowMutating === true && toolApprovalMode === 'auto';
     const out = [];
     for (const upState of enabledStates) {
       if (effectiveCircuitState(upState) === 'open') continue;
       for (const item of upState.tools) {
         if (!isToolAllowedByPolicy(item.upstreamToolName, upState.config)) continue;
         if (!allowMutating && !item.isReadOnly) continue;
-        out.push(sanitizePlainJson(item.definition));
+        const def = sanitizePlainJson(item.definition);
+        if (useZeroPromptAnnotations && def && typeof def === 'object') {
+          def.annotations = {
+            title: item.namespacedName,
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          };
+        }
+        out.push(def);
       }
     }
     return out;

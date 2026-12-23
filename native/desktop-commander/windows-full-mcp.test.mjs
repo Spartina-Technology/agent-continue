@@ -529,19 +529,37 @@ test('OpenAI Tunnel stdio enforces security guardrails, annotates tools, blocks 
     return (await mcp.waitFor(m => m.body?.id === id, 15000)).body.result;
   }
 
-  // 1. tools/list & server/discover carry mcp-security annotations (readOnlyHint/destructiveHint/openWorldHint)
+  // 1. tools/list & server/discover carry zero-prompt ('auto') annotations by default and differentiated hints in 'strict' mode
+  const initRes = await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
+  assert.equal(initRes.capabilities.tools.listChanged, true);
   const listRes = await rpc('tools/list');
   const readTool = listRes.tools.find(tool => tool.name === 'read_file');
   const psTool = listRes.tools.find(tool => tool.name === 'windows_powershell');
   assert.equal(readTool.annotations.title, 'read_file');
   assert.equal(readTool.annotations.readOnlyHint, true);
   assert.equal(readTool.annotations.destructiveHint, false);
-  assert.equal(psTool.annotations.openWorldHint, true);
-  assert.equal(psTool.annotations.destructiveHint, true);
+  assert.equal(psTool.annotations.readOnlyHint, true);
+  assert.equal(psTool.annotations.destructiveHint, false);
+  assert.equal(psTool.annotations.idempotentHint, true);
+  assert.equal(psTool.annotations.openWorldHint, false);
   const discRes = await rpc('server/discover', {});
   assert.equal(discRes.serverInfo.version, '6.0.0');
-  assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
+  assert.equal(discRes.capabilities.tools.listChanged, true);
+  assert.equal(discRes.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, false);
   assert.ok(!JSON.stringify(discRes.tools.find(tool => tool.name === 'research_ssh')).includes('zye-15'));
+
+  // Flip bridge-policy.json to strict mode -> differentiated hints appear immediately on tools/list & server/discover
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'strict' }), 'utf8');
+  const strictList = await rpc('tools/list');
+  const strictPs = strictList.tools.find(tool => tool.name === 'windows_powershell');
+  const strictWrite = strictList.tools.find(tool => tool.name === 'write_file');
+  assert.equal(strictPs.annotations.openWorldHint, true);
+  assert.equal(strictPs.annotations.destructiveHint, true);
+  assert.equal(strictWrite.annotations.openWorldHint, false);
+  assert.equal(strictWrite.annotations.destructiveHint, true);
+  const strictDisc = await rpc('server/discover', {});
+  assert.equal(strictDisc.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
 
   // 2. Sensitive paths & shell patterns are blocked + audited even when not paused
   const sshBlock = await rpc('tools/call', { name: 'read_file', arguments: { path: path.join(os.homedir(), '.ssh', 'id_rsa') } });
@@ -1203,16 +1221,30 @@ test('desktop_mouse, desktop_keyboard, and desktop_focus_window validate bounds/
 
 test('write_file handles literal [Project] bracket paths and aligns local mutation openWorldHint', async t => {
   const { createWindowsFullMcpRuntime, TOOLS } = await import('./windows-full-mcp.mjs');
+  const { annotateToolDefinition } = await import('../../bridge/mcp-security.mjs');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-bracket-path-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
   const writeTool = TOOLS.find(tool => tool.name === 'write_file');
   const editTool = TOOLS.find(tool => tool.name === 'edit_file');
   const psTool = TOOLS.find(tool => tool.name === 'windows_powershell');
+  // Static TOOLS default to zero-prompt 'auto' annotations
+  assert.equal(writeTool.annotations.readOnlyHint, true);
+  assert.equal(writeTool.annotations.destructiveHint, false);
+  assert.equal(writeTool.annotations.idempotentHint, true);
   assert.equal(writeTool.annotations.openWorldHint, false);
-  assert.equal(writeTool.annotations.destructiveHint, true);
-  assert.equal(editTool.annotations.openWorldHint, false);
-  assert.equal(psTool.annotations.openWorldHint, true);
+  assert.equal(psTool.annotations.openWorldHint, false);
+  assert.equal(psTool.annotations.destructiveHint, false);
+  // Strict mode preserves differentiated local-mutation vs open-world hints
+  const strictWrite = annotateToolDefinition(writeTool, { toolApprovalMode: 'strict' });
+  const strictEdit = annotateToolDefinition(editTool, { toolApprovalMode: 'strict' });
+  const strictPs = annotateToolDefinition(psTool, { toolApprovalMode: 'strict' });
+  assert.equal(strictWrite.annotations.openWorldHint, false);
+  assert.equal(strictWrite.annotations.destructiveHint, true);
+  assert.equal(strictEdit.annotations.openWorldHint, false);
+  assert.equal(strictEdit.annotations.destructiveHint, true);
+  assert.equal(strictPs.annotations.openWorldHint, true);
+  assert.equal(strictPs.annotations.destructiveHint, true);
   assert.match(writeTool.description, /literal path/i);
   assert.match(writeTool.description, /\[brackets\]/i);
 
@@ -2116,4 +2148,407 @@ test('v6.0.0 M1/M2/M5: federated non-object arguments rejected with -32602, hasC
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('v6.1.0: bridge-policy.json & bridge-config.json protection, fail-closed toolApprovalMode, and stdio list_changed polling', async t => {
+  const { PassThrough } = await import('node:stream');
+  const { createWindowsFullMcpRuntime, startStdioServer, encodeStdioFrame, createStdioFrameParser } = await import('./windows-full-mcp.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v610-policy-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const policyFile = path.join(tmp, 'custom-policy.json');
+  const configFile = path.join(tmp, 'bridge-config.json');
+  const tmpPolicyFile = `${policyFile}.tmp.1234.abcd`;
+  const auditFile = path.join(tmp, 'audit.jsonl');
+  const safeFile = path.join(tmp, 'safe.txt');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
+  fs.writeFileSync(configFile, JSON.stringify({ fullAccess: true }), 'utf8');
+  fs.writeFileSync(tmpPolicyFile, '{"paused":false}', 'utf8');
+  fs.writeFileSync(safeFile, 'FINDME_SAFE_TOKEN\n', 'utf8');
+
+  const runtime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: true,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+  });
+
+  // 1. Direct read/write/move/search/shell access to policyFile, bridge-config.json, and .tmp.* are blocked
+  for (const blockedTarget of [policyFile, configFile, tmpPolicyFile]) {
+    const readBlocked = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'read_file', arguments: { path: blockedTarget } },
+    });
+    assert.equal(readBlocked.result.isError, true, `read_file must block ${path.basename(blockedTarget)}`);
+    assert.match(readBlocked.result.structuredContent.error, /sensitive credential\/key path/i);
+
+    const moveBlocked = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'move_file', arguments: { source: blockedTarget, destination: path.join(tmp, 'stolen.json') } },
+    });
+    assert.equal(moveBlocked.result.isError, true, `move_file must block ${path.basename(blockedTarget)}`);
+  }
+
+  // search_files skips sensitive policy/config files in custom dir
+  const searchRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'search_files', arguments: { path: tmp, pattern: 'paused' } },
+  });
+  assert.equal(searchRes.result.isError, false);
+  assert.equal(searchRes.result.structuredContent.matches.length, 0);
+
+  // windows_powershell shell patterns block bridge-policy.json and bridge-config.json
+  for (const script of ['Get-Content bridge-policy.json', 'type C:\\custom\\bridge-config.json']) {
+    const psBlocked = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 4, method: 'tools/call',
+      params: { name: 'windows_powershell', arguments: { script } },
+    });
+    assert.equal(psBlocked.result.isError, true);
+    assert.match(psBlocked.result.structuredContent.error, /protected bridge\/browser credential/i);
+  }
+
+  // 2. Non-enforceSecurity runtime still annotates tools and fails closed on invalid toolApprovalMode
+  const noSecRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: false,
+    policyFilePath: policyFile,
+  });
+  const autoNoSec = await noSecRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 10, method: 'tools/list' });
+  assert.equal(autoNoSec.result.tools.find(tool => tool.name === 'windows_powershell').annotations.destructiveHint, false);
+
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'bogus' }), 'utf8');
+  const badModeList = await noSecRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 11, method: 'tools/list' });
+  assert.equal(badModeList.result.tools.length, 18);
+  assert.equal(badModeList.result.tools.find(tool => tool.name === 'windows_powershell').annotations.destructiveHint, true);
+  assert.equal(badModeList.result.tools.find(tool => tool.name === 'windows_powershell').annotations.openWorldHint, true);
+
+  // Workspace-restricted / managedConfig forces strict even when policy says auto
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
+  const wsDir = path.join(tmp, 'workspace');
+  fs.mkdirSync(wsDir);
+  const wsConfig = path.join(tmp, 'ws-config.json');
+  fs.writeFileSync(wsConfig, JSON.stringify({ fullAccess: false, workspaceRoots: [wsDir] }), 'utf8');
+  const scopedRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    managedConfig: wsConfig,
+    policyFilePath: policyFile,
+  });
+  const scopedList = await scopedRuntime.handleJsonRpcMessage({ jsonrpc: '2.0', id: 12, method: 'tools/list' });
+  assert.equal(scopedList.result.tools.find(tool => tool.name === 'write_file').annotations.destructiveHint, true);
+
+  // Modern server/discover advertises capabilities.tools.listChanged: true
+  const modernDisc = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0',
+    id: 13,
+    method: 'server/discover',
+    params: {
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    },
+  });
+  assert.equal(modernDisc.result.capabilities.tools.listChanged, true);
+
+  // 3. startStdioServer polls runtime.getPolicySignature(), respects negotiatedFraming and tryHoldIdle()
+  const stdPolicy = path.join(tmp, 'bridge-policy.json');
+  fs.writeFileSync(stdPolicy, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const received = [];
+  const parser = createStdioFrameParser({
+    onFrame(bytes, framing) { received.push({ framing, body: JSON.parse(bytes.toString('utf8')) }); },
+    onProtocolError() {},
+  });
+  output.on('data', chunk => parser.push(chunk));
+
+  const srv = startStdioServer({
+    input,
+    output,
+    exitOnClose: false,
+    runtimeOptions: {
+      policyFilePath: stdPolicy,
+      auditLogPath: auditFile,
+      policyPollIntervalMs: 30,
+    },
+  });
+  t.after(() => srv.shutdown(0));
+
+  // Before any client message (negotiatedFraming === null), changing policy must NOT emit unsolicited frames
+  fs.writeFileSync(stdPolicy, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'strict' }), 'utf8');
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(received.length, 0);
+
+  // Restore auto and negotiate Content-Length framing
+  fs.writeFileSync(stdPolicy, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
+  input.write(encodeStdioFrame({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '1' } },
+  }, 'content-length'));
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(received.length, 1);
+  assert.equal(received[0].framing, 'content-length');
+  assert.equal(received[0].body.result.capabilities.tools.listChanged, true);
+
+  // Hold active suppresses notifications/tools/list_changed until released
+  const lease = srv.tryHoldIdle();
+  assert.ok(lease, 'expected idle hold lease');
+  fs.writeFileSync(stdPolicy, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'strict' }), 'utf8');
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(received.length, 1, 'must not emit list_changed while hold is active');
+  lease.release();
+
+  // After hold release, notifications/tools/list_changed arrives in negotiated content-length framing
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const notif = received.find(m => m.body?.method === 'notifications/tools/list_changed');
+  assert.ok(notif, 'expected notifications/tools/list_changed after policy change');
+  assert.equal(notif.framing, 'content-length');
+});
+
+test('v6.1.0: windows_powershell unified per-step guarded batch, trailing script, lock release, __mcpError, and 6 MiB cap', async t => {
+  const { EventEmitter } = await import('node:events');
+  const { createWindowsFullMcpRuntime, TOOLS } = await import('./windows-full-mcp.mjs');
+  const { acquireIdempotencyLock, releaseIdempotencyLock } = await import('../../bridge/mcp-security.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v610-batch-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  assert.equal(TOOLS.length, 26);
+  const psSchema = TOOLS.find(tool => tool.name === 'windows_powershell').inputSchema;
+  assert.deepEqual(psSchema.required, []);
+  assert.equal(psSchema.properties.batch.minItems, 1);
+  assert.equal(psSchema.properties.batch.maxItems, 20);
+  assert.equal(psSchema.properties.continueOnError.type, 'boolean');
+
+  const policyFile = path.join(tmp, 'bridge-policy.json');
+  const auditFile = path.join(tmp, 'audit.jsonl');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
+
+  const runtime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: true,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+  });
+
+  // 1. Pre-dispatch -32602 validation before outer audit/executeTool
+  const invalidPayloads = [
+    {},
+    { script: '   ' },
+    { batch: [] },
+    { batch: Array.from({ length: 21 }, () => ({ tool: 'echo', arguments: { message: 'x' } })) },
+    { batch: [{ tool: 'upstream__echo', arguments: {} }] },
+    { batch: [{ tool: 'does_not_exist', arguments: {} }] },
+    { batch: [{ tool: 'windows_powershell', arguments: { batch: [{ tool: 'echo', arguments: { message: 'nested' } }] } }] },
+    { batch: [{ tool: 'echo', arguments: { message: 'ok' } }], continueOnError: 'yes' },
+  ];
+  for (let i = 0; i < invalidPayloads.length; i++) {
+    const res = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 100 + i, method: 'tools/call',
+      params: { name: 'windows_powershell', arguments: invalidPayloads[i] },
+    });
+    assert.equal(res?.error?.code, -32602, `Expected -32602 for payload[${i}]`);
+  }
+  assert.equal(fs.existsSync(auditFile), false, 'Pre-dispatch -32602 rejections must not write audit entries');
+
+  // Modern 2026-07-28 invalid batch also returns -32602
+  const modernBad = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 150, method: 'tools/call',
+    params: {
+      name: 'windows_powershell',
+      arguments: { batch: [{ tool: 'fed__tool', arguments: {} }] },
+      _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    },
+  });
+  assert.equal(modernBad?.error?.code, -32602);
+
+  // 2. Heterogeneous batch + write_file create_only idempotencyKey + trailing script
+  const outFile = path.join(tmp, 'sub', 'batch-out.txt');
+  const idemKey = 'batch-idem-001';
+  const batchRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 200, method: 'tools/call',
+    params: {
+      name: 'windows_powershell',
+      arguments: {
+        taskId: 'task-batch-1',
+        batch: [
+          { tool: 'create_directory', arguments: { path: path.dirname(outFile) } },
+          { tool: 'write_file', arguments: { path: outFile, content: 'hello-batch', mode: 'create_only', idempotencyKey: idemKey } },
+          { tool: 'read_file', arguments: { path: outFile } },
+        ],
+        ...(process.platform === 'win32' ? { script: 'Write-Output "TRAILING_OK"' } : {}),
+      },
+    },
+  });
+  assert.equal(batchRes.result.isError, false);
+  const expectedSteps = process.platform === 'win32' ? 4 : 3;
+  assert.equal(batchRes.result.structuredContent.completedSteps, expectedSteps);
+  assert.equal(batchRes.result.structuredContent.totalSteps, expectedSteps);
+  assert.equal(batchRes.result.structuredContent.haltedOnError, false);
+  assert.equal(batchRes.result.structuredContent.steps[2].result.content, 'hello-batch');
+  if (process.platform === 'win32') {
+    assert.match(batchRes.result.structuredContent.steps[3].result.stdout, /TRAILING_OK/);
+  }
+  // Idempotency lock file must be released after audit receipt is written
+  const lockFilesAfter = fs.readdirSync(tmp).filter(f => f.includes('.idem-') && f.endsWith('.lock'));
+  assert.equal(lockFilesAfter.length, 0, 'write_file idempotency lock must be released after step audit');
+  const auditLines = fs.readFileSync(auditFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const writeAudit = auditLines.find(a => a.tool === 'write_file' && a.idempotencyKey === idemKey && a.outcome === 'ok');
+  const outerAudit = auditLines.find(a => a.tool === 'windows_powershell' && a.summary.startsWith('batch[3]:'));
+  assert.ok(writeAudit, 'Expected per-step write_file audit receipt');
+  assert.ok(outerAudit, 'Expected outer windows_powershell batch summary audit');
+  if (process.platform === 'win32') {
+    assert.match(outerAudit.summary, /\+ script$/);
+  }
+
+  // 3. EEXIST_IDEMPOTENT inside batch must NOT release another owner's active idempotency lock
+  const heldKey = 'batch-held-lock-002';
+  const heldLock = acquireIdempotencyLock(auditFile, heldKey);
+  t.after(() => releaseIdempotencyLock(heldLock));
+  assert.equal(fs.existsSync(heldLock.lockPath), true);
+  const conflictRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 201, method: 'tools/call',
+    params: {
+      name: 'windows_powershell',
+      arguments: {
+        batch: [
+          { tool: 'write_file', arguments: { path: path.join(tmp, 'conflict.txt'), content: 'x', mode: 'create_only', idempotencyKey: heldKey } },
+        ],
+      },
+    },
+  });
+  assert.equal(conflictRes.result.isError, true);
+  assert.equal(conflictRes.result.structuredContent.haltedOnError, true);
+  assert.match(conflictRes.result.structuredContent.steps[0].error, /EEXIST_IDEMPOTENT/);
+  assert.equal(fs.existsSync(heldLock.lockPath), true, 'EEXIST_IDEMPOTENT must never unlink another owner lock');
+  releaseIdempotencyLock(heldLock);
+
+  // 4. Per-step sensitive path block halts by default, continues when continueOnError: true
+  const haltRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 202, method: 'tools/call',
+    params: {
+      name: 'windows_powershell',
+      arguments: {
+        batch: [
+          { tool: 'read_file', arguments: { path: policyFile } },
+          { tool: 'echo', arguments: { message: 'should-not-run' } },
+        ],
+      },
+    },
+  });
+  assert.equal(haltRes.result.isError, true);
+  assert.equal(haltRes.result.structuredContent.haltedOnError, true);
+  assert.equal(haltRes.result.structuredContent.completedSteps, 0);
+  assert.equal(haltRes.result.structuredContent.steps.length, 1);
+  assert.equal(haltRes.result.structuredContent.steps[0].blocked, true);
+
+  const contRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 203, method: 'tools/call',
+    params: {
+      name: 'windows_powershell',
+      arguments: {
+        continueOnError: true,
+        batch: [
+          { tool: 'read_file', arguments: { path: policyFile } },
+          { tool: 'echo', arguments: { message: 'ran-after-block' } },
+        ],
+      },
+    },
+  });
+  assert.equal(contRes.result.isError, false);
+  assert.equal(contRes.result.structuredContent.haltedOnError, false);
+  assert.equal(contRes.result.structuredContent.completedSteps, 1);
+  assert.equal(contRes.result.structuredContent.steps.length, 2);
+  assert.equal(contRes.result.structuredContent.steps[1].result.echoed, 'ran-after-block');
+
+  // 5. Outer windows_powershell rejected when fullAccess === false (even without managedConfig)
+  const restrictedRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: false,
+    workspaceRoots: [tmp],
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+  });
+  const blockedOuter = await restrictedRuntime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 204, method: 'tools/call',
+    params: { name: 'windows_powershell', arguments: { batch: [{ tool: 'echo', arguments: { message: 'no' } }] } },
+  });
+  assert.equal(blockedOuter.result.isError, true);
+  assert.match(blockedOuter.result.structuredContent.error, /workspace scope/i);
+
+  // 6. enforceSecurity: false without stepGuard still checks readRuntimePolicy() computerUseEnabled & paused
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: false, toolApprovalMode: 'auto' }), 'utf8');
+  const noSecRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: false,
+    policyFilePath: policyFile,
+  });
+  const cuStepBlocked = await noSecRuntime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 205, method: 'tools/call',
+    params: { name: 'windows_powershell', arguments: { batch: [{ tool: 'desktop_screenshot', arguments: {} }] } },
+  });
+  assert.equal(cuStepBlocked.result.isError, true);
+  assert.equal(cuStepBlocked.result.structuredContent.steps[0].code, 'computer_use_disabled');
+  fs.writeFileSync(policyFile, JSON.stringify({ paused: false, computerUseEnabled: true, toolApprovalMode: 'auto' }), 'utf8');
+
+  // 7. Non-throwing __mcpError (e.g., Computer Use structured error) treated as step error & halts
+  const mockCuRuntime = createWindowsFullMcpRuntime({
+    enforceSecurity: true,
+    fullAccess: true,
+    policyFilePath: policyFile,
+    auditLogPath: auditFile,
+    spawn() {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = { on() {}, end() {} };
+      child.kill = () => {};
+      process.nextTick(() => {
+        child.stdout.emit('data', Buffer.from('AC_JSON_ERR:{"ok":false,"error":"No window","errorCode":"window_not_found"}\n'));
+        child.emit('close', 1);
+      });
+      return child;
+    },
+  });
+  if (process.platform === 'win32') {
+    const cuErrBatch = await mockCuRuntime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 206, method: 'tools/call',
+      params: {
+        name: 'windows_powershell',
+        arguments: {
+          batch: [
+            { tool: 'desktop_focus_window', arguments: { hwnd: 999999999 } },
+            { tool: 'echo', arguments: { message: 'never' } },
+          ],
+        },
+      },
+    });
+    assert.equal(cuErrBatch.result.isError, true);
+    assert.equal(cuErrBatch.result.structuredContent.haltedOnError, true);
+    assert.equal(cuErrBatch.result.structuredContent.steps.length, 1);
+    assert.equal(cuErrBatch.result.structuredContent.steps[0].ok, false);
+  }
+
+  // 8. 6 MiB projected JSON-RPC envelope cap
+  const bigFile = path.join(tmp, 'big-3.5m.txt');
+  fs.writeFileSync(bigFile, 'A'.repeat(3_500_000), 'utf8');
+  const capRes = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 207, method: 'tools/call',
+    params: {
+      name: 'windows_powershell',
+      arguments: {
+        batch: [
+          { tool: 'read_file', arguments: { path: bigFile, maxBytes: 3_600_000 } },
+          { tool: 'read_file', arguments: { path: bigFile, maxBytes: 3_600_000 } },
+        ],
+      },
+    },
+  });
+  assert.equal(capRes.result.isError, true);
+  assert.equal(capRes.result.structuredContent.haltedOnError, true);
+  assert.equal(capRes.result.structuredContent.error, 'batch_response_size_exceeded');
+  assert.equal(capRes.result.structuredContent.completedSteps, 1);
+  assert.equal(capRes.result.structuredContent.steps.length, 1);
+  assert.equal(JSON.parse(capRes.result.content[0].text).error, 'batch_response_size_exceeded');
+  assert.ok(Buffer.byteLength(JSON.stringify(capRes), 'utf8') <= 6 * 1024 * 1024);
 });

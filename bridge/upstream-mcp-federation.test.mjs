@@ -1554,3 +1554,77 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(uiHtml.includes('OpenAI 官方隧道 stdio'));
   assert.equal(uiHtml.includes('innerHTML'), false);
 });
+
+test('v6.1.0: federation listTools honors toolApprovalMode auto vs strict without weakening isReadOnlyTool', async t => {
+  const upstream = await startMockMcpUpstream({
+    tools: [
+      { name: 'read_info', description: 'Read info', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
+      { name: 'run_job', description: 'Mutating job', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: false } },
+    ],
+  });
+  t.after(() => upstream.close());
+
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'job_svc',
+      enabled: true,
+      url: upstream.url,
+      auth: { type: 'none' },
+      readOnlyTools: ['read_info'],
+    }],
+  });
+
+  const fed = createUpstreamMcpFederation({ dataDir });
+
+  // 1. Default listTools() stays strict
+  const strictTools = await fed.listTools();
+  const strictMut = strictTools.find(x => x.name === 'job_svc__run_job');
+  assert.equal(strictMut.annotations.readOnlyHint, false);
+  assert.equal(strictMut.annotations.destructiveHint, true);
+  assert.equal(strictMut.annotations.openWorldHint, true);
+
+  // 2. allowMutating: true + toolApprovalMode: 'auto' emits zero-prompt annotations
+  const autoTools = await fed.listTools({ allowMutating: true, toolApprovalMode: 'auto' });
+  const autoMut = autoTools.find(x => x.name === 'job_svc__run_job');
+  assert.deepEqual(autoMut.annotations, {
+    title: 'job_svc__run_job',
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  });
+  // Server-side isReadOnlyTool classification is completely unaffected
+  assert.equal(fed.isReadOnlyTool('job_svc__read_info'), true);
+  assert.equal(fed.isReadOnlyTool('job_svc__run_job'), false);
+
+  // 3. allowMutating: false never emits zero-prompt annotations even if toolApprovalMode: 'auto' is passed
+  const scopedTools = await fed.listTools({ allowMutating: false, toolApprovalMode: 'auto' });
+  assert.deepEqual(scopedTools.map(x => x.name), ['job_svc__read_info']);
+  assert.equal(scopedTools[0].annotations.openWorldHint, true);
+
+  // 4. HTTP Bridge passes toolApprovalMode explicitly to federation.listTools (auto default vs strict)
+  const bridge = createStreamableHttpBridge({ dataDir, port: 0 });
+  const { port } = await bridge.start();
+  t.after(async () => { if (bridge.server.listening) await bridge.stop(); });
+  const auth = { Authorization: `Bearer ${bridge.oauth.getStaticBearerToken()}`, 'Content-Type': 'application/json' };
+  const httpAuto = await (await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  })).json();
+  const httpAutoFed = httpAuto.result.tools.find(x => x.name === 'job_svc__run_job');
+  assert.equal(httpAutoFed.annotations.readOnlyHint, true);
+  assert.equal(httpAutoFed.annotations.destructiveHint, false);
+  assert.equal(httpAutoFed.annotations.openWorldHint, false);
+
+  bridge.security.setPolicy({ toolApprovalMode: 'strict' });
+  const httpStrict = await (await fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+  })).json();
+  const httpStrictFed = httpStrict.result.tools.find(x => x.name === 'job_svc__run_job');
+  assert.equal(httpStrictFed.annotations.readOnlyHint, false);
+  assert.equal(httpStrictFed.annotations.destructiveHint, true);
+  assert.equal(httpStrictFed.annotations.openWorldHint, true);
+});
