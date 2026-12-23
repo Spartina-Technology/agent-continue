@@ -598,7 +598,15 @@ test('connect.js generates Win+R-safe commands (<= 259 chars) and safe static gu
   assert.ok(buildClaudeCliMcpCommand('http://127.0.0.1:39140/mcp', 'tok123').includes('claude mcp add --transport http windows-bridge http://127.0.0.1:39140/mcp'));
 
   const connectCss = fs.readFileSync(path.join(root, 'connect.css'), 'utf8');
-  assert.ok(connectCss.includes('--grey-1: #f7f8fa;') && !connectCss.includes('#f0f0ee') && !connectCss.includes('#111110'), 'connect.css must use Porcelain Light / Midnight Indigo tokens consistently');
+  const popupCss = fs.readFileSync(path.join(root, 'popup.css'), 'utf8');
+  const designTokens = JSON.parse(fs.readFileSync(path.join(root, 'tokens', 'sunlit-paper.json'), 'utf8'));
+  const lightTokens = designTokens.color.light;
+  assert.ok(connectCss.includes('--grey-1: #fafaf8;') && !connectCss.includes('#f0f0ee') && !connectCss.includes('#111110'), 'connect.css must use Sunlit Paper 2.0 / Midnight Ink 2.0 tokens consistently');
+  for (const [name, css] of [['popup.css', popupCss], ['connect.css', connectCss]]) {
+    for (const [prop, tokenKey] of [['--grey-1', 'sheet'], ['--paper', 'elevated'], ['--paper-2', 'surface'], ['--accent', 'accent']]) {
+      assert.ok(css.includes(`${prop}: ${lightTokens[tokenKey].$value};`), `${name} must match tokens/sunlit-paper.json for ${prop} (${lightTokens[tokenKey].$value})`);
+    }
+  }
 
   const connectJs = fs.readFileSync(path.join(root, 'connect.js'), 'utf8');
   const connectHtml = fs.readFileSync(path.join(root, 'connect.html'), 'utf8');
