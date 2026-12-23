@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { legacyStartArgs, replaceLocalBridge, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
+import { legacyStartArgs, replaceSupervisedBridge, verifyUpgradePair } from '../bridge/bridge-launcher.mjs';
 import { assertMcpScopeCompatibility } from '../bridge/mcp-stdio-launcher.mjs';
 import { REQUIRED_RELEASE_FILES, stageImmutableRelease, verifyImmutableReleaseDir,
   activateImmutableRelease, rollbackImmutableRelease, resolveActiveRelease } from '../bridge/release-manager.mjs';
@@ -20,10 +20,18 @@ test('one saved read-only grant survives refused downgrade, rollback and reactiv
   const sourceMcpPath = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
   const legacy = path.join(root, 'legacy.mjs');
   fs.writeFileSync(legacy, fs.readFileSync(sourceMcpPath, 'utf8').replace('WORKSPACE_READ_ONLY_V1 = true', 'WORKSPACE_READ_ONLY_V1 = false'));
-  const stage = (version, source = sourceMcpPath) => stageImmutableRelease({
-    installDir, version, sourceBridgeDir:fileURLToPath(new URL('../bridge/', import.meta.url)),
-    sourceMcpPath:source
-  }).releaseId;
+  const stage = (version, source = sourceMcpPath) => {
+    const sourceBridge = path.join(root, `bridge-${version}`);
+    fs.cpSync(fileURLToPath(new URL('../bridge/', import.meta.url)), sourceBridge, { recursive: true });
+    const serverFile = path.join(sourceBridge, 'streamable-http-server.mjs');
+    fs.writeFileSync(serverFile, fs.readFileSync(serverFile, 'utf8').replace(/const BRIDGE_VERSION = '[^']+';/, `const BRIDGE_VERSION = '${version}';`));
+    const stagedMcp = path.join(root, `mcp-${version}.mjs`);
+    fs.copyFileSync(source, stagedMcp);
+    fs.writeFileSync(stagedMcp, fs.readFileSync(stagedMcp, 'utf8').replace(/export const SERVER_VERSION = '[^']+';/, `export const SERVER_VERSION = '${version}';`));
+    return stageImmutableRelease({
+      installDir, version, sourceBridgeDir: sourceBridge, sourceMcpPath: stagedMcp,
+    }).releaseId;
+  };
   const old = stage('0.0.1', legacy);
   const first = stage('0.0.2');
   const next = stage('0.0.3');
@@ -157,7 +165,7 @@ test('handoff requires two intact releases and the actual running fallback', asy
     assert.throws(scoped, error => /launcher_workspace_upgrade_required/.test(error.stderr));
     const child = {spawnargs:[process.execPath, path.join(root,'launcher','bridge-launcher.mjs'),
       'start','--mode','local','--port','39140','--data-dir',root,'--workspace-read-only']};
-    await assert.rejects(replaceLocalBridge(child,root,'old','next',39140), /launcher_workspace_upgrade_required/);
+    await assert.rejects(replaceSupervisedBridge(child,root,'old','next',39140), /launcher_workspace_upgrade_required/);
     assert.equal(fs.existsSync(path.join(root,'bridge-config.json')), false);
   }
   stage('current','next',true);

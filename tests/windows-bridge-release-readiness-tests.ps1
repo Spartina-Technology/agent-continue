@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $definitionPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'bridge\Install-WindowsBridge.ps1'
 $ast = [Management.Automation.Language.Parser]::ParseFile($definitionPath, [ref]$null, [ref]$null)
-foreach ($name in 'Get-BridgeDaemonObservation','Test-BridgeSameDaemonObservation','Start-BridgeDaemonWithVerifiedIdentity','Assert-BridgeNonReparseDirectoryIfExists','Publish-BridgeCompatibilityTree','Assert-BridgePayloadUpdateAllowed','Select-BridgeInstallerStartup','Assert-BridgeImmutableStartupTarget') {
+foreach ($name in 'Get-BridgeDaemonObservation','Test-BridgeSameDaemonObservation','Start-BridgeDaemonWithVerifiedIdentity','Assert-BridgeNonReparseDirectoryIfExists','Publish-BridgeCompatibilityTree','Assert-BridgePayloadUpdateAllowed','Select-BridgeInstallerStartup','Assert-BridgeImmutableStartupTarget','Test-NodeBinaryVersion') {
   $node = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name }, $true)
   if (-not $node) { throw "Missing production definition: $name" }
   . ([scriptblock]::Create($node.Extent.Text))
@@ -9,6 +9,23 @@ foreach ($name in 'Get-BridgeDaemonObservation','Test-BridgeSameDaemonObservatio
 
 function Assert-Fixture([bool]$Condition, [string]$Label) {
   if (-not $Condition) { throw "Fixture failed: $Label" }
+}
+
+$nodeFixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('ac-node-version-fixture-' + [Guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $nodeFixtureRoot
+function New-NodeVersionFixture([string]$Version) {
+  $path = Join-Path $nodeFixtureRoot ('node-' + $Version + '.cmd')
+  [IO.File]::WriteAllText($path, "@echo off`r`necho $Version`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+  return $path
+}
+try {
+  Assert-Fixture (-not (Test-NodeBinaryVersion (New-NodeVersionFixture '21.9.0'))) 'Node 21 is rejected'
+  Assert-Fixture (-not (Test-NodeBinaryVersion (New-NodeVersionFixture '22.12.0'))) 'Node 22.12 is rejected'
+  Assert-Fixture (Test-NodeBinaryVersion (New-NodeVersionFixture '22.13.0')) 'Node 22.13 is accepted'
+  Assert-Fixture (Test-NodeBinaryVersion (New-NodeVersionFixture '23.0.0')) 'Node 23 is accepted'
+  Assert-Fixture (-not (Test-NodeBinaryVersion (Join-Path $nodeFixtureRoot 'missing.exe'))) 'missing Node is rejected'
+} finally {
+  Remove-Item -LiteralPath $nodeFixtureRoot -Recurse -Force
 }
 
 $policy = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Test-BridgeReadOnlyManifest' }, $true)
@@ -39,7 +56,7 @@ $activation = $ast.Find({ param($n) $n -is [Management.Automation.Language.Funct
 }
 $effectiveMode = 'openai'
 $OpenAIProfile = 'fixture'
-$launcherArgLine = 'fixture-immutable-launcher'
+$launcherArgLine = 'fixture-immutable-launcher --supervisor'
 $launcherCliEntry = Join-Path (Split-Path -Parent $PSScriptRoot) 'bridge\bridge-launcher.mjs'
 $argLine = 'fixture-only'
 $started = [datetime]::new(2026,1,1,12,0,0,400,[DateTimeKind]::Utc)
@@ -47,7 +64,7 @@ $script:receiptAt = '2026-01-01T12:00:00.401Z'
 
 function Read-BridgeRuntimeFile([string]$Path) {
   if ($Path.EndsWith('local-control-token.txt')) { return 'fixture' }
-  return (@{ port=$Port; pid=12345; updatedAt=$script:receiptAt } | ConvertTo-Json -Compress)
+  return (@{ port=$Port; pid=12345; supervisorPid=12346; updatedAt=$script:receiptAt } | ConvertTo-Json -Compress)
 }
 function Get-NetTCPConnection {
   [CmdletBinding()] param()
@@ -55,7 +72,12 @@ function Get-NetTCPConnection {
 }
 function Get-Process {
   [CmdletBinding()] param([int]$Id)
-  [pscustomobject]@{ Id=$Id; Path=$nodeExe; StartTime=$started; HasExited=$false }
+  $start = if ($Id -eq 12346) { $started.AddSeconds(-1) } else { $started }
+  [pscustomobject]@{ Id=$Id; Path=$nodeExe; StartTime=$start; HasExited=$false }
+}
+function Get-CimInstance {
+  [CmdletBinding()] param([string]$ClassName, [string]$Filter)
+  [pscustomobject]@{ ProcessId=12345; ParentProcessId=12346 }
 }
 function Invoke-RestMethod {
   [CmdletBinding()]
@@ -64,7 +86,7 @@ function Invoke-RestMethod {
   return $script:identity
 }
 
-$script:identity = [pscustomobject]@{ ok=$true; pid=12345; port=$Port; dataDir=$InstallDir; mode='openai'; profile='fixture'; releaseId=$expected }
+$script:identity = [pscustomobject]@{ ok=$true; pid=12345; supervisorPid=12346; port=$Port; dataDir=$InstallDir; mode='openai'; profile='fixture'; releaseId=$expected }
 $matched = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 Assert-Fixture ($matched.State -eq 'Authenticated' -and $matched.ReleaseId -ceq $expected) 'preserve exact authenticated release ID'
 $script:identity.releaseId = $older
@@ -97,9 +119,9 @@ function Start-Process {
   Assert-Fixture ($ArgumentList -ceq $launcherArgLine) 'fresh launch takes only the immutable launcher'
   $script:launchCount++
   if ($script:launchCount -le $script:failedStarts) {
-    return [pscustomobject]@{Id=12345; HasExited=$true; ExitCode=42}
+    return [pscustomobject]@{Id=12346; HasExited=$true; ExitCode=42}
   }
-  return [pscustomobject]@{Id=12345; HasExited=$false}
+  return [pscustomobject]@{Id=12346; HasExited=$false}
 }
 function Set-FixtureObservations([object[]]$Entries) {
   $script:observations = [Collections.Queue]::new()

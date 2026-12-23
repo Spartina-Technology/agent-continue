@@ -2108,7 +2108,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.__faRadioEvents), ['radio:always', 'confirm']);
   });
 
-  await scenario('fullAutoApproval decision cards pick recommended, else first non-deny/wait/defer/other, and allow release-bundled options', async ({ page, args }) => {
+  await scenario('fullAutoApproval decision cards pick the first safe option in visual order and allow release-bundled options', async ({ page, args }) => {
     const renderDecision = async (msgId, text, options) => {
       await page.evaluate(({ msgId, text, options }) => {
         const conv = document.getElementById('conversation');
@@ -2150,13 +2150,33 @@ try {
     assert.equal(d1On.optionCount, 4);
     assert.deepEqual(await page.evaluate(() => window.__decClicks), ['Use approach Alpha']);
 
-    // 2. Single recommended option wins even when not first
+    // 2. Recommended does not outrank the first safe option after wait/defer/deny/other exclusions
     await renderDecision('acct~dot~Msg~d2', '请选择接下来怎么处理？', ['先等我确认', '方案一：临时跳过', '方案二：完整修复（推荐）', '其他...']);
     const d2On = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-d2-on' });
     assert.equal(d2On.diagnosticCode, 'decision-policy-acted', JSON.stringify(d2On));
-    assert.deepEqual(await page.evaluate(() => window.__decClicks), ['方案二：完整修复（推荐）']);
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), ['方案一：临时跳过']);
 
-    // 3. Release-bundled option allowed in fullAutoApproval even without verified context or allow-after-verified policy
+    // 3. Visual top-to-bottom order wins even when DOM order is reversed
+    await page.evaluate(() => {
+      const conv = document.getElementById('conversation');
+      conv.innerHTML = '';
+      window.__decClicks = [];
+      const u = document.createElement('article');
+      u.className = 'message-row self';
+      u.dataset.messageId = 'acct~dot~Msg~u-visual';
+      u.innerHTML = '<div class="message-body" data-message-id="acct~dot~Msg~u-visual">Continue task</div>';
+      const a = document.createElement('article');
+      a.className = 'message-row';
+      a.dataset.messageId = 'acct~dot~Msg~d-visual';
+      a.innerHTML = '<div class="message-body" data-message-id="acct~dot~Msg~d-visual"><p>Which option should I use next?</p><div style="position:relative;height:120px"><button type="button" style="position:absolute;top:80px;left:0">Visual second</button><button type="button" style="position:absolute;top:10px;left:0">Visual first</button></div></div>';
+      a.querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => window.__decClicks.push(btn.textContent)));
+      conv.append(u, a);
+    });
+    const dVisual = await page.evaluate(pageAction, { ...args, mode: 'check', fullAutoApproval: true, runId: 'fa-visual-order' });
+    assert.equal(dVisual.diagnosticCode, 'decision-policy-acted', JSON.stringify(dVisual));
+    assert.deepEqual(await page.evaluate(() => window.__decClicks), ['Visual first']);
+
+    // 4. Release-bundled option allowed in fullAutoApproval even without verified context or allow-after-verified policy
     await renderDecision('acct~dot~Msg~d3', 'Grammarly 插件目前未连接。这次是先用本地校对后正式上线，还是等我的 Grammarly 账号？', ['本地校对后正式上线', '等我的 Grammarly 账号']);
     const d3Off = await page.evaluate(pageAction, {
       ...args, mode: 'check', fullAutoApproval: false,

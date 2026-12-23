@@ -547,8 +547,7 @@ test('profile review banner distinguishes a held connection from an offline tunn
 });
 
 test('connect.js generates Win+R-safe commands (<= 259 chars) and safe static guards', () => {
-  const version = JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8')).version;
-  const base = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v'+version+'/';
+  const base = 'https://github.com/Spartina-Technology/agent-continue/releases/latest/download/';
   assert.equal(INSTALL_PS1_URL,base+'install-bridge.ps1');
   assert.equal(BRIDGE_ZIP_URL,base+'agent-continue-windows-bridge.zip');
   assert.ok(fs.readFileSync(path.join(root,'connect.html'),'utf8').includes('href="'+BRIDGE_ZIP_URL+'"'));
@@ -556,10 +555,10 @@ test('connect.js generates Win+R-safe commands (<= 259 chars) and safe static gu
     const code = generatePairCode();
     assert.match(code, /^[A-Za-z0-9_-]{32}$/);
     const cmd = buildInstallCommand(code);
-    assert.ok(cmd.includes("$env:AC_GUIDE='"+version+"'"));
+    assert.ok(!cmd.includes('AC_GUIDE'), 'source candidates must not pin a nonexistent Bridge release');
     assert.ok(cmd.includes(INSTALL_PS1_URL));
     const fallback = buildCmdInstallerScript(code);
-    assert.ok(fallback.includes('set "AC_GUIDE='+version+'"'));
+    assert.ok(!fallback.includes('AC_GUIDE'), 'CMD fallback must use the latest formal Bridge release');
     assert.ok(fallback.includes(INSTALL_PS1_URL));
     assert.ok(cmd.length <= 259, `Command too long for Win+R: ${cmd.length}`);
     assert.ok(cmd.startsWith('powershell -NoP -EP Bypass -c "'));

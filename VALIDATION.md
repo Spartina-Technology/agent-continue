@@ -1,5 +1,15 @@
 # Validation and Evidence Boundaries
 
+## 6.0.0 release evidence, December 23, 2026
+
+- **Version parity**: `python scripts/check_version_parity.py --expected 6.0.0` must pass across manifest, package/lock, Bridge, MCP, installer, and public-site identity.
+- **Auto-update unit evidence**: `node --test bridge/auto-update.test.mjs bridge/release-transaction.test.mjs bridge/supervisor-launcher.test.mjs` covers formal Release selection, checksum/download/ZIP validation, state/control files, immutable staging, journal recovery, supervisor lifecycle, and local Bridge restart.
+- **Handoff evidence**: `node --test bridge/immutable-upgrade.test.mjs` covers pointer CAS, held-fence publication, idle handoff, candidate failure, prior-release restart, and legacy rollback compatibility.
+- **Packaging evidence**: Bridge ZIP must contain `bridge/auto-update.mjs` and `bridge/release-policy.json`; trusted launcher shims must include the supervisor, updater, release manager, event helper, and MCP security helper.
+- **Observed local gates (2026-12-23)**: `npm run check` passed 449/449 Bridge/runtime tests plus syntax checks; Python packaging/workflow tests passed 84/84; version parity passed for `6.0.0`; Bridge upgrade-pair tests passed 5/5; Windows readiness fixtures passed, including Node `22.12.0` rejection and `22.13.0` acceptance; public documentation contracts passed 20/20; engineering diagram/public-site tests passed 16/16; CWS Pure and Chromium compatibility checks passed, with the Firefox binary check skipped because Firefox is not installed on this host; offline PDF vendor checks passed 5/5.
+- **Known baseline limitations**: the broader Dot adapter suite remains 126/127 because the pre-existing ProseMirror decorative-node scenario fails outside the changed paths; the broader Connect MV3 suite remains 62/64 because two pre-existing browser-state scenarios fail outside the install-URL change. These are not reported as green.
+- **Live acceptance**: real ChatGPT/Dot client reads, production Bridge upgrade, reboot recovery, and external tunnel behavior remain separate from synthetic tests and must be recorded independently. Status: **NOT VERIFIED**.
+
 ## 5.22.0 source candidate, December 22, 2026
 
 Use the [v5.11.0 Cross-Device & Task Continuity maintainer handoff](docs/handoffs/2026-12-14-v5.11.0-CROSS-DEVICE.zh-CN.md)

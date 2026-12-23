@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 export const RELEASES_DIRNAME = 'releases';
 export const STAGING_DIRNAME = '.staging';
@@ -10,14 +11,30 @@ export const LAUNCHER_DIRNAME = 'launcher';
 export const CURRENT_RELEASE_FILENAME = 'current-release.json';
 export const PREVIOUS_RELEASE_FILENAME = 'previous-release.json';
 export const RELEASE_MANIFEST_FILENAME = 'release-manifest.json';
+export const RELEASE_POLICY_FILENAME = 'release-policy.json';
+export const RELEASE_POLICY_PATH = `bridge/${RELEASE_POLICY_FILENAME}`;
+export const UPGRADE_TRANSACTION_FILENAME = 'upgrade-transaction.json';
 export const RELEASE_SCHEMA_VERSION = 1;
 export const RELEASE_CAPABILITY = 'immutable-release-v1';
+export const UPGRADE_TRANSACTION_SCHEMA_VERSION = 1;
+export const UPGRADE_TRANSACTION_PHASES = Object.freeze([
+  'preparing',
+  'published',
+  'old-exited',
+  'candidate-starting',
+  'authenticated',
+  'committed',
+  'rolled-back',
+  'failed',
+]);
 export const RELEASE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 export const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 export const MAX_POINTER_BYTES = 8192;
 export const MAX_MANIFEST_BYTES = 65536;
+export const MAX_UPGRADE_TRANSACTION_BYTES = 65536;
 
 export const REQUIRED_BRIDGE_FILES = Object.freeze([
+  'auto-update.mjs',
   'bridge-events.mjs',
   'bridge-launcher.mjs',
   'continuity-diagnostics.mjs',
@@ -28,6 +45,7 @@ export const REQUIRED_BRIDGE_FILES = Object.freeze([
   'one-click-engine.mjs',
   'public-endpoint.mjs',
   'release-manager.mjs',
+  'release-policy.json',
   'streamable-http-server.mjs',
   'tunnel-supervisor.mjs',
   'upstream-mcp-federation.mjs',
@@ -292,8 +310,8 @@ export function writeJsonAtomic(filePath, value, options = {}) {
   return body;
 }
 
-export function computeReleaseId({ version = '5.22.0', filesSha256 = {}, bundleSha256 = '' } = {}) {
-  const cleanVer = String(version || '5.22.0').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
+export function computeReleaseId({ version = '6.0.0', filesSha256 = {}, bundleSha256 = '' } = {}) {
+  const cleanVer = String(version || '6.0.0').trim().replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 32) || '0.0.0';
   let digest = '';
   if (typeof bundleSha256 === 'string' && SHA256_HEX_RE.test(bundleSha256.trim().toLowerCase())) {
     digest = bundleSha256.trim().toLowerCase();
@@ -317,6 +335,119 @@ function validateRelativeReleaseFile(rel) {
   }
   const parts = rel.split('/');
   return parts.every(part => part && part !== '.' && part !== '..');
+}
+
+function parseReleasePolicyFile(filePath) {
+  if (!isRegularNonSymlinkFile(filePath, 4096)) {
+    throw new Error('BRIDGE_STAGE_POLICY_INVALID');
+  }
+  let policy;
+  try {
+    policy = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    throw new Error('BRIDGE_STAGE_POLICY_INVALID');
+  }
+  const keys = Object.keys(policy || {}).sort();
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy)
+      || !isDeepStrictEqual(keys, ['autoUpdateAllowMajor', 'requiresInstallerUpgrade', 'stateSchemaVersion'])
+      || !Number.isInteger(policy.stateSchemaVersion) || policy.stateSchemaVersion < 1
+      || typeof policy.autoUpdateAllowMajor !== 'boolean'
+      || typeof policy.requiresInstallerUpgrade !== 'boolean') {
+    throw new Error('BRIDGE_STAGE_POLICY_INVALID');
+  }
+  return policy;
+}
+
+function isReleasePointerObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return value.schemaVersion === RELEASE_SCHEMA_VERSION
+    && typeof value.releaseId === 'string' && RELEASE_ID_RE.test(value.releaseId)
+    && value.relativeRoot === `${RELEASES_DIRNAME}/${value.releaseId}`
+    && typeof value.manifestSha256 === 'string' && SHA256_HEX_RE.test(value.manifestSha256)
+    && typeof value.version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value.version);
+}
+
+function normalizeReleaseManifest(manifest, releaseId) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
+      || manifest.schemaVersion !== RELEASE_SCHEMA_VERSION
+      || manifest.releaseId !== releaseId
+      || typeof manifest.version !== 'string'
+      || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(manifest.version)
+      || !manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) {
+    return { ok: false, error: 'manifest_invalid' };
+  }
+  const policyKeys = ['stateSchemaVersion', 'autoUpdateAllowMajor', 'requiresInstallerUpgrade', 'releasePolicySha256'];
+  const presentPolicyKeys = policyKeys.filter(key => Object.hasOwn(manifest, key));
+  const isNewSchema = presentPolicyKeys.length > 0;
+  if (isNewSchema) {
+    const allowed = new Set([
+      'schemaVersion', 'releaseId', 'version', 'capability', 'bundleSha256',
+      'workspacePolicyVersion', 'files', ...policyKeys,
+    ]);
+    if (presentPolicyKeys.length !== policyKeys.length
+        || Object.keys(manifest).some(key => !allowed.has(key))
+        || manifest.capability !== RELEASE_CAPABILITY
+        || typeof manifest.bundleSha256 !== 'string'
+        || !(manifest.bundleSha256 === '' || SHA256_HEX_RE.test(manifest.bundleSha256))
+        || !Number.isInteger(manifest.stateSchemaVersion) || manifest.stateSchemaVersion < 1
+        || typeof manifest.autoUpdateAllowMajor !== 'boolean'
+        || typeof manifest.requiresInstallerUpgrade !== 'boolean'
+        || typeof manifest.releasePolicySha256 !== 'string' || !SHA256_HEX_RE.test(manifest.releasePolicySha256)) {
+      return { ok: false, error: 'manifest_invalid' };
+    }
+    if (manifest.files[RELEASE_POLICY_PATH] !== manifest.releasePolicySha256) {
+      return { ok: false, error: 'manifest_policy_hash_mismatch' };
+    }
+  } else if (!/^5\./.test(manifest.version)) {
+    return { ok: false, error: 'manifest_invalid' };
+  }
+  if (Object.hasOwn(manifest, 'workspacePolicyVersion') && manifest.workspacePolicyVersion !== 1) {
+    return { ok: false, error: 'manifest_invalid' };
+  }
+  if (Object.hasOwn(manifest, 'bundleSha256') && typeof manifest.bundleSha256 !== 'string') {
+    return { ok: false, error: 'manifest_invalid' };
+  }
+  if (Object.hasOwn(manifest, 'createdAt') && typeof manifest.createdAt !== 'string') {
+    return { ok: false, error: 'manifest_invalid' };
+  }
+  return {
+    ok: true,
+    manifest: {
+      ...manifest,
+      capability: manifest.capability ?? RELEASE_CAPABILITY,
+      bundleSha256: manifest.bundleSha256 ?? '',
+      stateSchemaVersion: manifest.stateSchemaVersion ?? 1,
+      autoUpdateAllowMajor: manifest.autoUpdateAllowMajor ?? false,
+      requiresInstallerUpgrade: manifest.requiresInstallerUpgrade ?? false,
+      releasePolicySha256: manifest.releasePolicySha256 ?? '',
+    },
+  };
+}
+
+function verifyPointerRelease({
+  installDir,
+  pointer,
+  requiredFiles = CORE_RELEASE_ENTRYPOINT_FILES,
+  platform = process.platform,
+  requireLabels = false,
+} = {}) {
+  const verified = verifyImmutableReleaseDir(installDir, pointer.releaseId, {
+    requiredFiles,
+    expectedManifestSha256: pointer.manifestSha256,
+    platform,
+  });
+  if (!verified.ok) return verified;
+  if (pointer.version !== verified.manifest.version) {
+    return { ok: false, error: 'pointer_version_mismatch', detail: 'Pointer version does not match the verified manifest.' };
+  }
+  const encodedVersion = /^(\d+\.\d+\.\d+)-[a-f0-9]{12}$/.exec(pointer.releaseId)?.[1];
+  if (encodedVersion && encodedVersion !== pointer.version) {
+    return { ok: false, error: 'release_id_version_mismatch', detail: 'Release ID does not match the verified version.' };
+  }
+  if (requireLabels && inspectReleaseLabels(verified).state !== 'LabelsMatch') {
+    return { ok: false, error: 'label_mismatch', detail: 'Bridge and MCP labels do not uniquely match the verified release.' };
+  }
+  return verified;
 }
 
 export function verifyImmutableReleaseDir(installDir, releaseId, {
@@ -358,12 +489,11 @@ export function verifyImmutableReleaseDir(installDir, releaseId, {
   if (expectedManifestSha256 && actualManifestSha !== String(expectedManifestSha256).toLowerCase()) {
     return { ok: false, error: 'manifest_hash_mismatch', detail: 'release-manifest.json digest does not match pointer.' };
   }
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)
-    || manifest.schemaVersion !== RELEASE_SCHEMA_VERSION
-    || manifest.releaseId !== releaseId
-    || !manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) {
-    return { ok: false, error: 'manifest_invalid', detail: 'release-manifest.json failed schema validation.' };
+  const normalized = normalizeReleaseManifest(manifest, releaseId);
+  if (!normalized.ok) {
+    return { ok: false, error: normalized.error, detail: 'release-manifest.json failed schema validation.' };
   }
+  manifest = normalized.manifest;
 
   const fileList = Array.isArray(requiredFiles) && requiredFiles.length > 0
     ? requiredFiles
@@ -392,6 +522,20 @@ export function verifyImmutableReleaseDir(installDir, releaseId, {
     const actualHash = computeFileSha256(fullPath);
     if (actualHash !== expectedHash) {
       return { ok: false, error: 'release_file_hash_mismatch', detail: `SHA-256 mismatch for ${rel}` };
+    }
+  }
+
+  if (manifest.releasePolicySha256) {
+    let policy;
+    try {
+      policy = parseReleasePolicyFile(path.join(realReleaseDir, ...RELEASE_POLICY_PATH.split('/')));
+    } catch {
+      return { ok: false, error: 'release_policy_invalid', detail: 'release-policy.json failed schema validation.' };
+    }
+    if (policy.stateSchemaVersion !== manifest.stateSchemaVersion
+        || policy.autoUpdateAllowMajor !== manifest.autoUpdateAllowMajor
+        || policy.requiresInstallerUpgrade !== manifest.requiresInstallerUpgrade) {
+      return { ok: false, error: 'manifest_policy_mismatch', detail: 'Release policy does not match the immutable manifest.' };
     }
   }
 
@@ -431,12 +575,7 @@ export function readReleasePointer(installDir, filename = CURRENT_RELEASE_FILENA
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { exists: true, valid: false, pointer: null, error: 'pointer_invalid_shape' };
   }
-  const { schemaVersion, releaseId, relativeRoot, manifestSha256, version } = parsed;
-  if (schemaVersion !== RELEASE_SCHEMA_VERSION
-    || typeof releaseId !== 'string' || !RELEASE_ID_RE.test(releaseId)
-    || relativeRoot !== `${RELEASES_DIRNAME}/${releaseId}`
-    || typeof manifestSha256 !== 'string' || !SHA256_HEX_RE.test(manifestSha256)
-    || typeof version !== 'string' || !version.trim()) {
+  if (!isReleasePointerObject(parsed)) {
     return { exists: true, valid: false, pointer: null, error: 'pointer_invalid_fields' };
   }
   return { exists: true, valid: true, pointer: parsed, error: null };
@@ -494,12 +633,18 @@ export function stageImmutableRelease({
   installDir,
   sourceBridgeDir,
   sourceMcpPath,
-  version = '5.22.0',
+  version = '6.0.0',
   bundleSha256 = '',
   releaseId = '',
   requiredFiles = REQUIRED_RELEASE_FILES,
   platform = process.platform,
 } = {}) {
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(String(version))) {
+    throw new Error('BRIDGE_STAGE_INVALID_VERSION');
+  }
+  if (!Array.isArray(requiredFiles) || !requiredFiles.includes(RELEASE_POLICY_PATH)) {
+    throw new Error('BRIDGE_STAGE_POLICY_MISSING');
+  }
   assertNonSymlinkIfExists(installDir, 'BRIDGE_INSTALL_DIR_INVALID');
   fs.mkdirSync(installDir, { recursive: true });
   const releasesRoot = path.join(installDir, RELEASES_DIRNAME);
@@ -513,6 +658,7 @@ export function stageImmutableRelease({
 
   try {
     const filesSha256 = {};
+    let releasePolicy = null;
     for (const rel of requiredFiles) {
       if (!validateRelativeReleaseFile(rel)) {
         throw new Error(`BRIDGE_STAGE_INVALID_PATH: ${rel}`);
@@ -532,6 +678,7 @@ export function stageImmutableRelease({
       fs.mkdirSync(path.dirname(dstPath), { recursive: true });
       fs.copyFileSync(srcPath, dstPath);
       filesSha256[rel] = computeFileSha256(dstPath);
+      if (rel === RELEASE_POLICY_PATH) releasePolicy = parseReleasePolicyFile(dstPath);
     }
 
     const effectiveReleaseId = releaseId
@@ -547,13 +694,16 @@ export function stageImmutableRelease({
     const manifestObj = {
       schemaVersion: RELEASE_SCHEMA_VERSION,
       releaseId: effectiveReleaseId,
-      version: String(version || '5.22.0'),
+      version: String(version || '6.0.0'),
       capability: RELEASE_CAPABILITY,
       ...(readOnlySupport ? {workspacePolicyVersion:1} : {}),
       bundleSha256: SHA256_HEX_RE.test(String(bundleSha256 || '').toLowerCase())
         ? String(bundleSha256).toLowerCase()
         : '',
-      createdAt: new Date().toISOString(),
+      stateSchemaVersion: releasePolicy.stateSchemaVersion,
+      autoUpdateAllowMajor: releasePolicy.autoUpdateAllowMajor,
+      requiresInstallerUpgrade: releasePolicy.requiresInstallerUpgrade,
+      releasePolicySha256: filesSha256[RELEASE_POLICY_PATH],
       files: filesSha256,
     };
     const manifestBody = JSON.stringify(manifestObj, null, 2) + '\n';
@@ -572,6 +722,12 @@ export function stageImmutableRelease({
         if (existing.manifest.files[rel] !== filesSha256[rel]) {
           throw new Error(`BRIDGE_RELEASE_INTEGRITY_MISMATCH: Existing release '${effectiveReleaseId}' differs on ${rel}.`);
         }
+      }
+      if (existing.manifest.releasePolicySha256 !== filesSha256[RELEASE_POLICY_PATH]
+          || existing.manifest.stateSchemaVersion !== releasePolicy.stateSchemaVersion
+          || existing.manifest.autoUpdateAllowMajor !== releasePolicy.autoUpdateAllowMajor
+          || existing.manifest.requiresInstallerUpgrade !== releasePolicy.requiresInstallerUpgrade) {
+        throw new Error(`BRIDGE_RELEASE_INTEGRITY_MISMATCH: Existing release '${effectiveReleaseId}' has a different release policy.`);
       }
       return {
         ok: true,
@@ -618,49 +774,730 @@ function restoreReleasePointer(installDir, filename, expected) {
       }
     }
     const observed = readReleasePointer(installDir, filename);
-    if (expected ? observed.valid && observed.pointer.releaseId === expected.releaseId &&
-        observed.pointer.manifestSha256 === expected.manifestSha256 : !observed.exists) return;
+    if (expected ? observed.valid && isDeepStrictEqual(observed.pointer, expected) : !observed.exists) return;
   } catch {
     // Keep filesystem paths out of the reported failure.
   }
   throw new Error(`BRIDGE_RELEASE_ROLLBACK_FAILED: Could not confirm restoration of ${filename}.`);
 }
 
-// Publication owns the install fence. Release it before the child can request rollback.
-export async function activateSupervisedLocalRelease({ child, observeDaemon, ...options }) {
-  const { replaceLocalBridge } = await import('./bridge-launcher.mjs');
-  const live = await observeDaemon();
-  if (!child?.connected || child.exitCode !== null || live?.state !== 'Authenticated' ||
-      !Number.isInteger(child.pid) || live.pid !== child.pid || !live.releaseId ||
-      !Number.isInteger(live.port) || live.port < 1 || live.port > 65535) {
-    return { ok:false, state:'unverified', child };
+function readJsonForCas(filePath, maxBytes) {
+  let st;
+  try {
+    st = fs.lstatSync(filePath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, valid: true, value: null };
+    return { exists: true, valid: false, value: null };
   }
-  const publication = await activateImmutableRelease({
-    ...options, rollbackOnFailure:true,
-    observeDaemon: async () => {
-      const current = await observeDaemon();
-      if (!child.connected || current?.state !== 'Authenticated' || current.pid !== live.pid ||
-          current.port !== live.port || current.releaseId !== live.releaseId) {
-        throw new Error('BRIDGE_HANDOFF_DAEMON_CHANGED');
-      }
-      return current;
-    },
+  if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > maxBytes) {
+    return { exists: true, valid: false, value: null };
+  }
+  try {
+    return { exists: true, valid: true, value: JSON.parse(fs.readFileSync(filePath, 'utf8')) };
+  } catch {
+    return { exists: true, valid: false, value: null };
+  }
+}
+
+function casMatches(observed, expected) {
+  if (expected === null) return observed.valid && !observed.exists;
+  return observed.valid && observed.exists && isDeepStrictEqual(observed.value, expected);
+}
+
+function writeJsonAtomicCas(filePath, value, expected, { mode = 0o644, maxBytes = MAX_POINTER_BYTES } = {}) {
+  const observed = readJsonForCas(filePath, maxBytes);
+  if (!casMatches(observed, expected)) {
+    throw new Error('BRIDGE_RELEASE_POINTER_STALE');
+  }
+  writeJsonAtomic(filePath, value, { mode });
+  const written = readJsonForCas(filePath, maxBytes);
+  if (!casMatches(written, value)) throw new Error('BRIDGE_RELEASE_POINTER_STALE');
+}
+
+function clearJsonAtomicCas(filePath, expected, { maxBytes = MAX_POINTER_BYTES } = {}) {
+  const observed = readJsonForCas(filePath, maxBytes);
+  if (!casMatches(observed, expected)) throw new Error('BRIDGE_RELEASE_POINTER_STALE');
+  if (!observed.exists) return;
+  try { fs.unlinkSync(filePath); } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (readJsonForCas(filePath, maxBytes).exists) throw new Error('BRIDGE_RELEASE_POINTER_STALE');
+}
+
+function transactionOptions(input) {
+  return typeof input === 'string' ? { installDir: input } : (input || {});
+}
+
+function normalizeUpgradeTransaction(value) {
+  const allowed = new Set([
+    'schemaVersion', 'generation', 'phase', 'priorPointer', 'priorPreviousPointer',
+    'candidateReleaseId', 'candidatePointer', 'createdAt', 'updatedAt',
+    'committedAt', 'rolledBackAt', 'failedAt',
+  ]);
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).some(key => !allowed.has(key))
+      || value.schemaVersion !== UPGRADE_TRANSACTION_SCHEMA_VERSION
+      || !Number.isInteger(value.generation) || value.generation < 0
+      || !UPGRADE_TRANSACTION_PHASES.includes(value.phase)
+      || !(value.priorPointer === null || isReleasePointerObject(value.priorPointer))
+      || !(value.priorPreviousPointer === null || isReleasePointerObject(value.priorPreviousPointer))
+      || typeof value.candidateReleaseId !== 'string' || !RELEASE_ID_RE.test(value.candidateReleaseId)
+      || !isReleasePointerObject(value.candidatePointer)
+      || value.candidatePointer.releaseId !== value.candidateReleaseId
+      || typeof value.createdAt !== 'string' || !Number.isFinite(Date.parse(value.createdAt))
+      || typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt))) {
+    return { ok: false, error: 'transaction_invalid' };
+  }
+  for (const key of ['committedAt', 'rolledBackAt', 'failedAt']) {
+    if (Object.hasOwn(value, key) && (typeof value[key] !== 'string' || !Number.isFinite(Date.parse(value[key])))) {
+      return { ok: false, error: 'transaction_invalid' };
+    }
+  }
+  return { ok: true, transaction: value };
+}
+
+export async function readUpgradeTransaction(input = {}) {
+  const { installDir } = transactionOptions(input);
+  const filePath = path.join(installDir, UPGRADE_TRANSACTION_FILENAME);
+  const observed = readJsonForCas(filePath, MAX_UPGRADE_TRANSACTION_BYTES);
+  if (!observed.exists) return { exists: false, valid: false, transaction: null, error: 'not_found' };
+  if (!observed.valid) return { exists: true, valid: false, transaction: null, error: 'transaction_invalid' };
+  const normalized = normalizeUpgradeTransaction(observed.value);
+  if (!normalized.ok) return { exists: true, valid: false, transaction: null, error: normalized.error };
+  return { exists: true, valid: true, transaction: normalized.transaction, error: null };
+}
+
+export async function writeUpgradeTransaction({
+  installDir,
+  transaction,
+  expectedTransaction,
+  expectedGeneration,
+} = {}) {
+  const normalized = normalizeUpgradeTransaction(transaction);
+  if (!normalized.ok) throw new Error(`BRIDGE_UPGRADE_TRANSACTION_INVALID: ${normalized.error}`);
+  let expected = expectedTransaction;
+  if (expected === undefined && expectedGeneration !== undefined) {
+    const current = await readUpgradeTransaction({ installDir });
+    if (!current.valid || current.transaction.generation !== expectedGeneration) {
+      throw new Error('BRIDGE_UPGRADE_TRANSACTION_STALE');
+    }
+    expected = current.transaction;
+  }
+  if (expected === undefined) expected = null;
+  if (expected && typeof expected === 'object' && Object.hasOwn(expected, 'transaction')) expected = expected.transaction;
+  try {
+    writeJsonAtomicCas(path.join(installDir, UPGRADE_TRANSACTION_FILENAME), normalized.transaction, expected, {
+      mode: 0o600,
+      maxBytes: MAX_UPGRADE_TRANSACTION_BYTES,
+    });
+  } catch (err) {
+    if (err?.message === 'BRIDGE_RELEASE_POINTER_STALE') {
+      throw new Error('BRIDGE_UPGRADE_TRANSACTION_STALE');
+    }
+    throw err;
+  }
+  return { ok: true, transaction: normalized.transaction };
+}
+
+export async function clearUpgradeTransaction({ installDir, expectedTransaction, expectedGeneration } = {}) {
+  let expected = expectedTransaction;
+  if (expected === undefined && expectedGeneration !== undefined) {
+    const current = await readUpgradeTransaction({ installDir });
+    if (!current.valid || current.transaction.generation !== expectedGeneration) {
+      throw new Error('BRIDGE_UPGRADE_TRANSACTION_STALE');
+    }
+    expected = current.transaction;
+  }
+  if (expected === undefined) expected = null;
+  if (expected && typeof expected === 'object' && Object.hasOwn(expected, 'transaction')) expected = expected.transaction;
+  try {
+    clearJsonAtomicCas(path.join(installDir, UPGRADE_TRANSACTION_FILENAME), expected, {
+      maxBytes: MAX_UPGRADE_TRANSACTION_BYTES,
+    });
+  } catch (err) {
+    if (err?.message === 'BRIDGE_RELEASE_POINTER_STALE') {
+      throw new Error('BRIDGE_UPGRADE_TRANSACTION_STALE');
+    }
+    throw err;
+  }
+  return { ok: true, cleared: expected !== null };
+}
+
+function verifyPriorPointer(installDir, pointer, { requiredFiles, platform }) {
+  if (pointer === null) return { ok: true };
+  const verified = verifyPointerRelease({ installDir, pointer, requiredFiles, platform });
+  if (!verified.ok) return verified;
+  if (!supportsSavedWorkspace(installDir, verified.manifest)) {
+    return { ok: false, error: 'previous_release_workspace_incompatible' };
+  }
+  return verified;
+}
+
+async function restoreReleasePointerPairUnfenced(options = {}) {
+  const {
+    installDir,
+    priorPointer,
+    priorPreviousPointer,
+    expectedCurrentPointer,
+    expectedPreviousPointer,
+    requiredFiles = CORE_RELEASE_ENTRYPOINT_FILES,
+    platform = process.platform,
+  } = options;
+  if (!Object.hasOwn(options, 'expectedCurrentPointer')
+      || !Object.hasOwn(options, 'expectedPreviousPointer')) {
+    throw new Error('BRIDGE_RELEASE_ROLLBACK_EXPECTATION_REQUIRED');
+  }
+  const prior = verifyPriorPointer(installDir, priorPointer, { requiredFiles, platform });
+  if (!prior.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${prior.error}`);
+  const priorPrevious = verifyPriorPointer(installDir, priorPreviousPointer, { requiredFiles, platform });
+  if (!priorPrevious.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${priorPrevious.error}`);
+
+  const currentPath = path.join(installDir, CURRENT_RELEASE_FILENAME);
+  const previousPath = path.join(installDir, PREVIOUS_RELEASE_FILENAME);
+  try {
+    if (priorPointer === null) clearJsonAtomicCas(currentPath, expectedCurrentPointer);
+    else writeJsonAtomicCas(currentPath, priorPointer, expectedCurrentPointer, { mode: 0o644 });
+    if (priorPreviousPointer === null) clearJsonAtomicCas(previousPath, expectedPreviousPointer);
+    else writeJsonAtomicCas(previousPath, priorPreviousPointer, expectedPreviousPointer, { mode: 0o644 });
+  } catch (err) {
+    if (err?.message === 'BRIDGE_RELEASE_POINTER_STALE') {
+      throw new Error('BRIDGE_RELEASE_ROLLBACK_STALE');
+    }
+    throw err;
+  }
+  const current = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
+  const previous = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
+  if (priorPointer === null ? current.exists : !current.valid || !isDeepStrictEqual(current.pointer, priorPointer)) {
+    throw new Error('BRIDGE_RELEASE_ROLLBACK_FAILED');
+  }
+  if (priorPreviousPointer === null ? previous.exists : !previous.valid || !isDeepStrictEqual(previous.pointer, priorPreviousPointer)) {
+    throw new Error('BRIDGE_RELEASE_ROLLBACK_FAILED');
+  }
+  return { ok: true, activeReleaseId: priorPointer?.releaseId ?? null, previousReleaseId: priorPreviousPointer?.releaseId ?? null };
+}
+
+export async function restoreReleasePointerPair(options = {}) {
+  const { platform = process.platform, tmpDir = os.tmpdir(), fenceHeld = false } = options;
+  const fence = fenceHeld ? null : await acquireSingleInstanceFence({
+    dataDir: options.installDir,
+    scope: 'install',
+    platform,
+    tmpDir,
   });
-  if (!publication.ok) return { ok:false, state:'publication-failed', child, publication };
-  if (live.releaseId === publication.activeReleaseId) return { ok:true, state:'unchanged', child };
-  const result = await replaceLocalBridge(child, options.installDir, live.releaseId,
-    publication.activeReleaseId, live.port, rollbackImmutableRelease);
-  if (!['started','recovered'].includes(result.state)) {
-    return { ok:false, state:result.state, child:result.child ?? child };
+  if (fence && !fence.acquired) throw new Error('BRIDGE_UPGRADE_IN_PROGRESS');
+  try {
+    return await restoreReleasePointerPairUnfenced(options);
+  } finally {
+    if (fence?.acquired) await fence.release();
   }
-  const expected = result.state === 'started' ? publication.activeReleaseId : live.releaseId;
-  let observed;
-  try { observed = await observeDaemon(); } catch { /* Preserve the live child on observation failure. */ }
-  if (observed?.state !== 'Authenticated' || observed.pid !== result.child.pid ||
-      observed.port !== live.port || observed.releaseId !== expected || !result.child.connected) {
-    return { ok:false, state:'unverified', child:result.child };
+}
+
+export const restoreReleasePointers = restoreReleasePointerPair;
+
+export async function recoverInterruptedUpgrade({
+  installDir,
+  requiredFiles = CORE_RELEASE_ENTRYPOINT_FILES,
+  platform = process.platform,
+  tmpDir = os.tmpdir(),
+  now = () => new Date(),
+} = {}) {
+  const fence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'install', platform, tmpDir });
+  if (!fence.acquired) throw new Error('BRIDGE_UPGRADE_IN_PROGRESS: Another Bridge installer or release switch is already running.');
+  const fail = error => { throw new Error(`BRIDGE_UPGRADE_RECOVERY_FAILED: ${error}`); };
+  try {
+    const read = await readUpgradeTransaction({ installDir });
+    if (!read.exists) return { ok: true, recovered: false, state: 'absent' };
+    if (!read.valid) fail(read.error);
+    const transaction = read.transaction;
+    if (transaction.phase === 'committed') {
+      await clearUpgradeTransaction({ installDir, expectedTransaction: transaction });
+      return { ok: true, recovered: true, state: 'committed' };
+    }
+
+    const priorPointer = transaction.priorPointer;
+    const priorPreviousPointer = transaction.priorPreviousPointer;
+    const prior = verifyPriorPointer(installDir, priorPointer, { requiredFiles, platform });
+    const priorPrevious = verifyPriorPointer(installDir, priorPreviousPointer, { requiredFiles, platform });
+    if (!prior.ok || !priorPrevious.ok) {
+      const failed = { ...transaction, phase: 'failed', updatedAt: now().toISOString() };
+      await writeUpgradeTransaction({ installDir, transaction: failed, expectedTransaction: transaction });
+      fail(prior.ok ? priorPrevious.error : prior.error);
+    }
+
+    const previousUpdated = Boolean(priorPointer && priorPointer.releaseId !== transaction.candidateReleaseId);
+    const candidatePreviousPointer = previousUpdated ? priorPointer : priorPreviousPointer;
+    const currentRead = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
+    const previousRead = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
+    if ((currentRead.exists && !currentRead.valid) || (previousRead.exists && !previousRead.valid)) {
+      const failed = { ...transaction, phase: 'failed', updatedAt: now().toISOString() };
+      await writeUpgradeTransaction({ installDir, transaction: failed, expectedTransaction: transaction });
+      fail('pointer_state_unverified');
+    }
+    const currentMatches = value => value === null ? !currentRead.exists : currentRead.valid && isDeepStrictEqual(currentRead.pointer, value);
+    const previousMatches = value => value === null ? !previousRead.exists : previousRead.valid && isDeepStrictEqual(previousRead.pointer, value);
+    let expectedCurrentPointer;
+    let expectedPreviousPointer;
+    if (currentMatches(transaction.candidatePointer)) expectedCurrentPointer = transaction.candidatePointer;
+    else if (currentMatches(priorPointer)) expectedCurrentPointer = priorPointer;
+    else {
+      const failed = { ...transaction, phase: 'failed', updatedAt: now().toISOString() };
+      await writeUpgradeTransaction({ installDir, transaction: failed, expectedTransaction: transaction });
+      fail('current_pointer_stale');
+    }
+    if (previousMatches(candidatePreviousPointer)) expectedPreviousPointer = candidatePreviousPointer;
+    else if (previousMatches(priorPreviousPointer)) expectedPreviousPointer = priorPreviousPointer;
+    else {
+      const failed = { ...transaction, phase: 'failed', updatedAt: now().toISOString() };
+      await writeUpgradeTransaction({ installDir, transaction: failed, expectedTransaction: transaction });
+      fail('previous_pointer_stale');
+    }
+
+    try {
+      await restoreReleasePointerPairUnfenced({
+        installDir,
+        priorPointer,
+        priorPreviousPointer,
+        expectedCurrentPointer,
+        expectedPreviousPointer,
+        requiredFiles,
+        platform,
+      });
+      const rolledBack = { ...transaction, phase: 'rolled-back', updatedAt: now().toISOString() };
+      await writeUpgradeTransaction({ installDir, transaction: rolledBack, expectedTransaction: transaction });
+      await clearUpgradeTransaction({ installDir, expectedTransaction: rolledBack });
+      return { ok: true, recovered: true, state: 'rolled-back', activeReleaseId: priorPointer?.releaseId ?? null };
+    } catch (err) {
+      const failed = { ...transaction, phase: 'failed', updatedAt: now().toISOString() };
+      try {
+        await writeUpgradeTransaction({ installDir, transaction: failed, expectedTransaction: transaction });
+      } catch { /* preserve the original recovery failure */ }
+      fail(err?.message || 'rollback_failed');
+    }
+  } finally {
+    await fence.release();
   }
-  return { ...result, ok:result.state === 'started', servingReleaseId:expected };
+}
+
+function authenticatedIdentity(live, { pid, port, releaseId }) {
+  return live?.state === 'Authenticated'
+    && Number.isInteger(pid)
+    && live.pid === pid
+    && Number.isInteger(live.port) && live.port === port
+    && typeof live.releaseId === 'string' && live.releaseId === releaseId;
+}
+
+function releasePointer(verified, releaseId, now) {
+  return {
+    schemaVersion: RELEASE_SCHEMA_VERSION,
+    releaseId,
+    version: verified.manifest.version,
+    capability: verified.manifest.capability || RELEASE_CAPABILITY,
+    bundleSha256: verified.manifest.bundleSha256 || '',
+    relativeRoot: `${RELEASES_DIRNAME}/${releaseId}`,
+    manifestSha256: verified.manifestSha256,
+    minNodeMajor: 22,
+    activatedAt: now,
+  };
+}
+
+export async function activateSupervisedRelease({
+  installDir,
+  releaseId,
+  child,
+  observeDaemon,
+  preflightCheck = null,
+  replaceChild,
+  port: requestedPort = null,
+  binding = null,
+  generation = 0,
+  requireMatchingLabels = false,
+  requiredFiles = REQUIRED_RELEASE_FILES,
+  platform = process.platform,
+  tmpDir = os.tmpdir(),
+  now = () => new Date(),
+} = {}) {
+  if (typeof replaceChild !== 'function' || typeof observeDaemon !== 'function') {
+    throw new Error('BRIDGE_SUPERVISED_HANDOFF_REQUIRED');
+  }
+  const fence = await acquireSingleInstanceFence({ dataDir: installDir, scope: 'install', platform, tmpDir });
+  if (!fence.acquired) throw new Error('BRIDGE_UPGRADE_IN_PROGRESS: Another Bridge installer or release switch is already running.');
+  let transaction = null;
+  let published = false;
+  let handoffStarted = false;
+  let priorPointer = null;
+  let priorPreviousPointer = null;
+  let candidatePointer = null;
+  let candidatePreviousPointer = null;
+  let restorePointers = null;
+  let live = null;
+  const setPhase = async phase => {
+    const next = { ...transaction, phase, updatedAt: now().toISOString() };
+    await writeUpgradeTransaction({ installDir, transaction: next, expectedTransaction: transaction });
+    transaction = next;
+  };
+  const resultBase = () => ({
+    child,
+    activeReleaseId: priorPointer?.releaseId ?? null,
+    previousReleaseId: priorPreviousPointer?.releaseId ?? null,
+  });
+  try {
+    const existingJournal = await readUpgradeTransaction({ installDir });
+    if (existingJournal.exists) {
+      if (!existingJournal.valid || existingJournal.transaction.phase !== 'rolled-back') {
+        throw new Error('BRIDGE_UPGRADE_RECOVERY_REQUIRED');
+      }
+      const settled = existingJournal.transaction;
+      const settledCurrent = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
+      const settledPrevious = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
+      const matchesSettled = (read, value) => value === null ? !read.exists : read.valid && isDeepStrictEqual(read.pointer, value);
+      if (!matchesSettled(settledCurrent, settled.priorPointer)
+          || !matchesSettled(settledPrevious, settled.priorPreviousPointer)) {
+        throw new Error('BRIDGE_UPGRADE_RECOVERY_REQUIRED');
+      }
+      await clearUpgradeTransaction({ installDir, expectedTransaction: settled });
+    }
+    const verified = verifyImmutableReleaseDir(installDir, releaseId, { requiredFiles, platform });
+    if (!verified.ok) throw new Error(`BRIDGE_RELEASE_INVALID: ${verified.error}: ${verified.detail}`);
+    if (!supportsSavedWorkspace(installDir, verified.manifest)) throw new Error('BRIDGE_WORKSPACE_UPGRADE_REQUIRED');
+    if (requireMatchingLabels && inspectReleaseLabels(verified).state !== 'LabelsMatch') {
+      throw new Error('BRIDGE_VERSION_MISMATCH: staged Bridge and MCP must match the release version');
+    }
+
+    const priorRead = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
+    if (priorRead.exists && !priorRead.valid) throw new Error(`BRIDGE_POINTER_CORRUPT: ${priorRead.error}`);
+    const priorPrevRead = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
+    if (priorPrevRead.exists && !priorPrevRead.valid) throw new Error(`BRIDGE_POINTER_CORRUPT: ${priorPrevRead.error}`);
+    priorPointer = priorRead.valid ? priorRead.pointer : null;
+    priorPreviousPointer = priorPrevRead.valid ? priorPrevRead.pointer : null;
+    if (priorPointer) {
+      const priorCheck = verifyPriorPointer(installDir, priorPointer, {
+        requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+        platform,
+      });
+      if (!priorCheck.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${priorCheck.error}`);
+    }
+    if (priorPreviousPointer) {
+      const previousCheck = verifyPriorPointer(installDir, priorPreviousPointer, {
+        requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+        platform,
+      });
+      if (!previousCheck.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${previousCheck.error}`);
+    }
+
+    live = await observeDaemon();
+    if (!child?.connected || child.exitCode !== null || live?.state !== 'Authenticated'
+        || !Number.isInteger(child.pid) || live.pid !== child.pid || !live.releaseId
+        || !RELEASE_ID_RE.test(live.releaseId)
+        || !Number.isInteger(live.port) || live.port < 1 || live.port > 65535) {
+      return { ok: false, state: 'unverified', child };
+    }
+    if (requestedPort !== null && requestedPort !== live.port) throw new Error('BRIDGE_HANDOFF_PORT_MISMATCH');
+    const confirmed = await observeDaemon();
+    if (!authenticatedIdentity(confirmed, { pid: child.pid, port: live.port, releaseId: live.releaseId })) {
+      throw new Error('BRIDGE_HANDOFF_DAEMON_CHANGED');
+    }
+    if (priorPointer?.releaseId === releaseId && live.releaseId === releaseId) {
+      return { ok: true, state: 'unchanged', child, servingReleaseId: releaseId };
+    }
+
+    let previousUpdated = Boolean(priorPointer && priorPointer.releaseId !== releaseId);
+    if (previousUpdated && live.releaseId !== priorPointer.releaseId && live.releaseId !== priorPreviousPointer?.releaseId) {
+      throw new Error('BRIDGE_ROLLBACK_IDENTITY_UNVERIFIED');
+    }
+    if (live.releaseId === priorPreviousPointer?.releaseId && live.releaseId !== priorPointer?.releaseId) {
+      previousUpdated = false;
+    }
+
+    candidatePointer = releasePointer(verified, releaseId, now().toISOString());
+    candidatePreviousPointer = previousUpdated ? priorPointer : priorPreviousPointer;
+    const createdAt = now().toISOString();
+    transaction = {
+      schemaVersion: UPGRADE_TRANSACTION_SCHEMA_VERSION,
+      generation,
+      phase: 'preparing',
+      priorPointer,
+      priorPreviousPointer,
+      candidateReleaseId: releaseId,
+      candidatePointer,
+      createdAt,
+      updatedAt: createdAt,
+    };
+    await writeUpgradeTransaction({ installDir, transaction, expectedTransaction: null });
+
+    restorePointers = async () => {
+      const currentRead = readReleasePointer(installDir, CURRENT_RELEASE_FILENAME);
+      const previousRead = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
+      const matches = (read, value) => value === null ? !read.exists : read.valid && isDeepStrictEqual(read.pointer, value);
+      let expectedCurrentPointer;
+      let expectedPreviousPointer;
+      if (matches(currentRead, candidatePointer)) expectedCurrentPointer = candidatePointer;
+      else if (matches(currentRead, priorPointer)) expectedCurrentPointer = priorPointer;
+      else throw new Error('BRIDGE_RELEASE_ROLLBACK_STALE');
+      if (matches(previousRead, candidatePreviousPointer)) expectedPreviousPointer = candidatePreviousPointer;
+      else if (matches(previousRead, priorPreviousPointer)) expectedPreviousPointer = priorPreviousPointer;
+      else throw new Error('BRIDGE_RELEASE_ROLLBACK_STALE');
+      return restoreReleasePointerPairUnfenced({
+        installDir,
+        priorPointer,
+        priorPreviousPointer,
+        expectedCurrentPointer,
+        expectedPreviousPointer,
+        requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+        platform,
+      });
+    };
+
+    if (previousUpdated) {
+      writeJsonAtomicCas(path.join(installDir, PREVIOUS_RELEASE_FILENAME), priorPointer, priorPreviousPointer, { mode: 0o644 });
+    }
+    writeJsonAtomicCas(path.join(installDir, CURRENT_RELEASE_FILENAME), candidatePointer, priorPointer, { mode: 0o644 });
+    published = true;
+    await setPhase('published');
+
+    if (typeof preflightCheck === 'function') {
+      let checkError = null;
+      try {
+        const res = await preflightCheck({
+          installDir,
+          releaseId,
+          releaseDir: verified.releaseDir,
+          pointer: candidatePointer,
+          priorPointer,
+          verified,
+          child,
+          port: live.port,
+          binding,
+          restorePointers,
+        });
+        const confirmed = res === true || (res !== null && typeof res === 'object'
+          && !Array.isArray(res) && Object.hasOwn(res, 'ok') && res.ok === true);
+        if (!confirmed) {
+          checkError = new Error(String(res?.error || res?.detail
+            || (res === false || res?.ok === false ? 'preflight_returned_false' : 'preflight_not_confirmed')));
+        }
+      } catch (err) {
+        checkError = err instanceof Error ? err : new Error(String(err));
+      }
+      if (checkError) {
+        await restorePointers();
+        await setPhase('rolled-back');
+        return {
+          ok: false,
+          state: 'failed',
+          preflightFailed: true,
+          rolledBack: true,
+          ...resultBase(),
+          servingReleaseId: live.releaseId,
+          error: checkError.message,
+        };
+      }
+    }
+
+    await setPhase('candidate-starting');
+    handoffStarted = true;
+    let result;
+    try {
+      result = await replaceChild({
+        child,
+        installDir,
+        from: live.releaseId,
+        to: releaseId,
+        port: live.port,
+        binding,
+        restorePointers,
+      });
+    } catch (err) {
+      result = { state: 'unknown', error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!result || typeof result !== 'object' || Array.isArray(result)
+        || !['started', 'recovered', 'busy', 'refused', 'failed', 'unknown', 'port-unavailable'].includes(result.state)) {
+      result = { state: 'unknown', error: 'invalid_handoff_result' };
+    }
+
+    if (result.state === 'started' || result.state === 'recovered') {
+      const expectedReleaseId = result.state === 'started' ? releaseId : live.releaseId;
+      const resultChild = result.child ?? (result.state === 'recovered' ? child : null);
+      let observed = null;
+      try { observed = await observeDaemon(); } catch { /* fail closed below */ }
+      if (!resultChild?.connected || resultChild.exitCode !== null
+          || !authenticatedIdentity(observed, { pid: resultChild.pid, port: live.port, releaseId: expectedReleaseId })
+          || (result.servingReleaseId !== undefined && result.servingReleaseId !== expectedReleaseId)) {
+        await setPhase('failed');
+        return {
+          ok: false,
+          state: 'failed',
+          child: resultChild,
+          recoveryRequired: true,
+          error: 'BRIDGE_HANDOFF_DAEMON_CHANGED',
+        };
+      }
+      if (!child.connected || child.exitCode !== null || observed.pid !== child.pid) await setPhase('old-exited');
+      await setPhase('authenticated');
+      if (result.state === 'started') {
+        await setPhase('committed');
+        return {
+          ok: true,
+          state: 'started',
+          child: resultChild,
+          servingReleaseId: releaseId,
+          activeReleaseId: releaseId,
+          previousReleaseId: candidatePreviousPointer?.releaseId ?? null,
+        };
+      }
+      await restorePointers();
+      await setPhase('rolled-back');
+      return {
+        ok: false,
+        state: 'recovered',
+        child: resultChild,
+        servingReleaseId: live.releaseId,
+        rolledBack: true,
+        ...resultBase(),
+      };
+    }
+
+    if (result.state === 'busy' || result.state === 'refused') {
+      let observed = null;
+      try { observed = await observeDaemon(); } catch { /* uncertain handoff */ }
+      if (child.connected && child.exitCode === null
+          && authenticatedIdentity(observed, { pid: child.pid, port: live.port, releaseId: live.releaseId })) {
+        await restorePointers();
+        await setPhase('rolled-back');
+        return {
+          ok: false,
+          state: result.state,
+          rolledBack: true,
+          ...resultBase(),
+          servingReleaseId: live.releaseId,
+        };
+      }
+      await setPhase('failed');
+      return { ok: false, state: result.state, child: result.child ?? child, recoveryRequired: true, error: 'BRIDGE_HANDOFF_DAEMON_CHANGED' };
+    }
+
+    if (result.state === 'unknown') {
+      let observed = null;
+      try { observed = await observeDaemon(); } catch { /* uncertain handoff */ }
+      if (child.connected && child.exitCode === null
+          && authenticatedIdentity(observed, { pid: child.pid, port: live.port, releaseId: live.releaseId })) {
+        await restorePointers();
+        await setPhase('rolled-back');
+        return {
+          ok: false,
+          state: 'unknown',
+          rolledBack: true,
+          ...resultBase(),
+          servingReleaseId: live.releaseId,
+        };
+      }
+      const priorChild = result.child ?? child;
+      if (priorChild?.connected && priorChild.exitCode === null
+          && authenticatedIdentity(observed, { pid: priorChild.pid, port: live.port, releaseId: live.releaseId })) {
+        await restorePointers();
+        await setPhase('rolled-back');
+        return {
+          ok: false,
+          state: 'unknown',
+          child: priorChild,
+          rolledBack: true,
+          ...resultBase(),
+          servingReleaseId: live.releaseId,
+        };
+      }
+      await setPhase('failed');
+      return {
+        ok: false,
+        state: 'unknown',
+        child: result.child ?? child,
+        recoveryRequired: true,
+        error: result.error || 'BRIDGE_HANDOFF_UNKNOWN',
+      };
+    }
+
+    let observed = null;
+    try { observed = await observeDaemon(); } catch { /* candidate failure is uncertain */ }
+    const oldServing = child.connected && child.exitCode === null
+      && authenticatedIdentity(observed, { pid: child.pid, port: live.port, releaseId: live.releaseId });
+    const priorServing = result.child?.connected && result.child.exitCode === null
+      && authenticatedIdentity(observed, { pid: result.child.pid, port: live.port, releaseId: live.releaseId });
+    if (oldServing || priorServing || !result.child?.connected) {
+      await restorePointers();
+      await setPhase('failed');
+      return {
+        ok: false,
+        state: result.state,
+        child: result.child ?? child,
+        rolledBack: true,
+        recoveryRequired: true,
+        ...resultBase(),
+        error: result.error || 'BRIDGE_HANDOFF_FAILED',
+      };
+    }
+    await setPhase('failed');
+    return {
+      ok: false,
+      state: result.state,
+      child: result.child ?? child,
+      recoveryRequired: true,
+      error: result.error || 'BRIDGE_HANDOFF_FAILED',
+    };
+  } catch (err) {
+    if (transaction && published) {
+      try {
+        if (!handoffStarted) {
+          await restorePointers();
+          await setPhase('rolled-back');
+          return { ok: false, state: 'failed', rolledBack: true, ...resultBase(), error: err?.message || 'activation_failed' };
+        }
+        let observed = null;
+        try { observed = await observeDaemon(); } catch { /* uncertain handoff */ }
+        if (child.connected && child.exitCode === null
+            && authenticatedIdentity(observed, { pid: child.pid, port: live.port, releaseId: live.releaseId })) {
+          await restorePointers();
+          await setPhase('rolled-back');
+          return { ok: false, state: 'failed', rolledBack: true, ...resultBase(), error: err?.message || 'handoff_failed' };
+        }
+        await setPhase('failed');
+        return { ok: false, state: 'failed', child, recoveryRequired: true, error: err?.message || 'handoff_failed' };
+      } catch (rollbackErr) {
+        return { ok: false, state: 'failed', child, recoveryRequired: true, error: rollbackErr?.message || 'rollback_failed' };
+      }
+    }
+    throw err;
+  } finally {
+    await fence.release();
+  }
+}
+
+export async function activateSupervisedLocalRelease({ child, observeDaemon, preflightCheck, ...options }) {
+  const { replaceSupervisedBridge, recoverSupervisedBridge } = await import('./bridge-launcher.mjs');
+  const result = await activateSupervisedRelease({
+    ...options,
+    child,
+    observeDaemon,
+    preflightCheck,
+    replaceChild: async ({ child: activeChild, installDir, from, to, port }) =>
+      replaceSupervisedBridge(activeChild, installDir, from, to, port),
+  });
+  if (result.preflightFailed) {
+    return { ok: false, state: 'publication-failed', child, publication: result };
+  }
+  if (result.state === 'failed' && result.rolledBack === true) {
+    const priorReleaseId = result.activeReleaseId || readReleasePointer(options.installDir).pointer?.releaseId;
+    const portIndex = child.spawnargs.indexOf('--port');
+    const priorPort = portIndex >= 0 ? Number(child.spawnargs[portIndex + 1]) : NaN;
+    if (priorReleaseId && Number.isInteger(priorPort) && priorPort > 0 && priorPort <= 65535) {
+      if (result.child && result.child.exitCode === null) {
+        try { result.child.kill('SIGKILL'); } catch { /* Candidate may already be gone. */ }
+      }
+      const recovered = await recoverSupervisedBridge(child, options.installDir, priorReleaseId, priorPort);
+      if (recovered.state === 'started') {
+        return { ...result, ok: false, state: 'recovered', child: recovered.child, servingReleaseId: priorReleaseId, recoveryError: result.error };
+      }
+      return { ...result, state: 'rollback-failed', child: recovered.child, recoveryError: recovered.error || result.error };
+    }
+  }
+  return result;
 }
 
 function label(file, pattern) {
@@ -753,6 +1590,15 @@ export async function activateImmutableRelease({
     const priorPointer = priorRead.valid ? priorRead.pointer : null;
     const priorPrevRead = readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME);
     const priorPreviousPointer = priorPrevRead.valid ? priorPrevRead.pointer : null;
+    if (priorPointer) {
+      const priorCheck = verifyPointerRelease({
+        installDir,
+        pointer: priorPointer,
+        requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
+        platform,
+      });
+      if (!priorCheck.ok) throw new Error(`BRIDGE_ROLLBACK_UNVERIFIED: ${priorCheck.error}`);
+    }
 
     const currentPath = path.join(installDir, CURRENT_RELEASE_FILENAME);
     const previousPath = path.join(installDir, PREVIOUS_RELEASE_FILENAME);
@@ -769,8 +1615,9 @@ export async function activateImmutableRelease({
     }
     const fallback = previousUpdated ? priorPointer : priorPreviousPointer;
     if (fallback && fallback.releaseId !== releaseId) {
-      const check = verifyImmutableReleaseDir(installDir, fallback.releaseId, {
-        expectedManifestSha256: fallback.manifestSha256,
+      const check = verifyPointerRelease({
+        installDir,
+        pointer: fallback,
         requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
         platform,
       });
@@ -827,8 +1674,9 @@ export async function activateImmutableRelease({
         let rollbackError;
         // The grant and the prior release can change while preflight awaits startup.
         if (rollbackOnFailure && priorPointer) {
-          const prior = verifyImmutableReleaseDir(installDir, priorPointer.releaseId, {
-            expectedManifestSha256: priorPointer.manifestSha256,
+          const prior = verifyPointerRelease({
+            installDir,
+            pointer: priorPointer,
             requiredFiles: CORE_RELEASE_ENTRYPOINT_FILES,
             platform,
           });
@@ -895,9 +1743,10 @@ export async function rollbackImmutableRelease({
       };
     }
     const targetId = prevRead.pointer.releaseId;
-    const verified = verifyImmutableReleaseDir(installDir, targetId, {
+    const verified = verifyPointerRelease({
+      installDir,
+      pointer: prevRead.pointer,
       requiredFiles,
-      expectedManifestSha256: prevRead.pointer.manifestSha256,
       platform,
     });
     if (!verified.ok) {
@@ -954,12 +1803,14 @@ export function resolveActiveRelease({
     if (!pointerRead.valid) {
       return { ok: false, mode: 'immutable', error: `pointer_invalid:${pointerRead.error}` };
     }
-    const { releaseId, manifestSha256 } = pointerRead.pointer;
+    const { releaseId } = pointerRead.pointer;
     if (verifyIntegrity) {
-      const verified = verifyImmutableReleaseDir(installDir, releaseId, {
+      const verified = verifyPointerRelease({
+        installDir,
+        pointer: pointerRead.pointer,
         requiredFiles,
-        expectedManifestSha256: manifestSha256,
         platform,
+        requireLabels: true,
       });
       if (!verified.ok) {
         return { ok: false, mode: 'immutable', error: `release_invalid:${verified.error}`, detail: verified.detail };
@@ -968,6 +1819,9 @@ export function resolveActiveRelease({
         ok: true,
         mode: 'immutable',
         releaseId,
+        version: verified.manifest.version,
+        manifest: verified.manifest,
+        manifestSha256: verified.manifestSha256,
         releaseDir: verified.releaseDir,
         pointer: pointerRead.pointer,
         cliEntry: verified.cliEntry,

@@ -33,7 +33,7 @@ import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '5.22.0';
+const BRIDGE_VERSION = '6.0.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -861,6 +861,7 @@ export function createStreamableHttpBridge(options = {}) {
     const payload = {
       ok: true,
       version: options.version ?? BRIDGE_VERSION,
+      autoUpdate: typeof options.getAutoUpdate === 'function' ? options.getAutoUpdate() : null,
       runningReleaseId: /^\d+\.\d+\.\d+-[a-f0-9]{12}$/.test(releaseId) ? releaseId : null,
       port: boundPort,
       publicBaseUrl: origin,
@@ -2755,7 +2756,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V5.22.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V6.0.0</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -3079,7 +3080,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V5.22.0',
+        eyebrow: '本地控制台 · V6.0.0',
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -3176,7 +3177,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V5.22.0',
+        eyebrow: 'LOCAL CONSOLE · V6.0.0',
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3886,7 +3887,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '5.22.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '6.0.0'),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -4580,6 +4581,7 @@ export function createStreamableHttpBridge(options = {}) {
 
   let activeHandlers = 0;
   let connectedSockets = 0;
+  let admissionOpen = options.admissionOpen !== false;
   // The local status observer owns one socket and handler. Only the stop path
   // may expire sessions or decide whether to close admission.
   function upgradeBlockers(observer = 0) {
@@ -4600,6 +4602,10 @@ export function createStreamableHttpBridge(options = {}) {
     try {
       const url = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
       const pathname = url.pathname;
+      const controlEndpoint = pathname === '/api/runtime-identity' || pathname === '/api/status' || pathname === '/api/upgrade-readiness';
+      if (!admissionOpen && !controlEndpoint) {
+        return sendJson(res, 503, { ok:false, error:'bridge_handoff_pending', code:'handoff-pending' });
+      }
 
       // Extension Pairing & Control Endpoints (strict loopback + allowlisted chrome-extension:// Origin only)
       if (pathname === '/ext' || pathname.startsWith('/ext/')) {
@@ -4878,8 +4884,26 @@ export function createStreamableHttpBridge(options = {}) {
             mode: startupMode,
             profile: openaiProfile,
             pid: process.pid,
+            ...(Number.isInteger(options.supervisorPid) && options.supervisorPid > 0 ? { supervisorPid: options.supervisorPid } : {}),
             port: boundPort,
             ...(releaseId ? { releaseId } : {}),
+          });
+        }
+        if (req.method === 'GET' && pathname === '/api/upgrade-readiness') {
+          const readiness = typeof options.getUpgradeReadiness === 'function' ? options.getUpgradeReadiness() : null;
+          return sendJson(res, 200, {
+            ok: true,
+            mode: startupMode,
+            upgradeBlockers: upgradeBlockers(1),
+            paused: security.isPaused(),
+            profileHold: readiness?.profileHold ?? null,
+            managedCommandMatch: readiness?.managedCommandMatch === true,
+            startupRegistrationVerified: readiness?.startupRegistrationVerified === true,
+            officialProfileValid: readiness?.officialProfileValid === true,
+            tunnelReady: readiness?.tunnelReady === true,
+            profile: readiness?.profile ?? openaiProfile,
+            tunnelId: readiness?.tunnelId ?? null,
+            bindingHash: readiness?.bindingHash ?? null,
           });
         }
         if (req.method === 'GET' && pathname === '/api/status') {
@@ -5441,7 +5465,8 @@ export function createStreamableHttpBridge(options = {}) {
       }
       throw new Error('bridge_port_exhausted');
     },
-    async stopForUpgradeIfIdle() {
+    async stopForUpgradeIfIdle(verifyBinding = null) {
+      if (typeof verifyBinding === 'function' && verifyBinding() !== true) return false;
       // No await between the last activity check and closing admission.
       if (upgradeBlockers().some(reason => reason !== 'sessions')) return false;
       expireIdleSessions();
@@ -5454,6 +5479,9 @@ export function createStreamableHttpBridge(options = {}) {
       mcpRuntime.cleanupAllChildren();
       await new Promise(resolve => server.close(() => resolve()));
     },
+    openAdmission() { admissionOpen = true; },
+    closeAdmission() { admissionOpen = false; },
+    isAdmissionOpen() { return admissionOpen; },
     getPort: () => boundPort,
   };
 }

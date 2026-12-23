@@ -319,7 +319,7 @@ test('Windows installer daemon reuse never attributes pre-existing readiness to 
     "  if ($FilePath -cne $nodeExe -or -not $PassThru -or $ArgumentList -cne $launcherArgLine) { throw 'launch did not capture immutable Node identity' };",
     '  $script:launches++; [pscustomobject]@{Id=9001;HasExited=$false}',
     '};',
-    'function Get-BridgeDaemonObservation { param($DataDir,$RequestedPort,$ExpectedPid)',
+    'function Get-BridgeDaemonObservation { param($DataDir,$RequestedPort,[Alias(\'ExpectedSupervisorPid\')]$ExpectedPid)',
     '  if (-not $ExpectedPid) {',
     "    if ($script:scenario -eq 'reuse' -or ($script:scenario -eq 'appeared' -and $script:taskRead)) { return @{State='Authenticated';Pid=8001;Port=39140;StartedAt=101;Data=@{ok=$true}} };",
     "    if ($script:scenario -eq 'pidRecycled') { return @{State='Authenticated';Pid=8001;Port=39140;StartedAt=if($script:taskRead){102}else{101};Data=@{ok=$true}} };",
@@ -328,7 +328,7 @@ test('Windows installer daemon reuse never attributes pre-existing readiness to 
     '  };',
     "  if ($ExpectedPid -ne 9001) { throw 'incorrect expected daemon PID' };",
     "  if ($script:scenario -eq 'stale') { return @{State='Authenticated';Pid=8001;Port=39140;Data=@{ok=$true}} };",
-    "  @{State='Authenticated';Pid=9001;Port=39141;ReleaseId='fixture-release';Data=@{ok=$true}}",
+    "  @{State='Authenticated';Pid=9001;SupervisorPid=9001;Port=39141;ReleaseId='fixture-release';Data=@{ok=$true}}",
     '};',
     "$results=@(foreach ($case in 'reuse','occupied','fresh','stale','appeared','pidRecycled') {",
     "  $script:scenario=$case; $script:launches=0; $script:taskRead=$false; $origin='';",
@@ -411,6 +411,99 @@ test('upgrade stop preserves full MCP capacity and expires only idle sessions wi
     if (bridge.server.listening) await bridge.stop();
     fs.rmSync(dir, {recursive:true, force:true});
   }
+});
+
+test('handoff candidate keeps MCP admission closed while loopback control remains available', async t => {
+  const dir = makeTempDir();
+  const bridge = createStreamableHttpBridge({
+    dataDir: dir,
+    port: 0,
+    admissionOpen: false,
+    supervisorPid: 4321,
+    getUpgradeReadiness: () => ({
+      upgradeBlockers: [], paused: false, profileHold: null, managedCommandMatch: true,
+      startupRegistrationVerified: true, officialProfileValid: true, tunnelReady: true,
+      profile: 'fixture-profile', tunnelId: 'fixture-tunnel', bindingHash: 'a'.repeat(64),
+    }),
+  });
+  t.after(async () => {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const { port, localControlToken } = await bridge.start();
+  const base = `http://127.0.0.1:${port}`;
+  const localHeaders = { Origin: base, 'X-Bridge-Local-Token': localControlToken, Connection: 'close' };
+  const identity = await fetch(base + '/api/runtime-identity', { headers: localHeaders });
+  assert.equal(identity.status, 200);
+  assert.equal((await identity.json()).supervisorPid, 4321);
+  const readiness = await fetch(base + '/api/upgrade-readiness', { headers: localHeaders });
+  assert.equal(readiness.status, 200);
+  assert.equal((await readiness.json()).bindingHash, 'a'.repeat(64));
+  const blocked = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { Origin: base, Authorization: 'Bearer ' + bridge.oauth.getStaticBearerToken(), 'Content-Type': 'application/json', Connection: 'close' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+  });
+  assert.equal(blocked.status, 503);
+  await blocked.text();
+  bridge.openAdmission();
+  const opened = await fetch(base + '/mcp', {
+    method: 'POST',
+    headers: { Origin: base, Authorization: 'Bearer ' + bridge.oauth.getStaticBearerToken(), 'Content-Type': 'application/json', Connection: 'close' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+  });
+  assert.equal(opened.status, 200);
+  await opened.text();
+});
+
+test('OpenAI upgrade readiness exposes authenticated binding evidence for handoff', async t => {
+  const dir = makeTempDir();
+  let readiness = {
+    profileHold: null, managedCommandMatch: true, startupRegistrationVerified: true,
+    officialProfileValid: true, tunnelReady: true, profile: 'fixture-profile',
+    tunnelId: 'fixture-tunnel', bindingHash: 'a'.repeat(64),
+  };
+  const bridge = createStreamableHttpBridge({
+    dataDir: dir, port: 0, tunnelMode: 'openai', openaiProfile: 'fixture-profile',
+    getUpgradeReadiness: () => readiness,
+  });
+  t.after(async () => {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const { port, localControlToken } = await bridge.start();
+  const response = await fetch(`http://127.0.0.1:${port}/api/upgrade-readiness`, {
+    headers: { Origin: `http://127.0.0.1:${port}`, 'X-Bridge-Local-Token': localControlToken, Connection: 'close' },
+  });
+  assert.equal(response.status, 200);
+  const first = await response.json();
+  assert.equal(first.mode, 'openai');
+  assert.equal(first.managedCommandMatch, true);
+  assert.equal(first.startupRegistrationVerified, true);
+  assert.equal(first.officialProfileValid, true);
+  assert.equal(first.tunnelReady, true);
+  assert.equal(first.bindingHash, 'a'.repeat(64));
+  readiness = { ...readiness, tunnelId: 'changed-tunnel', bindingHash: 'b'.repeat(64) };
+  const changed = await (await fetch(`http://127.0.0.1:${port}/api/upgrade-readiness`, {
+    headers: { Origin: `http://127.0.0.1:${port}`, 'X-Bridge-Local-Token': localControlToken, Connection: 'close' },
+  })).json();
+  assert.equal(changed.tunnelId, 'changed-tunnel');
+  assert.equal(changed.bindingHash, 'b'.repeat(64));
+});
+
+test('upgrade stop verifies the expected binding before closing admission', async t => {
+  const dir = makeTempDir();
+  let binding = 'before';
+  const bridge = createStreamableHttpBridge({ dataDir: dir, port: 0 });
+  t.after(async () => {
+    if (bridge.server.listening) await bridge.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await bridge.start();
+  binding = 'after';
+  assert.equal(await bridge.stopForUpgradeIfIdle(() => binding === 'before'), false);
+  assert.equal(bridge.server.listening, true);
+  assert.equal(await bridge.stopForUpgradeIfIdle(() => binding === 'after'), true);
 });
 
 test('upgrade stop preserves a real waiting child until its original session delivers and exits', async () => {
@@ -634,7 +727,7 @@ test('Windows installer daemon observation authenticates only the installation-o
     'function Read-BridgeRuntimeFile { param($Path);',
     "  if ($Path -eq (Join-Path $fixtureDir 'bridge-port.json')) {",
     "    if ($script:scenario -in 'absent','noReceipt','unrelated','unknownOwner','allOccupied') { return $null };",
-    '    return \'{"port":39143,"pid":8001,"updatedAt":"2026-01-01T00:00:30Z"}\'',
+    '    return \'{"port":39143,"pid":8001,"supervisorPid":8003,"updatedAt":"2026-01-01T00:00:30Z"}\'',
     '  };',
     "  if ($Path -ne (Join-Path $fixtureDir 'local-control-token.txt')) { throw 'unexpected evidence path' };",
     '  $script:tokenReads++;',
@@ -657,9 +750,11 @@ test('Windows installer daemon observation authenticates only the installation-o
     "    $foreignPath=if ($script:scenario -eq 'unknownOwner') {$null} else {'C:\\Fixture\\other.exe'};",
     "    return [pscustomobject]@{Id=8002;Path=$foreignPath;HasExited=$false}",
     '  };',
+    "  if ($Id -eq 8003) { return [pscustomobject]@{Id=8003;Path=$nodeExe;StartTime=[datetime]'2025-12-31T23:59:59Z';HasExited=$false} };",
     "  $start=if ($script:scenario -eq 'reusedPid') {'2026-01-01T00:01:00Z'} else {'2026-01-01T00:00:00Z'};",
     '  [pscustomobject]@{Id=8001;Path=$nodeExe;StartTime=[datetime]$start;HasExited=$false}',
     '};',
+    'function Get-CimInstance { param($ClassName,$Filter); [pscustomobject]@{ProcessId=8001;ParentProcessId=8003} };',
     'function Invoke-RestMethod { param($Uri,$Headers,[switch]$UseBasicParsing,$TimeoutSec,$MaximumRedirection);',
     '  $script:authCalls++;',
     "  if ($Uri -cne 'http://127.0.0.1:39143/api/runtime-identity' -or $MaximumRedirection -ne 0 -or $Headers['X-Bridge-Local-Token'] -cne 'synthetic-value') { throw 'unsafe auth attempt' };",
@@ -668,13 +763,13 @@ test('Windows installer daemon observation authenticates only the installation-o
     "    $error404=[InvalidOperationException]::new('synthetic 404');",
     "    Add-Member -InputObject $error404 -NotePropertyName Response -NotePropertyValue @{StatusCode=404}; throw $error404",
     '  };',
-    "  $identity=@{ok=$true;port=39143;pid=8001;mode='openai';profile='fixture-profile';dataDir=$fixtureDir};",
+    "  $identity=[pscustomobject]@{ok=$true;port=39143;pid=8001;supervisorPid=8003;mode='openai';profile='fixture-profile';dataDir=$fixtureDir};",
     "  switch ($script:scenario) { 'wrongMode' {$identity.mode='local'} 'wrongProfile' {$identity.profile='different'} 'wrongInstall' {$identity.dataDir='C:\\Other'} 'wrongIdentityPid' {$identity.pid=8002} };",
     '  $identity',
     '};',
     "$results=@(foreach ($case in 'same','fresh','wrongMode','wrongProfile','wrongInstall','wrongIdentityPid','noToken','authDenied','legacy404','foreignListener','noReceipt','reusedPid','wrongPid','absent','staleReceipt','unrelated','unknownOwner','allOccupied','unknownListeners') {",
     '  $script:scenario=$case; $script:tokenReads=0; $script:authCalls=0;',
-    "  $expectedPid=if ($case -eq 'fresh') {8001} elseif ($case -eq 'wrongPid') {8002} else {0};",
+    "  $expectedPid=if ($case -eq 'fresh') {8003} elseif ($case -eq 'wrongPid') {8002} else {0};",
     '  $result=Get-BridgeDaemonObservation -DataDir $fixtureDir -RequestedPort 39140 -ExpectedPid $expectedPid;',
     '  @{scenario=$case;state=$result.State;tokenReads=$script:tokenReads;authCalls=$script:authCalls}',
     '}); ConvertTo-Json -Compress -InputObject $results',
@@ -2684,7 +2779,7 @@ test('Phase 6 D1: managed upgrades sync matching records but boot and watchdog p
     // Create launcher, legacy app, active immutable release, and fake unactivated rogue release
     const launcherMcp = path.join(dataDir, 'launcher', 'windows-full-mcp.mjs');
     const legacyAppMcp = path.join(dataDir, 'app', 'native', 'desktop-commander', 'windows-full-mcp.mjs');
-    const activeRelId = 'rel-v580-good';
+    const activeRelId = '5.8.0-aaaaaaaaaaaa';
     const activeRelDir = path.join(dataDir, 'releases', activeRelId);
     const activeRelMcp = path.join(activeRelDir, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const activeRelSec = path.join(activeRelDir, 'bridge', 'mcp-security.mjs');
@@ -2697,6 +2792,7 @@ test('Phase 6 D1: managed upgrades sync matching records but boot and watchdog p
     const manifestObj = {
       schemaVersion: 1,
       releaseId: activeRelId,
+      version: '5.8.0',
       files: {
         'native/desktop-commander/windows-full-mcp.mjs': shaFile(activeRelMcp),
         'bridge/mcp-security.mjs': shaFile(activeRelSec),
@@ -2707,6 +2803,10 @@ test('Phase 6 D1: managed upgrades sync matching records but boot and watchdog p
       if (!fs.existsSync(file)) fs.writeFileSync(file, '// stub\n');
       manifestObj.files[relative] = shaFile(file);
     }
+    fs.writeFileSync(activeRelMcp, "export const SERVER_VERSION = '5.8.0';\n");
+    fs.writeFileSync(path.join(activeRelDir, 'bridge', 'streamable-http-server.mjs'), "const BRIDGE_VERSION = '5.8.0';\n");
+    manifestObj.files['native/desktop-commander/windows-full-mcp.mjs'] = shaFile(activeRelMcp);
+    manifestObj.files['bridge/streamable-http-server.mjs'] = shaFile(path.join(activeRelDir, 'bridge', 'streamable-http-server.mjs'));
     const manifestPath = path.join(activeRelDir, 'release-manifest.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifestObj, null, 2) + '\n', 'utf8');
     fs.writeFileSync(path.join(dataDir, 'current-release.json'), JSON.stringify({
@@ -2997,7 +3097,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '5.22.0-aaaaaaaaaaaa',
+    releaseId: '6.0.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3026,17 +3126,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '5.22.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.0.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '5.22.0');
-    assert.equal(extStatus.version, '5.22.0');
+    assert.equal(apiStatus.version, '6.0.0');
+    assert.equal(extStatus.version, '6.0.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '5.22.0');
+    assert.equal(extStatus.layers.L2_device.version, '6.0.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3084,9 +3184,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V5.22.0 markup
+    // /ui non-false-green guard and V6.0.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V5.22.0'));
+    assert.ok(uiHtml.includes('V6.0.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3626,7 +3726,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V5.22.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.0.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3636,7 +3736,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V5.22.0'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.0.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -3924,14 +4024,14 @@ test('GET /api/logs summary exposes additive audit telemetry (auditOkCount, P50/
   assert.equal(uiHtml.includes('innerHTML'), false);
 });
 
-test('v5.22.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mode and tray disables KeepAlive', async () => {
+test('v6.0.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mode and tray disables KeepAlive', async () => {
   const { launchMcpStdio } = await import('./mcp-stdio-launcher.mjs');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-launch-'));
   const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-other-'));
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '5.22.0-test';
+    const releaseId = '6.0.0-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');

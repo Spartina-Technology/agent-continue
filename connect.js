@@ -20,9 +20,13 @@ export function reportedDesktopScope(status) {
 
 export const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 export const BRIDGE_HOST_PATTERN = DEFAULT_BRIDGE_HOST_PATTERN;
-// Pin the bootstrapper and its payload to one release, including the CMD fallback.
-const BRIDGE_RELEASE = '5.22.0';
-const BRIDGE_ASSETS = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v' + BRIDGE_RELEASE + '/';
+// Source candidates must not pin a Bridge release that may not exist yet.
+// Always use GitHub's latest formal Bridge release; pairing remains explicit.
+const BRIDGE_RELEASE = null;
+const BRIDGE_RELEASE_LABEL = BRIDGE_RELEASE || 'latest';
+const BRIDGE_ASSETS = BRIDGE_RELEASE
+  ? 'https://github.com/Spartina-Technology/agent-continue/releases/download/v' + BRIDGE_RELEASE + '/'
+  : 'https://github.com/Spartina-Technology/agent-continue/releases/latest/download/';
 export const BRIDGE_ZIP_URL = BRIDGE_ASSETS + 'agent-continue-windows-bridge.zip';
 export const INSTALL_PS1_URL = BRIDGE_ASSETS + 'install-bridge.ps1';
 export const CHATGPT_CONNECTORS_URL = 'https://chatgpt.com/plugins';
@@ -44,7 +48,8 @@ export function generatePairCode() {
 
 export function buildInstallCommand(pairCode) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(pairCode)) throw new Error('invalid_pair_code');
-  return `powershell -NoP -EP Bypass -c "try{$env:AC_PAIR='${pairCode}';$env:AC_GUIDE='${BRIDGE_RELEASE}';irm ${INSTALL_PS1_URL}|iex}catch{''+$_|tee ~\\ac.log;pause}"`;
+  const guide = BRIDGE_RELEASE ? `$env:AC_GUIDE='${BRIDGE_RELEASE}';` : '';
+  return `powershell -NoP -EP Bypass -c "try{$env:AC_PAIR='${pairCode}';${guide}irm ${INSTALL_PS1_URL}|iex}catch{''+$_|tee ~\\ac.log;pause}"`;
 }
 
 export function buildCmdInstallerScript(pairCode) {
@@ -54,7 +59,7 @@ export function buildCmdInstallerScript(pairCode) {
     'setlocal',
     'echo Starting Agent Continue Bridge installer...',
     `set "AC_PAIR=${pairCode}"`,
-    `set "AC_GUIDE=${BRIDGE_RELEASE}"`,
+    ...(BRIDGE_RELEASE ? [`set "AC_GUIDE=${BRIDGE_RELEASE}"`] : []),
     `powershell -NoProfile -ExecutionPolicy Bypass -Command "try{[Net.ServicePointManager]::SecurityProtocol=3072;irm '${INSTALL_PS1_URL}'|iex}catch{''+$_|tee ~\\ac.log;pause;exit 1}"`,
     'if errorlevel 1 pause',
   ].join('\r\n') + '\r\n';
@@ -230,7 +235,7 @@ const I18N = {
     step1Title: '连接本机 Bridge',
     step1Desc: '已安装过？先检测本机连接。',
     firstInstallTitle: '首次安装',
-    firstInstallDesc: `引导安装使用 Bridge v${BRIDGE_RELEASE}。请选择一个空的本机测试目录，客户端仅可读取。`,
+    firstInstallDesc: `引导安装使用 Bridge ${BRIDGE_RELEASE_LABEL} 正式版。请选择一个空的本机测试目录，客户端仅可读取。`,
     copyInstallBtn: '一键复制安装命令',
     cmdFallbackLink: '下载 .cmd 安装脚本',
     cmdDownloadRequested: '已请求下载。请在浏览器中确认下载结果。',
@@ -238,7 +243,7 @@ const I18N = {
     copyFailed: '复制失败，请检查剪贴板权限后重试。',
     versionUnknown: '版本未知',
     clientUnverified: '客户端调用未验证',
-    zipFallbackLink: `手动包 v${BRIDGE_RELEASE}（需自行配置权限）`,
+    zipFallbackLink: `手动包 ${BRIDGE_RELEASE_LABEL} 正式版（需自行配置权限）`,
     kbd1Label: '打开“运行”框',
     kbd2Label: '粘贴命令',
     kbd3Label: '确认空测试目录',
@@ -567,7 +572,7 @@ const I18N = {
     copyFailed: 'Copy failed. Check clipboard access and try again.',
     versionUnknown: 'Version unknown',
     clientUnverified: 'Client call unverified',
-    zipFallbackLink: `Manual ZIP v${BRIDGE_RELEASE} (configure access separately)`,
+    zipFallbackLink: `Manual ZIP ${BRIDGE_RELEASE_LABEL} formal release (configure access separately)`,
     kbd1Label: 'Open Run box',
     kbd2Label: 'Paste command',
     kbd3Label: 'Confirm empty folder',

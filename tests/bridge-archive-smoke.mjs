@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { activateImmutableRelease, resolveActiveRelease, rollbackImmutableRelease,
@@ -15,12 +15,23 @@ const stage = version => stageImmutableRelease({
   installDir, version, sourceBridgeDir: path.resolve('bridge'),
   sourceMcpPath: path.resolve('native/desktop-commander/windows-full-mcp.mjs'),
 });
+const stagePrior = version => {
+  const root = mkdtempSync(path.resolve('smoke-prior-'));
+  const sourceBridge = path.join(root, 'bridge');
+  cpSync(path.resolve('bridge'), sourceBridge, { recursive: true });
+  const serverFile = path.join(sourceBridge, 'streamable-http-server.mjs');
+  writeFileSync(serverFile, readFileSync(serverFile, 'utf8').replace(/const BRIDGE_VERSION = '[^']+';/, `const BRIDGE_VERSION = '${version}';`));
+  const sourceMcp = path.join(root, 'windows-full-mcp.mjs');
+  cpSync(path.resolve('native/desktop-commander/windows-full-mcp.mjs'), sourceMcp);
+  writeFileSync(sourceMcp, readFileSync(sourceMcp, 'utf8').replace(/export const SERVER_VERSION = '[^']+';/, `export const SERVER_VERSION = '${version}';`));
+  return stageImmutableRelease({ installDir, version, sourceBridgeDir: sourceBridge, sourceMcpPath: sourceMcp });
+};
 const activate = (releaseId, preflightCheck) =>
   activateImmutableRelease({ installDir, releaseId, preflightCheck });
 const resolve = () => resolveActiveRelease({ installDir, allowLegacyFallback: false });
 
 // Synthetic prior pointer only; the candidate itself must pass a real startup.
-const prior = stage('0.0.1');
+const prior = stagePrior('5.11.1');
 const candidate = stage();
 assert.notEqual(candidate.releaseId, prior.releaseId);
 assert.equal((await activate(prior.releaseId)).ok, true);

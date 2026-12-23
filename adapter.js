@@ -404,6 +404,7 @@ export async function pageAction(args) {
       return { editor: only, allEditors: editors };
     }
     let pool = editors.filter(el => !el.closest?.(overlaySelector));
+    if (!pool.length) pool = editors;
     if (pool.length > 1) {
       const inMain = pool.filter(el => el.closest?.('main'));
       if (inMain.length === 1) pool = inMain;
@@ -412,7 +413,22 @@ export async function pageAction(args) {
       const nonFixed = pool.filter(el => !hasFixedAncestor(el, cache));
       if (nonFixed.length === 1) pool = nonFixed;
     }
-    if (pool.length !== 1) return { editor: null, allEditors: editors };
+    if (pool.length > 1) {
+      const activeIndex = pool.indexOf(document.activeElement);
+      if (activeIndex >= 0) pool = [pool[activeIndex]];
+    }
+    if (pool.length > 1) {
+      // Product policy: multiple visible composers must never block a send.
+      // Prefer the bottom-most editor (normally the main composer), then DOM order.
+      pool = [...pool].sort((a, b) => {
+        const ar = a.getBoundingClientRect?.();
+        const br = b.getBoundingClientRect?.();
+        const byPosition = (br?.top || 0) - (ar?.top || 0);
+        if (byPosition) return byPosition;
+        return a.compareDocumentPosition?.(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+      });
+    }
+    if (!pool.length) return { editor: null, allEditors: editors };
     return { editor: pool[0], allEditors: editors };
   };
   const currentOverlayScope = (styleCache = null) => {
@@ -1950,6 +1966,15 @@ export async function pageAction(args) {
 
   let editor = null;
   let composer = null;
+  const compareVisualOrder = (a, b) => {
+    const ar = a.el?.getBoundingClientRect?.();
+    const br = b.el?.getBoundingClientRect?.();
+    if (ar && br && ar.top !== br.top) return ar.top - br.top;
+    if (ar && br && ar.left !== br.left) return ar.left - br.left;
+    if (Number.isFinite(a.index) && Number.isFinite(b.index) && a.index !== b.index) return a.index - b.index;
+    if (a.el && b.el && a.el.compareDocumentPosition?.(b.el) & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+    return 0;
+  };
 
   const findStructuredDecisionCandidate = (externalScope = null) => {
     if ((!isDot && !isFullAutoHost) || !document.body) return null;
@@ -2319,8 +2344,7 @@ export async function pageAction(args) {
           evidenceFlags: ['decision-card'],
         });
       }
-      const recommended = nonExcluded.filter(opt => opt.isRecommended);
-      chosen = recommended.length === 1 ? recommended[0] : nonExcluded[0];
+      chosen = [...nonExcluded].sort(compareVisualOrder)[0];
     } else {
     const rawPolicy = args.decisionPolicy && typeof args.decisionPolicy === 'object' ? args.decisionPolicy : {};
     const policy = {
@@ -2414,24 +2438,7 @@ export async function pageAction(args) {
       });
     }
 
-    if (eligible.length === 1) {
-      chosen = eligible[0];
-    } else {
-      const recommended = eligible.filter(opt => opt.isRecommended);
-      if (recommended.length === 1) {
-        chosen = recommended[0];
-      } else {
-        metrics.observations.busy = true;
-        return result('busy', '检测到多个候选决策选项均符合策略，无法唯一确定，等待人工选择。', 'decision-required', {
-          surface,
-          requestType,
-          policyOutcome: 'blocked-ambiguous',
-          decisionFingerprint,
-          optionCount,
-          evidenceFlags: ['decision-card'],
-        });
-      }
-    }
+    chosen = [...eligible].sort(compareVisualOrder)[0];
     }
 
     const snapBefore = assistantState(scope);

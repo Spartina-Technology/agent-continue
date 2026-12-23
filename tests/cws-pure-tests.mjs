@@ -53,6 +53,7 @@ test('Chrome Web Store Pure build (--cws-pure) passes compliance invariants and 
     // Boot real Chromium MV3 with the extracted CWS Pure extension
     context = await chromium.launchPersistentContext(userDataDir, {
       headless: false,
+      locale: 'en-US',
       args: [
         `--disable-extensions-except=${unpacked}`,
         `--load-extension=${unpacked}`,
@@ -132,6 +133,7 @@ test('Chrome Web Store Pure build (--cws-pure) passes compliance invariants and 
       const drawer = document.getElementById('diagDrawer');
       return {
         hasCjk: /[\u4e00-\u9fff]/.test(cleaned),
+        cjkSamples: cleaned.match(/[\u4e00-\u9fff]+/g)?.slice(0, 20) || [],
         overflowX: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
         hasCopyBtn: Boolean(document.getElementById('copyInstallBtn')),
         hasDetectBtn: Boolean(document.getElementById('detectBridgeBtn')),
@@ -145,7 +147,7 @@ test('Chrome Web Store Pure build (--cws-pure) passes compliance invariants and 
     assert.equal(connectDesktopAudit.hasConfigureBtn, true);
     assert.equal(connectDesktopAudit.hasDrawer, true);
     assert.equal(connectDesktopAudit.drawerOpen, false);
-    assert.equal(connectDesktopAudit.hasCjk, false, 'Untranslated CJK text found in English connect.html');
+    assert.equal(connectDesktopAudit.hasCjk, false, `Untranslated CJK text found in English connect.html: ${connectDesktopAudit.cjkSamples.join(' | ')}`);
     assert.equal(connectDesktopAudit.overflowX, 0, `Horizontal overflow in connect.html 1280px: ${connectDesktopAudit.overflowX}px`);
 
     await page.setViewportSize({ width: 380, height: 700 });
