@@ -4,7 +4,7 @@
 .EXAMPLE
   .\install-bridge.ps1 -Workspace 'D:\Work\[Project] Demo' -NoOpenBrowser
 .EXAMPLE
-  powershell -NoP -EP Bypass -c "try{[Net.ServicePointManager]::SecurityProtocol=3072;irm https://github.com/Spartina-Technology/agent-continue/releases/latest/download/install-bridge.ps1|iex}catch{''+$_|tee ~\ac.log;pause}"
+  powershell -NoP -EP Bypass -c "try{$s=curl.exe -fL https://github.com/Spartina-Technology/agent-continue/releases/latest/download/install-bridge.ps1;if(!$?){throw}$s|Out-String|iex}catch{$_|tee ~\ac.log;pause}"
 #>
 & {
   param(
@@ -63,7 +63,58 @@
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
   } catch {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+  }
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288
+  } catch { }
+
+  function Invoke-BridgeDownload {
+    param(
+      [Parameter(Mandatory = $true)][string]$Uri,
+      [Parameter(Mandatory = $true)][string]$OutFile,
+      [int]$TimeoutSec = 60
+    )
+    $curlExe = $null
+    $sysCurl = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\curl.exe' } else { $null }
+    if ($sysCurl -and (Test-Path -LiteralPath $sysCurl -PathType Leaf)) {
+      $curlExe = $sysCurl
+    } else {
+      $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($curlCmd -and $curlCmd.Source) { $curlExe = $curlCmd.Source }
+    }
+    if ($curlExe) {
+      try {
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        $global:LASTEXITCODE = 1
+        & $curlExe -fLsS --retry 4 --retry-delay 2 --connect-timeout 20 --max-time $TimeoutSec -o $OutFile $Uri
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
+          return
+        }
+      } catch {
+        # Fall through to cleanup and Invoke-WebRequest fallback.
+      }
+      Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+    }
+    $lastError = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+      Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+      try {
+        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+        if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
+          return
+        }
+        throw "Download produced empty file for $Uri"
+      } catch {
+        $lastError = $_
+        Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+        if ($attempt -lt 3) {
+          Start-Sleep -Seconds (2 * $attempt)
+        }
+      }
+    }
+    if ($lastError) { throw $lastError }
+    throw "Download failed for $Uri"
   }
 
   $effectivePairCode = if ($PairCode) { $PairCode.Trim() } elseif ($env:AC_PAIR) { $env:AC_PAIR.Trim() } else { '' }
@@ -162,9 +213,9 @@
     $zipFile = Join-Path $stage $zipName
     Write-Host "Downloading Agent Continue Windows Bridge ($Version)..."
     Write-StepLog "Fetching $base/SHA256SUMS"
-    Invoke-WebRequest -Uri "$base/SHA256SUMS" -OutFile $sumsFile -UseBasicParsing -TimeoutSec 30
+    Invoke-BridgeDownload -Uri "$base/SHA256SUMS" -OutFile $sumsFile -TimeoutSec 30
     Write-StepLog "Fetching $base/$zipName"
-    Invoke-WebRequest -Uri "$base/$zipName" -OutFile $zipFile -UseBasicParsing -TimeoutSec 90
+    Invoke-BridgeDownload -Uri "$base/$zipName" -OutFile $zipFile -TimeoutSec 90
 
     $installer = Stage-BridgeGuardedBundle -ZipFile $zipFile -SumsFile $sumsFile -Stage $stage
 

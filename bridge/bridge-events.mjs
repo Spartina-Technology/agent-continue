@@ -476,6 +476,20 @@ export function appendSanitizedDaemonLog(dataDir, level = 'INFO', message = '') 
   }
 }
 
+function hasUtf16LeNulInterleaving(buf, len) {
+  const sampleLen = Math.min(len, 4096);
+  const pairs = Math.floor(sampleLen / 2);
+  if (pairs === 0) return false;
+  let oddNuls = 0;
+  let evenNuls = 0;
+  for (let i = 0; i < pairs * 2; i += 2) {
+    if (buf[i] === 0x00) evenNuls += 1;
+    if (buf[i + 1] === 0x00) oddNuls += 1;
+  }
+  if (oddNuls >= 2 && oddNuls > evenNuls * 2) return true;
+  return pairs <= 3 && oddNuls >= 1 && evenNuls === 0;
+}
+
 export function readSanitizedLogTail(filePath, { maxLines = 60, maxLineLen = 240 } = {}) {
   if (typeof filePath !== 'string' || !filePath) return [];
   const capLines = Math.max(1, Math.min(200, Number(maxLines) || 60));
@@ -485,16 +499,30 @@ export function readSanitizedLogTail(filePath, { maxLines = 60, maxLineLen = 240
     const st = fs.statSync(filePath);
     if (!st.isFile() || st.size === 0) return [];
     const readBytes = Math.min(st.size, 65536);
-    const offset = Math.max(0, st.size - readBytes);
+    const rawOffset = Math.max(0, st.size - readBytes);
+    const offset = rawOffset - (rawOffset % 2);
+    const toRead = st.size - offset;
     const fd = fs.openSync(filePath, 'r');
     let rawText = '';
     try {
-      const buf = Buffer.alloc(readBytes);
-      const n = fs.readSync(fd, buf, 0, readBytes, offset);
-      rawText = buf.slice(0, n).toString('utf8');
+      let hasUtf16LeBom = false;
+      if (st.size >= 2) {
+        const bomBuf = Buffer.alloc(2);
+        const bomRead = fs.readSync(fd, bomBuf, 0, 2, 0);
+        hasUtf16LeBom = bomRead === 2 && bomBuf[0] === 0xff && bomBuf[1] === 0xfe;
+      }
+      const buf = Buffer.alloc(toRead);
+      const n = fs.readSync(fd, buf, 0, toRead, offset);
+      if (hasUtf16LeBom || hasUtf16LeNulInterleaving(buf, n)) {
+        const evenLen = n - (n % 2);
+        rawText = buf.subarray(0, evenLen).toString('utf16le');
+      } else {
+        rawText = buf.subarray(0, n).toString('utf8');
+      }
     } finally {
       fs.closeSync(fd);
     }
+    rawText = rawText.replace(/\uFEFF/g, '');
     if (offset > 0) {
       const firstNl = rawText.indexOf('\n');
       if (firstNl >= 0) rawText = rawText.slice(firstNl + 1);

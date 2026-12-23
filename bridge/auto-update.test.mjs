@@ -324,6 +324,157 @@ test('bounded download aborts timed-out requests and cleans up', async t => {
   assert.equal(fs.existsSync(dest), false);
 });
 
+test('bounded download re-resolves redirects from the original URL on retry', async t => {
+  const dir = makeTempDir(t);
+  const dest = path.join(dir, 'redirect-retry.bin');
+  const originUrl = 'https://github.com/Spartina-Technology/agent-continue/releases/download/v6.0.0/agent-continue-windows-bridge.zip';
+  const signedFirst = 'https://objects.githubusercontent.com/signed-token-1';
+  const signedSecond = 'https://objects.githubusercontent.com/signed-token-2';
+  const requestedUrls = [];
+  const sleeps = [];
+  let redirectCount = 0;
+  const result = await downloadBounded(originUrl, dest, {
+    maxRetries: 2,
+    sleepImpl: async ms => sleeps.push(ms),
+    fetchImpl: async url => {
+      requestedUrls.push(url);
+      if (url === originUrl) {
+        redirectCount += 1;
+        return new Response(null, {
+          status: 302,
+          headers: { location: redirectCount === 1 ? signedFirst : signedSecond },
+        });
+      }
+      if (url === signedFirst) {
+        return new Response('expired', { status: 503 });
+      }
+      if (url === signedSecond) {
+        return new Response('fresh-payload', { status: 200 });
+      }
+      throw new Error(`unexpected URL ${url}`);
+    },
+  });
+  assert.deepEqual(requestedUrls, [originUrl, signedFirst, originUrl, signedSecond]);
+  assert.deepEqual(sleeps, [1000]);
+  assert.equal(result.bytes, Buffer.byteLength('fresh-payload'));
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'fresh-payload');
+});
+
+test('bounded download retries aborted or errored response streams but never retries oversized responses', async t => {
+  const dir = makeTempDir(t);
+
+  // 1. Signal aborted right as a chunk arrives in readResponseBounded -> retryable
+  const abortDest = path.join(dir, 'stream-abort-retry.bin');
+  const abortSleeps = [];
+  let abortAttempts = 0;
+  const abortResult = await downloadBounded('https://github.com/example', abortDest, {
+    timeoutMs: 25,
+    maxRetries: 2,
+    sleepImpl: async ms => abortSleeps.push(ms),
+    fetchImpl: async (_url, { signal }) => {
+      abortAttempts += 1;
+      if (abortAttempts === 1) {
+        return {
+          status: 200,
+          headers: new Headers(),
+          body: {
+            getReader() {
+              let delivered = false;
+              return {
+                async read() {
+                  if (delivered) return { done: true, value: undefined };
+                  delivered = true;
+                  await new Promise(resolve => {
+                    if (signal.aborted) resolve();
+                    else signal.addEventListener('abort', resolve, { once: true });
+                  });
+                  return { done: false, value: new TextEncoder().encode('late-chunk') };
+                },
+                releaseLock() {},
+              };
+            },
+            async cancel() {},
+          },
+        };
+      }
+      return new Response('recovered-after-abort', { status: 200 });
+    },
+  });
+  assert.equal(abortAttempts, 2);
+  assert.deepEqual(abortSleeps, [1000]);
+  assert.equal(abortResult.bytes, Buffer.byteLength('recovered-after-abort'));
+  assert.equal(fs.readFileSync(abortDest, 'utf8'), 'recovered-after-abort');
+
+  // 2. Mid-stream read error -> retryable
+  const streamErrDest = path.join(dir, 'stream-error-retry.bin');
+  const streamErrSleeps = [];
+  let streamErrAttempts = 0;
+  const streamErrResult = await downloadBounded('https://github.com/example', streamErrDest, {
+    maxRetries: 2,
+    sleepImpl: async ms => streamErrSleeps.push(ms),
+    fetchImpl: async () => {
+      streamErrAttempts += 1;
+      if (streamErrAttempts === 1) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('partial'));
+            controller.error(new Error('stream aborted'));
+          },
+        }), { status: 200 });
+      }
+      return new Response('recovered-stream', { status: 200 });
+    },
+  });
+  assert.equal(streamErrAttempts, 2);
+  assert.deepEqual(streamErrSleeps, [1000]);
+  assert.equal(streamErrResult.bytes, Buffer.byteLength('recovered-stream'));
+  assert.equal(fs.readFileSync(streamErrDest, 'utf8'), 'recovered-stream');
+
+  // 3. Oversized streaming response -> strictly non-retryable even with maxRetries=2
+  const oversizeStreamDest = path.join(dir, 'oversize-stream.bin');
+  const oversizeSleeps = [];
+  let oversizeStreamAttempts = 0;
+  await assert.rejects(downloadBounded('https://github.com/example', oversizeStreamDest, {
+    maxBytes: 4,
+    maxRetries: 2,
+    sleepImpl: async ms => oversizeSleeps.push(ms),
+    fetchImpl: async () => {
+      oversizeStreamAttempts += 1;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('1234'));
+          controller.enqueue(new TextEncoder().encode('5'));
+          controller.close();
+        },
+      }), { status: 200 });
+    },
+  }), { code: 'download-failed' });
+  assert.equal(oversizeStreamAttempts, 1);
+  assert.deepEqual(oversizeSleeps, []);
+  assert.equal(fs.existsSync(oversizeStreamDest), false);
+
+  // 4. Oversized non-streaming (arrayBuffer) response -> strictly non-retryable even with maxRetries=2
+  const oversizeBufDest = path.join(dir, 'oversize-buf.bin');
+  let oversizeBufAttempts = 0;
+  await assert.rejects(downloadBounded('https://github.com/example', oversizeBufDest, {
+    maxBytes: 4,
+    maxRetries: 2,
+    sleepImpl: async ms => oversizeSleeps.push(ms),
+    fetchImpl: async () => {
+      oversizeBufAttempts += 1;
+      return {
+        status: 200,
+        headers: new Headers(),
+        body: null,
+        async arrayBuffer() { return new TextEncoder().encode('12345').buffer; },
+      };
+    },
+  }), { code: 'download-failed' });
+  assert.equal(oversizeBufAttempts, 1);
+  assert.deepEqual(oversizeSleeps, []);
+  assert.equal(fs.existsSync(oversizeBufDest), false);
+});
+
 test('bounded download sanitizes filesystem failures', async t => {
   const dir = makeTempDir(t);
   const blocker = path.join(dir, 'blocker');

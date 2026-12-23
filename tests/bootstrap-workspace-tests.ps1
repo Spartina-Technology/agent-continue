@@ -97,6 +97,104 @@ try {
         if ([IO.File]::ReadAllText($sample) -ne 'keep' -or [IO.File]::ReadAllText($cfg) -cne $stored) {
             throw 'Preflight mutated the sample or configuration'
         }
+
+        # Verify pure ASCII install-bridge.ps1, separate TLS 1.2 / 1.3 try/catch, and Invoke-BridgeDownload fallback
+        $outerBytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '../bridge/install-bridge.ps1'))
+        if ($outerBytes.Length -ge 3 -and $outerBytes[0] -eq 0xEF -and $outerBytes[1] -eq 0xBB -and $outerBytes[2] -eq 0xBF) {
+            throw 'install-bridge.ps1 must not contain a UTF-8 BOM'
+        }
+        foreach ($b in $outerBytes) {
+            if ($b -gt 0x7F) { throw "install-bridge.ps1 contains non-ASCII byte: $b" }
+        }
+        foreach ($scriptRel in @('../bridge/install-bridge.ps1', '../bridge/Install-WindowsBridge.ps1')) {
+            $scriptPath = Join-Path $PSScriptRoot $scriptRel
+            $scriptText = Get-Content -Raw -LiteralPath $scriptPath
+            if ($scriptText -notmatch '-bor\s+3072' -or $scriptText -notmatch '-bor\s+12288') {
+                throw "Missing TLS 1.2/1.3 -bor setup in $scriptRel"
+            }
+            $parseErrors = $null
+            $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors -and $parseErrors.Count -gt 0) {
+                throw ("Parse errors in ${scriptRel}: " + ($parseErrors | Out-String))
+            }
+            $dlFn = $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-BridgeDownload' }, $true)
+            if (-not $dlFn) { throw "Missing Invoke-BridgeDownload in $scriptRel" }
+
+            $dlTestDir = Join-Path ([IO.Path]::GetTempPath()) ('ac-dl-test-' + [Guid]::NewGuid().ToString('N'))
+            $null = New-Item -ItemType Directory -Path $dlTestDir -Force
+            try {
+                # 1. curl.exe succeeds -> returns immediately without Invoke-WebRequest
+                $curlOk = Join-Path $dlTestDir 'curl-ok.cmd'
+                [IO.File]::WriteAllText($curlOk, "@echo off`r`n:loop`r`nif `"%~1`"==`"-o`" (`r`n  echo curl-payload>`"%~2`"`r`n  exit /b 0`r`n)`r`nshift`r`nif not `"%~1`"==`"`" goto loop`r`nexit /b 1`r`n", [Text.Encoding]::ASCII)
+                $outOk = Join-Path $dlTestDir 'ok.bin'
+                & {
+                    . ([scriptblock]::Create($dlFn.Extent.Text))
+                    function Test-Path { param([string]$LiteralPath, [string]$PathType); if ($LiteralPath -like '*\System32\curl.exe') { return $false }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
+                    function Get-Command { param([string]$Name, $ErrorAction); if ($Name -eq 'curl.exe') { return [pscustomobject]@{ Source = $curlOk } }; Microsoft.PowerShell.Core\Get-Command @PSBoundParameters }
+                    function Invoke-WebRequest { throw 'Invoke-WebRequest should not run when curl succeeds' }
+                    Invoke-BridgeDownload -Uri 'https://example.invalid/ok' -OutFile $outOk -TimeoutSec 15
+                }
+                if (-not (Test-Path -LiteralPath $outOk) -or (Get-Content -Raw -LiteralPath $outOk).Trim() -ne 'curl-payload') {
+                    throw "curl success path failed in $scriptRel"
+                }
+
+                # 2. curl.exe leaves partial file and fails -> partial deleted, falls back to IWR with 2s backoff and succeeds on attempt 2
+                $curlFail = Join-Path $dlTestDir 'curl-fail.cmd'
+                [IO.File]::WriteAllText($curlFail, "@echo off`r`n:loop`r`nif `"%~1`"==`"-o`" (`r`n  echo partial>`"%~2`"`r`n  exit /b 22`r`n)`r`nshift`r`nif not `"%~1`"==`"`" goto loop`r`nexit /b 22`r`n", [Text.Encoding]::ASCII)
+                $outFallback = Join-Path $dlTestDir 'fallback.bin'
+                $fallbackResult = & {
+                    . ([scriptblock]::Create($dlFn.Extent.Text))
+                    $script:iwrAttempts = 0
+                    $script:sleeps = [Collections.Generic.List[int]]::new()
+                    $script:sawPartialBeforeRetry = $false
+                    function Test-Path { param([string]$LiteralPath, [string]$PathType); if ($LiteralPath -like '*\System32\curl.exe') { return $false }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
+                    function Get-Command { param([string]$Name, $ErrorAction); if ($Name -eq 'curl.exe') { return [pscustomobject]@{ Source = $curlFail } }; Microsoft.PowerShell.Core\Get-Command @PSBoundParameters }
+                    function Start-Sleep { param([int]$Seconds); $script:sleeps.Add($Seconds) }
+                    function Invoke-WebRequest {
+                        param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [int]$TimeoutSec, $ErrorAction)
+                        $script:iwrAttempts++
+                        if (Microsoft.PowerShell.Management\Test-Path -LiteralPath $OutFile) { $script:sawPartialBeforeRetry = $true }
+                        if ($script:iwrAttempts -eq 1) {
+                            [IO.File]::WriteAllText($OutFile, 'partial-iwr')
+                            throw 'transient failure'
+                        }
+                        [IO.File]::WriteAllText($OutFile, 'iwr-payload')
+                    }
+                    Invoke-BridgeDownload -Uri 'https://example.invalid/fallback' -OutFile $outFallback -TimeoutSec 15
+                    @{ attempts = $script:iwrAttempts; sleeps = @($script:sleeps); sawPartial = $script:sawPartialBeforeRetry }
+                }
+                if ($fallbackResult.attempts -ne 2 -or $fallbackResult.sawPartial -or ($fallbackResult.sleeps -join ',') -ne '2' -or [IO.File]::ReadAllText($outFallback) -ne 'iwr-payload') {
+                    throw "IWR fallback retry failed in $scriptRel"
+                }
+
+                # 3. curl.exe produces 0-byte file with exit 0 -> rejected, falls back to 3 IWR attempts with 2s/4s backoff and cleans partial
+                $curlEmpty = Join-Path $dlTestDir 'curl-empty.cmd'
+                [IO.File]::WriteAllText($curlEmpty, "@echo off`r`n:loop`r`nif `"%~1`"==`"-o`" (`r`n  type nul>`"%~2`"`r`n  exit /b 0`r`n)`r`nshift`r`nif not `"%~1`"==`"`" goto loop`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+                $outExhausted = Join-Path $dlTestDir 'exhausted.bin'
+                $exhaustedResult = & {
+                    . ([scriptblock]::Create($dlFn.Extent.Text))
+                    $script:iwrAttempts = 0
+                    $script:sleeps = [Collections.Generic.List[int]]::new()
+                    $threw = $false
+                    function Test-Path { param([string]$LiteralPath, [string]$PathType); if ($LiteralPath -like '*\System32\curl.exe') { return $false }; Microsoft.PowerShell.Management\Test-Path @PSBoundParameters }
+                    function Get-Command { param([string]$Name, $ErrorAction); if ($Name -eq 'curl.exe') { return [pscustomobject]@{ Source = $curlEmpty } }; Microsoft.PowerShell.Core\Get-Command @PSBoundParameters }
+                    function Start-Sleep { param([int]$Seconds); $script:sleeps.Add($Seconds) }
+                    function Invoke-WebRequest {
+                        param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [int]$TimeoutSec, $ErrorAction)
+                        $script:iwrAttempts++
+                        [IO.File]::WriteAllText($OutFile, 'partial-fail')
+                        throw 'still failing'
+                    }
+                    try { Invoke-BridgeDownload -Uri 'https://example.invalid/fail' -OutFile $outExhausted -TimeoutSec 15 } catch { $threw = $true }
+                    @{ threw = $threw; attempts = $script:iwrAttempts; sleeps = @($script:sleeps); exists = (Microsoft.PowerShell.Management\Test-Path -LiteralPath $outExhausted) }
+                }
+                if (-not $exhaustedResult.threw -or $exhaustedResult.attempts -ne 3 -or ($exhaustedResult.sleeps -join ',') -ne '2,4' -or $exhaustedResult.exists) {
+                    throw "IWR 3-attempt exhaustion check failed in $scriptRel"
+                }
+            } finally {
+                Remove-Item -LiteralPath $dlTestDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
     'Bootstrap workspace checks passed'
 } finally {

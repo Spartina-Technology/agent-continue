@@ -9,6 +9,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createStreamableHttpBridge } from '../bridge/streamable-http-server.mjs';
+import { readSanitizedLogTail } from '../bridge/bridge-events.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import http from 'node:http';
+
+const execFileAsync = promisify(execFile);
 import { runInNewContext } from 'node:vm';
 import {
   BRIDGE_ORIGIN,
@@ -562,8 +568,17 @@ test('connect.js generates Win+R-safe commands (<= 259 chars) and safe static gu
     assert.ok(fallback.includes(INSTALL_PS1_URL));
     assert.ok(cmd.length <= 259, `Command too long for Win+R: ${cmd.length}`);
     assert.ok(cmd.startsWith('powershell -NoP -EP Bypass -c "'));
-    assert.ok(cmd.includes('install-bridge.ps1|iex'));
-    assert.ok(cmd.includes("''+$_|tee ~\\ac.log;pause"));
+    assert.ok(cmd.includes(`$s=curl.exe -fL ${INSTALL_PS1_URL};if(!$?){throw}$s|Out-String|iex`));
+    assert.ok(cmd.includes('$_|tee ~\\ac.log;pause'));
+    assert.equal(fallback.includes('%SystemRoot%'), false, 'CMD fallback must avoid %SystemRoot% cmd expansion');
+    assert.ok(fallback.includes('$env:SystemRoot'));
+    assert.ok(fallback.includes('Get-Command curl.exe -ErrorAction SilentlyContinue'));
+    assert.ok(fallback.includes('--retry 4 --retry-delay 2 --connect-timeout 20 --max-time 60'));
+    assert.ok(fallback.includes('$LASTEXITCODE -eq 0 -and $s'));
+    assert.ok(fallback.includes('[Net.ServicePointManager]::SecurityProtocol=3072'));
+    assert.ok(fallback.includes(`$s=irm '${INSTALL_PS1_URL}'`));
+    assert.ok(fallback.includes('$s|Out-String|iex'));
+    assert.ok(fallback.includes('~\\ac.log') && fallback.includes('UTF8Encoding'));
   }
 
   assert.equal(resolveConnectLocale(undefined, 'zh-CN'), 'zh_CN');
@@ -644,6 +659,165 @@ test('connect.js generates Win+R-safe commands (<= 259 chars) and safe static gu
     .replace(/\/\*\s*@cws-device-start\s*\*\/.*?\/\*\s*@cws-device-end\s*\*\//gs, '');
   assert.ok(bgJs.includes("ac-bridge-heal"));
   assert.ok(bgJs.includes("connect.html"));
+});
+
+test('readSanitizedLogTail decodes small and >64KB UTF-16LE Chinese/ASCII logs without NULs or BOM', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-log-utf16-'));
+  try {
+    const bom = Buffer.from([0xff, 0xfe]);
+
+    // 1. Small UTF-16LE with BOM (ASCII + Chinese including U+4E00 '一' whose low byte is 0x00)
+    const smallBomPath = path.join(dir, 'small-bom.log');
+    const smallText = '无法连接到远程服务器\r\n一键安装失败: $env:AC_PAIR=\'secretPairValue1234567890\'\r\n';
+    fs.writeFileSync(smallBomPath, Buffer.concat([bom, Buffer.from(smallText, 'utf16le')]));
+    const smallLines = readSanitizedLogTail(smallBomPath);
+    assert.equal(smallLines.length, 2);
+    assert.equal(smallLines[0], '无法连接到远程服务器');
+    assert.match(smallLines[1], /一键安装失败: \$env:AC_PAIR='\[REDACTED\]'/);
+    assert.equal(smallLines.some(l => l.includes('\u0000') || l.includes('\uFEFF')), false);
+
+    // 2. Small UTF-16LE without BOM (NUL-interleaved)
+    const smallNoBomPath = path.join(dir, 'small-nobom.log');
+    fs.writeFileSync(smallNoBomPath, Buffer.from('Error: 一键配置失败\r\nRetry later\r\n', 'utf16le'));
+    const noBomLines = readSanitizedLogTail(smallNoBomPath);
+    assert.deepEqual(noBomLines, ['Error: 一键配置失败', 'Retry later']);
+    assert.equal(noBomLines.some(l => l.includes('\u0000')), false);
+
+    // 3. Large >64KB UTF-16LE with FF FE BOM (tail offset > 0, pure Chinese + ASCII tail, plus odd-byte tail alignment)
+    const largeBomPath = path.join(dir, 'large-bom.log');
+    const paddingLine = '这是一条用于填充超过六十四千字节的中文日志记录\r\n';
+    const padding = paddingLine.repeat(1800); // > 90 KB in UTF-16LE
+    const tailText = '最后一行中文测试：连接成功\r\nFinal ASCII tail line 2026\r\n';
+    const largeBuf = Buffer.concat([bom, Buffer.from(padding + tailText, 'utf16le')]);
+    assert.ok(largeBuf.length > 65536, `Expected >64KB log, got ${largeBuf.length}`);
+    fs.writeFileSync(largeBomPath, largeBuf);
+    const largeLines = readSanitizedLogTail(largeBomPath, { maxLines: 5 });
+    assert.equal(largeLines.at(-2), '最后一行中文测试：连接成功');
+    assert.equal(largeLines.at(-1), 'Final ASCII tail line 2026');
+    assert.equal(largeLines.some(l => l.includes('\u0000') || l.includes('\uFEFF')), false);
+
+    // 4. Odd-byte >64KB UTF-16LE with FF FE BOM (verifies offset - (offset % 2) and n - (n % 2) alignment)
+    const largeOddPath = path.join(dir, 'large-odd.log');
+    fs.writeFileSync(largeOddPath, Buffer.concat([largeBuf, Buffer.from([0x41])]));
+    assert.equal(fs.statSync(largeOddPath).size % 2, 1);
+    const largeOddLines = readSanitizedLogTail(largeOddPath, { maxLines: 5 });
+    assert.equal(largeOddLines.at(-2), '最后一行中文测试：连接成功');
+    assert.equal(largeOddLines.at(-1), 'Final ASCII tail line 2026');
+    assert.equal(largeOddLines.some(l => l.includes('\u0000') || l.includes('\uFEFF')), false);
+
+    // 5. UTF-8 with BOM still decodes cleanly without U+FEFF
+    const utf8BomPath = path.join(dir, 'utf8-bom.log');
+    fs.writeFileSync(utf8BomPath, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('你好 UTF-8\nline 2\n', 'utf8')]));
+    assert.deepEqual(readSanitizedLogTail(utf8BomPath), ['你好 UTF-8', 'line 2']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Win+R command and CMD installer execute cleanly under Windows PowerShell 5.1', { skip: process.platform !== 'win32' }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-winr-cmd-exec-'));
+  const psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const server = http.createServer((req, res) => {
+    if (req.url === '/ok.ps1') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end("Write-Output ('OK_PAIR=' + ($env:AC_PAIR.Length))\r\nWrite-Output 'LINE_TWO'\r\n");
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const code = generatePairCode();
+    const okUrl = `http://127.0.0.1:${port}/ok.ps1`;
+    const failUrl = `http://127.0.0.1:${port}/missing.ps1`;
+    const childEnv = {
+      ...process.env,
+      USERPROFILE: dir,
+      HOME: dir,
+      HTTP_PROXY: '',
+      http_proxy: '',
+      NO_PROXY: '127.0.0.1,localhost',
+    };
+
+    // 1. Win+R command executes multi-line script via curl.exe -fL ... | Out-String | iex
+    const winR = buildInstallCommand(code).replace(INSTALL_PS1_URL, okUrl).replace(';pause}"', ';exit 1}"');
+    const winRBody = winR.slice(winR.indexOf('-c "') + 4, -1);
+    const { stdout: okOut } = await execFileAsync(psExe, ['-NoP', '-EP', 'Bypass', '-Command', winRBody], {
+      env: childEnv,
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.match(okOut, /OK_PAIR=32/);
+    assert.match(okOut, /LINE_TWO/);
+
+    // 2. Win+R command failure writes UTF-16LE ~\ac.log readable by readSanitizedLogTail without NULs
+    const winRFail = buildInstallCommand(code).replace(INSTALL_PS1_URL, failUrl).replace(';pause}"', ';exit 1}"');
+    const winRFailBody = winRFail.slice(winRFail.indexOf('-c "') + 4, -1);
+    let winRFailed = false;
+    try {
+      await execFileAsync(psExe, ['-NoP', '-EP', 'Bypass', '-Command', winRFailBody], {
+        env: childEnv,
+        encoding: 'utf8',
+        timeout: 15000,
+        windowsHide: true,
+      });
+    } catch {
+      winRFailed = true;
+    }
+    assert.equal(winRFailed, true);
+    const acLogPath = path.join(dir, 'ac.log');
+    assert.ok(fs.existsSync(acLogPath), 'Win+R failure must create ~\\ac.log');
+    const decodedFailLog = readSanitizedLogTail(acLogPath);
+    assert.ok(decodedFailLog.length > 0, 'readSanitizedLogTail must decode Win+R ac.log');
+    assert.equal(decodedFailLog.some(l => l.includes('\u0000') || l.includes(code)), false);
+
+    // 3. CMD installer executes cleanly via cmd.exe /c (success + UTF-8 error log on failure)
+    const cmdOkPath = path.join(dir, 'install-ok.cmd');
+    fs.writeFileSync(cmdOkPath, buildCmdInstallerScript(code)
+      .replaceAll(INSTALL_PS1_URL, okUrl)
+      .replace(';pause;exit 1', ';exit 1')
+      .replace('if errorlevel 1 pause', 'if errorlevel 1 exit /b 1'), 'ascii');
+    const { stdout: cmdOut } = await execFileAsync(process.env.ComSpec || 'cmd.exe', ['/c', cmdOkPath], {
+      env: childEnv,
+      encoding: 'utf8',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    assert.match(cmdOut, /OK_PAIR=32/);
+    assert.match(cmdOut, /LINE_TWO/);
+
+    fs.unlinkSync(acLogPath);
+    const cmdFailPath = path.join(dir, 'install-fail.cmd');
+    fs.writeFileSync(cmdFailPath, buildCmdInstallerScript(code)
+      .replaceAll(INSTALL_PS1_URL, failUrl)
+      .replace('--retry 4 --retry-delay 2', '--retry 0')
+      .replace(';pause;exit 1', ';exit 1')
+      .replace('if errorlevel 1 pause', 'if errorlevel 1 exit /b 1'), 'ascii');
+    let cmdFailed = false;
+    try {
+      await execFileAsync(process.env.ComSpec || 'cmd.exe', ['/c', cmdFailPath], {
+        env: childEnv,
+        encoding: 'utf8',
+        timeout: 15000,
+        windowsHide: true,
+      });
+    } catch {
+      cmdFailed = true;
+    }
+    assert.equal(cmdFailed, true);
+    assert.ok(fs.existsSync(acLogPath), 'CMD installer failure must create ~\\ac.log');
+    const rawCmdLog = fs.readFileSync(acLogPath);
+    assert.equal(rawCmdLog[0] === 0xff && rawCmdLog[1] === 0xfe, false, 'CMD catch must write UTF-8, not UTF-16LE');
+    const decodedCmdLog = readSanitizedLogTail(acLogPath);
+    assert.ok(decodedCmdLog.length > 0);
+    assert.equal(decodedCmdLog.some(l => l.includes(code)), false);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function setFixturePolicy(status, patch) {

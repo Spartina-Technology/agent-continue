@@ -49,18 +49,28 @@ export function generatePairCode() {
 export function buildInstallCommand(pairCode) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(pairCode)) throw new Error('invalid_pair_code');
   const guide = BRIDGE_RELEASE ? `$env:AC_GUIDE='${BRIDGE_RELEASE}';` : '';
-  return `powershell -NoP -EP Bypass -c "try{$env:AC_PAIR='${pairCode}';${guide}irm ${INSTALL_PS1_URL}|iex}catch{''+$_|tee ~\\ac.log;pause}"`;
+  return `powershell -NoP -EP Bypass -c "try{$env:AC_PAIR='${pairCode}';${guide}$s=curl.exe -fL ${INSTALL_PS1_URL};if(!$?){throw}$s|Out-String|iex}catch{$_|tee ~\\ac.log;pause}"`;
 }
 
 export function buildCmdInstallerScript(pairCode) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(pairCode)) throw new Error('invalid_pair_code');
+  const psCommand = [
+    "$ErrorActionPreference='Stop'",
+    'try{$s=$null',
+    "$c=Join-Path $env:SystemRoot 'System32\\curl.exe'",
+    "if(!(Test-Path -LiteralPath $c)){$cmd=Get-Command curl.exe -ErrorAction SilentlyContinue;$c=if($cmd){$cmd.Source}else{$null}}",
+    `if($c){try{$global:LASTEXITCODE=1;$s=& $c -fLsS --retry 4 --retry-delay 2 --connect-timeout 20 --max-time 60 '${INSTALL_PS1_URL}';if(!($LASTEXITCODE -eq 0 -and $s)){$s=$null}}catch{$s=$null}}`,
+    `if(!$s){[Net.ServicePointManager]::SecurityProtocol=3072;try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 12288}catch{};$s=irm '${INSTALL_PS1_URL}'}`,
+    "if(!$s){throw 'empty_installer_script'}",
+    "$s|Out-String|iex}catch{$m=''+$_;Write-Host $m;try{[IO.File]::WriteAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath('~\\ac.log'),$m,[Text.UTF8Encoding]::new($false))}catch{};pause;exit 1}",
+  ].join(';');
   return [
     '@echo off',
     'setlocal',
     'echo Starting Agent Continue Bridge installer...',
     `set "AC_PAIR=${pairCode}"`,
     ...(BRIDGE_RELEASE ? [`set "AC_GUIDE=${BRIDGE_RELEASE}"`] : []),
-    `powershell -NoProfile -ExecutionPolicy Bypass -Command "try{[Net.ServicePointManager]::SecurityProtocol=3072;irm '${INSTALL_PS1_URL}'|iex}catch{''+$_|tee ~\\ac.log;pause;exit 1}"`,
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "${psCommand}"`,
     'if errorlevel 1 pause',
   ].join('\r\n') + '\r\n';
 }

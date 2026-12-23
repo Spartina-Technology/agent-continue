@@ -516,14 +516,71 @@ if ($PreflightOnly) {
   return
 }
 
+function Invoke-BridgeDownload {
+  param(
+    [Parameter(Mandatory = $true)][string]$Uri,
+    [Parameter(Mandatory = $true)][string]$OutFile,
+    [int]$TimeoutSec = 60
+  )
+  $curlExe = $null
+  $sysCurl = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\curl.exe' } else { $null }
+  if ($sysCurl -and (Test-Path -LiteralPath $sysCurl -PathType Leaf)) {
+    $curlExe = $sysCurl
+  } else {
+    $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($curlCmd -and $curlCmd.Source) { $curlExe = $curlCmd.Source }
+  }
+  if ($curlExe) {
+    try {
+      Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+      $global:LASTEXITCODE = 1
+      & $curlExe -fLsS --retry 4 --retry-delay 2 --connect-timeout 20 --max-time $TimeoutSec -o $OutFile $Uri
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
+        return
+      }
+    } catch {
+      # Fall through to cleanup and Invoke-WebRequest fallback.
+    }
+    Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+  }
+  $lastError = $null
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+    try {
+      Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+      if ((Test-Path -LiteralPath $OutFile -PathType Leaf) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
+        return
+      }
+      throw "Download produced empty file for $Uri"
+    } catch {
+      $lastError = $_
+      Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+      if ($attempt -lt 3) {
+        Start-Sleep -Seconds (2 * $attempt)
+      }
+    }
+  }
+  if ($lastError) { throw $lastError }
+  throw "Download failed for $Uri"
+}
+
 if (-not $nodeExe) {
   Write-Host 'Node.js >= 22.13.0 not detected; downloading portable Node.js LTS (no admin prompt required)...'
   Write-BridgeInstallLog 'Node.js >= 22.13.0 not found locally; attempting portable Node.js LTS download.'
-  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
+  } catch {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+  }
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 12288
+  } catch { }
   $portableStage = Join-Path ([IO.Path]::GetTempPath()) ("ac-node-portable-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
   try {
     New-Item -ItemType Directory -Path $portableStage -Force | Out-Null
-    $index = Invoke-RestMethod -Uri 'https://nodejs.org/dist/index.json' -TimeoutSec 20
+    $indexFile = Join-Path $portableStage 'index.json'
+    Invoke-BridgeDownload -Uri 'https://nodejs.org/dist/index.json' -OutFile $indexFile -TimeoutSec 20
+    $index = [IO.File]::ReadAllText($indexFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
     $lts = $index | Where-Object {
       $_.lts -ne $false -and [int](($_.version -replace '^v(\d+)\..*$', '$1')) -ge 22
     } | Select-Object -First 1
@@ -534,12 +591,14 @@ if (-not $nodeExe) {
     $ver = $lts.version
     $archSlug = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'x64' }
     $zipName = "node-$ver-win-$archSlug.zip"
-    $sumsText = (Invoke-WebRequest -Uri "https://nodejs.org/dist/$ver/SHASUMS256.txt" -UseBasicParsing -TimeoutSec 20).Content
+    $sumsFile = Join-Path $portableStage 'SHASUMS256.txt'
+    Invoke-BridgeDownload -Uri "https://nodejs.org/dist/$ver/SHASUMS256.txt" -OutFile $sumsFile -TimeoutSec 20
+    $sumsText = [IO.File]::ReadAllText($sumsFile, [Text.Encoding]::UTF8)
     $sumLine = ($sumsText -split "`r?`n") | Where-Object { $_ -match ("(^|\s)" + [Regex]::Escape($zipName) + '$') } | Select-Object -First 1
     if (-not $sumLine) { throw "Checksum missing for $zipName" }
     $expectedHash = ($sumLine.Trim() -split '\s+')[0].ToLowerInvariant()
     $zipFile = Join-Path $portableStage $zipName
-    Invoke-WebRequest -Uri "https://nodejs.org/dist/$ver/$zipName" -OutFile $zipFile -UseBasicParsing -TimeoutSec 120
+    Invoke-BridgeDownload -Uri "https://nodejs.org/dist/$ver/$zipName" -OutFile $zipFile -TimeoutSec 120
     $actualHash = Get-BridgeSha256 $zipFile
     if ($actualHash -cne $expectedHash) {
       throw "SHA-256 verification failed for $zipName"

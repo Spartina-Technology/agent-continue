@@ -238,7 +238,8 @@ async function readResponseBounded(response, filePath, fd, maxBytes, signal) {
   let total = 0;
   const write = bytes => {
     total += bytes.length;
-    if (total > maxBytes || signal.aborted) throw new AutoUpdateError('download-failed');
+    if (total > maxBytes) throw new AutoUpdateError('download-failed', { retryable: false });
+    if (signal.aborted) throw new AutoUpdateError('download-failed', { retryable: true });
     fs.writeSync(fd, bytes, 0, bytes.length, null);
   };
   if (response.body && typeof response.body.getReader === 'function') {
@@ -249,11 +250,21 @@ async function readResponseBounded(response, filePath, fd, maxBytes, signal) {
         if (done) break;
         write(Buffer.from(value));
       }
+      if (signal.aborted) throw new AutoUpdateError('download-failed', { retryable: true });
+    } catch (error) {
+      if (error instanceof AutoUpdateError) throw error;
+      throw new AutoUpdateError('download-failed', { retryable: true });
     } finally {
       try { reader.releaseLock(); } catch { /* already released */ }
     }
   } else {
-    write(Buffer.from(await awaitWithSignal(response.arrayBuffer(), signal)));
+    try {
+      write(Buffer.from(await awaitWithSignal(response.arrayBuffer(), signal)));
+      if (signal.aborted) throw new AutoUpdateError('download-failed', { retryable: true });
+    } catch (error) {
+      if (error instanceof AutoUpdateError) throw error;
+      throw new AutoUpdateError('download-failed', { retryable: true });
+    }
   }
   return total;
 }
@@ -271,13 +282,13 @@ export async function downloadBounded(url, dest, options = {}) {
   requestHeaders['User-Agent'] = USER_AGENT;
   if (typeof fetchImpl !== 'function' || typeof dest !== 'string' || !dest) throw new AutoUpdateError('download-failed');
 
-  let currentUrl = url;
   try {
     fs.mkdirSync(path.dirname(path.resolve(dest)), { recursive: true });
   } catch {
     throw new AutoUpdateError('download-failed');
   }
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    let currentUrl = url;
     let fd = null;
     let response = null;
     const controller = new AbortController();
