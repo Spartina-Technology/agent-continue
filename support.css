@@ -1,114 +1,124 @@
-/* Agent Continue · Developer & Support (Spartina Forge Clear Paper Light / Night Ink Dark) */
+/* Agent Continue · Developer & Support (Sunlit Paper 2.0 Light / Midnight Ink 2.0 Dark) */
 
 :root {
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, ui-monospace, Menlo, monospace;
 
   color-scheme: light;
-  --grey-1: #f7f8fa;
-  --paper: #ffffff;
-  --paper-2: #f4f5f8;
-  --ink: #0a0a0a;
-  --text-body: #171717;
-  --text-secondary: #525252;
-  --text-helper: #525252;
-  --line: #e2e5ea;
-  --line-subtle: #edf0f5;
+  --grey-1: #fafaf8;
+  --paper: #fdfdfb;
+  --paper-2: #f3f3ef;
+  --ink: #121417;
+  --text-primary: #121417;
+  --text-body: #2c3038;
+  --text-secondary: #5a606d;
+  --text-helper: #5a606d;
+  --line: #d5d5ce;
+  --line-subtle: #e6e6e1;
   --accent: #002fa7;
   --accent-hover: #001d6b;
-  --accent-on: #ffffff;
+  --accent-on: #fdfdfb;
   --accent-ink: #002fa7;
   --accent-border: #002fa7;
-  --accent-soft: #e6edfa;
-  --ok: #15803d;
-  --ok-soft: #ecfdf5;
-  --warn: #b45309;
-  --warn-soft: #fffbeb;
-  --warn-line: #fcd34d;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(15, 23, 42, 0.025);
+  --accent-soft: #ebf0fc;
+  --ok: #1f6354;
+  --ok-soft: #eaf4f0;
+  --warn: #8c5a18;
+  --warn-soft: #fbf4e4;
+  --warn-line: #dfc28b;
+  --danger: #a84a28;
+  --danger-soft: #fbeee8;
+  --violet: #4e4480;
+  --violet-soft: #efedf7;
+  --shadow-card: 0 1px 2px rgba(18, 20, 23, 0.04), 0 6px 18px rgba(18, 20, 23, 0.025);
   --focus: #002fa7;
 }
 
 html[data-accent="safety-orange"] {
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
-  --accent-on: #ffffff;
-  --accent-ink: #c2410c;
-  --accent-border: #c2410c;
-  --accent-soft: #ffedd5;
-  --focus: #c2410c;
+  --accent: #a84a28;
+  --accent-hover: #82361b;
+  --accent-on: #fdfdfb;
+  --accent-ink: #a84a28;
+  --accent-border: #a84a28;
+  --accent-soft: #fbeee8;
+  --focus: #a84a28;
 }
 html[data-accent="lemon-green"] {
-  --accent: #c5e803;
-  --accent-hover: #a8c700;
-  --accent-on: #0f172a;
-  --accent-ink: #3f6212;
-  --accent-border: #4d7c0f;
-  --accent-soft: #f2f8e1;
-  --focus: #3f6212;
+  --accent: #1f6354;
+  --accent-hover: #15473c;
+  --accent-on: #fdfdfb;
+  --accent-ink: #1f6354;
+  --accent-border: #1f6354;
+  --accent-soft: #eaf4f0;
+  --focus: #1f6354;
 }
 html[data-accent="lemon"] {
-  --accent: #ffd500;
-  --accent-hover: #e5bf00;
-  --accent-on: #0f172a;
-  --accent-ink: #854d0e;
-  --accent-border: #a16207;
-  --accent-soft: #fef9c3;
-  --focus: #854d0e;
+  --accent: #8c5a18;
+  --accent-hover: #6c4410;
+  --accent-on: #fdfdfb;
+  --accent-ink: #8c5a18;
+  --accent-border: #8c5a18;
+  --accent-soft: #fbf4e4;
+  --focus: #8c5a18;
 }
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  --grey-1: #0b1020;
-  --paper: #131a2e;
-  --paper-2: #19223c;
-  --ink: #f1f5f9;
-  --text-body: #e2e8f0;
-  --text-secondary: #94a3b8;
-  --text-helper: #94a3b8;
-  --line: #33446e;
-  --line-subtle: #233052;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-on: #ffffff;
-  --accent-ink: #93b4ff;
-  --accent-border: #60a5fa;
-  --accent-soft: rgba(37, 99, 235, 0.24);
-  --ok: #34d399;
-  --ok-soft: rgba(16, 185, 129, 0.16);
-  --warn: #fcd34d;
-  --warn-soft: rgba(245, 158, 11, 0.14);
-  --warn-line: rgba(252, 211, 77, 0.45);
-  --shadow-card: 0 2px 12px rgba(2, 6, 23, 0.40);
-  --focus: #93b4ff;
+  --grey-1: #121417;
+  --paper: #181b20;
+  --paper-2: #1c2027;
+  --ink: #eceae4;
+  --text-primary: #eceae4;
+  --text-body: #d5d7dd;
+  --text-secondary: #9ca3b0;
+  --text-helper: #9ca3b0;
+  --line: #2d323b;
+  --line-subtle: #232830;
+  --accent: #8ab0ff;
+  --accent-hover: #c2d6ff;
+  --accent-on: #121417;
+  --accent-ink: #8ab0ff;
+  --accent-border: #8ab0ff;
+  --accent-soft: #212b3d;
+  --ok: #6fc7ae;
+  --ok-soft: rgba(111, 199, 174, 0.14);
+  --warn: #e5be73;
+  --warn-soft: rgba(229, 190, 115, 0.14);
+  --warn-line: rgba(229, 190, 115, 0.40);
+  --danger: #e8957e;
+  --danger-soft: rgba(232, 149, 126, 0.16);
+  --violet: #b6addf;
+  --violet-soft: rgba(182, 173, 223, 0.16);
+  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.40);
+  --focus: #8ab0ff;
 }
 
 html[data-theme="dark"][data-accent="safety-orange"] {
-  --accent: #c2410c;
-  --accent-hover: #9a3412;
-  --accent-on: #ffffff;
-  --accent-ink: #ff9a6c;
-  --accent-border: #fb923c;
-  --accent-soft: rgba(194, 65, 12, 0.24);
-  --focus: #ff9a6c;
+  --accent: #e8957e;
+  --accent-hover: #f2b4a2;
+  --accent-on: #121417;
+  --accent-ink: #e8957e;
+  --accent-border: #e8957e;
+  --accent-soft: rgba(232, 149, 126, 0.18);
+  --focus: #e8957e;
 }
 html[data-theme="dark"][data-accent="lemon-green"] {
-  --accent: #c5e803;
-  --accent-hover: #d4f040;
-  --accent-on: #0b1020;
-  --accent-ink: #d9f99d;
-  --accent-border: #c5e803;
-  --accent-soft: rgba(197, 232, 3, 0.18);
-  --focus: #d9f99d;
+  --accent: #6fc7ae;
+  --accent-hover: #96d9c6;
+  --accent-on: #121417;
+  --accent-ink: #6fc7ae;
+  --accent-border: #6fc7ae;
+  --accent-soft: rgba(111, 199, 174, 0.16);
+  --focus: #6fc7ae;
 }
 html[data-theme="dark"][data-accent="lemon"] {
-  --accent: #ffd500;
-  --accent-hover: #ffe34d;
-  --accent-on: #0b1020;
-  --accent-ink: #fde047;
-  --accent-border: #ffd500;
-  --accent-soft: rgba(255, 213, 0, 0.18);
-  --focus: #fde047;
+  --accent: #e5be73;
+  --accent-hover: #f0d39a;
+  --accent-on: #121417;
+  --accent-ink: #e5be73;
+  --accent-border: #e5be73;
+  --accent-soft: rgba(229, 190, 115, 0.16);
+  --focus: #e5be73;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -134,7 +144,7 @@ body::before {
   display: block;
   width: 100%;
   height: 3px;
-  background: linear-gradient(90deg, #002fa7 0% 25%, #ff6b35 25% 50%, #c5e803 50% 75%, #ffd500 75% 100%);
+  background: linear-gradient(90deg, #002fa7 0% 25%, #a84a28 25% 50%, #1f6354 50% 75%, #8c5a18 75% 100%);
 }
 
 a {
@@ -282,7 +292,7 @@ h2 {
   background: var(--warn-soft);
   color: var(--ink);
   border: 1px solid var(--warn-line);
-  border-left: 4px solid #c2410c;
+  border-left: 4px solid var(--danger);
   border-radius: 4px;
   padding: 12px 14px;
   font-size: 13px;

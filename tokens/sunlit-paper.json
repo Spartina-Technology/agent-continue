@@ -1,0 +1,178 @@
+{
+  "$description": "Sunlit Paper 2.0 (Light) and Midnight Ink 2.0 (Dark) — W3C Design Tokens Single Source of Truth for Agent Continue.",
+  "color": {
+    "light": {
+      "$description": "Sunlit Paper 2.0 — warm architectural paper with mineral printmaking accents",
+      "$type": "color",
+      "sheet": {
+        "$value": "#fafaf8",
+        "$type": "color",
+        "$description": "Canvas backdrop (--grey-1)"
+      },
+      "elevated": {
+        "$value": "#fdfdfb",
+        "$type": "color",
+        "$description": "Primary elevated card surface (--paper)"
+      },
+      "surface": {
+        "$value": "#f3f3ef",
+        "$type": "color",
+        "$description": "Secondary surface and input fill (--paper-2)"
+      },
+      "ink": {
+        "$value": "#121417",
+        "$type": "color",
+        "$description": "Primary ink and headings (--ink, --text-primary)"
+      },
+      "body": {
+        "$value": "#2c3038",
+        "$type": "color",
+        "$description": "Body copy (--text-body)"
+      },
+      "muted": {
+        "$value": "#5a606d",
+        "$type": "color",
+        "$description": "Secondary and helper copy (--text-secondary)"
+      },
+      "line": {
+        "$value": "#d5d5ce",
+        "$type": "color",
+        "$description": "Primary hairline rule (--line)"
+      },
+      "lineSubtle": {
+        "$value": "#e6e6e1",
+        "$type": "color",
+        "$description": "Subtle hairline divider (--line-subtle)"
+      },
+      "accent": {
+        "$value": "#002fa7",
+        "$type": "color",
+        "$description": "Klein Blue primary accent (--accent)"
+      },
+      "accentHover": {
+        "$value": "#001d6b",
+        "$type": "color",
+        "$description": "Klein Blue hover accent (--accent-hover)"
+      },
+      "accentSoft": {
+        "$value": "#ebf0fc",
+        "$type": "color",
+        "$description": "Soft accent tint (--accent-soft)"
+      },
+      "ok": {
+        "$value": "#1f6354",
+        "$type": "color",
+        "$description": "Mineral celadon ok/verified (--ok)"
+      },
+      "okSoft": {
+        "$value": "#eaf4f0",
+        "$type": "color",
+        "$description": "Soft celadon tint (--ok-soft)"
+      },
+      "warn": {
+        "$value": "#8c5a18",
+        "$type": "color",
+        "$description": "Mineral ochre warning (--warn)"
+      },
+      "warnSoft": {
+        "$value": "#fbf4e4",
+        "$type": "color",
+        "$description": "Soft ochre tint (--warn-soft)"
+      },
+      "danger": {
+        "$value": "#a84a28",
+        "$type": "color",
+        "$description": "Mineral terracotta danger (--danger)"
+      },
+      "dangerSoft": {
+        "$value": "#fbeee8",
+        "$type": "color",
+        "$description": "Soft terracotta tint (--danger-soft)"
+      },
+      "violet": {
+        "$value": "#4e4480",
+        "$type": "color",
+        "$description": "Mineral slate violet (--violet)"
+      },
+      "violetSoft": {
+        "$value": "#efedf7",
+        "$type": "color",
+        "$description": "Soft slate violet tint (--violet-soft)"
+      }
+    },
+    "dark": {
+      "$description": "Midnight Ink 2.0 — deep charcoal-slate canvas with luminous mineral inks",
+      "$type": "color",
+      "sheet": {
+        "$value": "#121417",
+        "$type": "color",
+        "$description": "Dark canvas backdrop (--grey-1)"
+      },
+      "elevated": {
+        "$value": "#181b20",
+        "$type": "color",
+        "$description": "Dark elevated card surface (--paper)"
+      },
+      "surface": {
+        "$value": "#1c2027",
+        "$type": "color",
+        "$description": "Dark secondary surface (--paper-2)"
+      },
+      "ink": {
+        "$value": "#eceae4",
+        "$type": "color",
+        "$description": "Dark primary ink (--ink, --text-primary)"
+      },
+      "body": {
+        "$value": "#d5d7dd",
+        "$type": "color",
+        "$description": "Dark body copy (--text-body)"
+      },
+      "muted": {
+        "$value": "#9ca3b0",
+        "$type": "color",
+        "$description": "Dark secondary and helper copy (--text-secondary)"
+      },
+      "line": {
+        "$value": "#2d323b",
+        "$type": "color",
+        "$description": "Dark primary hairline divider (--line)"
+      },
+      "lineSubtle": {
+        "$value": "#232830",
+        "$type": "color",
+        "$description": "Dark subtle hairline divider (--line-subtle)"
+      },
+      "accent": {
+        "$value": "#8ab0ff",
+        "$type": "color",
+        "$description": "Dark luminous cobalt accent (--accent)"
+      },
+      "accentHover": {
+        "$value": "#c2d6ff",
+        "$type": "color",
+        "$description": "Dark accent hover (--accent-hover)"
+      },
+      "accentSoft": {
+        "$value": "#212b3d",
+        "$type": "color",
+        "$description": "Dark soft accent tint (--accent-soft)"
+      },
+      "ok": {
+        "$value": "#6fc7ae",
+        "$type": "color",
+        "$description": "Dark luminous celadon ok (--ok)"
+      },
+      "warn": {
+        "$value": "#e5be73",
+        "$type": "color",
+        "$description": "Dark luminous ochre warning (--warn)"
+      },
+      "danger": {
+        "$value": "#e8957e",
+        "$type": "color",
+        "$description": "Dark luminous terracotta danger (--danger)"
+      }
+    }
+  }
+}
