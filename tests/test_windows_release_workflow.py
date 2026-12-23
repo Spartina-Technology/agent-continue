@@ -250,6 +250,20 @@ class WindowsReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(release.index("prepareCompatibilityPayload()"), release.index("npm run check"))
         self.assertLess(release.index("prepareCompatibilityPayload()"), release.index("scripts/package.py"))
 
+    def test_release_uses_self_hosted_runner_and_package_check(self):
+        release = job(self.source, "release")
+        self.assertIn("runs-on: [self-hosted, linux, x64]", release)
+        checks = step(release, "Run release syntax, bridge, and packaging checks")
+        self.assertIn("npm run check", checks)
+
+    def test_package_scripts_include_supervisor_update_checks(self):
+        data = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        for name in ("check", "test:bridge"):
+            for fixture in ("bridge/auto-update.test.mjs", "bridge/release-transaction.test.mjs",
+                            "bridge/supervisor-launcher.test.mjs", "bridge/immutable-upgrade.test.mjs"):
+                self.assertEqual(data["scripts"][name].split().count(fixture), 1)
+        self.assertIn("node --check bridge/auto-update.mjs", data["scripts"]["check"])
+
     def test_release_packages_all_four_archives_and_checksums_safely(self):
         release = job(self.source, "release")
         pack = step(release, "Package all 4 release archives")

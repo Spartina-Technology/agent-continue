@@ -251,17 +251,26 @@ function Read-BridgeRuntimeFile([string]$Path) {
 }
 
 function Get-BridgeDaemonObservation {
-  param([string]$DataDir, [int]$RequestedPort, [int]$ExpectedPid = 0)
+  param(
+    [string]$DataDir,
+    [int]$RequestedPort,
+    [Alias('ExpectedSupervisorPid')][int]$ExpectedPid = 0
+  )
   $unverified = @{State='Unverified'}
   try {
     $record = Read-BridgeRuntimeFile (Join-Path $DataDir 'bridge-port.json')
     $recordPort = 0
     $recordPid = 0
+    $recordSupervisorPid = 0
     $writtenAt = [DateTimeOffset]::MinValue
     if ($null -ne $record) {
       $receipt = ConvertFrom-Json -InputObject $record -ErrorAction Stop
       if (-not [int]::TryParse([string]$receipt.port, [ref]$recordPort) -or $recordPort -lt 1024 -or $recordPort -gt 65535 -or
           -not [int]::TryParse([string]$receipt.pid, [ref]$recordPid) -or $recordPid -lt 1) { return $unverified }
+      $supervisorProperty = $receipt.PSObject.Properties['supervisorPid']
+      if ($supervisorProperty -and $null -ne $supervisorProperty.Value -and
+          (-not [int]::TryParse([string]$supervisorProperty.Value, [ref]$recordSupervisorPid) -or
+           $recordSupervisorPid -lt 1 -or $recordSupervisorPid -eq $recordPid)) { return $unverified }
       $receiptTime = $receipt.updatedAt
       # PowerShell 7 may decode an ISO timestamp to DateTime; do not stringify it and lose its offset or precision.
       if ($receiptTime -is [DateTimeOffset]) {
@@ -278,7 +287,7 @@ function Get-BridgeDaemonObservation {
       $_.State -eq 'Listen' -and ($_.LocalPort -eq $recordPort -or
         ($_.LocalPort -ge $RequestedPort -and $_.LocalPort -le $lastPort))
     })
-    if ($ExpectedPid -and $recordPid -ne $ExpectedPid) { return $unverified }
+    if ($ExpectedPid -and $recordSupervisorPid -ne $ExpectedPid) { return $unverified }
     $ipv4Owners = @($listeners | Where-Object {
       $_.LocalPort -eq $recordPort -and $_.LocalAddress -in '127.0.0.1','0.0.0.0'
     } | Select-Object -ExpandProperty OwningProcess -Unique)
@@ -301,6 +310,17 @@ function Get-BridgeDaemonObservation {
     $daemonProcess = Get-Process -Id $recordPid -ErrorAction Stop
     if (-not $daemonProcess.Path -or $daemonProcess.Path -ine $nodeExe -or
         -not $daemonProcess.StartTime -or $daemonProcess.StartTime.ToUniversalTime() -gt $writtenAt.UtcDateTime) { return $unverified }
+    $supervisorProcess = $null
+    if ($recordSupervisorPid) {
+      $supervisorProcess = Get-Process -Id $recordSupervisorPid -ErrorAction Stop
+      if (-not $supervisorProcess.Path -or $supervisorProcess.Path -ine $nodeExe -or
+          -not $supervisorProcess.StartTime -or $supervisorProcess.HasExited -or
+          $supervisorProcess.StartTime.ToUniversalTime() -gt $daemonProcess.StartTime.ToUniversalTime()) { return $unverified }
+      $childProcess = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $recordPid" -ErrorAction Stop
+      if (-not $childProcess -or @($childProcess).Count -ne 1 -or
+          [int]$childProcess[0].ParentProcessId -ne $recordSupervisorPid -or
+          [int]$childProcess[0].ProcessId -ne $recordPid) { return $unverified }
+    }
     $statusUri = "http://127.0.0.1:$recordPort/api/runtime-identity"
     $localToken = Read-BridgeRuntimeFile (Join-Path $DataDir 'local-control-token.txt')
     if (-not $localToken -or -not $localToken.Trim()) { return $unverified }
@@ -319,6 +339,14 @@ function Get-BridgeDaemonObservation {
         $identity.pid -ne $recordPid -or $identity.dataDir -ine $expectedDir -or
         $identity.mode -cne $effectiveMode -or $identity.profile -cne $OpenAIProfile.Trim() -or
         $daemonProcess.HasExited) { return $unverified }
+    $identitySupervisorPid = 0
+    $identitySupervisorProperty = $identity.PSObject.Properties['supervisorPid']
+    if ($identitySupervisorProperty -and $null -ne $identitySupervisorProperty.Value) {
+      if (-not [int]::TryParse([string]$identitySupervisorProperty.Value, [ref]$identitySupervisorPid) -or
+          $identitySupervisorPid -lt 1) { return $unverified }
+    }
+    if ($identitySupervisorPid -ne $recordSupervisorPid -or
+        ($supervisorProcess -and $supervisorProcess.HasExited)) { return $unverified }
     $releaseId = ''
     $releaseProperty = $identity.PSObject.Properties['releaseId']
     if ($releaseProperty) {
@@ -327,7 +355,7 @@ function Get-BridgeDaemonObservation {
       }
       $releaseId = $releaseProperty.Value
     }
-    return @{State='Authenticated'; Pid=$recordPid; Port=$recordPort; StartedAt=$daemonProcess.StartTime.ToUniversalTime().Ticks; ReleaseId=$releaseId; Data=@{
+    return @{State='Authenticated'; Pid=$recordPid; Port=$recordPort; StartedAt=$daemonProcess.StartTime.ToUniversalTime().Ticks; SupervisorPid=$recordSupervisorPid; SupervisorStartedAt=$(if ($supervisorProcess) { $supervisorProcess.StartTime.ToUniversalTime().Ticks } else { 0 }); ReleaseId=$releaseId; Data=@{
       ok=$true; tunnelMode=$identity.mode; mcpUrl="http://127.0.0.1:$recordPort/mcp"
     }}
   } catch { return $unverified }
@@ -338,7 +366,9 @@ function Test-BridgeSameDaemonObservation($Before, $After) {
   if ($Before.State -eq 'Absent') { return $true }
   return ($Before.State -eq 'Authenticated' -and $Before.StartedAt -and
     $Before.Pid -eq $After.Pid -and $Before.Port -eq $After.Port -and
-    $Before.StartedAt -eq $After.StartedAt -and $Before.ReleaseId -ceq $After.ReleaseId)
+    $Before.StartedAt -eq $After.StartedAt -and $Before.ReleaseId -ceq $After.ReleaseId -and
+    $Before.SupervisorPid -eq $After.SupervisorPid -and
+    $Before.SupervisorStartedAt -eq $After.SupervisorStartedAt)
 }
 
 function Assert-BridgePayloadUpdateAllowed([ref]$StartupSnapshot) {
@@ -379,8 +409,10 @@ $cliEntry = Join-Path $bridgeDst 'windows-bridge-cli.mjs'
 $launcherDir = Join-Path $InstallDir 'launcher'
 $launcherCliEntry = Join-Path $launcherDir 'bridge-launcher.mjs'
 $launcherVbs = Join-Path $launcherDir 'Launch-BridgeHidden.vbs'
-function Build-BridgeCliArgLine([string]$EntryPath) {
-  $items = @("`"$EntryPath`"", 'start', '--mode', $effectiveMode, '--port', "$Port", '--data-dir', "`"$InstallDir`"")
+function Build-BridgeCliArgLine([string]$EntryPath, [bool]$Supervisor = $false) {
+  $items = @("`"$EntryPath`"", 'start')
+  if ($Supervisor) { $items += '--supervisor' }
+  $items += @('--mode', $effectiveMode, '--port', "$Port", '--data-dir', "`"$InstallDir`"")
   if ($PublicUrl) { $items += @('--public-url', "`"$PublicUrl`"") }
   if ($CloudflareToken) { $items += @('--cloudflare-token', "`"$CloudflareToken`"") }
   if ($OpenAIProfile) { $items += @('--openai-profile', "`"$OpenAIProfile`"") }
@@ -392,7 +424,7 @@ function Build-BridgeCliArgLine([string]$EntryPath) {
   return ($items -join ' ')
 }
 $argLine = Build-BridgeCliArgLine $cliEntry
-$launcherArgLine = Build-BridgeCliArgLine $launcherCliEntry
+$launcherArgLine = Build-BridgeCliArgLine $launcherCliEntry $true
 $hiddenLauncher = Join-Path $bridgeDst 'Run-HiddenBridge.vbs'
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -418,13 +450,14 @@ function Get-BridgeStartupActionArguments([string]$NodePath) {
   return @{Daemon=$daemonArgs; Interactive=$hiddenPsCmd; LauncherDaemon=$launcherDaemonArgs; LauncherInteractive=$launcherHiddenPsCmd}
 }
 
-# 1. Environment auto-check (Node.js >= 22; prefer zero-UAC portable Node LTS ZIP, fallback to winget)
+# 1. Environment auto-check (Node.js >= 22.13.0; prefer zero-UAC portable Node LTS ZIP, fallback to winget)
 function Test-NodeBinaryVersion {
   param([string]$ExePath)
   if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return $false }
   try {
-    $verStr = (& $ExePath -p "process.versions.node.split('.')[0]" 2>$null | Select-Object -First 1)
-    return ([int]$verStr -ge 22)
+    $verStr = (& $ExePath -p "process.versions.node" 2>$null | Select-Object -First 1)
+    $parsed = $null
+    return ([version]::TryParse([string]$verStr, [ref]$parsed) -and $parsed -ge [version]'22.13.0')
   } catch { return $false }
 }
 
@@ -484,8 +517,8 @@ if ($PreflightOnly) {
 }
 
 if (-not $nodeExe) {
-  Write-Host 'Node.js >= 22 not detected; downloading portable Node.js LTS (no admin prompt required)...'
-  Write-BridgeInstallLog 'Node.js >= 22 not found locally; attempting portable Node.js LTS download.'
+  Write-Host 'Node.js >= 22.13.0 not detected; downloading portable Node.js LTS (no admin prompt required)...'
+  Write-BridgeInstallLog 'Node.js >= 22.13.0 not found locally; attempting portable Node.js LTS download.'
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $portableStage = Join-Path ([IO.Path]::GetTempPath()) ("ac-node-portable-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
   try {
@@ -550,8 +583,8 @@ if (-not $nodeExe) {
   }
 }
 if (-not $nodeExe) {
-  Write-BridgeInstallLog 'Node.js >= 22 missing; throwing fatal error.' 'ERROR'
-  throw 'Node.js (>= 22) is required. Install Node.js LTS or check internet connectivity.'
+  Write-BridgeInstallLog 'Node.js >= 22.13.0 missing; throwing fatal error.' 'ERROR'
+  throw 'Node.js (>= 22.13.0) is required. Install Node.js LTS or check internet connectivity.'
 }
 $startupActions = Get-BridgeStartupActionArguments $nodeExe
 $daemonArgs = $startupActions.Daemon
@@ -874,13 +907,69 @@ function Test-BridgeReadOnlyManifest($Manifest) {
       $value -is [decimal]) -and $value -eq 1)
 }
 
+function Install-BridgeTrustedShims {
+  param(
+    [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
+    [Parameter(Mandatory = $true)][string]$TargetLauncherDir
+  )
+  $supervisorShimFiles = @(
+    'auto-update.mjs',
+    'release-manager.mjs',
+    'bridge-events.mjs',
+    'mcp-security.mjs',
+    'bridge-launcher.mjs'
+  )
+  $pairs = [Collections.Generic.List[object]]::new()
+  $launcherPair = $null
+  # Validate and read every trusted dependency before publishing any shim. The
+  # launcher is replaced last so it can never activate ahead of its imports.
+  foreach ($file in $supervisorShimFiles) {
+    $source = Join-Path $SourceBridgeDir $file
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Required trusted supervisor shim missing or invalid: $file" }
+    $item = Get-Item -LiteralPath $source -Force -ErrorAction Stop
+    if ($item -isnot [IO.FileInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw "Required trusted supervisor shim missing or invalid: $file"
+    }
+    $pair = @{ Source = $source; Destination = (Join-Path $TargetLauncherDir $file); Bytes = [IO.File]::ReadAllBytes($source) }
+    if ($file -eq 'bridge-launcher.mjs') { $launcherPair = $pair } else { $pairs.Add($pair) }
+  }
+  $mcpShim = Join-Path $SourceBridgeDir 'mcp-stdio-launcher.mjs'
+  if (-not (Test-Path -LiteralPath $mcpShim -PathType Leaf)) { throw 'Required trusted supervisor shim missing or invalid: mcp-stdio-launcher.mjs' }
+  $mcpItem = Get-Item -LiteralPath $mcpShim -Force -ErrorAction Stop
+  if ($mcpItem -isnot [IO.FileInfo] -or ($mcpItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw 'Required trusted supervisor shim missing or invalid: mcp-stdio-launcher.mjs'
+  }
+  $pairs.Add(@{ Source = $mcpShim; Destination = (Join-Path $TargetLauncherDir 'windows-full-mcp.mjs'); Bytes = [IO.File]::ReadAllBytes($mcpShim) })
+  foreach ($file in @('Run-HiddenBridge.vbs', 'Launch-BridgeTray.ps1')) {
+    $source = Join-Path $SourceBridgeDir $file
+    if (Test-Path -LiteralPath $source -PathType Leaf) {
+      $destinationName = if ($file -eq 'Run-HiddenBridge.vbs') { 'Launch-BridgeHidden.vbs' } else { $file }
+      $pairs.Add(@{ Source = $source; Destination = (Join-Path $TargetLauncherDir $destinationName); Bytes = [IO.File]::ReadAllBytes($source) })
+    }
+  }
+  $pairs.Add($launcherPair)
+  Assert-BridgeNonReparseDirectoryIfExists -DirPath $TargetLauncherDir -ErrorCode 'BRIDGE_LAUNCHER_DIR_INVALID'
+  if (-not (Test-Path -LiteralPath $TargetLauncherDir)) {
+    New-Item -ItemType Directory -Path $TargetLauncherDir -Force | Out-Null
+  }
+  foreach ($pair in $pairs) {
+    $sameBytes = $false
+    if (Test-Path -LiteralPath $pair.Destination -PathType Leaf) {
+      try { $sameBytes = (Get-BridgeSha256 $pair.Destination) -ceq (Get-BridgeSha256 $pair.Source) } catch { $sameBytes = $false }
+    }
+    if (-not $sameBytes) {
+      Write-BridgeFileAtomic -DestinationPath $pair.Destination -Bytes $pair.Bytes
+    }
+  }
+}
+
 function Publish-BridgeImmutableRelease {
   param(
     [Parameter(Mandatory = $true)][string]$TargetInstallDir,
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '5.22.0',
+    [string]$Version = '6.0.0',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
     [scriptblock]$ObserveDaemon = $null,
@@ -890,6 +979,10 @@ function Publish-BridgeImmutableRelease {
   $stagingDir = $null
 
   try {
+    if ($Version -cnotmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+      throw 'BRIDGE_STAGE_INVALID_VERSION: The release version must use MAJOR.MINOR.PATCH without leading zeroes.'
+    }
+    $releasePolicy = $null
     $releasesRoot = Join-Path $TargetInstallDir 'releases'
     Assert-BridgeNonReparseDirectoryIfExists -DirPath $releasesRoot -ErrorCode 'BRIDGE_RELEASES_ROOT_INVALID'
     New-Item -ItemType Directory -Path $releasesRoot -Force | Out-Null
@@ -918,7 +1011,21 @@ function Publish-BridgeImmutableRelease {
       $relKey = "bridge/$file"
       $filesMap[$relKey] = Get-BridgeSha256 $dstPath
       $requiredRel.Add($relKey)
+      if ($file -eq 'release-policy.json') {
+        try { $releasePolicy = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($dstPath)) -ErrorAction Stop }
+        catch { throw 'BRIDGE_STAGE_POLICY_INVALID: release-policy.json could not be parsed.' }
+        $policyNames = @($releasePolicy.PSObject.Properties.Name | Sort-Object)
+        if (-not $releasePolicy -or $releasePolicy -is [array] -or
+            ($policyNames -join ',') -cne 'autoUpdateAllowMajor,requiresInstallerUpgrade,stateSchemaVersion' -or
+            -not (($releasePolicy.stateSchemaVersion -is [int]) -or ($releasePolicy.stateSchemaVersion -is [long])) -or
+            $releasePolicy.stateSchemaVersion -lt 1 -or
+            $releasePolicy.autoUpdateAllowMajor -isnot [bool] -or
+            $releasePolicy.requiresInstallerUpgrade -isnot [bool]) {
+          throw 'BRIDGE_STAGE_POLICY_INVALID: release-policy.json failed schema validation.'
+        }
+      }
     }
+    if ($null -eq $releasePolicy) { throw 'BRIDGE_STAGE_POLICY_MISSING: release-policy.json is required.' }
     if (-not (Test-Path -LiteralPath $SourceMcpPath -PathType Leaf)) {
       throw "Required Windows MCP runtime missing: $SourceMcpPath"
     }
@@ -973,7 +1080,10 @@ function Publish-BridgeImmutableRelease {
       version       = $Version
       capability    = 'immutable-release-v1'
       bundleSha256  = if ($BundleSha256 -and $BundleSha256.Trim().ToLowerInvariant() -cmatch '^[a-f0-9]{64}\z') { $BundleSha256.Trim().ToLowerInvariant() } else { '' }
-      createdAt     = [DateTimeOffset]::UtcNow.ToString('o')
+      stateSchemaVersion = $releasePolicy.stateSchemaVersion
+      autoUpdateAllowMajor = $releasePolicy.autoUpdateAllowMajor
+      requiresInstallerUpgrade = $releasePolicy.requiresInstallerUpgrade
+      releasePolicySha256 = $filesMap['bridge/release-policy.json']
       files         = $filesMap
     }
     if ($supportsReadOnly) { $manifestObj['workspacePolicyVersion'] = 1 }
@@ -1010,29 +1120,7 @@ function Publish-BridgeImmutableRelease {
       throw 'BRIDGE_WORKSPACE_UPGRADE_REQUIRED'
     }
     $targetLauncherDir = Join-Path $TargetInstallDir 'launcher'
-    Assert-BridgeNonReparseDirectoryIfExists -DirPath $targetLauncherDir -ErrorCode 'BRIDGE_LAUNCHER_DIR_INVALID'
-    $shimPairs = @(
-      @('bridge-launcher.mjs', 'bridge-launcher.mjs'),
-      @('mcp-stdio-launcher.mjs', 'windows-full-mcp.mjs'),
-      @('Run-HiddenBridge.vbs', 'Launch-BridgeHidden.vbs'),
-      @('Launch-BridgeTray.ps1', 'Launch-BridgeTray.ps1')
-    )
-    foreach ($pair in $shimPairs) {
-      $shimSrc = Join-Path $SourceBridgeDir $pair[0]
-      if (Test-Path -LiteralPath $shimSrc -PathType Leaf) {
-        $shimBytes = [IO.File]::ReadAllBytes($shimSrc)
-        $shimDst = Join-Path $targetLauncherDir $pair[1]
-        $sameBytes = $false
-        if (Test-Path -LiteralPath $shimDst -PathType Leaf) {
-          try {
-            $sameBytes = (Get-BridgeSha256 $shimDst) -ceq (Get-BridgeSha256 $shimSrc)
-          } catch { $sameBytes = $false }
-        }
-        if (-not $sameBytes) {
-          Write-BridgeFileAtomic -DestinationPath $shimDst -Bytes $shimBytes
-        }
-      }
-    }
+    Install-BridgeTrustedShims -SourceBridgeDir (Join-Path $verified.ReleaseDir 'bridge') -TargetLauncherDir $targetLauncherDir
 
     $priorRead = Read-BridgeReleasePointer -TargetInstallDir $TargetInstallDir -Filename 'current-release.json'
     if ($priorRead.Exists -and -not $priorRead.Valid) {
@@ -1221,6 +1309,7 @@ function Restore-BridgePreviousRelease {
 Write-BridgeInstallLog "Resolved Node.js executable: $nodeExe"
 
 $bridgeFiles = @(
+  'auto-update.mjs',
   'bridge-events.mjs',
   'bridge-launcher.mjs',
   'continuity-diagnostics.mjs',
@@ -1231,6 +1320,7 @@ $bridgeFiles = @(
   'one-click-engine.mjs',
   'public-endpoint.mjs',
   'release-manager.mjs',
+  'release-policy.json',
   'streamable-http-server.mjs',
   'tunnel-supervisor.mjs',
   'upstream-mcp-federation.mjs',
@@ -1249,7 +1339,7 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '5.22.0' -ObserveDaemon {
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.0.0' -ObserveDaemon {
   Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 }
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."
@@ -1407,15 +1497,16 @@ function Start-BridgeDaemonWithVerifiedIdentity {
   if ($current.State -eq 'Authenticated') {
     return @{Origin='reused'; Port=$current.Port; Data=$current.Data; ReleaseId=$current.ReleaseId}
   }
-  # Capture the daemon itself, not the WScript or Scheduler wrapper.
+  # Capture the trusted supervisor; readiness must authenticate its separately reported child.
   if (-not $launcherArgLine -or -not $launcherCliEntry -or -not (Test-Path -LiteralPath $launcherCliEntry -PathType Leaf)) {
     throw 'BRIDGE_IMMUTABLE_LAUNCHER_MISSING: Cannot verify a new Bridge launch without the immutable launcher. No daemon was launched.'
   }
   $launched = Start-Process -FilePath $nodeExe -ArgumentList $launcherArgLine -WorkingDirectory $InstallDir -WindowStyle Hidden -PassThru -ErrorAction Stop
+  if (-not $launched -or -not $launched.Id) { throw 'The Windows Bridge supervisor process could not be captured; no launch was verified.' }
   for ($attempt = 0; $attempt -lt 16; $attempt++) {
     if ($launched.HasExited) { break }
-    $after = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port -ExpectedPid $launched.Id
-    if ($after.State -eq 'Authenticated' -and $after.Pid -eq $launched.Id -and -not $launched.HasExited) {
+    $after = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port -ExpectedSupervisorPid $launched.Id
+    if ($after.State -eq 'Authenticated' -and $after.SupervisorPid -eq $launched.Id -and -not $launched.HasExited) {
       if ($after.ReleaseId -cne $ExpectedReleaseId) {
         throw 'BRIDGE_LAUNCHED_RELEASE_UNVERIFIED: The new Bridge did not report the prepared release ID. The process was left untouched; cold start and hosted readiness were not verified.'
       }

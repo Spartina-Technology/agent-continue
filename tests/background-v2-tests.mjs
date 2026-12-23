@@ -2540,7 +2540,7 @@ for (const mode of ['repeat', 'queue-loop']) {
   });
 }
 
-await scenario('A proven dispatched unknown attempt pauses without counting or replaying an unconfirmed receipt', async () => {
+await scenario('A proven dispatched unknown attempt advances queue-loop without replaying the same item', async () => {
   const h = await harness();
   await h.start({ mode: 'queue-loop', queue: [{ text: 'SYNTHETIC_FIRST' }, { text: 'SYNTHETIC_SECOND' }] });
   h.pageResult = async args => args.mode !== 'send' ? { status: 'ready' }
@@ -2548,19 +2548,22 @@ await scenario('A proven dispatched unknown attempt pauses without counting or r
       stage: 'receipt', counters: { dispatchAttempts: 1, manualIntents: 0 },
     } } : { status: 'sent' };
   const first = await h.message({ type: 'SEND_NOW' });
-  assert.equal(first.job.enabled, false);
+  assert.equal(first.job.enabled, true);
   assert.equal(first.job.lastResult, 'unknown');
   assert.equal(first.job.unknownCount, 1);
   assert.equal(first.job.sentCount, 0);
-  assert.equal(first.job.queueIndex, 0);
+  assert.equal(first.job.queueIndex, 1);
+  assert.notEqual(first.job.nextAt, null);
   await until(() => h.state.local.logs?.some(entry => entry.event === 'unconfirmed'), 'unconfirmed activity');
   assert.ok(first.job.statusText.includes('未确认'));
   const exported = buildActivityExport({ logs: h.state.local.logs, deliveries: h.state.local.deliveryDiagnostics });
   assert.equal(exported.logs.findLast(entry => entry.event === 'unconfirmed').diagnostic.code, 'adapter-result');
   assert.equal(JSON.stringify(exported).includes('SYNTHETIC_FIRST'), false);
   const second = await h.message({ type: 'SEND_NOW' });
-  assert.equal(second.ok, false);
-  assert.equal(h.sends().length, 1);
+  assert.equal(second.ok, true);
+  assert.equal(h.sends().length, 2);
+  assert.ok(h.sends()[1].args[0].prompt.includes('SYNTHETIC_SECOND'));
+  assert.equal(h.sends()[0].args[0].prompt.includes('SYNTHETIC_FIRST'), true);
   await h.message({ type: 'PAUSE' });
 });
 
@@ -2601,9 +2604,10 @@ for (const variant of ['adapter unknown', 'missing trace', 'retryable result', '
     const first = await h.message({ type: 'SEND_NOW' });
     const initial = copy(first.job), saved = copy(h.state.local.resumeJob), alarm = h.state.alarms.has(alarmName);
     const realNow = Date.now, start = realNow();
+    const advances = variant !== 'missing trace';
     let forced, after;
     try {
-      Date.now = () => start + 21 * 60_000;
+      Date.now = () => start + (advances ? 0 : 21 * 60_000);
       await h.tick({ due: false });
       forced = await h.message({ type: 'SEND_NOW' });
       after = { job: copy(h.state.session.job), sends: h.sends().length };
@@ -2613,15 +2617,28 @@ for (const variant of ['adapter unknown', 'missing trace', 'retryable result', '
     }
     assert.deepEqual(phases, ['prepare', 'observe', 'commit']);
     assert.equal(commit?.dispatched, true, 'MAIN must have actually reported dispatch before the adapter result');
-    assert.equal(after.sends, 1, 'A dispatched submission must not be admitted again');
-    assert.equal(forced.ok, false, 'Send Now must not replay an unconfirmed submission');
-    assert.deepEqual({ enabled: initial.enabled, nextAt: initial.nextAt, result: initial.lastResult,
-      unknown: initial.unknownCount, sent: initial.sentCount, queue: initial.queueIndex,
-      savedEnabled: saved.enabled, alarm },
-    { enabled: false, nextAt: null, result: 'unknown', unknown: 1, sent: 0, queue: 0,
-      savedEnabled: false, alarm: false });
-    assert.equal(after.job.sentCount, 0);
-    assert.equal(after.job.queueIndex, 0);
+    if (advances) {
+      assert.equal(after.sends, 2, 'queue-loop must send the next item after an unconfirmed dispatch');
+      assert.equal(forced.ok, true);
+      assert.ok(h.sends()[1].args[0].prompt.includes('SYNTHETIC_SECOND'));
+      assert.deepEqual({ enabled: initial.enabled, nextAt: initial.nextAt, result: initial.lastResult,
+        unknown: initial.unknownCount, sent: initial.sentCount, queue: initial.queueIndex,
+        savedEnabled: saved.enabled, alarm },
+      { enabled: true, nextAt: initial.nextAt, result: 'unknown', unknown: 1, sent: 0, queue: 1,
+        savedEnabled: true, alarm: true });
+      assert.equal(after.job.sentCount, 1);
+      assert.equal(after.job.queueIndex, 0);
+    } else {
+      assert.equal(after.sends, 1, 'A dispatched submission must not be admitted again');
+      assert.equal(forced.ok, false, 'Send Now must not replay an unconfirmed submission');
+      assert.deepEqual({ enabled: initial.enabled, nextAt: initial.nextAt, result: initial.lastResult,
+        unknown: initial.unknownCount, sent: initial.sentCount, queue: initial.queueIndex,
+        savedEnabled: saved.enabled, alarm },
+      { enabled: false, nextAt: null, result: 'unknown', unknown: 1, sent: 0, queue: 0,
+        savedEnabled: false, alarm: false });
+      assert.equal(after.job.sentCount, 0);
+      assert.equal(after.job.queueIndex, 0);
+    }
   });
 }
 
@@ -2682,9 +2699,32 @@ for (const failure of ['throws', 'returns no result']) {
   });
 }
 
+await scenario('queue-loop advances after a dispatched unknown instead of degrading to one item', async () => {
+  const h = await harness();
+  await h.start({ mode: 'queue-loop', intervalMinutes: 1, queue: [{ text: 'SYNTHETIC_FIRST' }, { text: 'SYNTHETIC_SECOND' }] });
+  const pending = deferred();
+  h.pageResult = args => args.mode === 'send' ? pending.promise : { status: 'ready' };
+  const sending = h.message({ type: 'SEND_NOW' });
+  await until(() => h.sends().length === 1, 'dispatched synthetic send');
+  pending.resolve({ status: 'unknown', diagnosticProgress: { stage: 'receipt', counters: { dispatchAttempts: 1, manualIntents: 0 } } });
+  const outcome = await sending;
+  assert.equal(outcome.job.lastResult, 'unknown');
+  assert.equal(outcome.job.unknownCount, 1);
+  assert.equal(outcome.job.enabled, true, 'queue-loop must stay enabled after an unconfirmed dispatch: ' + JSON.stringify({ job: outcome.job, deliveries: h.state.local.deliveryDiagnostics?.slice(-1) }));
+  assert.equal(outcome.job.queueIndex, 1, 'queue-loop must advance to the next item');
+  assert.notEqual(outcome.job.nextAt, null, 'queue-loop must schedule the next item');
+
+  h.pageResult = async args => args.mode === 'send' ? { status: 'sent' } : { status: 'ready' };
+  const forced = await h.message({ type: 'SEND_NOW' });
+  assert.equal(forced.ok, true);
+  assert.equal(h.sends().length, 2);
+  assert.ok(h.sends()[1].args[0].prompt.includes('SYNTHETIC_SECOND'), 'next send must use the second queue item');
+});
+
 for (const mode of ['repeat', 'queue-loop']) for (const channel of ['message', 'execute-script']) {
   for (const restart of ['none', 'worker', 'browser']) {
-    await scenario(`A dispatched unknown ${mode} ${channel} pauses without replay after ${restart} restart`, async () => {
+    const advances = mode === 'queue-loop';
+    await scenario(`A dispatched unknown ${mode} ${channel} ${advances ? 'advances' : 'pauses'} without replay after ${restart} restart`, async () => {
       const h = await harness();
       await h.start(mode === 'repeat' ? {} : { mode, queue: [{ text: 'SYNTHETIC_FIRST' }, { text: 'SYNTHETIC_SECOND' }] });
       const pending = deferred();
@@ -2707,7 +2747,7 @@ for (const mode of ['repeat', 'queue-loop']) for (const channel of ['message', '
       const realNow = Date.now, start = realNow();
       let current = h, after, forced;
       try {
-        Date.now = () => start + 21 * 60_000;
+        Date.now = () => start + (advances ? 0 : 21 * 60_000);
         if (restart !== 'none') {
           current = await harness({ local, ...(restart === 'worker' ? { session, alarms: [...h.state.alarms] } : {}) });
         }
@@ -2728,16 +2768,34 @@ for (const mode of ['repeat', 'queue-loop']) for (const channel of ['message', '
       assert.equal(original.unknownCount, 1);
       assert.equal(original.sentCount, 0);
       assert.equal(original.manualSentCount || 0, 0);
-      assert.equal(original.queueIndex, 0);
-      assert.equal(forced.ok, false, 'Send Now must not bypass an unresolved dispatched result');
-      assert.deepEqual({ enabled: original.enabled, nextAt: original.nextAt, attention: original.needsAttention, alarm: originalAlarm,
-        savedEnabled: local.resumeJob.enabled, savedNextAt: local.resumeJob.nextAt },
-      { enabled: false, nextAt: null, attention: true, alarm: false, savedEnabled: false, savedNextAt: null },
-      'A dispatched unknown must be durably paused before another scheduler admission');
-      assert.deepEqual({ enabled: after.job.enabled, sentCount: after.job.sentCount, manualSentCount: after.job.manualSentCount || 0,
-        unknownCount: after.job.unknownCount, queueIndex: after.job.queueIndex, sends: after.sends, alarm: after.alarm },
-      { enabled: false, sentCount: 0, manualSentCount: 0, unknownCount: 1, queueIndex: 0,
-        sends: restart === 'none' ? 1 : 0, alarm: false }, 'A heartbeat or restart must not replay an unconfirmed dispatched submission');
+      if (advances) {
+        assert.equal(original.queueIndex, 1);
+        assert.equal(original.enabled, true);
+        assert.notEqual(original.nextAt, null);
+        assert.equal(original.needsAttention, false);
+        assert.equal(originalAlarm, true);
+        assert.deepEqual({ savedEnabled: local.resumeJob.enabled, savedNextAt: local.resumeJob.nextAt },
+          { savedEnabled: true, savedNextAt: original.nextAt },
+          'A dispatched unknown queue-loop must durably advance before another scheduler admission');
+        assert.equal(forced.ok, true, 'Send Now must dispatch the next queue item after an unconfirmed attempt');
+        const sends = current.sends();
+        assert.ok(sends.at(-1).args[0].prompt.includes('SYNTHETIC_SECOND'), 'restart must resume with the next queue item');
+        assert.deepEqual({ enabled: after.job.enabled, sentCount: after.job.sentCount, manualSentCount: after.job.manualSentCount || 0,
+          unknownCount: after.job.unknownCount, queueIndex: after.job.queueIndex, sends: after.sends, alarm: after.alarm },
+        { enabled: true, sentCount: 1, manualSentCount: 0, unknownCount: 1, queueIndex: 0,
+          sends: restart === 'none' ? 2 : 1, alarm: true }, 'A heartbeat or restart must continue with the next item without replaying the unknown one');
+      } else {
+        assert.equal(original.queueIndex, 0);
+        assert.equal(forced.ok, false, 'Send Now must not bypass an unresolved dispatched result');
+        assert.deepEqual({ enabled: original.enabled, nextAt: original.nextAt, attention: original.needsAttention, alarm: originalAlarm,
+          savedEnabled: local.resumeJob.enabled, savedNextAt: local.resumeJob.nextAt },
+        { enabled: false, nextAt: null, attention: true, alarm: false, savedEnabled: false, savedNextAt: null },
+        'A dispatched unknown must be durably paused before another scheduler admission');
+        assert.deepEqual({ enabled: after.job.enabled, sentCount: after.job.sentCount, manualSentCount: after.job.manualSentCount || 0,
+          unknownCount: after.job.unknownCount, queueIndex: after.job.queueIndex, sends: after.sends, alarm: after.alarm },
+        { enabled: false, sentCount: 0, manualSentCount: 0, unknownCount: 1, queueIndex: 0,
+          sends: restart === 'none' ? 1 : 0, alarm: false }, 'A heartbeat or restart must not replay an unconfirmed dispatched submission');
+      }
     });
   }
 }
@@ -3137,7 +3195,7 @@ await scenario('A slow known-unsent mutation retries without treating duration a
 });
 
 for (const counter of ['dispatchAttempts', 'manualIntents']) {
-  await scenario(`A retryable result with ${counter} remains unknown without immediate readmission`, async () => {
+  await scenario(`A retryable result with ${counter} ${counter === 'dispatchAttempts' ? 'advances queue-loop' : 'pauses'} without immediate readmission`, async () => {
     const h = await harness();
     await h.start({ mode: 'queue-loop', queue: [{ text: 'SYNTHETIC_FIRST' }, { text: 'SYNTHETIC_SECOND' }] });
     h.pageResult = async args => args.mode === 'send'
@@ -3153,18 +3211,30 @@ for (const counter of ['dispatchAttempts', 'manualIntents']) {
     assert.equal(finished.job.lastResult, 'unknown');
     assert.equal(finished.job.unknownCount, 1);
     assert.equal(finished.job.sentCount, 0);
-    assert.equal(finished.job.queueIndex, 0);
-    assert.equal(finished.job.enabled, false);
-    assert.equal(finished.job.nextAt, null);
-    assert.equal(h.state.local.resumeJob.enabled, false);
-    assert.equal(h.sends().length, 1);
+    if (counter === 'dispatchAttempts') {
+      assert.equal(finished.job.queueIndex, 1);
+      assert.equal(finished.job.enabled, true);
+      assert.notEqual(finished.job.nextAt, null);
+      assert.equal(h.state.local.resumeJob.enabled, true);
+      h.pageResult = async args => args.mode === 'send' ? { status: 'sent' } : { status: 'ready' };
+      const next = await h.message({ type: 'SEND_NOW' });
+      assert.equal(next.ok, true);
+      assert.equal(h.sends().length, 2);
+      assert.ok(h.sends()[1].args[0].prompt.includes('SYNTHETIC_SECOND'));
+    } else {
+      assert.equal(finished.job.queueIndex, 0);
+      assert.equal(finished.job.enabled, false);
+      assert.equal(finished.job.nextAt, null);
+      assert.equal(h.state.local.resumeJob.enabled, false);
+      assert.equal(h.sends().length, 1);
+    }
     await h.message({ type: 'PAUSE' });
   });
 }
 
 for (const duration of [20, 3000]) {
   for (const source of ['dispatch', 'manual', 'missing']) {
-    await scenario(`A ${source} retryable result after a ${duration}ms write is not replayed as known-unsent`, async () => {
+    await scenario(`A ${source} retryable result after a ${duration}ms write ${source === 'dispatch' ? 'advances queue-loop' : 'pauses'} without replay`, async () => {
       const h = await harness();
       await h.start({ mode: 'queue-loop', queue: [{ text: 'SYNTHETIC_FIRST' }, { text: 'SYNTHETIC_SECOND' }] });
       h.pageResult = async args => args.mode !== 'send' ? { status: 'ready' }
@@ -3179,16 +3249,29 @@ for (const duration of [20, 3000]) {
       if (!finished) await h.message({ type: 'PAUSE' });
       await round;
       assert.ok(finished);
-      assert.equal(finished.job.enabled, false);
-      assert.equal(finished.job.nextAt, null);
-      assert.equal(finished.job.needsAttention, true);
-      assert.equal(h.state.local.resumeJob.enabled, false);
-      assert.equal(h.state.alarms.has(alarmName), false);
       assert.equal(finished.job.lastResult, 'unknown');
       assert.equal(finished.job.unknownCount, 1);
       assert.equal(finished.job.sentCount, 0);
-      assert.equal(finished.job.queueIndex, 0);
-      assert.equal(h.sends().length, 1);
+      if (source === 'dispatch') {
+        assert.equal(finished.job.enabled, true);
+        assert.notEqual(finished.job.nextAt, null);
+        assert.equal(finished.job.needsAttention, false);
+        assert.equal(h.state.local.resumeJob.enabled, true);
+        assert.equal(h.state.alarms.has(alarmName), true);
+        assert.equal(finished.job.queueIndex, 1);
+        const next = await h.message({ type: 'SEND_NOW' });
+        assert.equal(next.ok, true);
+        assert.equal(h.sends().length, 2);
+        assert.ok(h.sends()[1].args[0].prompt.includes('SYNTHETIC_SECOND'));
+      } else {
+        assert.equal(finished.job.enabled, false);
+        assert.equal(finished.job.nextAt, null);
+        assert.equal(finished.job.needsAttention, true);
+        assert.equal(h.state.local.resumeJob.enabled, false);
+        assert.equal(h.state.alarms.has(alarmName), false);
+        assert.equal(finished.job.queueIndex, 0);
+        assert.equal(h.sends().length, 1);
+      }
       await h.message({ type: 'PAUSE' });
     });
   }

@@ -1,5 +1,23 @@
 # Changelog
 
+## [6.0.0] - 2026-12-23
+
+### Added
+- **Persistent Bridge Supervisor:** the installed launcher owns a pinned Bridge child, forwards shutdown, and stays alive across idle release handoffs. A first-start failure exits nonzero for Task Scheduler recovery; after first readiness, unexpected child exits restart with bounded backoff.
+- **Safe Bridge auto-update:** checks the latest formal GitHub Release five minutes after child readiness and every 24 hours thereafter; downloads only the Bridge ZIP and `SHA256SUMS`, enforces bounded/timeout/host-allowlisted downloads, verifies a unique checksum and strict ZIP entry policy, stages an immutable release, validates Bridge/MCP/manifest labels and release policy, and hot-swaps only while the Bridge is idle.
+- **Rollback and runtime controls:** persistent `upgrade-transaction.json` recovery, prior-pointer restoration, previous-release restart, `auto-update-state.json`, append-only `auto-update-events.jsonl`, authenticated `/api/upgrade-readiness`, and `auto-update-control.json` runtime disable. `AC_BRIDGE_AUTO_UPDATE=0` remains the startup default off switch.
+- **OpenAI handoff isolation:** candidates start with public/MCP admission closed, prepare the exact official tunnel while isolated, and open admission only after authenticated commit readiness.
+
+### Fixed
+- **New-Windows guided install:** source builds no longer pin a nonexistent Bridge Release. Guided PowerShell/CMD installers and manual ZIP links use GitHub's latest formal Release assets. The installer now enforces the package minimum Node.js `>= 22.13.0` instead of accepting any Node 22 release.
+- **Multiple composers:** visible composer ambiguity no longer blocks delivery. The adapter selects the unique main/non-overlay editor, then focus, then bottom-most/DOM order.
+- **Queue-loop unknown receipts:** a proven dispatched attempt with receipt-stage evidence advances to the next queue item, records `unconfirmed`, keeps the task enabled, and never replays the same item across worker/browser restarts.
+- **Dot/Chat decision cards:** full-auto selection chooses the first safety-qualified option in visual top-to-bottom order instead of prioritizing a recommended option, then appends one deduplicated authorization reply. OAuth, CAPTCHA/2FA, payment, protocol, other-account, destructive, deny/wait/other guards remain unchanged.
+
+### Changed
+- Major version identity is locked to `6.0.0` across the extension, Bridge, MCP runtime, installer, and package metadata.
+- Bridge auto-update is same-major by default. Cross-major activation requires an explicit candidate release policy and compatible state schema; releases requiring new trusted launcher shims are staged but not auto-activated.
+
 ## [5.22.0] - 2026-12-22
 
 ### Fixed & Hardened

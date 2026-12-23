@@ -5,12 +5,12 @@
 **Zero-Browser-Dependency · OpenAI Official Tunnel Default (`v0.0.22`) · 26-Tool Windows + SSH + Computer Use MCP · OS-Level Reboot Watchdog**
 
 [![MCP 2025-11-25](https://img.shields.io/badge/MCP-2025--11--25_Streamable_HTTP-06b6d4?style=flat-square)](https://modelcontextprotocol.io/)
-[![OAuth 2.1 PKCE](https://img.shields.io/badge/Auth-OAuth_2.1_+_PKCE_S256-10b981?style=flat-square)](#connect-any-personal-chatgpt--your-dot-account)
-[![OpenAI Tunnel](https://img.shields.io/badge/Default-OpenAI_Official_Tunnel_v0.0.22-0f766e?style=flat-square)](#literal-one-click-setup--auto-heal)
+[![OAuth 2.1 PKCE](https://img.shields.io/badge/Auth-OAuth_2.1_+_PKCE_S256-10b981?style=flat-square)](#connect-gemini-claude-personal-chatgpt--cli-hosts)
+[![OpenAI Tunnel](https://img.shields.io/badge/Default-OpenAI_Official_Tunnel_v0.0.22-0f766e?style=flat-square)](#guided-setup-or-manual-installation)
 
 </div>
 
-### Check an existing Tunnel ID (source checkout only)
+## Check an existing Tunnel ID (source checkout only)
 
 From the repository root, run `node scripts/compare-windows-tunnel.mjs` in an
 interactive Windows terminal. Enter only the Tunnel ID from the intended
@@ -30,11 +30,11 @@ Standalone Windows companion daemon that supervises your **OpenAI Official Tunne
 ## Guided setup or manual installation
 
 For a new test, prefer **First installation** on the extension connection
-page. The candidate pins its bootstrapper and bundle to the same release.
-Do not substitute the latest release when those files are unavailable. Use
-one existing, empty directory on a fixed local drive, separate from the
-Bridge installation. A blank response cancels setup. Verify the effective
-scope on the local Bridge before connecting a client.
+page. Guided setup uses GitHub's latest formal Bridge Release and does not pin a
+source-only tag that may not exist yet. Use one existing, empty directory on a
+fixed local drive, separate from the Bridge installation. A blank response
+cancels setup. Guided setup exposes only `read_file` for that workspace. Verify
+the effective scope on the local Bridge before connecting a client.
 
 The manual options below are not the guided workflow. Without workspace
 restrictions a new manual installation can grant desktop and write access.
@@ -49,7 +49,7 @@ irm https://github.com/Spartina-Technology/agent-continue/releases/latest/downlo
 Or download **`agent-continue-windows-bridge.zip`** from [GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest), extract it, and double-click **`Install-AgentContinue-Bridge.cmd`** (from a local git clone, run `powershell -ExecutionPolicy Bypass -File .\bridge\Install-WindowsBridge.ps1`).
 
 This single command automatically:
-1. **Environment Check** — verifies Node.js (`>= 22`, prefers zero-UAC portable Node.js LTS ZIP into `%LOCALAPPDATA%\AgentContinueBridge\node`, falling back to `winget` if needed), PowerShell, and OpenSSH (`ssh.exe`).
+1. **Environment Check** — verifies Node.js (`>= 22.13.0`, prefers zero-UAC portable Node.js LTS ZIP into `%LOCALAPPDATA%\AgentContinueBridge\node`, falling back to `winget` if needed), PowerShell, and OpenSSH (`ssh.exe`). `-Mode tailscale` and `-Mode cloudflare` have additional prerequisites; see Tunnel Modes below.
 2. **Official Binary Auto-Install** — downloads & **SHA-256 verifies** official `openai/tunnel-client v0.0.22` into `%LOCALAPPDATA%\AgentContinueBridge\bin\tunnel-client.exe`.
 
 3. **Extension Pairing (`/ext/*`), Re-Pair Flow & Auto Tunnel Setup** — supports origin-allowlisted browser extension pairing (`connect.html`, single-use 30-minute pair codes, plus on-demand 3-minute local `/ui` pair codes for fresh browser profiles without re-installing), and automatic OpenAI Tunnel creation when an Admin API Key (`sk-admin-...`) is supplied.
@@ -85,13 +85,45 @@ Open the extension's **Connect this computer** full-tab flow (or `http://127.0.0
 
 ---
 
+## v6 supervisor and auto-update
+
+The v6 installer starts `bridge-launcher.mjs start --supervisor`. After the
+Bridge child first reports readiness, the supervisor stays alive across child
+restarts and owns the auto-update cycle. A first-start failure exits nonzero for
+Task Scheduler recovery; post-readiness child exits restart with bounded
+backoff. Existing 5.x installations require one explicit v6 installer run before
+this capability is available; auto-update never replaces trusted files under
+`launcher/`.
+
+The updater checks the latest formal GitHub Release five minutes after child
+readiness and every 24 hours thereafter. It downloads only the Bridge ZIP and
+`SHA256SUMS`, verifies the unique checksum and strict ZIP entry policy, stages an
+immutable release, validates Bridge/MCP/manifest labels and release policy, and
+switches only while the Bridge is idle. Same-major updates are automatic;
+cross-major updates require explicit candidate policy. Candidate admission stays
+closed until authenticated OpenAI tunnel readiness and commit.
+
+`auto-update-state.json` contains sanitized status, `auto-update-events.jsonl` is
+append-only, and `upgrade-transaction.json` recovers interrupted handoffs. Set
+`AC_BRIDGE_AUTO_UPDATE=0` before supervisor launch for the startup default, or
+write `auto-update-control.json` with `{ "schemaVersion": 1, "disabled": true,
+"generation": 1 }` in the Bridge data directory to disable at runtime.
+`generation` is a non-negative revision number; the current runtime validates its
+format but does not reject lower values. See the root
+[Bridge auto-update & rollback](../README.md#bridge-auto-update--rollback)
+section for the complete trust and recovery model.
+
+---
+
 ## Tunnel Modes
 
-| Mode | Command | Best For |
+| Mode | Command | Prerequisites and best use |
 | --- | --- | --- |
-| **OpenAI Official (Default)** | `.\bridge\Install-WindowsBridge.ps1` *(or `-Mode openai`)* | Zero public URL, official OpenAI `tunnel-client v0.0.22` supervised by OS watchdog. |
-| **Tailscale Funnel** | `.\bridge\Install-WindowsBridge.ps1 -Mode tailscale` | **Any personal ChatGPT Plus/Pro account (zero Organization, zero domain)** over native Tailscale Windows Service (`https://<pc>.ts.net/mcp`). |
-| **Cloudflare Tunnel** | `.\bridge\Install-WindowsBridge.ps1 -Mode cloudflare` | Named custom domain (`-CloudflareToken` + `-PublicUrl`) or zero-account Quick Tunnel. |
+| **OpenAI Official (Default)** | `.\bridge\Install-WindowsBridge.ps1` *(or `-Mode openai`)* | Zero public URL; official OpenAI `tunnel-client v0.0.22` supervised by the OS watchdog. API Key configuration and client authorization remain separate. |
+| **Tailscale Funnel** | `.\bridge\Install-WindowsBridge.ps1 -Mode tailscale` | Install Tailscale, sign in, keep the Windows Service running, and enable Funnel on the tailnet first. Best for personal ChatGPT Plus/Pro without an organization or domain. |
+| **Cloudflare Tunnel** | `.\bridge\Install-WindowsBridge.ps1 -Mode cloudflare` | Install `cloudflared` first and make it discoverable by the Bridge. Supports a named custom domain (`-CloudflareToken` + `-PublicUrl`) or Quick Tunnel. |
+| **Local loopback** | `.\bridge\Install-WindowsBridge.ps1 -Mode local` | Local MCP only; no public tunnel. |
+| **Installer auto** | `.\bridge\Install-WindowsBridge.ps1 -Mode auto` | Installer compatibility alias; currently resolves to `openai`. |
 
 ---
 

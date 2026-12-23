@@ -33,6 +33,7 @@ native/bootstrap/install.cmd text eol=lf
 native/desktop-commander/official-startup-maintenance.mjs text eol=lf
 
 # Bridge release IDs are computed from the exact bytes of these files.
+bridge/auto-update.mjs text eol=lf
 bridge/bridge-events.mjs text eol=lf
 bridge/bridge-launcher.mjs text eol=lf
 bridge/continuity-diagnostics.mjs text eol=lf
@@ -42,6 +43,7 @@ bridge/oauth-server.mjs text eol=lf
 bridge/one-click-engine.mjs text eol=lf
 bridge/public-endpoint.mjs text eol=lf
 bridge/release-manager.mjs text eol=lf
+bridge/release-policy.json text eol=lf
 bridge/streamable-http-server.mjs text eol=lf
 bridge/tunnel-supervisor.mjs text eol=lf
 bridge/upstream-mcp-federation.mjs text eol=lf

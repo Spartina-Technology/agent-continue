@@ -4,7 +4,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +29,19 @@ PUBLIC_DOCS = (
 
 
 class WindowsBridgeArchiveTests(unittest.TestCase):
+    def test_supervisor_modules_and_policy_are_packaged_with_exact_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = package.package_windows_bridge(ROOT, Path(tmp))
+            with zipfile.ZipFile(archive) as bundle:
+                for name in ("bridge/auto-update.mjs", "bridge/release-policy.json"):
+                    self.assertIn(name, bundle.namelist())
+                    self.assertEqual(bundle.read(name), package.shipped_bytes(name, (ROOT / name).read_bytes()))
+                policy = json.loads(bundle.read("bridge/release-policy.json"))
+                self.assertEqual(set(policy), {"stateSchemaVersion", "autoUpdateAllowMajor", "requiresInstallerUpgrade"})
+                self.assertEqual(policy["stateSchemaVersion"], 1)
+                self.assertIsInstance(policy["autoUpdateAllowMajor"], bool)
+                self.assertIsInstance(policy["requiresInstallerUpgrade"], bool)
+
     def test_bridge_rejects_mislabeled_runtime(self):
         payload = {name: (ROOT / src).read_bytes() for src, name in package.BRIDGE_PACKAGE_ENTRIES}
         version = package.validate_bridge_labels(payload)
@@ -54,6 +70,183 @@ class WindowsBridgeArchiveTests(unittest.TestCase):
                 input=(ROOT / "tests/bridge-archive-smoke.mjs").read_text(encoding="utf-8"),
                 text=True, cwd=extracted, check=True, timeout=30,
             )
+
+
+class WindowsBridgeInstallerContractTests(unittest.TestCase):
+    def setUp(self):
+        self.source = (ROOT / "bridge/Install-WindowsBridge.ps1").read_text(encoding="utf-8")
+
+    def test_installer_file_list_matches_trusted_release_allowlist(self):
+        match = re.search(r"\$bridgeFiles = @\((.*?)\n\)", self.source, re.S)
+        self.assertIsNotNone(match)
+        files = re.findall(r"'([^']+)'", match.group(1))
+        payload = {name: (ROOT / src).read_bytes() for src, name in package.BRIDGE_PACKAGE_ENTRIES}
+        for required in ("auto-update.mjs", "release-policy.json", "bridge-events.mjs", "mcp-security.mjs"):
+            self.assertIn(required, files)
+        self.assertEqual(set(files), {name.removeprefix("bridge/") for name in payload
+                                      if name.startswith("bridge/")} - {"README.md", "Install-AgentContinue-Bridge.cmd"})
+
+    def test_trusted_shims_are_required_and_launcher_is_installed_last(self):
+        match = re.search(r"\$supervisorShimFiles = @\((.*?)\n\s*\)", self.source, re.S)
+        self.assertIsNotNone(match)
+        files = re.findall(r"'([^']+)'", match.group(1))
+        self.assertEqual(set(files), {"bridge-launcher.mjs", "auto-update.mjs", "release-manager.mjs",
+                                      "bridge-events.mjs", "mcp-security.mjs"})
+        self.assertEqual(files[-1], "bridge-launcher.mjs")
+        self.assertIn("Install-BridgeTrustedShims", self.source)
+        self.assertNotIn("if (Test-Path -LiteralPath $shimSrc -PathType Leaf)", self.source)
+
+    def test_startup_argument_validation_accepts_only_one_supervisor_flag(self):
+        engine = (ROOT / "bridge/one-click-engine.mjs").read_text(encoding="utf-8")
+        self.assertIn("flag === '--workspace-only' || flag === '--workspace-read-only' || flag === '--supervisor'", engine)
+        self.assertIn("if (flags.has(flag)) return null;", engine)
+        installer_args = self.source.split("function Build-BridgeCliArgLine", 1)[1].split("function ", 1)[0]
+        self.assertIn("$launcherArgLine = Build-BridgeCliArgLine $launcherCliEntry", self.source)
+        self.assertRegex(installer_args, r"if \(\$Supervisor\).*?\+?=?\s*'--supervisor'")
+
+    @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "PowerShell is unavailable")
+    def test_installer_starts_supervisor_without_changing_child_arguments(self):
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        script = r'''
+$ErrorActionPreference = 'Stop'
+$source = [IO.File]::ReadAllText($env:INSTALLER_PATH)
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+$node = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Build-BridgeCliArgLine'}, $true)
+. ([scriptblock]::Create($node.Extent.Text))
+$effectiveMode='openai'; $Port=39140; $InstallDir='C:\fixture'; $OpenAIProfile='private-research'
+$PublicUrl=''; $CloudflareToken=''; $WorkspaceOnly=$false; $WorkspaceReadOnly=$false; $Workspace=@('C:\work')
+function Assert-Fixture([bool]$Value) { if (!$Value) { throw 'fixture failed' } }
+$direct = Build-BridgeCliArgLine 'C:\fixture\app\bridge\windows-bridge-cli.mjs'
+$supervised = Build-BridgeCliArgLine 'C:\fixture\launcher\bridge-launcher.mjs' $true
+Assert-Fixture ($direct -cnotmatch '--supervisor')
+Assert-Fixture (($supervised.Replace('--supervisor ','') -replace [regex]::Escape('C:\fixture\launcher\bridge-launcher.mjs'), 'ENTRY') -ceq ($direct -replace [regex]::Escape('C:\fixture\app\bridge\windows-bridge-cli.mjs'), 'ENTRY'))
+$parts = $supervised -split ' '
+Assert-Fixture (@($parts | Where-Object { $_ -ceq 'start' }).Count -eq 1)
+Assert-Fixture (@($parts | Where-Object { $_ -ceq '--supervisor' }).Count -eq 1)
+'PASS'
+'''
+        env = {**os.environ, "INSTALLER_PATH": str(ROOT / "bridge/Install-WindowsBridge.ps1")}
+        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "PowerShell is unavailable")
+    def test_installer_observation_and_launch_require_live_supervisor_and_child(self):
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        script = r'''
+$ErrorActionPreference = 'Stop'
+$source = [IO.File]::ReadAllText($env:INSTALLER_PATH)
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+foreach ($name in 'Get-BridgeDaemonObservation','Test-BridgeSameDaemonObservation','Start-BridgeDaemonWithVerifiedIdentity') {
+  $node = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name}, $true)
+  . ([scriptblock]::Create($node.Extent.Text))
+}
+function Assert-Fixture([bool]$Value, [string]$Label) { if (!$Value) { throw "fixture failed: $Label" } }
+$InstallDir='C:\fixture'; $Port=39140; $nodeExe='C:\fixture\node.exe'; $effectiveMode='openai'; $OpenAIProfile='fixture'
+$started=[datetime]::new(2026,1,1,12,0,0,400,[DateTimeKind]::Utc)
+$script:supervisorAlive=$true; $script:parentPid=45678; $script:receiptSupervisor=45678; $script:identitySupervisor=45678
+function Read-BridgeRuntimeFile([string]$Path) {
+  if ($Path.EndsWith('local-control-token.txt')) { return 'fixture' }
+  return (@{port=$Port; pid=12345; supervisorPid=$script:receiptSupervisor; updatedAt='2026-01-01T12:00:00.401Z'} | ConvertTo-Json -Compress)
+}
+function Get-NetTCPConnection { [pscustomobject]@{State='Listen'; LocalAddress='127.0.0.1'; LocalPort=$Port; OwningProcess=12345} }
+function Get-Process {
+  [CmdletBinding()] param([int]$Id)
+  if ($Id -eq 45678 -and !$script:supervisorAlive) { throw 'gone' }
+  [pscustomobject]@{Id=$Id; Path=$nodeExe; StartTime=$started; HasExited=$false}
+}
+function Get-CimInstance {
+  [CmdletBinding()] param($ClassName, $Filter)
+  [pscustomobject]@{ProcessId=12345; ParentProcessId=$script:parentPid}
+}
+function Invoke-RestMethod {
+  [CmdletBinding()] param($Uri, $Headers, [switch]$UseBasicParsing, [int]$TimeoutSec, [int]$MaximumRedirection)
+  Assert-Fixture ($Headers['X-Bridge-Local-Token'] -ceq 'fixture') 'authenticated identity'
+  [pscustomobject]@{ok=$true; pid=12345; supervisorPid=$script:identitySupervisor; port=$Port; dataDir=$InstallDir; mode='openai'; profile='fixture'; releaseId='5.22.0-abcdef123456'}
+}
+$matched=Get-BridgeDaemonObservation $InstallDir $Port
+Assert-Fixture ($matched.State -eq 'Authenticated' -and $matched.SupervisorPid -eq 45678) 'supervised authenticated child'
+foreach ($change in @(
+  { $script:supervisorAlive=$false },
+  { $script:parentPid=1 },
+  { $script:receiptSupervisor=1 },
+  { $script:identitySupervisor=1 }
+)) {
+  $script:supervisorAlive=$true; $script:parentPid=45678; $script:receiptSupervisor=45678; $script:identitySupervisor=45678
+  & $change
+  Assert-Fixture ((Get-BridgeDaemonObservation $InstallDir $Port).State -eq 'Unverified') 'reject broken supervisor relationship'
+}
+$script:supervisorAlive=$true; $script:parentPid=45678; $script:receiptSupervisor=45678; $script:identitySupervisor=45678
+$matched=Get-BridgeDaemonObservation $InstallDir $Port
+$script:parentPid=1
+Assert-Fixture (!(Test-BridgeSameDaemonObservation $matched (Get-BridgeDaemonObservation $InstallDir $Port))) 'supervisor identity participates in stability'
+$script:parentPid=45678
+$script:receiptSupervisor=$null
+$script:identitySupervisor=$null
+$direct=Get-BridgeDaemonObservation $InstallDir $Port
+Assert-Fixture ($direct.State -eq 'Authenticated' -and $direct.SupervisorPid -eq 0) 'legacy direct child retained'
+$script:receiptSupervisor=45678
+function Assert-BridgeStartupPreflight { @{Task=$null; Shortcut=$null} }
+$launcherArgLine='fixture --supervisor'; $launcherCliEntry=$env:INSTALLER_PATH; $script:launches=0
+function Start-Process {
+  [CmdletBinding()] param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$PassThru)
+  Assert-Fixture ($ArgumentList -ceq $launcherArgLine) 'launch supervisor only'
+  $script:launches++
+  [pscustomobject]@{Id=45678; HasExited=$false}
+}
+$script:observations=[Collections.Queue]::new()
+$script:observations.Enqueue(@{State='Absent'}); $script:observations.Enqueue(@{State='Absent'})
+$script:observations.Enqueue(@{State='Authenticated'; SupervisorPid=45678; Pid=12345; Port=$Port; ReleaseId='5.22.0-abcdef123456'; Data=@{}})
+$script:observationCalls=0
+function Get-BridgeDaemonObservation {
+  param($DataDir, $RequestedPort, $ExpectedPid, $ExpectedSupervisorPid)
+  $script:observationCalls++
+  if ($script:observationCalls -eq 3) { Assert-Fixture ($ExpectedSupervisorPid -eq 45678) 'readiness expected captured supervisor PID' }
+  $script:observations.Dequeue()
+}
+$result=Start-BridgeDaemonWithVerifiedIdentity -ExpectedReleaseId '5.22.0-abcdef123456'
+Assert-Fixture ($result.Origin -eq 'launched' -and $result.ReleaseId -ceq '5.22.0-abcdef123456' -and $script:launches -eq 1) 'verified supervisor launch'
+'PASS'
+'''
+        env = {**os.environ, "INSTALLER_PATH": str(ROOT / "bridge/Install-WindowsBridge.ps1")}
+        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    @unittest.skipUnless(shutil.which("powershell") or shutil.which("pwsh"), "PowerShell is unavailable")
+    def test_missing_trusted_shim_fails_before_any_shim_write(self):
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        script = r'''
+$ErrorActionPreference = 'Stop'
+$source = [IO.File]::ReadAllText($env:INSTALLER_PATH)
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null)
+$node = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Install-BridgeTrustedShims'}, $true)
+if (!$node) { throw 'missing trusted shim installer' }
+. ([scriptblock]::Create($node.Extent.Text))
+$script:writes=[Collections.Generic.List[string]]::new()
+function Assert-BridgeNonReparseDirectoryIfExists { param($DirPath,$ErrorCode) }
+function Get-BridgeSha256([string]$Path) { return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-','').ToLowerInvariant() }
+function Write-BridgeFileAtomic { param($DestinationPath,$Bytes) $script:writes.Add($DestinationPath) }
+$root=Join-Path ([IO.Path]::GetTempPath()) ('ac-shim-test-'+[Guid]::NewGuid().ToString('N'))
+try {
+  $null=New-Item -ItemType Directory -Path (Join-Path $root 'source'),(Join-Path $root 'install\launcher') -Force
+  foreach ($name in 'auto-update.mjs','release-manager.mjs','bridge-events.mjs','mcp-security.mjs','bridge-launcher.mjs','mcp-stdio-launcher.mjs') {
+    Set-Content -LiteralPath (Join-Path $root "source\$name") -Value $name
+  }
+  Install-BridgeTrustedShims -SourceBridgeDir (Join-Path $root 'source') -TargetLauncherDir (Join-Path $root 'install\launcher')
+  if ($script:writes[-1] -ine (Join-Path $root 'install\launcher\bridge-launcher.mjs')) { throw 'launcher activated before dependencies' }
+  $script:writes.Clear()
+  Remove-Item -LiteralPath (Join-Path $root 'source\mcp-security.mjs')
+  try { Install-BridgeTrustedShims -SourceBridgeDir (Join-Path $root 'source') -TargetLauncherDir (Join-Path $root 'install\launcher'); throw 'unexpected success' }
+  catch { if ($_.Exception.Message -notlike '*Required trusted supervisor shim missing*') { throw } }
+  if ($script:writes.Count) { throw 'partial shim publication before source validation' }
+  'PASS'
+} finally { if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
+'''
+        env = {**os.environ, "INSTALLER_PATH": str(ROOT / "bridge/Install-WindowsBridge.ps1")}
+        result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                                capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
 
 class FlatMcpParityTests(unittest.TestCase):
@@ -172,6 +365,18 @@ class PackageTests(unittest.TestCase):
         verifier_root = patch.object(package, "ROOT", self.root)
         verifier_root.start()
         self.addCleanup(verifier_root.stop)
+
+    def test_release_versions_require_strict_semver_without_leading_zeroes(self):
+        manifest_path = self.root / "manifest.json"
+        original = json.loads(manifest_path.read_bytes())
+        for version in ("01.2.3", "1.02.3", "1.2.03", "1.2", "1.2.3.4", "v1.2.3", "1.2.3-beta"):
+            with self.subTest(version=version):
+                manifest_path.write_text(json.dumps({**original, "version": version}), encoding="utf-8")
+                with self.assertRaisesRegex(package.PackageError, "MAJOR.MINOR.PATCH"):
+                    package.package_release(self.root)
+                self.assertFalse((self.root / "dist").exists())
+        manifest_path.write_text(json.dumps(original), encoding="utf-8")
+        self.assertTrue(package.package_release(self.root).is_file())
 
     def test_runtime_allowlist_contains_imported_device_and_setup_modules(self):
         for name in ("native-bridge-diagnostics.js", "setup-payload-audit.js",

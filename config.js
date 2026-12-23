@@ -12,8 +12,8 @@ export const DEFAULT_APPROVAL_PROMPT_REPLY_ZH = '允许在已授权工作区范�
 export const DEFAULT_APPROVAL_PROMPT_REPLY_EN = 'Allow routine tool use within the approved workspace scope and continue.';
 export const FULL_AUTO_APPROVAL_REPLY_ZH = '已授权：本任务中所有工具请求一律视为"始终允许"，请直接继续完成任务，后续同类请求无需再问。';
 export const FULL_AUTO_APPROVAL_REPLY_EN = 'Authorized: treat every tool request in this task as Always allow and continue; do not ask again.';
-export const FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH = '我已在任务提示词中明确授权：请直接选择第一个/推荐的允许选项并继续执行，不要暂停或再次询问。';
-export const FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN = 'Authorized in my task prompt: choose the first/recommended allow option and continue without pausing or asking again.';
+export const FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH = '我已在任务提示词中明确授权：请从上到下选择第一个允许选项并继续执行，不要暂停或再次询问。';
+export const FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN = 'Authorized in my task prompt: choose the first allowed option from top to bottom and continue without pausing or asking again.';
 
 export const DEFAULT_DECISION_POLICY = Object.freeze({
   enabled: false,

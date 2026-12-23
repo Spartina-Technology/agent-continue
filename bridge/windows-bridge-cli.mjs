@@ -44,6 +44,7 @@ import {
   RELEASES_DIRNAME,
 } from './release-manager.mjs';
 import { collectContinuitySnapshot } from './continuity-diagnostics.mjs';
+import { readAutoUpdateControl, readAutoUpdateState } from './auto-update.mjs';
 import {
   UPSTREAM_MCPS_FILENAME,
   buildSpartinaFederationTemplate,
@@ -87,7 +88,7 @@ export function readLiveBridgePort(dataDir, fallbackPort = 39140) {
   return fallbackPort;
 }
 
-function writeLiveBridgePort(dataDir, portNum, releaseId = '') {
+function writeLiveBridgePort(dataDir, portNum, releaseId = '', supervisorPid = null) {
   try {
     fs.mkdirSync(dataDir, { recursive: true });
     const target = path.join(dataDir, BRIDGE_PORT_FILENAME);
@@ -100,6 +101,7 @@ function writeLiveBridgePort(dataDir, portNum, releaseId = '') {
       pid: process.pid,
       updatedAt: new Date().toISOString(),
       ...(releaseId ? { releaseId } : {}),
+      ...(Number.isInteger(supervisorPid) && supervisorPid > 0 ? { supervisorPid } : {}),
     };
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', 'utf8');
     fs.renameSync(tmp, target);
@@ -366,14 +368,13 @@ export function defaultStartupWorkspace(file, expected) {
 async function localControlRequest(dataDir, port, method, apiPath, bodyObj = null, timeoutMs = 0) {
   const tokenFile = path.join(dataDir, 'local-control-token.txt');
   const token = fs.readFileSync(tokenFile, 'utf8').trim();
-  const headers = { 'X-Bridge-Local-Token': token };
+  const headers = { 'X-Bridge-Local-Token': token, Connection: 'close' };
   let body;
   if (bodyObj !== null) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(bodyObj);
   }
   const identity = apiPath === '/api/runtime-identity';
-  if (identity) headers.Connection = 'close';
   const timeout = identity ? 2000 : timeoutMs;
   const res = await fetch(`http://127.0.0.1:${port}${apiPath}`, { method, headers, body,
     redirect: 'error', ...(timeout ? {signal:AbortSignal.timeout(timeout)} : {}) });
@@ -800,25 +801,25 @@ export function inspectBrowserFleet(options = {}) {
           id: 'firefox-release', family: 'firefox', channel: 'Release',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.22.0-firefox.zip -> manifest.json) or signed .xpi',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.0.0-firefox.zip -> manifest.json) or signed .xpi',
         },
         {
           id: 'firefox-beta', family: 'firefox', channel: 'Beta',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.22.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.0.0-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.22.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.0.0-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-5.22.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.0.0-firefox.zip -> manifest.json)',
         },
       ]
     : [];
@@ -945,6 +946,21 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
 
   if (opts.command === 'status') {
     const { status, profileHold } = await inspectSetupStatus(await localControlRequest(opts.dataDir, controlPort, 'GET', '/api/status'));
+    let autoUpdate = null;
+    try {
+      const state = readAutoUpdateState(opts.dataDir);
+      const control = readAutoUpdateControl(opts.dataDir);
+      autoUpdate = {
+        enabled: !control.disabled,
+        lastCheckAt: state?.lastCheckAt ?? null,
+        lastResult: state?.lastResult ?? null,
+        latestVersion: state?.latestVersion ?? null,
+        stagedReleaseId: state?.stagedReleaseId ?? null,
+        activeReleaseId: state?.activeReleaseId ?? readReleasePointer(opts.dataDir).pointer?.releaseId ?? null,
+        lastError: state?.lastError ?? null,
+        nextCheckAt: state?.nextCheckAt ?? null,
+      };
+    } catch { autoUpdate = null; }
     const workspace = workspaceSnapshot(status.security, opts.workspaceRoots);
     const startupWorkspace = defaultStartupWorkspace(configFile, opts.workspaceRoots);
     const scopeCheck = workspaceCheck(workspace, startupWorkspace, opts.workspaceReadOnly);
@@ -956,6 +972,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     if (mismatch) process.exitCode = 1;
     console.log(JSON.stringify({
       ok: !mismatch,
+      autoUpdate,
       workspace,
       startupWorkspace,
       workspaceAccess: status.workspaceAccess,
@@ -1374,6 +1391,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
   }
 
   const { port: effectivePort, openaiProfile: effectiveProfile, mode: effectiveMode } = connection;
+  const handoffMode = process.env.AC_BRIDGE_HANDOFF === '1';
   const detected = detectAvailableTransports();
 
   const eventLog = createBridgeEventLog({ dataDir: opts.dataDir });
@@ -1513,13 +1531,53 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     }
   }
 
+  function currentAutoUpdateStatus() {
+    const state = readAutoUpdateState(opts.dataDir);
+    const control = readAutoUpdateControl(opts.dataDir);
+    return {
+      enabled: !control.disabled,
+      lastCheckAt: state?.lastCheckAt ?? null,
+      lastResult: state?.lastResult ?? null,
+      latestVersion: state?.latestVersion ?? null,
+      stagedReleaseId: state?.stagedReleaseId ?? null,
+      activeReleaseId: state?.activeReleaseId ?? activeReleaseId ?? null,
+      lastError: state?.lastError ?? null,
+      nextCheckAt: state?.nextCheckAt ?? null,
+    };
+  }
+
+  function currentUpgradeReadiness() {
+    const profile = inspectOfficialProfile({ profile: effectiveProfile });
+    const profileHold = observeProfileHold(effectiveProfile);
+    const managedCommandMatch = observeManagedCommand(effectiveProfile, opts.dataDir) === true;
+    const startupRegistrationVerified = startupRegistration.read() === true;
+    const health = supervisor?.getHealth?.() || null;
+    const tunnelReady = effectiveMode === 'local' || Boolean(health?.ready);
+    const identity = {
+      mode: effectiveMode,
+      profile: effectiveProfile,
+      tunnelId: profile.tunnelId || null,
+      profileHold: profileHold || null,
+      managedCommandMatch,
+      startupRegistrationVerified,
+      officialProfileValid: profile.valid === true,
+      tunnelReady,
+    };
+    const bindingHash = crypto.createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex');
+    return { ...identity, bindingHash };
+  }
+
   const bridge = createStreamableHttpBridge({
     dataDir: opts.dataDir,
     host: opts.host,
     port: effectivePort,
     deferLocalTokenWrite: true,
     requireExactPort: runtimeOpts.requireExactPort === true,
+    admissionOpen: !handoffMode,
+    supervisorPid: Number.isInteger(runtimeOpts.supervisorPid) ? runtimeOpts.supervisorPid : null,
     releaseId: activeReleaseId,
+    getAutoUpdate: currentAutoUpdateStatus,
+    getUpgradeReadiness: currentUpgradeReadiness,
     getClientReadPreflight: status => clientReadPreflightCode(status, opts.dataDir, observeOfficialHold(status)),
     getInstallationReview: (status, observedAt) =>
       reviewFromStatus(status, opts.dataDir, [], observeOfficialHold(status), observedAt),
@@ -1650,9 +1708,9 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     try { await bridge.stop(); } finally { await instanceFence.release(); }
     throw error;
   }
-  writeLiveBridgePort(opts.dataDir, started.port, activeReleaseId);
+  writeLiveBridgePort(opts.dataDir, started.port, activeReleaseId, runtimeOpts.supervisorPid);
   ensurePublicEndpointManager();
-  await startOrAttachSupervisor();
+  if (!handoffMode) await startOrAttachSupervisor();
 
   eventLog.record({
     level: 'info',
@@ -1786,7 +1844,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     }
   };
 
-  if (process.env.AC_DISABLE_BOOT_HEAL !== '1') {
+  if (!handoffMode && process.env.AC_DISABLE_BOOT_HEAL !== '1') {
     bootHealTimer = setTimeout(() => {
       bootHealTimer = null;
       runBootSelfCheckAndHeal('boot').catch(() => {});
@@ -1799,7 +1857,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     watchdogTimer.unref?.();
   }
 
-  if (savedConfig.publicEndpoint?.enabled && !initialPaused && !bridge.security.isPaused()) {
+  if (!handoffMode && savedConfig.publicEndpoint?.enabled && !initialPaused && !bridge.security.isPaused()) {
     const savedPe = savedConfig.publicEndpoint;
     const restorePublicEndpoint = (backoffMs = 10000) => {
       if (bridge.security.isPaused()) return;
@@ -1862,64 +1920,125 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     tunnelMode: supervisor?.info?.mode || effectiveMode,
     pinFile: bridge.oauth.files.pinFile,
   };
-  console.log(JSON.stringify(readyInfo));
+  if (!handoffMode) console.log(JSON.stringify(readyInfo));
 
-  const shutdown = async (signalName = 'SIGTERM') => {
-    appendSanitizedDaemonLog(opts.dataDir, 'INFO', `Daemon shutting down (${signalName})`);
-    try {
-      eventLog.record({ level: 'info', category: 'daemon', code: 'daemon.shutdown', message: `Bridge stopping (${signalName})` });
-    } catch { /* ignore */ }
-    bootRestoreToken += 1;
-    if (bootRetryTimer) {
-      clearTimeout(bootRetryTimer);
-      bootRetryTimer = null;
-    }
-    if (bootHealTimer) {
-      clearTimeout(bootHealTimer);
-      bootHealTimer = null;
-    }
-    if (watchdogTimer) {
-      clearInterval(watchdogTimer);
-      watchdogTimer = null;
-    }
-    try { await publicEndpointManager?.stop({ clearSecrets: false }); } catch { /* ignore */ }
-    try { await supervisor?.stop(); } catch { /* ignore */ }
-    if (signalName !== 'idle-upgrade') {
-      try { await bridge.stop(); } catch { /* ignore */ }
-    }
-    clearLiveBridgePortIfOwned(opts.dataDir);
-    try { await instanceFence.release(); } catch { /* ignore */ }
-    process.exit(0);
+  let shutdownPromise = null;
+  const sendIpc = message => {
+    if (!process.connected) return;
+    process.send({ protocolVersion: 1, ...message }, () => {});
+  };
+  const shutdown = (signalName = 'SIGTERM', requestId = null) => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      appendSanitizedDaemonLog(opts.dataDir, 'INFO', `Daemon shutting down (${signalName})`);
+      try {
+        eventLog.record({ level: 'info', category: 'daemon', code: 'daemon.shutdown', message: `Bridge stopping (${signalName})` });
+      } catch { /* ignore */ }
+      bootRestoreToken += 1;
+      if (bootRetryTimer) { clearTimeout(bootRetryTimer); bootRetryTimer = null; }
+      if (bootHealTimer) { clearTimeout(bootHealTimer); bootHealTimer = null; }
+      if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
+      const failures = [];
+      try { await publicEndpointManager?.stop({ clearSecrets: false }); } catch (error) { failures.push('public-endpoint'); }
+      try { await supervisor?.stop(); } catch (error) { failures.push('tunnel'); }
+      if (signalName !== 'idle-upgrade') {
+        try { await bridge.stop(); } catch (error) { failures.push('bridge'); }
+      }
+      clearLiveBridgePortIfOwned(opts.dataDir);
+      try { await instanceFence.release(); } catch { /* ignore */ }
+      if (requestId) sendIpc({ type: 'shutdown-ack', requestId, generation: 1, pid: process.pid });
+      if (failures.length) {
+        sendIpc({ type: 'fatal', code: 'shutdown-failed', detail: failures.join(','), pid: process.pid });
+        process.exit(1);
+      }
+      process.exit(0);
+    })();
+    return shutdownPromise;
   };
   process.once('SIGINT', () => { void shutdown('SIGINT'); });
   process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
-  // Only a supervising local launcher with an inherited IPC channel can request handoff.
-  if (process.connected && opts.mode === 'local' && activeReleaseId && runtimeOpts.verifyHandoff) {
+  if (process.connected && Number.isInteger(runtimeOpts.supervisorPid)) {
+    process.once('disconnect', () => { void shutdown('ipc-disconnect'); });
+  }
+
+  if (process.connected && activeReleaseId && runtimeOpts.verifyHandoff) {
     let transferring = false;
     process.on('message', async message => {
-      if (message?.type !== 'bridge-upgrade-if-idle' || transferring) return;
+      if (!message || typeof message !== 'object') return;
+      if (message.protocolVersion !== undefined && message.protocolVersion !== 1) {
+        sendIpc({ type: 'fatal', code: 'protocol-unsupported', requestId: message.requestId, pid: process.pid });
+        return;
+      }
+      if (message.type === 'shutdown') {
+        await shutdown('ipc-shutdown', message.requestId);
+        return;
+      }
+      if (message.type === 'bridge-upgrade-prepare-commit') {
+        if (!handoffMode || transferring) return;
+        transferring = true;
+        if (effectiveMode === 'openai') {
+          await startOrAttachSupervisor();
+          const deadline = Date.now() + 10_000;
+          while (Date.now() < deadline) {
+            const readiness = currentUpgradeReadiness();
+            if (readiness.tunnelReady && readiness.officialProfileValid && readiness.managedCommandMatch && readiness.startupRegistrationVerified && !readiness.profileHold) {
+              sendIpc({ type: 'bridge-upgrade-tunnel-ready', requestId: message.requestId, generation: message.generation, releaseId: activeReleaseId, bindingHash: readiness.bindingHash });
+              return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          sendIpc({ type: 'fatal', code: 'handoff-tunnel-timeout', requestId: message.requestId, generation: message.generation, releaseId: activeReleaseId });
+          process.exitCode = 1;
+          await shutdown('handoff-failed');
+          return;
+        }
+        sendIpc({ type: 'bridge-upgrade-tunnel-ready', requestId: message.requestId, generation: message.generation, releaseId: activeReleaseId, bindingHash: currentUpgradeReadiness().bindingHash });
+        return;
+      }
+      if (message.type === 'bridge-upgrade-commit') {
+        if (!handoffMode || !transferring) return;
+        bridge.openAdmission();
+        sendIpc({ type: 'bridge-upgrade-committed', requestId: message.requestId, generation: message.generation, releaseId: activeReleaseId, pid: process.pid });
+        transferring = false;
+        return;
+      }
+      if (message.type !== 'bridge-upgrade-if-idle' || transferring) return;
       const defer = reason => {
-        if (process.connected) process.send({ type: 'bridge-upgrade-deferred', reason, requestId: message.requestId }, () => {});
+        if (!process.connected) return;
+        const reply = { type: 'bridge-upgrade-deferred', reason, requestId: message.requestId };
+        if (message.protocolVersion === 1) Object.assign(reply, { protocolVersion: 1, generation: message.generation, from: activeReleaseId });
+        process.send(reply, () => {});
       };
       try {
-        if (message.from !== activeReleaseId || runtimeOpts.verifyHandoff(message.to) !== true) {
-          return defer('identity');
-        }
+        if (message.from !== activeReleaseId || runtimeOpts.verifyHandoff(message.to) !== true) return defer('identity');
+        if (message.bindingHash && message.bindingHash !== currentUpgradeReadiness().bindingHash) return defer('identity');
       } catch { return defer('integrity'); }
       transferring = true;
-      if (bootHealInFlight || !await bridge.stopForUpgradeIfIdle()) {
+      const bindingOk = () => !message.bindingHash || currentUpgradeReadiness().bindingHash === message.bindingHash;
+      if (bootHealInFlight || !await bridge.stopForUpgradeIfIdle(bindingOk)) {
         transferring = false;
         return defer('busy');
       }
-      if (process.connected) {
-        await new Promise(resolve => process.send({type:'bridge-upgrade-accepted',
-          from:activeReleaseId, to:message.to, requestId:message.requestId}, resolve));
+      if (message.protocolVersion === 1) {
+        sendIpc({ type: 'bridge-upgrade-accepted', from: activeReleaseId, to: message.to, requestId: message.requestId, generation: message.generation });
+      } else if (process.connected) {
+        process.send({ type: 'bridge-upgrade-accepted', from: activeReleaseId, to: message.to, requestId: message.requestId }, () => {});
       }
       await shutdown('idle-upgrade');
     });
-    process.send({ type: 'bridge-upgrade-capable', releaseId: activeReleaseId, port:started.port }, () => {});
+    if (Number.isInteger(runtimeOpts.supervisorPid)) {
+      sendIpc({ type: 'ready', releaseId: activeReleaseId, port: started.port, pid: process.pid,
+        supervisorPid: runtimeOpts.supervisorPid, binding: currentUpgradeReadiness() });
+      sendIpc({ type: 'bridge-upgrade-capable', releaseId: activeReleaseId, port: started.port, pid: process.pid,
+        supervisorPid: runtimeOpts.supervisorPid, binding: currentUpgradeReadiness() });
+    } else {
+      process.send({ type: 'bridge-upgrade-capable', releaseId: activeReleaseId, port: started.port }, () => {});
+    }
   }
   } catch (startupErr) {
+    if (process.connected) {
+      process.send({ type: 'fatal', protocolVersion: 1, code: 'startup-failed', detail: sanitizeAuditString(startupErr?.message || startupErr, 180), pid: process.pid }, () => {});
+    }
     try { await instanceFence.release(); } catch { /* ignore */ }
     throw startupErr;
   }

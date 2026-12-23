@@ -220,7 +220,7 @@ def render_page(title: str, content: str, active_page: str = "index.html") -> st
 
 
 def render_index() -> str:
-    return render_page("Agent Continue", f"""<span class="eyebrow">OPEN-SOURCE BRIDGE · V5.22.0</span>
+    return render_page("Agent Continue", f"""<span class="eyebrow">OPEN-SOURCE BRIDGE · V6.0.0</span>
 <h1>Agent Continue</h1>
 <p>Agent Continue is a browser extension that keeps long-running tasks moving across ChatGPT (including OpenAI Your Dot), Gemini, and Claude, and optionally connects them to your local Windows desktop and SSH servers through a verified bridge. Built-in 6-step health checks (L1–L6) verify every hop across 26 local tools (18 Core + 8 Toggleable Computer Use).</p>
 <div class="card">

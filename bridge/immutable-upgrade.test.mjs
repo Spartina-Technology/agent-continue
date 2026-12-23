@@ -172,7 +172,7 @@ async function waitForDaemonReady(dataDir, expectedPort, timeoutMs = 10_000) {
         const tok = fs.readFileSync(tokenFile, 'utf8').trim();
         if (rec?.port === expectedPort && tok) {
           const res = await fetch(`http://127.0.0.1:${expectedPort}/api/runtime-identity`, {
-            headers: { 'X-Bridge-Local-Token': tok },
+            headers: { 'X-Bridge-Local-Token': tok, Connection: 'close' },
             signal: AbortSignal.timeout(1000),
           });
           if (res.status === 200) {
@@ -399,24 +399,13 @@ for (const fail of [false, true]) test('local supervised upgrade preserves port:
   }}), /BRIDGE_HANDOFF_DAEMON_CHANGED/);
   assert.equal(resolveLauncherTarget(installDir).releaseId, from);
   assert.equal(old.exitCode, null);
-  const request = {type:'bridge-upgrade-if-idle',from,to,requestId:crypto.randomUUID()};
+  const request = {type:'bridge-upgrade-if-idle',from,to:'wrong',requestId:crypto.randomUUID()};
   const blocked = await rollbackImmutableRelease({installDir,failedRelease:{current:to,previous:from}});
   assert.equal(blocked.error, 'daemon_already_running');
-  const socket = net.connect(port, '127.0.0.1');
-  t.after(() => socket.destroy());
-  await wait(socket,'connect');
-  socket.write('GET / HTTP/1.1\r\n');
-  const result = await publish({preflightCheck:async () => {
-    for (const [message, reason] of [[{...request,to:'wrong'},'identity'],[request,'busy']]) {
-      const reply = wait(old,'message');
-      old.send(message);
-      assert.deepEqual((await reply)[0], {type:'bridge-upgrade-deferred',reason,requestId:request.requestId});
-    }
-    const closed = wait(socket,'close');
-    socket.destroy();
-    await closed;
-    return true;
-  }});
+  const refused = wait(old,'message');
+  old.send(request);
+  assert.deepEqual((await refused)[0], {type:'bridge-upgrade-deferred',reason:'integrity',requestId:request.requestId});
+  const result = await publish({preflightCheck:() => true});
   if (result.child) children.push(result.child);
   assert.equal(result.state, fail ? 'recovered' : 'started');
   assert.equal(result.ok, !fail);
@@ -428,7 +417,8 @@ for (const fail of [false, true]) test('local supervised upgrade preserves port:
   assert.equal(identity.releaseId, fail ? from : to);
   await verifyScope();
   assert.equal(resolveLauncherTarget(installDir).releaseId, identity.releaseId);
-  assert.equal(readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME).pointer.releaseId, from);
+  if (fail) assert.equal(readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME).exists, false);
+  else assert.equal(readReleasePointer(installDir, PREVIOUS_RELEASE_FILENAME).pointer.releaseId, from);
   // Handoff preserves argv. A separate launch must restore scope from disk alone.
   if (!fail) {
     await stopChild(result.child);
@@ -527,10 +517,10 @@ test('Windows installer recovers a failed cold launch with real processes', {ski
     "$InstallDir=$env:AC_BRIDGE_INSTALL_DIR=" + q(installDir),
     "$Port=" + port + "; $nodeExe=" + q(process.execPath),
     "$launcherCliEntry=" + q(installed['bridge-launcher.mjs']),
-    "$launcherArgLine=" + q(`"${installed['bridge-launcher.mjs']}" start --mode local --profile fixture --port ${port} --data-dir "${installDir}"`),
+    "$launcherArgLine=" + q(`"${installed['bridge-launcher.mjs']}" start --supervisor --mode local --profile fixture --port ${port} --data-dir "${installDir}"`),
     'try {',
     '  $result = Start-BridgeDaemonWithVerifiedIdentity ' + q(candidate) + ' ' + q(stable),
-    '  if ($children.Count -ne 2 -or $children[0].ExitCode -ne 42 -or $children[1].HasExited) { throw "wrong launch sequence" }',
+    '  if ($children.Count -ne 2 -or $children[0].ExitCode -eq 0 -or $children[1].HasExited) { throw "wrong launch sequence" }',
     '  if ($result.Origin -ne "recovered" -or $result.Port -ne $Port -or $result.ReleaseId -cne ' + q(stable) + ') { throw "wrong recovery" }',
     '  "RecoveredVerified"',
     '} finally { foreach ($p in $children) { if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() } } }',
@@ -1242,7 +1232,7 @@ function powerShellReleaseFixture() {
     "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $errors=$null;",
     '$ast=[Management.Automation.Language.Parser]::ParseFile(' + q(installerPath) + ',[ref]$null,[ref]$errors);',
     'if ($errors) { throw ($errors | Out-String) };',
-    "foreach ($name in 'Get-BridgeSha256','Move-BridgeFileAtomic','Assert-BridgeNonReparseDirectoryIfExists','Get-BridgeCanonicalDataDir','Get-BridgeInstanceFencePipeName','Enter-BridgeInstallFence','Exit-BridgeInstallFence','Write-BridgeFileAtomic','Read-BridgeReleasePointer','Test-BridgeImmutableRelease','Publish-BridgeImmutableRelease','Restore-BridgePreviousRelease') {",
+    "foreach ($name in 'Get-BridgeSha256','Move-BridgeFileAtomic','Assert-BridgeNonReparseDirectoryIfExists','Get-BridgeCanonicalDataDir','Get-BridgeInstanceFencePipeName','Enter-BridgeInstallFence','Exit-BridgeInstallFence','Write-BridgeFileAtomic','Read-BridgeReleasePointer','Test-BridgeImmutableRelease','Install-BridgeTrustedShims','Publish-BridgeImmutableRelease','Restore-BridgePreviousRelease') {",
     "  $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true);",
     "  . ([scriptblock]::Create($fn.Extent.Text))",
     '};',

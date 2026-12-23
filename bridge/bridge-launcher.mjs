@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * Frozen single-file Bridge CLI launcher shim (zero relative imports).
- * Installed to %LOCALAPPDATA%\AgentContinueBridge\launcher\bridge-launcher.mjs.
- * Reads current-release.json ONCE at process start, verifies integrity and
- * containment strictly inside <installDir>\releases\<releaseId>, then imports
- * the pinned immutable windows-bridge-cli.mjs for the lifetime of the process.
+ * Frozen Bridge launcher shim (zero relative imports).
+ * Bare start verifies and imports one pinned immutable release for the process lifetime.
+ * Installer-started `start --supervisor` stays alive as a trusted supervisor, spawns pinned
+ * Bridge children with IPC, restarts unexpected exits, and owns the auto-update timer.
  */
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -183,6 +182,8 @@ function resolvePointer(installDir, filename, verifyIntegrity) {
     return {
       mode: 'immutable',
       releaseId: pointer.releaseId,
+      version: manifest.version,
+      stateSchemaVersion: Number.isInteger(manifest.stateSchemaVersion) ? manifest.stateSchemaVersion : 1,
       releaseDir: realReleaseDir,
       workspacePolicyVersion: manifest.workspacePolicyVersion,
       cliEntry,
@@ -202,7 +203,7 @@ function resolvePointer(installDir, filename, verifyIntegrity) {
   };
 }
 
-export async function requestIdleHandoff(child, from, to) {
+export async function requestIdleHandoff(child, from, to, bindingHash = '') {
   for (let attempt = 0; attempt < 5; attempt++) {
     if (!child.connected || child.exitCode !== null) return 'unknown';
     const requestId = crypto.randomUUID();
@@ -226,7 +227,8 @@ export async function requestIdleHandoff(child, from, to) {
       child.on('message', reply);
       child.once('exit', exit);
       try {
-        child.send({type:'bridge-upgrade-if-idle', from, to, requestId}, err => { if (err) finish('unknown'); });
+        child.send({type:'bridge-upgrade-if-idle', protocolVersion:1, generation:1, from, to, requestId,
+          ...(bindingHash ? {bindingHash} : {})}, err => { if (err) finish('unknown'); });
       } catch { finish('unknown'); }
     });
     if (outcome !== 'busy' || attempt === 4) return outcome;
@@ -234,51 +236,89 @@ export async function requestIdleHandoff(child, from, to) {
   }
 }
 
-export async function replaceLocalBridge(child, installDir, from, to, port, restore = null) {
+export async function recoverSupervisedBridge(child, installDir, releaseId, port) {
   const launcher = path.join(installDir, 'launcher', 'bridge-launcher.mjs');
   const [node, entry, ...args] = child.spawnargs;
-  if (node !== process.execPath || entry !== launcher || args[0] !== 'start' ||
+  const modeIndex = args.indexOf('--mode');
+  const requestedMode = modeIndex >= 0 ? args[modeIndex + 1] : '';
+  const mode = ['local', 'openai'].includes(requestedMode) ? requestedMode : null;
+  if (node !== process.execPath || entry !== launcher || args[0] !== 'start' || !mode
+      || !Number.isInteger(port) || port < 1 || port > 65535
+      || path.resolve(resolveInstallDirFromArgs(args)) !== path.resolve(installDir)) return { state: 'refused', child: null };
+  return launchPinned(launcher, args, releaseId, port, mode);
+}
+
+export async function replaceSupervisedBridge(child, installDir, from, to, port, bindingHash = '') {
+  const launcher = path.join(installDir, 'launcher', 'bridge-launcher.mjs');
+  const [node, entry, ...args] = child.spawnargs;
+  const modeIndex = args.indexOf('--mode');
+  const requestedMode = modeIndex >= 0 ? args[modeIndex + 1] : '';
+  const mode = ['local', 'openai'].includes(requestedMode) ? requestedMode : null;
+  if (node !== process.execPath || entry !== launcher || args[0] !== 'start' || !mode ||
       !Number.isInteger(port) || port < 1 || port > 65535 ||
       ['--mode', '--port', '--data-dir'].some(flag => args.filter(arg => arg === flag).length !== 1) ||
       args.some(arg => arg.startsWith('--data-dir=')) ||
-      args[args.indexOf('--mode') + 1] !== 'local' ||
       args[args.indexOf('--port') + 1] !== String(port) ||
       path.resolve(resolveInstallDirFromArgs(args)) !== path.resolve(installDir) ||
       verifyUpgradePair(installDir, from, args.includes('--workspace-read-only')).target.releaseId !== to) return {state:'refused'};
-  const state = await requestIdleHandoff(child, from, to);
+  const state = await requestIdleHandoff(child, from, to, bindingHash);
   if (state !== 'exited') return {state};
-  const result = await launchPinned(launcher, args, to, port);
-  if (result.state !== 'failed' || !Number.isInteger(result.child.exitCode) ||
-      result.child.exitCode === 0 || typeof restore !== 'function') return result;
-  const rollback = await restore({installDir, failedRelease: { current:to, previous:from }});
-  if (!rollback?.ok || rollback.activeReleaseId !== from) return {state:'rollback-refused'};
-  const retry = await launchPinned(launcher, args, from, port);
-  return { ...retry, state: retry.state === 'started' ? 'recovered' : retry.state };
+  return launchPinned(launcher, args, to, port, mode);
 }
 
-function launchPinned(launcher, args, to, port) {
+function launchPinned(launcher, args, to, port, mode) {
+  const requestId = crypto.randomUUID();
   const next = spawn(process.execPath, [launcher, ...args], {
-    env: {...process.env, AC_BRIDGE_EXPECTED_RELEASE: to},
-    windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: {...process.env, AC_BRIDGE_SUPERVISED_CHILD: '1', AC_BRIDGE_SUPERVISOR_PID: String(process.pid), AC_BRIDGE_HANDOFF: '1', AC_BRIDGE_EXPECTED_RELEASE: to},
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
+  let candidateStderr = '';
+  next.stderr.on('data', chunk => { candidateStderr = (candidateStderr + String(chunk)).slice(-2000); });
   return new Promise(resolve => {
-    const finish = state => {
+    let settled = false;
+    const finish = (state, extra = {}) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      next.off('message', ready);
-      next.off('exit', failed);
-      next.off('error', failed);
-      resolve({state, child:next});
+      next.off('message', onMessage);
+      next.off('exit', onExit);
+      next.off('error', onError);
+      resolve({state, child:next, ...extra});
     };
-    const ready = msg => {
-      if (msg?.type === 'bridge-upgrade-capable') {
-        finish(msg.releaseId === to && msg.port === port ? 'started' : 'unknown');
+    const send = message => {
+      try { next.send({protocolVersion:1, generation:1, requestId, ...message}, () => {}); }
+      catch { finish('failed'); }
+    };
+    const onMessage = message => {
+      if (message?.protocolVersion !== 1) return;
+      if ((message.type === 'ready' || message.type === 'bridge-upgrade-capable') && message.releaseId === to && message.port === port) {
+        send({type:'bridge-upgrade-prepare-commit', releaseId:to});
+        return;
+      }
+      if (message.requestId !== requestId) return;
+      if (message.type === 'bridge-upgrade-tunnel-ready' && message.releaseId === to) {
+        send({type:'bridge-upgrade-commit', releaseId:to});
+        return;
+      }
+      if (message.type === 'bridge-upgrade-committed' && message.releaseId === to && message.pid === next.pid) {
+        finish('started', {servingReleaseId:to});
+        return;
+      }
+      if (message.type === 'fatal') {
+        try { next.kill('SIGKILL'); } catch { /* Process may already be gone. */ }
+        finish('failed', {error:message.code || 'handoff-failed'});
       }
     };
-    const failed = () => finish(next.exitCode === PORT_UNAVAILABLE_EXIT ? 'port-unavailable' : 'failed');
-    const timer = setTimeout(() => finish('unknown'), 10000);
-    next.on('message', ready);
-    next.once('error', failed);
-    next.once('exit', failed);
+    const onExit = code => finish(next.exitCode === 75 ? 'port-unavailable' : 'failed', {exitCode:code});
+    const onError = () => finish('failed');
+    const timer = setTimeout(() => {
+      try { next.kill('SIGKILL'); } catch { /* Process may already be gone. */ }
+      finish('unknown', { error: candidateStderr.slice(-500) || 'handoff-timeout' });
+    }, mode === 'openai' ? 20_000 : 12_000);
+    next.on('message', onMessage);
+    next.once('exit', onExit);
+    next.once('error', onError);
   });
 }
 
@@ -299,6 +339,266 @@ export function legacyStartArgs(argv, releaseId, installDir) {
   return argv.includes('--workspace-only') ? argv : [...argv, '--workspace-only'];
 }
 
+async function recoverSupervisorTransaction(installDir) {
+  const managerPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'release-manager.mjs');
+  if (!isRegularFile(managerPath)) return;
+  const manager = await import(pathToFileURL(managerPath).href);
+  if (typeof manager.recoverInterruptedUpgrade === 'function') {
+    await manager.recoverInterruptedUpgrade({ installDir });
+  }
+}
+
+async function runSupervisor(argv, installDir) {
+  await recoverSupervisorTransaction(installDir);
+  const launcher = fileURLToPath(import.meta.url);
+  const shimDir = path.dirname(launcher);
+  const childArgv = argv.filter(arg => arg !== '--supervisor');
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let child = null;
+  let activeTarget = null;
+  let ready = false;
+  let shuttingDown = false;
+  let handoffInProgress = false;
+  let restartAttempts = 0;
+  let stableTimer = null;
+  let shutdownTimer = null;
+  let updateTimer = null;
+  let updateInFlight = null;
+  let currentGeneration = 1;
+  let resolveExit;
+  const exitPromise = new Promise(resolve => { resolveExit = resolve; });
+  const backoff = () => Math.min(30_000, 1000 * 2 ** Math.max(0, restartAttempts - 1));
+
+  const readLocalJson = filename => {
+    try {
+      const file = path.join(installDir, filename);
+      if (!isRegularFile(file, 1024 * 1024)) return null;
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch { return null; }
+  };
+  const observeDaemon = async () => {
+    const record = readLocalJson('bridge-port.json');
+    let token = '';
+    try { token = fs.readFileSync(path.join(installDir, 'local-control-token.txt'), 'utf8').trim(); } catch { /* unavailable */ }
+    if (!record || !Number.isInteger(record.port) || !token) return { state: 'Unknown' };
+    try {
+      const response = await fetch(`http://127.0.0.1:${record.port}/api/runtime-identity`, {
+        headers: { 'X-Bridge-Local-Token': token, Connection: 'close' },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (response.status !== 200) return { state: 'Unknown' };
+      const identity = await response.json();
+      if (identity.ok !== true || identity.pid !== record.pid || identity.port !== record.port
+          || typeof identity.releaseId !== 'string' || path.resolve(identity.dataDir) !== path.resolve(installDir)) return { state: 'Unknown' };
+      return { state: 'Authenticated', pid: identity.pid, port: identity.port, releaseId: identity.releaseId };
+    } catch { return { state: 'Unknown' }; }
+  };
+  const readUpgradeReadiness = async () => {
+    const record = readLocalJson('bridge-port.json');
+    let token = '';
+    try { token = fs.readFileSync(path.join(installDir, 'local-control-token.txt'), 'utf8').trim(); } catch { /* unavailable */ }
+    if (!record || !Number.isInteger(record.port) || !token) return null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${record.port}/api/upgrade-readiness`, {
+        headers: { 'X-Bridge-Local-Token': token, Connection: 'close' },
+        signal: AbortSignal.timeout(2000),
+      });
+      if (response.status !== 200) return null;
+      const value = await response.json();
+      return value.ok === true ? value : null;
+    } catch { return null; }
+  };
+  const readinessAllowsUpgrade = value => {
+    if (!value || !Array.isArray(value.upgradeBlockers) || value.upgradeBlockers.length !== 0
+        || value.paused !== false || value.tunnelReady !== true || typeof value.bindingHash !== 'string'
+        || !/^[a-f0-9]{64}$/.test(value.bindingHash)) return false;
+    if (value.mode === 'local') return true;
+    return value.mode === 'openai' && !value.profileHold && value.managedCommandMatch === true
+      && value.startupRegistrationVerified === true && value.officialProfileValid === true;
+  };
+
+  const scheduleUpdate = (delayMs = 5 * 60_000) => {
+    if (updateTimer) clearTimeout(updateTimer);
+    updateTimer = setTimeout(() => { void runUpdateCycle(); }, delayMs);
+    updateTimer.unref?.();
+  };
+  const runUpdateCycle = async () => {
+    if (updateInFlight || shuttingDown || !ready || !activeTarget) return;
+    const updaterPath = path.join(shimDir, 'auto-update.mjs');
+    const managerPath = path.join(shimDir, 'release-manager.mjs');
+    if (!isRegularFile(updaterPath) || !isRegularFile(managerPath)) return;
+    updateInFlight = (async () => {
+      const updater = await import(pathToFileURL(updaterPath).href);
+      const manager = await import(pathToFileURL(managerPath).href);
+      const priorTarget = activeTarget;
+      const generation = ++currentGeneration;
+      const control = updater.readAutoUpdateControl(installDir);
+      if (control.disabled) return;
+      const result = await updater.runAutoUpdateCycle({
+        installDir,
+        dataDir: installDir,
+        currentReleaseId: priorTarget.releaseId,
+        currentVersion: priorTarget.version,
+        stateSchemaVersion: priorTarget.stateSchemaVersion,
+        generation,
+        isIdle: async () => readinessAllowsUpgrade(await readUpgradeReadiness()),
+        activate: async ({ releaseId }) => {
+          if (updater.readAutoUpdateControl(installDir).disabled) return { outcome: 'failed', lastError: 'disabled' };
+          const readiness = await readUpgradeReadiness();
+          if (!readinessAllowsUpgrade(readiness)) return { outcome: 'deferred-busy', lastError: 'busy' };
+          handoffInProgress = true;
+          let transaction;
+          try {
+            transaction = await manager.activateSupervisedRelease({
+              installDir,
+              releaseId,
+              child,
+              observeDaemon,
+              requireMatchingLabels: true,
+              port: readiness.port ?? readLocalJson('bridge-port.json')?.port ?? null,
+              binding: readiness,
+              generation,
+              preflightCheck: async () => !updater.readAutoUpdateControl(installDir).disabled && readinessAllowsUpgrade(await readUpgradeReadiness()),
+              replaceChild: async args => {
+                if (updater.readAutoUpdateControl(installDir).disabled) return { state: 'refused' };
+                const replaced = await replaceSupervisedBridge(args.child, installDir, args.from, args.to, args.port, readiness.bindingHash);
+                if (updater.readAutoUpdateControl(installDir).disabled && replaced.child) {
+                  try { replaced.child.kill('SIGKILL'); } catch { /* Process may already be gone. */ }
+                  return { state: 'failed', child: replaced.child, error: 'disabled' };
+                }
+                return replaced;
+              },
+            });
+          } finally {
+            handoffInProgress = false;
+          }
+          if (transaction?.ok && transaction.child) {
+            activeTarget = resolveLauncherTarget(installDir, { verifyIntegrity: true });
+            adoptChild(transaction.child, activeTarget);
+            return { outcome: 'updated', activeReleaseId: transaction.activeReleaseId };
+          }
+          if (transaction?.state === 'busy' || transaction?.state === 'refused') {
+            if (child && child.exitCode === null) activeTarget = priorTarget;
+            return { outcome: 'deferred-busy', activeReleaseId: priorTarget.releaseId, lastError: 'busy' };
+          }
+          if (transaction?.child && transaction.child !== child && transaction.child.exitCode === null) {
+            try { transaction.child.kill('SIGKILL'); } catch { /* Candidate may already be gone. */ }
+          }
+          if (!child || child.exitCode !== null) spawnChild(priorTarget);
+          return { outcome: 'failed', activeReleaseId: priorTarget.releaseId, lastError: transaction?.error || 'handoff-failed' };
+        },
+      });
+      const nextAt = result?.state?.nextCheckAt ? new Date(result.state.nextCheckAt).getTime() - Date.now() : 60 * 60_000;
+      scheduleUpdate(Math.max(60_000, nextAt));
+    })().catch(() => {
+      scheduleUpdate(60 * 60_000);
+    }).finally(() => { updateInFlight = null; });
+    return updateInFlight;
+  };
+
+  const attachChild = (next, target) => {
+    child = next;
+    activeTarget = target;
+    ready = false;
+    let stderrTail = '';
+    next.stderr.on('data', chunk => { stderrTail = (stderrTail + String(chunk)).slice(-2000); });
+    next.on('message', message => {
+      if (message?.protocolVersion !== 1) return;
+      if ((message.type === 'ready' || message.type === 'bridge-upgrade-capable') && message.releaseId === target.releaseId) {
+        ready = true;
+        restartAttempts = 0;
+        if (stableTimer) clearTimeout(stableTimer);
+        stableTimer = setTimeout(() => { restartAttempts = 0; }, 5 * 60_000);
+        stableTimer.unref?.();
+        scheduleUpdate();
+      }
+    });
+    next.once('error', error => {
+      if (!shuttingDown) console.error(JSON.stringify({ ok: false, error: 'supervisor_child_spawn_failed', detail: String(error?.message || error).slice(0, 180) }));
+    });
+    next.once('exit', (code, signal) => {
+      if (child === next) child = null;
+      if (stableTimer) { clearTimeout(stableTimer); stableTimer = null; }
+      if (shuttingDown) { resolveExit({ code: code ?? 0, signal }); return; }
+      if (handoffInProgress) return;
+      if (!ready) {
+        console.error(JSON.stringify({ ok: false, error: 'supervisor_child_start_failed', code, detail: stderrTail.slice(-500) }));
+        process.exitCode = 1;
+        resolveExit({ code: code ?? 1, signal });
+        return;
+      }
+      restartAttempts += 1;
+      const waitMs = backoff();
+      setTimeout(() => { if (!shuttingDown) spawnChild(activeTarget); }, waitMs);
+    });
+  };
+  const adoptChild = (next, target) => attachChild(next, target);
+  const spawnChild = (target = null) => {
+    const resolvedTarget = target || resolveLauncherTarget(installDir, { verifyIntegrity: true });
+    if (!resolvedTarget.releaseId) throw new Error('launcher_supervisor_immutable_release_required');
+    const env = {
+      ...process.env,
+      AC_BRIDGE_SUPERVISED_CHILD: '1',
+      AC_BRIDGE_SUPERVISOR_PID: String(process.pid),
+      AC_BRIDGE_EXPECTED_RELEASE: resolvedTarget.releaseId,
+    };
+    const next = spawn(process.execPath, [launcher, ...childArgv], {
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    attachChild(next, resolvedTarget);
+  };
+
+  const shutdown = async signal => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (stableTimer) clearTimeout(stableTimer);
+    if (updateTimer) clearTimeout(updateTimer);
+    if (updateInFlight) await Promise.race([updateInFlight, delay(15_000)]);
+    const active = child;
+    if (active && active.exitCode === null && active.signalCode === null) {
+      const requestId = crypto.randomUUID();
+      const exited = new Promise(resolve => active.once('exit', (code, sig) => resolve({ code, signal: sig })));
+      try { active.send({ type: 'shutdown', protocolVersion: 1, requestId, generation: currentGeneration }, () => {}); } catch { /* Force cleanup below. */ }
+      shutdownTimer = setTimeout(async () => {
+        if (active.exitCode === null && active.signalCode === null) {
+          if (process.platform === 'win32') {
+            const { execFileSync } = await import('node:child_process');
+            try { execFileSync('taskkill.exe', ['/PID', String(active.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* Process may already be gone. */ }
+          } else {
+            try { active.kill('SIGKILL'); } catch { /* Process may already be gone. */ }
+          }
+        }
+      }, 10_000);
+      shutdownTimer.unref?.();
+      const result = await Promise.race([exited, delay(12_000).then(() => null)]);
+      if (!result && active.exitCode === null && active.signalCode === null) {
+        try { active.kill('SIGKILL'); } catch { /* Process may already be gone. */ }
+      }
+      if (shutdownTimer) clearTimeout(shutdownTimer);
+    }
+    resolveExit({ code: 0, signal });
+  };
+  const onSigint = () => { void shutdown('SIGINT'); };
+  const onSigterm = () => { void shutdown('SIGTERM'); };
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
+
+  try {
+    spawnChild();
+  } catch (error) {
+    console.error(JSON.stringify({ ok: false, error: String(error?.message || error).slice(0, 180) }));
+    process.exitCode = 1;
+    resolveExit({ code: 1, signal: null });
+  }
+  const result = await exitPromise;
+  process.removeListener('SIGINT', onSigint);
+  process.removeListener('SIGTERM', onSigterm);
+  if (result.code !== 0) process.exitCode = result.code;
+  return result;
+}
+
 export async function launchBridgeCli(argv = process.argv.slice(2), { installDir = null } = {}) {
   const resolvedInstallDir = installDir ? path.resolve(installDir) : resolveInstallDirFromArgs(argv);
   if (argv[0] === 'verify-upgrade-pair') {
@@ -308,6 +608,9 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
       integrityVerified: true, targetId: target.releaseId, rollbackId: rollback.releaseId,
     }));
     return;
+  }
+  if (argv.includes('--supervisor') && process.env.AC_BRIDGE_SUPERVISED_CHILD !== '1') {
+    return runSupervisor(argv, resolvedInstallDir);
   }
   const target = resolveLauncherTarget(resolvedInstallDir, { verifyIntegrity: true });
   const launching = !argv[0] || argv[0].startsWith('--') || ['start','one-click'].includes(argv[0]);
@@ -333,6 +636,7 @@ export async function launchBridgeCli(argv = process.argv.slice(2), { installDir
   try {
     return await mod.runBridgeCli(legacyStartArgs(argv, target.releaseId, resolvedInstallDir), {
       requireExactPort: Boolean(expectedRelease),
+      supervisorPid: Number.isInteger(Number(process.env.AC_BRIDGE_SUPERVISOR_PID)) ? Number(process.env.AC_BRIDGE_SUPERVISOR_PID) : null,
       verifyHandoff: nextId => verifyUpgradePair(resolvedInstallDir, target.releaseId, readOnly).target.releaseId === nextId,
     });
   } catch (err) {

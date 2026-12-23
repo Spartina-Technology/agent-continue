@@ -83,6 +83,7 @@ BRIDGE_PACKAGE_ENTRIES = (
     ("bridge/Run-HiddenBridge.vbs", "bridge/Run-HiddenBridge.vbs"),
     ("bridge/bridge-events.mjs", "bridge/bridge-events.mjs"),
     ("bridge/bridge-launcher.mjs", "bridge/bridge-launcher.mjs"),
+    ("bridge/auto-update.mjs", "bridge/auto-update.mjs"),
     ("bridge/continuity-diagnostics.mjs", "bridge/continuity-diagnostics.mjs"),
     ("bridge/extension-pairing.mjs", "bridge/extension-pairing.mjs"),
     ("bridge/mcp-security.mjs", "bridge/mcp-security.mjs"),
@@ -91,6 +92,7 @@ BRIDGE_PACKAGE_ENTRIES = (
     ("bridge/one-click-engine.mjs", "bridge/one-click-engine.mjs"),
     ("bridge/public-endpoint.mjs", "bridge/public-endpoint.mjs"),
     ("bridge/release-manager.mjs", "bridge/release-manager.mjs"),
+    ("bridge/release-policy.json", "bridge/release-policy.json"),
     ("bridge/streamable-http-server.mjs", "bridge/streamable-http-server.mjs"),
     ("bridge/tunnel-supervisor.mjs", "bridge/tunnel-supervisor.mjs"),
     ("bridge/upstream-mcp-federation.mjs", "bridge/upstream-mcp-federation.mjs"),
@@ -225,12 +227,12 @@ def validate_release(root, cache):
     package = read_json(root, "package.json", cache)
     lock = read_json(root, "package-lock.json", cache)
     version = manifest.get("version")
-    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", version):
         raise PackageError("The release version must use MAJOR.MINOR.PATCH.")
     # manifest.json is the extension release version, while package.json carries
     # the separate npm CLI version; npm only needs it to agree with its lockfile.
     npm_version = package.get("version")
-    if not isinstance(npm_version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", npm_version):
+    if not isinstance(npm_version, str) or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", npm_version):
         raise PackageError("The npm package version must use MAJOR.MINOR.PATCH.")
     lock_versions = (lock.get("version"), lock.get("packages", {}).get("", {}).get("version"))
     if any(candidate != npm_version for candidate in lock_versions):

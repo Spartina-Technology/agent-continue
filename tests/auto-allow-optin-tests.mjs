@@ -35,6 +35,8 @@ test('opt-in autonomy defaults stay false and validate strict bounds', () => {
     assert.doesNotMatch(prompt, /2FA|两步验证|collaborator|协作邀请|digital twin|数字分身|Standing Pre-Authorization|事前完全放权/i);
   }
   assert.ok(DEFAULT_TAKEOVER_REPLY_ZH.includes('高风险') && DEFAULT_TAKEOVER_REPLY_EN.includes('high-risk'));
+  assert.match(FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH, /从上到下选择第一个允许选项/);
+  assert.match(FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_EN, /first allowed option from top to bottom/i);
   for (const badBool of ['true', 1, null, {}]) {
     if (badBool === null) continue;
     assert.throws(() => readConfig({ prompt: 'SYNTHETIC', autoAllow: badBool }));
@@ -489,9 +491,8 @@ test('adapter handles opt-in routine allow, OAuth pause, Dot handover/takeover, 
         document.body.append(extraOverlay);
       });
       const multiCheck = await page.evaluate(pageAction, { ...baseArgs, mode: 'check' });
-      assert.equal(multiCheck.status, 'blocked');
-      assert.equal(multiCheck.diagnosticCode, 'composer-unavailable');
-      assert.deepEqual(multiCheck.evidenceFlags, ['multiple-composers']);
+      assert.equal(multiCheck.status, 'ready', JSON.stringify(multiCheck));
+      assert.notEqual(multiCheck.diagnosticCode, 'composer-unavailable');
 
       await ctx.close();
     }
@@ -3155,6 +3156,40 @@ test('fullAutoApproval defaults false, never pauses on holds/caps/unknown/startu
   await msg({ type: 'SEND_NOW' });
   assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).length, 1);
   assert.equal(state.sendArgs.filter(a => a.isTakeoverReply)[0].prompt, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH);
+
+  // A successful automatic decision click immediately appends one authorization reply per fingerprint.
+  state.sendArgs = [];
+  sendHandler = async args => {
+    if (args.isTakeoverReply) return { status: 'sent', assistantToken: 'dec-selected-1', assistantCount: 12, identity: 'acct~dot' };
+    return { status: 'busy', retryable: false, diagnosticCode: 'decision-policy-acted', decisionFingerprint: '1234abcd', takeoverLanguage: 'en', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } };
+  };
+  await msg({ type: 'SEND_NOW' });
+  let decisionReplies = state.sendArgs.filter(a => a.isTakeoverReply);
+  assert.equal(decisionReplies.length, 1, 'decision-policy-acted must immediately append the authorization reply');
+  assert.equal(decisionReplies[0].prompt, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH);
+  assert.equal(state.session.job.lastTakeoverToken, 'decision-fp:1234abcd');
+  await msg({ type: 'SEND_NOW' });
+  decisionReplies = state.sendArgs.filter(a => a.isTakeoverReply);
+  assert.equal(decisionReplies.length, 1, 'the same decision fingerprint must not append duplicate authorization replies');
+
+  // The observer path must append the same one-shot authorization reply when it discovers the popup first.
+  state.sendArgs = [];
+  probeHandler = async () => ({
+    status: 'busy', diagnosticCode: 'decision-policy-acted', surface: 'assistant-turn',
+    requestType: 'alternative-choice', policyOutcome: 'matched-click', decisionFingerprint: 'feedface',
+    optionCount: 2, assistantToken: 'acct~dot~Msg~observed', assistantTextLen: 100,
+    takeoverLanguage: 'zh_CN', evidenceFlags: ['decision-card', 'policy-matched'],
+    diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } },
+  });
+  sendHandler = async args => args.isTakeoverReply
+    ? { status: 'sent', assistantToken: 'dec-observed-1', assistantCount: 13, identity: 'acct~dot' }
+    : { status: 'ready' };
+  const observed = await msg({ type: 'DECISION_CARD_OBSERVED', fingerprint: 'feedface', requestType: 'alternative-choice', optionCount: 2 }, pageSender);
+  assert.equal(observed.ok, true);
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply).length, 1, 'observer-discovered decisions must append one authorization reply');
+  assert.equal(state.sendArgs.filter(a => a.isTakeoverReply)[0].prompt, FULL_AUTO_DECISION_STILL_BLOCKED_REPLY_ZH);
+  assert.equal(state.session.job.lastTakeoverToken, 'decision-fp:feedface');
+  assert.equal(state.alarms.has('ac-decision-recovery-verify'), false);
 
   // PAGE_PERF_SAMPLE accepts valid sample from bound tab only, ignores arbitrary keys, rejects invalid/wrong tab.
   assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15, extra: 'DROP_ME' }, otherSender)).ok, false);
