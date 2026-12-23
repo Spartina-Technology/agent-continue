@@ -18,9 +18,10 @@ PUBLIC_LINKS = {
     "https://github.com/Spartina-Technology/agent-continue",
     "https://github.com/Spartina-Technology/agent-continue/issues",
     "https://1235357.github.io/",
-    "https://1235357.github.io/agent-continue.html",
-    "https://1235357.github.io/blog.html",
-    "https://1235357.github.io/agent-continue-blog.html",
+    "https://1235357.github.io/#universe",
+    "https://1235357.github.io/projects/agent-continue.html",
+    "https://1235357.github.io/agent-delivery-handbook/notes/",
+    "https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html",
     "mailto:zhentongye2028@u.northwestern.edu",
     "https://www.linkedin.com/in/tony-zhentong-ye/",
 }
@@ -96,6 +97,23 @@ class PublicSiteTests(unittest.TestCase):
         self.assertIn("index.html", privacy_links)
         self.assertIn("https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md",
                       privacy_links)
+        for nav_link in (
+            "https://1235357.github.io/projects/agent-continue.html",
+            "https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html",
+            "https://1235357.github.io/#universe",
+            "https://1235357.github.io/",
+        ):
+            self.assertIn(nav_link, privacy_links)
+        self.assertIn('<meta name="theme-color" content="#fafaf8">', source)
+        self.assertIn('<meta name="theme-color" content="#fafaf8">', self.pages["privacy.html"])
+        self.assertIn("Zhentong (Tony) Ye · Agent Continue", source)
+        self.assertIn("Zhentong (Tony) Ye · Agent Continue", self.pages["privacy.html"])
+        self.assertIn("ChatGPT (including OpenAI Your Dot)", source)
+        self.assertIn('href="index.html" aria-current="page"', source)
+        self.assertIn('href="privacy.html" aria-current="page"', self.pages["privacy.html"])
+        for legacy in ("#ff6b35", "#c5e803", "#ffd500", "blog.html", "agent-continue-blog.html"):
+            self.assertNotIn(legacy, source)
+            self.assertNotIn(legacy, self.pages["privacy.html"])
 
     def test_pages_have_no_active_content_external_assets_or_credentials(self):
         forbidden_tags = {"script", "iframe", "frame", "img", "picture", "source",
