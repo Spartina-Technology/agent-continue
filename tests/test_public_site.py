@@ -1,7 +1,7 @@
 """Bounded, offline contracts for the public Pages artifact and workflow."""
 
-from html import escape
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 import re
 import runpy
@@ -14,6 +14,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BUILDER = ROOT / "scripts/build-public-site.py"
 WORKFLOW = ROOT / ".github/workflows/pages.yml"
+REPO_BLOB_RE = re.compile(
+    r"^https://github\.com/Spartina-Technology/agent-continue/"
+    r"(?:blob/main/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*|issues/new/choose)$"
+)
 PUBLIC_LINKS = {
     "https://github.com/Spartina-Technology/agent-continue",
     "https://github.com/Spartina-Technology/agent-continue/issues",
@@ -31,23 +35,30 @@ class Page(HTMLParser):
     def __init__(self, source):
         super().__init__(convert_charrefs=True)
         self.elements = []
+        self.ids = set()
         self.policy = []
-        self.in_policy = False
+        self.policy_tag = None
+        self.policy_depth = 0
         self.feed(source)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         self.elements.append((tag, attrs))
+        if "id" in attrs:
+            self.ids.add(attrs["id"])
         if attrs.get("id") == "privacy-content":
-            self.in_policy = True
+            self.policy_tag = tag
+            self.policy_depth = 1
+        elif self.policy_depth > 0 and tag == self.policy_tag:
+            self.policy_depth += 1
 
     def handle_endtag(self, tag):
-        if tag == "div":
-            self.in_policy = False
+        if self.policy_depth > 0 and tag == self.policy_tag:
+            self.policy_depth -= 1
 
     def handle_data(self, data):
-        if self.in_policy:
+        if self.policy_depth > 0:
             self.policy.append(data)
 
 
@@ -55,6 +66,7 @@ class PublicSiteTests(unittest.TestCase):
     def setUp(self):
         self.assertTrue(BUILDER.is_file(), "The public site generator is missing")
         self.builder = runpy.run_path(str(BUILDER))
+        self.version = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))["version"]
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.output = Path(self.temp.name) / "site"
@@ -64,56 +76,135 @@ class PublicSiteTests(unittest.TestCase):
             for name in ("index.html", "privacy.html")
         }
 
-    def test_privacy_contains_the_entire_canonical_text_without_rewriting(self):
+    def test_privacy_renders_structured_html_leading_with_plain_english_guarantees(self):
         canonical = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
         source = self.pages["privacy.html"]
-        self.assertEqual("".join(Page(source).policy), canonical)
-        self.assertIn(escape(canonical), source)
-        self.assertIn("white-space: pre-wrap", source)
-        self.assertIn("overflow-wrap: anywhere", source)
+        page = Page(source)
+        tags = {tag for tag, _ in page.elements}
+        policy_text = "".join(page.policy)
+
+        # Structured HTML typography instead of a raw monospace Markdown dump.
+        self.assertNotIn("<pre", source)
+        self.assertNotIn("white-space: pre-wrap", source)
+        self.assertTrue({"h1", "h2", "p", "ul", "ol", "li", "table", "code", "strong", "details", "summary"} <= tags)
+        self.assertNotIn("# Privacy and Data Handling", policy_text)
+        self.assertNotIn("`", policy_text)
+        self.assertNotIn("#fbf8ef", source)
+        self.assertNotIn("#fbf8ef", self.pages["index.html"])
+
+        # Above-the-fold plain-English guarantees and overview lead before collapsed release notes.
+        for guarantee in (
+            "Core Privacy Guarantees",
+            "Local-first processing &amp; storage",
+            "Zero developer telemetry",
+            "Explicit user approval",
+            "Scoped, opt-in permissions",
+        ):
+            self.assertIn(guarantee, source)
+
+        guarantees_pos = source.index("Core Privacy Guarantees")
+        overview_pos = source.index("Agent Continue processes scheduler configuration and imported documents locally")
+        dev_support_pos = source.index('id="developer-and-support"')
+        details_pos = source.index('<details class="release-notes"')
+        self.assertLess(guarantees_pos, overview_pos)
+        self.assertLess(overview_pos, dev_support_pos)
+        self.assertLess(dev_support_pos, details_pos)
+        self.assertIn("<summary>Release-specific privacy notes</summary>", source)
+
+        # Collapsed by default: no "open" attribute on the release-notes <details> element.
+        details_elems = [attrs for tag, attrs in page.elements
+                         if tag == "details" and attrs.get("class") == "release-notes"]
+        self.assertEqual(len(details_elems), 1)
+        self.assertNotIn("open", details_elems[0])
+
+        # Every canonical section heading and key compliance detail is preserved (zero loss).
+        expected_headings = re.findall(r"^## (.+)$", canonical, re.M)
+        self.assertGreaterEqual(len(expected_headings), 10)
+        for heading in expected_headings:
+            self.assertIn(heading, policy_text)
+        for compliance_phrase in (
+            "Schema 7 fixed-field snapshots",
+            "home/.claude-server-commander/claude_tool_call.log",
+            "home/.claude-server-commander/tool-history.jsonl",
+            "GitHub issues and their attachments are public.",
+            "bootVerifyOnly",
+            "DPAPI at-rest protection",
+            "v2.2.1 scheduler",
+        ):
+            self.assertIn(compliance_phrase, policy_text)
 
     def test_policy_markup_is_text_not_executable_html(self):
         policy = ('\n# Synthetic policy\n<script src="https://invalid.example/x.js">'
                   'alert(1)</script>\n</div><img src=x onerror="alert(2)">'
+                  '\n[bad](javascript:alert(3)) [phish](https://evil.example/steal)'
                   '\n& < > " \' \u4e2d\u6587\n<!-- comment -->\nEND\n')
         source = self.builder["render_privacy"](policy)
         page = Page(source)
-        self.assertEqual("".join(page.policy), policy)
-        self.assertIn(escape(policy), source)
-        self.assertFalse({"script", "img"} & {tag for tag, _ in page.elements})
+        rendered_text = "".join(page.policy)
+        self.assertFalse({"script", "img", "iframe"} & {tag for tag, _ in page.elements})
+        for _, attrs in page.elements:
+            self.assertFalse(any(key.startswith("on") for key in attrs))
+            href = attrs.get("href", "")
+            self.assertFalse(href.startswith("javascript:"))
+            self.assertNotIn("evil.example", href)
+        for token in (
+            "Synthetic policy",
+            '<script src="https://invalid.example/x.js">alert(1)</script>',
+            '<img src=x onerror="alert(2)">',
+            '& < > " \' 中文',
+            "<!-- comment -->",
+            "END",
+        ):
+            self.assertIn(token, rendered_text)
 
-    def test_homepage_has_public_identity_contacts_and_local_privacy_link(self):
+    def test_homepage_and_privacy_share_canonical_version_identity_and_portfolio_links(self):
+        pkg_version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+        self.assertEqual(self.version, pkg_version)
+        self.assertEqual(self.builder["load_release_version"](ROOT), self.version)
+
         source = self.pages["index.html"]
+        privacy_source = self.pages["privacy.html"]
         links = {attrs.get("href") for tag, attrs in Page(source).elements if tag == "a"}
         self.assertTrue(PUBLIC_LINKS <= links)
         self.assertIn("privacy.html", links)
         self.assertIn("Agent Continue", source)
         self.assertIn("Zhentong Ye", source)
-        self.assertIn("OPEN-SOURCE BRIDGE · V6.0.0", source)
+        self.assertIn(f"OPEN-SOURCE BRIDGE · V{self.version}", source)
+        self.assertIn(f"PRIVACY &amp; DATA HANDLING · V{self.version}", privacy_source)
+        self.assertIn(f"Applies to Agent Continue v{self.version}", privacy_source)
         self.assertIn("L1–L6", source)
         self.assertIn("18 Core + 8 Toggleable Computer Use", source)
         privacy_links = {attrs.get("href") for tag, attrs in
-                         Page(self.pages["privacy.html"]).elements if tag == "a"}
+                         Page(privacy_source).elements if tag == "a"}
         self.assertIn("index.html", privacy_links)
         self.assertIn("https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md",
                       privacy_links)
         for nav_link in (
             "https://1235357.github.io/projects/agent-continue.html",
+            "https://1235357.github.io/agent-delivery-handbook/notes/",
             "https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html",
             "https://1235357.github.io/#universe",
             "https://1235357.github.io/",
         ):
             self.assertIn(nav_link, privacy_links)
         self.assertIn('<meta name="theme-color" content="#fafaf8">', source)
-        self.assertIn('<meta name="theme-color" content="#fafaf8">', self.pages["privacy.html"])
+        self.assertIn('<meta name="theme-color" content="#fafaf8">', privacy_source)
         self.assertIn("Zhentong (Tony) Ye · Agent Continue", source)
-        self.assertIn("Zhentong (Tony) Ye · Agent Continue", self.pages["privacy.html"])
+        self.assertIn("Zhentong (Tony) Ye · Agent Continue", privacy_source)
         self.assertIn("ChatGPT (including OpenAI Your Dot)", source)
         self.assertIn('href="index.html" aria-current="page"', source)
-        self.assertIn('href="privacy.html" aria-current="page"', self.pages["privacy.html"])
-        for legacy in ("#ff6b35", "#c5e803", "#ffd500", "blog.html", "agent-continue-blog.html"):
+        self.assertIn('href="privacy.html" aria-current="page"', privacy_source)
+        for legacy in ("#ff6b35", "#c5e803", "#ffd500", "#fbf8ef", "blog.html", "agent-continue-blog.html"):
             self.assertNotIn(legacy, source)
-            self.assertNotIn(legacy, self.pages["privacy.html"])
+            self.assertNotIn(legacy, privacy_source)
+
+    def test_version_drift_between_manifest_and_package_is_rejected(self):
+        fake_root = Path(self.temp.name) / "drift-root"
+        fake_root.mkdir()
+        (fake_root / "manifest.json").write_text('{"version": "6.0.0"}', encoding="utf-8")
+        (fake_root / "package.json").write_text('{"version": "5.22.0"}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "drift"):
+            self.builder["load_release_version"](fake_root)
 
     def test_pages_have_no_active_content_external_assets_or_credentials(self):
         forbidden_tags = {"script", "iframe", "frame", "img", "picture", "source",
@@ -129,10 +220,11 @@ class PublicSiteTests(unittest.TestCase):
                     self.assertFalse(any(key.startswith("on") for key in attrs))
                     self.assertFalse({"src", "srcset", "ping", "action", "data"} & attrs.keys())
                     if "href" in attrs:
-                        self.assertIn(attrs["href"], PUBLIC_LINKS | {
-                            "index.html", "privacy.html",
-                            "https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md",
-                        })
+                        href = attrs["href"]
+                        if href.startswith("#"):
+                            self.assertIn(href[1:], page.ids, f"Broken anchor {href} in {name}")
+                        elif not REPO_BLOB_RE.fullmatch(href):
+                            self.assertIn(href, PUBLIC_LINKS | {"index.html", "privacy.html"})
                 csp = [attrs["content"] for tag, attrs in page.elements
                        if tag == "meta" and attrs.get("http-equiv") == "Content-Security-Policy"]
                 self.assertEqual(len(csp), 1)
@@ -159,6 +251,7 @@ class PublicSiteTests(unittest.TestCase):
         self.assertGreater(dark_pos, css.index("main {"))
         self.assertGreater(dark_pos, css.index(".card {"))
         self.assertGreater(dark_pos, css.index("a {"))
+        self.assertGreater(dark_pos, css.index("details.release-notes {"))
         self.assertNotIn("1235357/agent-continue", self.pages["index.html"])
         self.assertNotIn("1235357/agent-continue", self.pages["privacy.html"])
 

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import sys
 
 
@@ -135,7 +136,6 @@ def check_parity(expected: str | None = None) -> list[str]:
         ("LOAD-UNPACKED.md", f"agent-continue-{target}-firefox.zip", f"Firefox ZIP agent-continue-{target}-firefox.zip"),
         ("docs/assets/hero-light.svg", f"V{target}", f"hero badge V{target}"),
         ("docs/assets/hero-dark.svg", f"V{target}", f"hero badge V{target}"),
-        ("scripts/build-public-site.py", f"V{target}", f"public site eyebrow V{target}"),
         ("docs/figures/agent-continue-architecture.drawio", f"v{target}", f"diagram title v{target}"),
         ("docs/figures/agent-continue-transport-recovery.drawio", f"v{target}", f"diagram title v{target}"),
         ("docs/figures/agent-continue-l1-l6-selftest.drawio", f"v{target}", f"L1-L6 diagram title v{target}"),
@@ -145,6 +145,21 @@ def check_parity(expected: str | None = None) -> list[str]:
         text = read_text(rel_path)
         if not re.search(re.escape(substring), text, re.IGNORECASE):
             errors.append(f"{rel_path}: missing {label}")
+
+    try:
+        site_builder = runpy.run_path(str(ROOT / "scripts/build-public-site.py"))
+        site_version = site_builder["load_release_version"](ROOT)
+        if site_version != target:
+            errors.append(f"scripts/build-public-site.py: expected {target!r}, loaded {site_version!r}")
+        else:
+            index_html = site_builder["render_index"](version=site_version)
+            privacy_html = site_builder["render_privacy"](read_text("PRIVACY.md"), version=site_version)
+            if f"V{target}" not in index_html:
+                errors.append(f"scripts/build-public-site.py: rendered index.html missing V{target}")
+            if f"V{target}" not in privacy_html:
+                errors.append(f"scripts/build-public-site.py: rendered privacy.html missing V{target}")
+    except (OSError, ValueError, KeyError) as exc:
+        errors.append(f"scripts/build-public-site.py: failed version verification ({exc})")
 
     for stale_path in ("docs/ROADMAP.md", "SECURITY.md", ".github/SUPPORT.md"):
         text = read_text(stale_path)
