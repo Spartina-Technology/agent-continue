@@ -1197,8 +1197,9 @@ async function setJob(job, taskId = null, options = {}) {
         });
         if (!nextMirror) await chrome.storage.local.remove('resumeJob');
       } else {
-        await chrome.storage.local.set({ [RESUME_TASKS_KEY]: {} });
-        await chrome.storage.local.remove('resumeJob');
+        // An empty map masks the legacy mirror on restart. Remove the last
+        // task and its mirror together so failed removal remains recoverable.
+        await chrome.storage.local.remove([RESUME_TASKS_KEY, 'resumeJob']);
       }
       const verify = await chrome.storage.local.get([RESUME_TASKS_KEY, 'resumeJob']);
       if ((isPlainObj(verify?.[RESUME_TASKS_KEY]) && Object.hasOwn(verify[RESUME_TASKS_KEY], targetId))
@@ -4839,10 +4840,14 @@ async function dispatchInteractiveRun(taskId, force, cap, hintUrl = null) {
   }
 }
 async function drainDueTasks(expectedGlobalEpoch = globalEpoch) {
-  if (expectedGlobalEpoch !== globalEpoch || pendingStopIntents > 0) return;
+  if (!isTaskIntentCurrent(null, expectedGlobalEpoch)) return;
   const tasks = await getTasks();
+  if (!isTaskIntentCurrent(null, expectedGlobalEpoch)) return;
   const now = Date.now();
-  const dueIds = selectDueTaskIds(tasks, now);
+  // A rejected round leaves the same task due. Do not immediately enqueue
+  // that task again while a pending or failed Pause blocks dispatch.
+  const dueIds = selectDueTaskIds(tasks, now)
+    .filter(id => isTaskIntentCurrent(id, captureTaskIntent(id)));
   if (!dueIds.length) return;
   const taskCount = Object.keys(tasks).length;
   const { readyIds, nextStaggerWaitMs } = pickNextDispatchBatch(
@@ -5158,21 +5163,27 @@ async function initialize() {
       for (const id of remainingIds) {
         workingTasks[id].systemAwake = awake && workingTasks[id].enabled && workingTasks[id].keepAwake === true;
       }
-      const nextInvocations = { ...sessionInvocationsMap };
-      for (const id of remainingIds) {
-        if (workingTasks[id].phase !== 'sending') delete nextInvocations[id];
+      if (isSingleTask && workingTasks[nextActiveId]?.enabled === false) {
+        // Use the same paused-write fallback as a live Pause. If storage fails,
+        // persist the submission deadline before removing stale recovery data.
+        await setJob(workingTasks[nextActiveId], nextActiveId);
+      } else {
+        const nextInvocations = { ...sessionInvocationsMap };
+        for (const id of remainingIds) {
+          if (workingTasks[id].phase !== 'sending') delete nextInvocations[id];
+        }
+        await chrome.storage.session.set({
+          [TASKS_KEY]: workingTasks,
+          [ACTIVE_TASK_ID_KEY]: nextActiveId,
+          job: workingTasks[nextActiveId] || null,
+          [ACTIVE_DOM_INVOCATIONS_KEY]: nextInvocations,
+          ...(workingTasks[nextActiveId]?.phase !== 'sending' ? { [DOM_INVOCATION]: null } : {}),
+        });
+        await chrome.storage.local.set({
+          [RESUME_TASKS_KEY]: workingTasks,
+          resumeJob: workingTasks[nextActiveId] || null,
+        });
       }
-      await chrome.storage.session.set({
-        [TASKS_KEY]: workingTasks,
-        [ACTIVE_TASK_ID_KEY]: nextActiveId,
-        job: workingTasks[nextActiveId] || null,
-        [ACTIVE_DOM_INVOCATIONS_KEY]: nextInvocations,
-        ...(workingTasks[nextActiveId]?.phase !== 'sending' ? { [DOM_INVOCATION]: null } : {}),
-      });
-      await chrome.storage.local.set({
-        [RESUME_TASKS_KEY]: workingTasks,
-        resumeJob: workingTasks[nextActiveId] || null,
-      });
     } else if (!pausedByActivation.length && !pausedByRecoverPause.length) {
       await syncPower(null);
     }

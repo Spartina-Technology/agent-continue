@@ -94,7 +94,8 @@ for (const failureArea of ['session', 'local']) for (const restartKind of ['work
       },
     });
     worker.beforeStorageRemove = (area, key) => {
-      if (failureArea === 'local' && area === 'local' && key === 'resumeJob') {
+      if (failureArea === 'local' && area === 'local' && Array.isArray(key) && key.includes('resumeJob')) {
+        assert.deepEqual(key, ['resumeTasks', 'resumeJob']);
         failedRemovals += 1;
         throw new Error('Synthetic initialization recovery removal failure');
       }
@@ -165,7 +166,8 @@ for (const failureArea of ['session', 'local']) for (const eventOrder of ['alarm
       },
     });
     worker.beforeStorageRemove = (area, key) => {
-      if (failureArea === 'local' && area === 'local' && key === 'resumeJob') {
+      if (failureArea === 'local' && area === 'local' && Array.isArray(key) && key.includes('resumeJob')) {
+        assert.deepEqual(key, ['resumeTasks', 'resumeJob']);
         failedRemovals += 1;
         throw new Error('Synthetic initialization race removal failure');
       }
