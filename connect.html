@@ -516,6 +516,7 @@
               <li id="gemChk2">Open Gemini → <strong>Connectors → + Custom → Connect to an MCP server</strong>, and paste into <strong>MCP Server URL</strong>.</li>
               <li id="gemChk3">Leave <strong>Additional settings</strong> (Client ID / Secret) blank and click <strong>Next</strong> (OAuth 2.1 DCR + PKCE is automatic).</li>
               <li id="gemChk4">Enter the <strong>Operator PIN</strong> shown below on the local authorization prompt.</li>
+              <li id="gemChk5"><strong>Approval behavior (unlike OpenAI Allow all actions):</strong> Consumer Gemini Web shows <strong>Don't allow</strong> / <strong>Allow once</strong> / <strong>Always allow</strong>, and <em>Always allow</em> has a documented persistence issue where approvals often revert across reloads or new chats. <strong>Gemini Enterprise / Cloud Console</strong> respects <code>annotations.readOnlyHint: true</code> for read-only tools and requires admin opt-in for write actions; <strong>Gemini CLI</strong> uses local TOML policy rules (<code>~/.gemini/policies/</code>).</li>
             </ol>
             <div class="cta-row">
               <a id="openGeminiBtn" class="primary-btn link-btn" href="https://gemini.google.com/app" target="_blank" rel="noopener noreferrer">Open Google Gemini →</a>

@@ -400,6 +400,7 @@ const I18N = {
     gemChk2: '打开 Gemini → <strong>Connectors → + Custom → Connect to an MCP server</strong>，粘贴到 <strong>MCP Server URL</strong>。',
     gemChk3: '<strong>Additional settings</strong>（Client ID / Secret）留空即可，直接点击 <strong>Next</strong>（自动使用 OAuth 2.1 DCR + PKCE）。',
     gemChk4: '在弹出的本机授权页中输入下方显示的 <strong>Operator PIN</strong> 完成授权。',
+    gemChk5: '<strong>审批行为说明（不同于 OpenAI 的 Allow all actions）：</strong>Gemini 个人网页版提供 <strong>Don\'t allow</strong> / <strong>Allow once</strong> / <strong>Always allow</strong>，但已知存在持久化问题，<em>Always allow</em> 在刷新或新对话后常会失效重置。<strong>Gemini Enterprise / Cloud Console</strong> 会按 <code>annotations.readOnlyHint: true</code> 降低或跳过只读工具弹窗，写操作需管理员显式开启授权；<strong>Gemini CLI</strong> 则使用本地 TOML 策略引擎（<code>~/.gemini/policies/</code>）。',
     openGeminiBtn: '打开 Google Gemini ↗',
     claudeChecklistTitle: 'Anthropic Claude 连接步骤（Settings → Connectors → Add custom connector）',
     cldChk1: '上方开启公网 HTTPS MCP，复制生成的 <code>https://.../mcp</code> 地址。',
@@ -745,6 +746,7 @@ const I18N = {
     gemChk2: 'Open Gemini → <strong>Connectors → + Custom → Connect to an MCP server</strong>, and paste into <strong>MCP Server URL</strong>.',
     gemChk3: 'Leave <strong>Additional settings</strong> (Client ID / Client secret) blank and click <strong>Next</strong> (automatic OAuth 2.1 DCR + PKCE).',
     gemChk4: 'Enter the <strong>Operator PIN</strong> revealed below in the consent popup to finish connecting.',
+    gemChk5: '<strong>Approval behavior (unlike OpenAI Allow all actions):</strong> Consumer Gemini Web shows <strong>Don\'t allow</strong> / <strong>Allow once</strong> / <strong>Always allow</strong>, and <em>Always allow</em> has a documented persistence issue where approvals often revert across reloads or new chats. <strong>Gemini Enterprise / Cloud Console</strong> respects <code>annotations.readOnlyHint: true</code> for read-only tools and requires admin opt-in for write actions; <strong>Gemini CLI</strong> uses local TOML policy rules (<code>~/.gemini/policies/</code>).',
     openGeminiBtn: 'Open Google Gemini ↗',
     claudeChecklistTitle: 'Anthropic Claude Setup (Settings → Connectors → Add custom connector)',
     cldChk1: 'Enable Public HTTPS MCP above and copy the generated <code>https://.../mcp</code> URL.',
@@ -1270,7 +1272,7 @@ function initConnectPage() {
     if (diagSearchEl) diagSearchEl.placeholder = t('diagSearchPlaceholder');
     const pairInput = $('manualPairCodeInput');
     if (pairInput) pairInput.placeholder = t('manualPairPlaceholder');
-    for (const id of ['chk1', 'chk2', 'chk3', 'chk4', 'chk5', 'gemChk1', 'gemChk2', 'gemChk3', 'gemChk4', 'cldChk1', 'cldChk2', 'cldChk3', 'cldChk4']) {
+    for (const id of ['chk1', 'chk2', 'chk3', 'chk4', 'chk5', 'gemChk1', 'gemChk2', 'gemChk3', 'gemChk4', 'gemChk5', 'cldChk1', 'cldChk2', 'cldChk3', 'cldChk4']) {
       const el = $(id);
       if (el) el.innerHTML = t(id);
     }

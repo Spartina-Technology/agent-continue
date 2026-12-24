@@ -49,7 +49,7 @@ WINDOWS_RELEASE_CSP = {
 CWS_PURE_CSP = f"script-src 'self'; object-src 'self'; worker-src 'self'; connect-src 'self' {DEV_UNPACKED_LOOPBACK_ORIGINS}; frame-src 'self'"
 CWS_PURE_RUNTIME_FILES = (
     "manifest.json", "background.js", "bridge-origin.mjs", "dialog-classifier.js", "content.js", "adapter.js", "editor-commit.js",
-    "config.js", "preset.js", "file-import.js", "popup.html", "popup.css", "popup.js",
+    "config.js", "preset.js", "file-import.js", "task-pool.js", "sponsorship.js", "popup.html", "popup.css", "popup.js", "whats-new.html", "whats-new.css", "whats-new.js",
     "connect.html", "connect.css", "connect.js",
     "README.md", "README.zh-CN.md",
     "i18n.js", "i18n-html.js", "i18n-popup.js", "i18n-runtime.js", "static-locale.js",
@@ -105,7 +105,7 @@ BRIDGE_PACKAGE_ENTRIES = (
 
 RUNTIME_FILES = (
     "manifest.json", "background.js", "bridge-origin.mjs", "official-browser-recovery.js", "browser-wake.js", "admin-browser.js", "admin-control.js", "admin-installation-pause.js", "dialog-classifier.js", "content.js", "adapter.js", "editor-commit.js", "config.js", "preset.js",
-    "file-import.js", "popup.html", "popup.css", "popup.js", "popup-device-status.js",
+    "file-import.js", "task-pool.js", "sponsorship.js", "popup.html", "popup.css", "popup.js", "popup-device-status.js", "whats-new.html", "whats-new.css", "whats-new.js",
     "connect.html", "connect.css", "connect.js", "README.md", "README.zh-CN.md",
     "i18n.js", "i18n-html.js", "i18n-popup.js", "i18n-runtime.js", "static-locale.js",
     "support.html", "support.css", "support.js", "support-info.js", "activity-export.js", "delivery-diagnostics.js",

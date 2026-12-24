@@ -95,6 +95,14 @@ Rejected redirect registration attempts record a sanitized `oauth_redirect` audi
 - **One-time ChatGPT / Your Dot UI setting:** Open ChatGPT **`Settings → Plugins / Connectors → Permissions → Allow all actions`** and enable it at **both** the **global** workspace setting and the **individual connector** entry. **Honest account disclosure:** personal **Plus / Pro** accounts generally allow persistent *Always allow* / *Allow all actions*, whereas **Business / Enterprise / Edu** workspaces may restrict persistent auto-approval via admin policy.
 - **On-device guardrails remain enforced:** Pre-install consent and `Allow all actions` never disable local `bridge/mcp-security.mjs` protections (blocking `.ssh` private keys, browser `Cookies`/`Login Data`, `.aws/credentials`, Bridge secrets, and `bridge-policy.json` / `bridge-config.json` / `extension-update-target.json` / `extension-update-state.json` / `auto-update-control.json` / `auto-update-state.json`), the physical System Tray / `/ui` **Kill Switch** (`423 bridge_paused`), or extension scheduler human-only holds (CAPTCHA, password/2FA, OAuth/sign-in, payment, binding legal consent, and other-account submission).
 
+### Google Gemini Custom MCP Approval Behavior
+
+Unlike OpenAI's persistent **`Allow all actions`** toggle, Google Gemini handles custom MCP tool approvals differently depending on surface:
+
+- **Consumer Web UI (`gemini.google.com`):** Tool confirmation dialogs present **`Don't allow`**, **`Allow once`**, and **`Always allow`**. **Honest caveat:** there is a widely reported persistence issue where selecting *Always allow* behaves like *Allow once* or reverts across page reloads and new chat sessions (and clicking *Always allow* on a prompt can reset the global connector setting back to asking). Unlinking and re-adding the connector may temporarily help, while write actions may still prompt by design.
+- **Gemini Enterprise / Google Cloud Console:** Explicit `annotations.readOnlyHint: true` lets read-only tools run with reduced/bypassed approval friction. Write or mutating actions (`readOnlyHint: false` or omitted) require confirmation by default and must be explicitly enabled/governed by administrators under **Cloud Console → Gemini Enterprise → Data stores**.
+- **Gemini CLI (`~/.gemini/policies/*.toml`):** Uses a local TOML policy engine returning `allow`, `deny`, or `ask_user` ordered by `priority`, matching `mcpName` or `toolName` FQNs (`mcp_{serverName}_{toolName}`). Avoid underscores (`_`) in custom MCP server names so policy wildcards match reliably.
+
 ### Unified 24h Auto-Update & `openai/tunnel-client` Drift
 
 - **Bridge auto-update is ON by default:** The v6 supervisor checks GitHub Releases 5 minutes after readiness and every 24 hours thereafter. Set `AC_BRIDGE_AUTO_UPDATE=0` before launching the supervisor as an **opt-out** flag, or write `auto-update-control.json` (`disabled: true`) to disable updates at runtime.

@@ -1,11 +1,15 @@
 import { initializeLanguage, getLanguage, setLanguage, subscribeLanguage } from './i18n.js';
 import { DEVELOPER_CONTACT } from './support-info.js';
+import { SPONSORSHIP_LINKS, getActiveDonationLinks } from './sponsorship.js';
 import { buildActivityExport, readExportHealth } from './activity-export.js';
 
 const copy = {
   en: {
     language: 'Language', project: 'FREE & OPEN SOURCE', title: 'Developer & support',
     repository: 'GitHub repository', issue: 'Report an issue', diagnostics: 'Activity diagnostics',
+    whatsNew: "What's new",
+    freeForever: '100% free · MIT open source · zero feature limits · voluntary support only.',
+    officialShop: 'Spartina Studio (Official Shop)',
     report: 'Bug reports and suggestions are welcome on GitHub. Include the extension version, browser and OS, steps to reproduce, and an exported diagnostic file when useful.',
     privacy: 'GitHub Issues are public. Review the JSON before attaching it. Never include credentials, cookies, private prompts, conversation URLs, screenshots of private chats, or documents.',
     export: 'Export diagnostics', timestamps: 'Include exact timestamps (off by default)', local: 'Nothing is uploaded automatically. Exported files stay on this device until you share them.',
@@ -19,6 +23,9 @@ const copy = {
   },
   zh_CN: {
     language: '语言', project: '免费开源', title: '开发者与支持', repository: 'GitHub 项目仓库', issue: '提交问题', diagnostics: '运行诊断',
+    whatsNew: '更新说明',
+    freeForever: '100% 免费 · MIT 开源 · 无功能限制 · 仅接受自愿支持。',
+    officialShop: 'Spartina Studio（官方商店）',
     report: '欢迎在 GitHub 提交问题与建议。请提供扩展版本、浏览器与操作系统、复现步骤，并按需附上导出的诊断文件。',
     privacy: 'GitHub Issue 是公开的。附加文件前请先检查 JSON。不要包含凭据、Cookie、私人提示词、会话地址、私人聊天截图或文档。',
     export: '导出诊断日志', timestamps: '包含精确时间（默认关闭）', local: '不会自动上传任何内容。导出的文件保留在本机，是否分享由你决定。',
@@ -60,6 +67,12 @@ $('developer-email').textContent = DEVELOPER_CONTACT.email;
 for (const [id, key] of [['project-link', 'repository'], ['issue-link', 'issues'], ['linkedin-link', 'linkedin']]) {
   $(id).href = DEVELOPER_CONTACT[key];
 }
+const sponsorshipLinks = typeof SPONSORSHIP_LINKS === 'object' && SPONSORSHIP_LINKS ? SPONSORSHIP_LINKS : null;
+const officialShopLink = $('official-shop-link');
+if (officialShopLink && sponsorshipLinks?.officialShopUrl) {
+  officialShopLink.href = sponsorshipLinks.officialShopUrl;
+}
+if (typeof getActiveDonationLinks === 'function') getActiveDonationLinks();
 let extensionVersion = 'unknown';
 let versionLabel = '';
 try {
