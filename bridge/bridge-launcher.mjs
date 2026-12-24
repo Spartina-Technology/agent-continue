@@ -353,7 +353,16 @@ async function runSupervisor(argv, installDir) {
   const launcher = fileURLToPath(import.meta.url);
   const shimDir = path.dirname(launcher);
   const childArgv = argv.filter(arg => arg !== '--supervisor');
-  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  // A losing timeout must not keep the supervisor alive after a clean exit.
+  const waitUntilDeadline = async (operation, timeoutMs) => {
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(resolve, timeoutMs, null); });
+    try {
+      return await Promise.race([operation, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   let child = null;
   let activeTarget = null;
   let ready = false;
@@ -555,7 +564,7 @@ async function runSupervisor(argv, installDir) {
     shuttingDown = true;
     if (stableTimer) clearTimeout(stableTimer);
     if (updateTimer) clearTimeout(updateTimer);
-    if (updateInFlight) await Promise.race([updateInFlight, delay(15_000)]);
+    if (updateInFlight) await waitUntilDeadline(updateInFlight, 15_000);
     const active = child;
     if (active && active.exitCode === null && active.signalCode === null) {
       const requestId = crypto.randomUUID();
@@ -572,7 +581,7 @@ async function runSupervisor(argv, installDir) {
         }
       }, 10_000);
       shutdownTimer.unref?.();
-      const result = await Promise.race([exited, delay(12_000).then(() => null)]);
+      const result = await waitUntilDeadline(exited, 12_000);
       if (!result && active.exitCode === null && active.signalCode === null) {
         try { active.kill('SIGKILL'); } catch { /* Process may already be gone. */ }
       }
