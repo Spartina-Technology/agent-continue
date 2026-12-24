@@ -248,4 +248,12 @@ export default {
   '可选：用于外部工作流关联的 Task ID': 'Optional Task ID for external workflow correlation',
   '例如：task-14 或 sprint_5.10': 'e.g. task-14 or sprint_5.10',
   '可选 1-64 个字符（A-Z、0-9、. _ : -），仅记入不含正文的运行元信息。': 'Optional 1-64 chars (A-Z, 0-9, . _ : -). Recorded only in non-content activity metadata.',
+  '并行标签页': 'Parallel tabs',
+  '+ 添加标签': '+ Add tab',
+  '全部暂停': 'Pause all',
+  '全部继续': 'Resume all',
+  '选择未绑定标签页': 'Select an unbound tab',
+  '启动并行标签': 'Start parallel tab',
+  '请另开一个 ChatGPT、Gemini 或 Claude 标签页后在此添加。': 'Open another ChatGPT, Gemini, or Claude tab to add it here.',
+  '更新说明 · 支持': "What's new · Support",
 };

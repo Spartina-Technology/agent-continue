@@ -167,6 +167,16 @@ let appliedStateRequest = 0;
 let degradedDiagnosticHealth = null;
 let diagnosticsReadUnconfirmed = false;
 let targets = [];
+let parallelTasks = [];
+let activeTaskId = null;
+let maxParallelTasks = 8;
+let hasServerTasks = false;
+let tasksRevision = 0;
+let parallelAddOpen = false;
+let parallelActionBusy = false;
+let parallelTargetSignature = '';
+let parallelListSignature = '';
+let lastParallelSyncAt = 0;
 let optionalSites = { gemini: false, claude: false };
 let extUpdateState = null;
 let extUpdateDismissedVersion = '';
@@ -651,6 +661,410 @@ function renderCountdown() {
       const elapsed = formatElapsedMmSs(agentStatus.sinceAt);
       waitEl.textContent = t`已等待 ${elapsed}`;
     }
+  }
+  renderParallelCountdowns();
+}
+function inferSiteKind(taskOrUrl) {
+  const explicit = taskOrUrl && typeof taskOrUrl === 'object' ? taskOrUrl.siteKind : '';
+  if (['dot', 'chatgpt', 'gemini', 'claude'].includes(explicit)) return explicit;
+  const raw = String(taskOrUrl && typeof taskOrUrl === 'object' ? taskOrUrl.url || '' : taskOrUrl || '');
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'chatgpt.com' && parsed.pathname.startsWith('/dots/')) return 'dot';
+    if (host === 'chatgpt.com' || host === 'chat.openai.com') return 'chatgpt';
+    if (host === 'gemini.google.com') return 'gemini';
+    if (host === 'claude.ai') return 'claude';
+  } catch { /* ignore malformed URL */ }
+  return 'unknown';
+}
+function siteBadgeLabel(kind) {
+  if (kind === 'dot') return 'Dot';
+  if (kind === 'chatgpt') return 'ChatGPT';
+  if (kind === 'gemini') return 'Gemini';
+  if (kind === 'claude') return 'Claude';
+  return t('对话');
+}
+function projectStorageTask(raw, now = Date.now()) {
+  if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id) return null;
+  const enabled = raw.enabled === true;
+  const nextAt = Number.isFinite(raw.nextAt) ? raw.nextAt : null;
+  return {
+    id: raw.id,
+    tabId: Number.isInteger(raw.tabId) ? raw.tabId : null,
+    url: typeof raw.url === 'string' ? raw.url : '',
+    title: typeof raw.title === 'string' ? raw.title : '',
+    siteKind: inferSiteKind(raw),
+    enabled,
+    phase: typeof raw.phase === 'string' ? raw.phase : 'idle',
+    needsAttention: raw.needsAttention === true,
+    nextAt,
+    remainingMs: Number.isFinite(raw.remainingMs) ? Math.max(0, raw.remainingMs) : (enabled && nextAt !== null ? Math.max(0, nextAt - now) : null),
+    lastRunAt: Number.isFinite(raw.lastRunAt) ? raw.lastRunAt : null,
+    sentCount: Number.isFinite(raw.sentCount) ? raw.sentCount : 0,
+    manualSentCount: Number.isFinite(raw.manualSentCount) ? raw.manualSentCount : 0,
+    intervalMinutes: Number.isFinite(raw.intervalMinutes) ? raw.intervalMinutes : 20,
+    mode: typeof raw.mode === 'string' ? raw.mode : 'repeat',
+    statusText: typeof raw.statusText === 'string' ? raw.statusText : '',
+    lastDiagnosticCode: typeof raw.lastDiagnosticCode === 'string' ? raw.lastDiagnosticCode : '',
+    agentStatus: raw.agentStatus && typeof raw.agentStatus === 'object' ? { state: raw.agentStatus.state } : null,
+  };
+}
+function sortTaskSummariesLocal(list) {
+  return [...list].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    if (a.needsAttention !== b.needsAttention) return a.needsAttention ? -1 : 1;
+    const aNext = Number.isFinite(a.nextAt) ? a.nextAt : Number.POSITIVE_INFINITY;
+    const bNext = Number.isFinite(b.nextAt) ? b.nextAt : Number.POSITIVE_INFINITY;
+    if (aNext !== bNext) return aNext - bNext;
+    return String(a.id).localeCompare(String(b.id));
+  });
+}
+function normalizeTaskSummaries(state) {
+  const now = Date.now();
+  const source = Array.isArray(state?.tasks) ? state.tasks : (state?.job ? [state.job] : []);
+  const projected = source.map(item => projectStorageTask(item, now)).filter(Boolean);
+  return Array.isArray(state?.tasks) ? projected : sortTaskSummariesLocal(projected);
+}
+function parallelTaskStatus(task) {
+  const agentState = task?.agentStatus?.state || '';
+  if (task?.enabled && task?.phase === 'sending') return ['sending', t('发送中')];
+  if (task?.needsAttention || (task?.enabled && (['waiting', 'blocked', 'unknown'].includes(task?.phase) || BANNER_AGENT_STATES.has(agentState)))) {
+    return ['attention', t('需检查')];
+  }
+  if (task?.enabled) return ['running', t('运行中')];
+  return ['paused', t('已暂停')];
+}
+function formatTaskCountdown(task, now = Date.now()) {
+  if (!task?.enabled) return '--:--';
+  let seconds = NaN;
+  if (task.phase === 'sending' && Number.isFinite(task.lastRunAt)) {
+    seconds = Math.max(0, Math.floor((now - task.lastRunAt) / 1000));
+  } else if (Number.isFinite(task.nextAt)) {
+    seconds = Math.max(0, Math.ceil((task.nextAt - now) / 1000));
+  } else if (Number.isFinite(task.remainingMs) && lastParallelSyncAt > 0) {
+    seconds = Math.max(0, Math.ceil((task.remainingMs - (now - lastParallelSyncAt)) / 1000));
+  }
+  if (!Number.isFinite(seconds)) return '--:--';
+  return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+function setParallelFeedback(message, error = false) {
+  const el = $('parallelFeedback');
+  if (!el) return;
+  if (!message) {
+    messageRecipes.delete('parallelFeedback');
+    lastTranslation = null;
+    el.textContent = '';
+    el.hidden = true;
+    el.classList.remove('error');
+    return;
+  }
+  setMessage('parallelFeedback', message);
+  el.hidden = false;
+  el.classList.toggle('error', error);
+}
+function getUnboundTargets() {
+  const boundTabIds = new Set(
+    parallelTasks
+      .map(task => task.tabId)
+      .filter(id => Number.isInteger(id) && id >= 0),
+  );
+  return targets.filter(target => Number.isInteger(target?.id) && target.id >= 0 && validateTarget(target.url) && !boundTabIds.has(target.id));
+}
+function renderParallelCountdowns() {
+  const list = $('parallelTaskList');
+  if (!list || list.hidden) return;
+  const now = Date.now();
+  const taskById = new Map(parallelTasks.map(task => [task.id, task]));
+  for (const el of list.querySelectorAll('[data-task-countdown]')) {
+    const task = taskById.get(el.dataset.taskCountdown);
+    if (!task) continue;
+    const next = formatTaskCountdown(task, now);
+    if (el.textContent !== next) el.textContent = next;
+  }
+}
+function renderParallelTargets() {
+  const row = $('parallelAddRow');
+  const select = $('parallelTargetSelect');
+  const controls = $('parallelAddControls');
+  const empty = $('parallelAddEmpty');
+  const addBtn = $('addParallelTaskBtn');
+  if (!row || !select || !controls || !empty || !addBtn) return;
+  row.hidden = !parallelAddOpen;
+  if (!parallelAddOpen) return;
+  const atLimit = parallelTasks.length >= maxParallelTasks;
+  const available = getUnboundTargets();
+  const busy = !loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA';
+  if (atLimit) {
+    controls.hidden = true;
+    empty.hidden = false;
+    empty.textContent = t`已达上限（${maxParallelTasks} / ${maxParallelTasks} 个标签页）。请先移除一个任务后再添加。`;
+    addBtn.disabled = true;
+    return;
+  }
+  if (!available.length) {
+    controls.hidden = true;
+    empty.hidden = false;
+    empty.textContent = t('请另开一个 ChatGPT、Gemini 或 Claude 标签页后在此添加。');
+    addBtn.disabled = true;
+    return;
+  }
+  controls.hidden = false;
+  empty.hidden = true;
+  const previous = select.value;
+  const signature = JSON.stringify([getLanguage(), available.map(item => [item.id, item.title, item.url])]);
+  if (signature !== parallelTargetSignature) {
+    parallelTargetSignature = signature;
+    select.replaceChildren();
+    for (const target of available) {
+      const option = document.createElement('option');
+      option.value = String(target.id);
+      option.textContent = target.title || fallbackTargetLabel(target.url);
+      select.append(option);
+    }
+    if (available.some(item => String(item.id) === previous)) select.value = previous;
+    else select.value = String(available[0].id);
+  }
+  select.disabled = busy;
+  addBtn.disabled = busy;
+}
+function renderParallelTasks() {
+  const card = $('parallelTasksCard');
+  const titleEl = $('parallelTasksTitle');
+  const countEl = $('parallelTasksCount');
+  const pauseAllBtn = $('pauseAllTasksBtn');
+  const resumeAllBtn = $('resumeAllTasksBtn');
+  const toggleBtn = $('toggleParallelAddBtn');
+  const listEl = $('parallelTaskList');
+  if (!card || !titleEl || !countEl || !pauseAllBtn || !resumeAllBtn || !toggleBtn || !listEl) return;
+
+  const total = parallelTasks.length;
+  const enabledCount = parallelTasks.filter(task => task.enabled).length;
+  const pausedCount = total - enabledCount;
+  const multi = total >= 2;
+  const busy = !loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA';
+  const atLimit = total >= maxParallelTasks;
+  const resolvedActiveId = activeTaskId && parallelTasks.some(task => task.id === activeTaskId)
+    ? activeTaskId
+    : (latestJob?.id || null);
+
+  if (multi) {
+    titleEl.textContent = t`活跃标签页（运行 ${enabledCount} / 共 ${total} · 最多 ${maxParallelTasks}）`;
+    countEl.hidden = true;
+  } else {
+    titleEl.textContent = t('并行标签页');
+    countEl.hidden = false;
+    countEl.textContent = `${total} / ${maxParallelTasks}`;
+  }
+
+  pauseAllBtn.hidden = !multi;
+  pauseAllBtn.disabled = busy || enabledCount === 0;
+  pauseAllBtn.textContent = t('全部暂停');
+  resumeAllBtn.hidden = !multi;
+  resumeAllBtn.disabled = busy || pausedCount === 0;
+  resumeAllBtn.textContent = t('全部继续');
+
+  toggleBtn.textContent = parallelAddOpen ? t('收起') : t('+ 添加标签');
+  toggleBtn.setAttribute('aria-expanded', String(parallelAddOpen));
+  toggleBtn.disabled = busy || (!parallelAddOpen && atLimit);
+
+  renderParallelTargets();
+
+  listEl.hidden = !multi;
+  if (!multi) {
+    parallelListSignature = '';
+    listEl.replaceChildren();
+    return;
+  }
+
+  const signature = JSON.stringify([
+    getLanguage(),
+    busy,
+    resolvedActiveId,
+    parallelTasks.map(task => [
+      task.id, task.tabId, task.title, task.url, task.siteKind,
+      task.enabled, task.phase, task.needsAttention, task.agentStatus?.state || '',
+    ]),
+  ]);
+  if (signature !== parallelListSignature) {
+    parallelListSignature = signature;
+    listEl.replaceChildren();
+    for (const task of parallelTasks) {
+      const [tone, statusLabel] = parallelTaskStatus(task);
+      const isSelected = resolvedActiveId === task.id;
+      const siteKind = inferSiteKind(task);
+      const displayTitle = task.title || fallbackTargetLabel(task.url);
+
+      const li = document.createElement('li');
+      li.className = `parallel-task-row ${tone}${isSelected ? ' active' : ''}`;
+      li.dataset.taskId = task.id;
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'parallel-task-main';
+      mainBtn.disabled = busy;
+      mainBtn.title = displayTitle;
+      mainBtn.setAttribute('aria-current', isSelected ? 'true' : 'false');
+      mainBtn.addEventListener('click', () => {
+        void runParallelAction('SELECT_ACTIVE_TASK', { taskId: task.id });
+      });
+
+      const siteBadge = document.createElement('span');
+      siteBadge.className = 'parallel-site-badge';
+      siteBadge.dataset.site = siteKind;
+      siteBadge.textContent = siteBadgeLabel(siteKind);
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'parallel-task-title';
+      titleSpan.textContent = displayTitle;
+      mainBtn.append(siteBadge, titleSpan);
+
+      const meta = document.createElement('div');
+      meta.className = 'parallel-task-meta';
+
+      const statusChip = document.createElement('span');
+      statusChip.className = 'parallel-status-chip';
+      statusChip.dataset.tone = tone;
+      statusChip.textContent = statusLabel;
+
+      const countdown = document.createElement('span');
+      countdown.className = 'parallel-task-countdown';
+      countdown.dataset.taskCountdown = task.id;
+      countdown.textContent = formatTaskCountdown(task);
+
+      const actions = document.createElement('div');
+      actions.className = 'parallel-task-actions';
+
+      const toggleTaskBtn = document.createElement('button');
+      toggleTaskBtn.type = 'button';
+      toggleTaskBtn.textContent = task.enabled ? t('暂停') : t('继续');
+      toggleTaskBtn.setAttribute('aria-label', task.enabled ? t`暂停 ${displayTitle}` : t`继续 ${displayTitle}`);
+      toggleTaskBtn.disabled = busy;
+      toggleTaskBtn.addEventListener('click', event => {
+        event.stopPropagation();
+        void runParallelAction(task.enabled ? 'PAUSE_TASK' : 'RESUME_TASK', { taskId: task.id });
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'parallel-remove-btn';
+      removeBtn.textContent = '×';
+      removeBtn.title = t('移除任务');
+      removeBtn.setAttribute('aria-label', t`移除 ${displayTitle}`);
+      removeBtn.disabled = busy;
+      removeBtn.addEventListener('click', event => {
+        event.stopPropagation();
+        void runParallelAction('REMOVE_TASK', { taskId: task.id });
+      });
+
+      actions.append(toggleTaskBtn, removeBtn);
+      meta.append(statusChip, countdown, actions);
+      li.append(mainBtn, meta);
+      listEl.append(li);
+    }
+  }
+  renderParallelCountdowns();
+}
+async function runParallelAction(type, extras = {}) {
+  if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA') return;
+  parallelActionBusy = true;
+  renderParallelTasks();
+  try {
+    const response = await request({ type, ...extras });
+    if (!response?.ok) {
+      const fallbacks = {
+        SELECT_ACTIVE_TASK: t('无法切换当前任务。'),
+        PAUSE_TASK: t('无法暂停该标签页任务。'),
+        RESUME_TASK: t('无法继续该标签页任务。'),
+        REMOVE_TASK: t('无法移除该标签页任务。'),
+        PAUSE_ALL: t('无法全部暂停。'),
+        RESUME_ALL: t('无法全部继续。'),
+      };
+      setParallelFeedback(response?.error || fallbacks[type] || t('操作未完成，请重试。'), true);
+      return;
+    }
+    if (type === 'PAUSE_ALL') {
+      setParallelFeedback(t('已暂停所有并行标签页任务。'));
+    } else if (type === 'RESUME_ALL') {
+      const resumed = Array.isArray(response.resumed) ? response.resumed.length : Number(response.resumed || 0);
+      const skipped = Array.isArray(response.skipped) ? response.skipped.length : 0;
+      setParallelFeedback(skipped > 0 ? t`已继续 ${resumed} 个，跳过 ${skipped} 个。` : t`已继续 ${resumed} 个标签页任务。`);
+    } else if (type === 'SELECT_ACTIVE_TASK') {
+      const matched = parallelTasks.find(item => item.id === extras.taskId);
+      const label = matched?.title || (matched ? fallbackTargetLabel(matched.url) : extras.taskId);
+      setParallelFeedback(t`已切换到：${label}`);
+    } else {
+      setParallelFeedback('');
+    }
+  } catch (error) {
+    setParallelFeedback(safeFailure(error, t('操作未完成，请重试。')), true);
+  } finally {
+    parallelActionBusy = false;
+    await refresh();
+  }
+}
+async function addParallelTask() {
+  if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA') return;
+  if (parallelTasks.length >= maxParallelTasks) {
+    setParallelFeedback(t`已达上限（${maxParallelTasks} / ${maxParallelTasks} 个标签页）。请先移除一个任务后再添加。`, true);
+    return;
+  }
+  const rawId = $('parallelTargetSelect')?.value ?? '';
+  const tabId = rawId === '' ? NaN : Number(rawId);
+  const available = getUnboundTargets();
+  const target = Number.isInteger(tabId) && tabId >= 0 ? available.find(item => item.id === tabId) : null;
+  if (!target || !validateTarget(target.url)) {
+    setParallelFeedback(t('请选择一个未绑定的目标标签页。'), true);
+    return;
+  }
+  let config;
+  try {
+    // Clone draftConfig directly (NOT gatherConfig(), because form inputs reflect latestJob when running).
+    const draftClone = clone(draftConfig);
+    if (!isValidTaskId(draftClone.taskId ?? '')) {
+      throw new Error(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'));
+    }
+    if (draftClone.mode === 'repeat' && !String(draftClone.prompt || '').trim()) {
+      throw new Error(t('请先在“提示词”中输入或导入提示词，再添加并行标签页。'));
+    }
+    if (draftClone.mode !== 'repeat' && (!Array.isArray(draftClone.queue) || !draftClone.queue.some(item => String(item?.text || '').trim()))) {
+      throw new Error(t('请先在“提示词”中向队列添加至少一条提示词，再添加并行标签页。'));
+    }
+    config = readConfig(draftClone);
+  } catch (error) {
+    setParallelFeedback(safeFailure(error, t('无法添加并行标签页。')), true);
+    return;
+  }
+  let powerUnavailable = false;
+  if (config.keepAwake) {
+    let granted = false;
+    try { granted = (await chrome.permissions?.contains?.({ permissions: ['power'] })) === true; }
+    catch { granted = false; }
+    if (!granted) { powerUnavailable = true; config.keepAwake = false; }
+  }
+  parallelActionBusy = true;
+  renderParallelTasks();
+  try {
+    const response = await request({
+      type: 'START',
+      parallel: true,
+      tabId: target.id,
+      targetUrl: normalizeUrl(target.url),
+      config,
+    });
+    if (!response?.ok) {
+      setParallelFeedback(response?.error || t('无法添加并行标签页。'), true);
+      return;
+    }
+    parallelAddOpen = false;
+    setParallelFeedback(powerUnavailable
+      ? t('并行标签页已启动，但未获防休眠权限；系统仍可休眠。')
+      : t('并行标签页已启动。'));
+  } catch (error) {
+    setParallelFeedback(safeFailure(error, t('无法添加并行标签页。')), true);
+  } finally {
+    parallelActionBusy = false;
+    await refresh();
   }
 }
 const BRIDGE_ORIGIN_POPUP = DEFAULT_BRIDGE_ORIGIN;
@@ -1170,13 +1584,14 @@ function paint(job) {
     ? t('这里显示正在运行任务的实际配置。暂停后可编辑；“继续原任务”会沿用原配置。')
     : job ? t('修改设置后点击“绑定目标并开始”建立新任务。“继续原任务”沿用原提示词、间隔和计数。')
       : t('默认每 20 分钟重复同一条提示词，不设发送次数上限。首次发送从启动时计时。'));
-  renderPromptMeta(config); renderQueue(config); renderTargets(); renderCountdown();
+  renderPromptMeta(config); renderQueue(config); renderTargets(); renderCountdown(); renderParallelTasks();
 }
 async function refresh() {
   const requestId = ++stateRequest;
   const listRevision = diagnosticListRevision;
   const currentLogRevision = logRevision;
   const currentJobRevision = jobRevision;
+  const currentTasksRevision = tasksRevision;
   const currentContentEpoch = contentEpoch;
   void refreshDiagnosticHealth();
   try {
@@ -1215,6 +1630,15 @@ async function refresh() {
     }
     diagnosticHealth = degradedDiagnosticHealth || sessionDiagnosticHealth || localDiagnosticHealth;
     renderDeliveryDiagnostics();
+    if (currentTasksRevision === tasksRevision) {
+      if (Number.isInteger(state.maxTasks) && state.maxTasks > 0) maxParallelTasks = state.maxTasks;
+      hasServerTasks = Array.isArray(state.tasks);
+      parallelTasks = normalizeTaskSummaries(state);
+      activeTaskId = typeof state.activeTaskId === 'string' && state.activeTaskId
+        ? state.activeTaskId
+        : (state.job?.id || parallelTasks[0]?.id || null);
+      lastParallelSyncAt = Date.now();
+    }
     paint(currentJobRevision === jobRevision ? state.job || null : latestJob);
   } catch (error) { if (requestId === stateRequest) tell(safeFailure(error), true); }
 }
@@ -1330,6 +1754,8 @@ async function act(type, extras = {}, { powerUnavailable = false } = {}) {
     else if (type === 'CLEAR_DATA') {
       messageRecipes.clear(); lastTranslation = null;
       clearTimeout(saveTimer); draftConfig = normalized(); templates = []; logs = []; loaded = false;
+      parallelTasks = []; activeTaskId = null; hasServerTasks = false; parallelAddOpen = false;
+      parallelTargetSignature = ''; parallelListSignature = ''; setParallelFeedback('');
       hidePrompt(); closeQueueEditor(); renderTemplates(); renderLogs();
       $('includeSecrets').checked = false; $('theme').value = 'light'; applyTheme('light');
       tell(t('任务已暂停，本机配置、模板和日志已清空。'));
@@ -1675,6 +2101,15 @@ $('start').addEventListener('click', async () => {
 });
 $('pause').addEventListener('click', () => act('PAUSE'));
 $('resume').addEventListener('click', () => act('RESUME'));
+$('toggleParallelAddBtn')?.addEventListener('click', () => {
+  parallelAddOpen = !parallelAddOpen;
+  if (!parallelAddOpen) setParallelFeedback('');
+  renderParallelTargets();
+  renderParallelTasks();
+});
+$('addParallelTaskBtn')?.addEventListener('click', () => { void addParallelTask(); });
+$('pauseAllTasksBtn')?.addEventListener('click', () => { void runParallelAction('PAUSE_ALL'); });
+$('resumeAllTasksBtn')?.addEventListener('click', () => { void runParallelAction('RESUME_ALL'); });
 $('check').addEventListener('click', async () => {
   try { await act('CHECK_PAGE', await selectedTarget()); }
   catch (error) { tell(safeFailure(error), true); }
@@ -2207,6 +2642,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
     jobRevision++;
     const nextJob = changes.job.newValue || null;
     const prevJob = changes.job.oldValue || null;
+    if (!hasServerTasks) {
+      tasksRevision++;
+      parallelTasks = nextJob ? [projectStorageTask(nextJob)].filter(Boolean) : [];
+      activeTaskId = nextJob?.id || null;
+      lastParallelSyncAt = Date.now();
+    }
     if ((pendingAction === 'START' || pendingAction === 'RESUME') && prevJob?.enabled === true
         && nextJob?.enabled === false && nextJob?.runId !== prevJob?.runId
         && typeof nextJob?.statusText === 'string' && /手动暂停|Manually paused/.test(nextJob.statusText)) {
@@ -2217,6 +2658,20 @@ chrome.storage.onChanged.addListener((changes, area) => {
       tell(nextJob.statusText);
     }
     paint(nextJob);
+  }
+  if ((area === 'session' || area === 'local') && Object.hasOwn(changes, 'tasks')) {
+    tasksRevision++;
+    const rawTasks = changes.tasks.newValue;
+    hasServerTasks = Boolean(rawTasks && typeof rawTasks === 'object' && !Array.isArray(rawTasks));
+    const list = hasServerTasks ? Object.values(rawTasks).map(item => projectStorageTask(item)).filter(Boolean) : [];
+    parallelTasks = sortTaskSummariesLocal(list);
+    lastParallelSyncAt = Date.now();
+    renderParallelTasks();
+  }
+  if (area === 'session' && Object.hasOwn(changes, 'activeTaskId')) {
+    tasksRevision++;
+    activeTaskId = typeof changes.activeTaskId.newValue === 'string' ? changes.activeTaskId.newValue : null;
+    renderParallelTasks();
   }
   if (area === 'local' && changes.logs) { logRevision++; logs = Array.isArray(changes.logs.newValue) ? changes.logs.newValue : []; renderLogs(); }
   if (area === 'local' && Object.hasOwn(changes, 'uiTheme')) {
@@ -2284,7 +2739,7 @@ $('language')?.addEventListener('change', event => {
 subscribeLanguage(() => {
   if ($('language')) $('language').value = getLanguage();
   hidePrompt();
-  queueSignature = ''; targetSignature = '';
+  queueSignature = ''; targetSignature = ''; parallelTargetSignature = ''; parallelListSignature = '';
   paint(latestJob); renderTemplates(); renderLogs(); renderMaintenancePromptCard(); renderBridgeLogPanels(); renderExtUpdateBanner(); void refreshBridgeSummaryAndLogs();
   for (const [id, render] of messageRecipes) $(id).textContent = render();
   lastTranslation = null;
