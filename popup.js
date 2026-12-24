@@ -1899,7 +1899,7 @@ function renderExtUpdateBanner() {
         ? t('当前为应用商店托管安装，浏览器会自动跟进更新，也可打开 Release 查看变更。')
         : (st.canAutoApply
           ? t('可一键更新本地解压扩展目录并重新加载，或打开 GitHub Release 查看详情。')
-          : t('打开 GitHub Release 下载最新压缩包，或在本地桥接控制台登记解压目录以启用一键更新。'));
+          : t('打开 GitHub Release 下载最新压缩包，或运行 windows-bridge-cli.mjs extension-dir --set <解压目录> 启用一键更新。'));
     }
     const showApply = Boolean(!storeManaged && st.canAutoApply === true);
     if ($('extUpdateApplyBtn')) {

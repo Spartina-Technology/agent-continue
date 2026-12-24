@@ -1,183 +1,183 @@
-<mxfile host="Electron" agent="agent-continue-v6">
-  <diagram id="agent-continue-transport-recovery" name="Agent Continue Dual Transport and Recovery">
-    <mxGraphModel dx="1440" dy="720" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1440" pageHeight="720" math="0" shadow="0" background="#ffffff">
-      <root>
-        <mxCell id="0" />
-        <mxCell id="1" parent="0" />
-
-        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v6.1.0 — Jump-Aware Three-State Continuity, taskId Receipts &amp; 120s Failover" vertex="1">
-          <mxGeometry x="28" y="10" width="1384" height="30" as="geometry" />
-        </mxCell>
-
-        <!-- LEFT PANEL -->
-        <mxCell id="laneA" parent="1" style="fillColor=#f8fafc;strokeColor=#cbd5e1;strokeWidth=1.5;rounded=1;arcSize=4;" value="" vertex="1">
-          <mxGeometry x="28" y="48" width="874" height="140" as="geometry" />
-        </mxCell>
-        <mxCell id="laneA_strip" parent="1" style="fillColor=#002fa7;strokeColor=#002fa7;fontColor=#ffffff;fontSize=12;fontStyle=1;horizontal=0;rounded=1;" value="AI Clients" vertex="1">
-          <mxGeometry x="28" y="48" width="32" height="140" as="geometry" />
-        </mxCell>
-
-        <mxCell id="laneB" parent="1" style="fillColor=#f8fafc;strokeColor=#cbd5e1;strokeWidth=1.5;rounded=1;arcSize=4;" value="" vertex="1">
-          <mxGeometry x="28" y="210" width="874" height="248" as="geometry" />
-        </mxCell>
-        <mxCell id="laneB_strip" parent="1" style="fillColor=#002fa7;strokeColor=#002fa7;fontColor=#ffffff;fontSize=12;fontStyle=1;horizontal=0;rounded=1;" value="Dual Transport" vertex="1">
-          <mxGeometry x="28" y="210" width="32" height="248" as="geometry" />
-        </mxCell>
-
-        <mxCell id="laneC" parent="1" style="fillColor=#f8fafc;strokeColor=#cbd5e1;strokeWidth=1.5;rounded=1;arcSize=4;" value="" vertex="1">
-          <mxGeometry x="28" y="480" width="874" height="184" as="geometry" />
-        </mxCell>
-        <mxCell id="laneC_strip" parent="1" style="fillColor=#002fa7;strokeColor=#002fa7;fontColor=#ffffff;fontSize=12;fontStyle=1;horizontal=0;rounded=1;" value="Windows Host" vertex="1">
-          <mxGeometry x="28" y="480" width="32" height="184" as="geometry" />
-        </mxCell>
-
-        <!-- Lane A Nodes -->
-        <mxCell id="c_oai" parent="1" style="shape=cloud;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;ChatGPT / Dot&lt;/b&gt;&lt;br&gt;OpenAI Tunnel · Dot L3" vertex="1">
-          <mxGeometry x="82" y="64" width="232" height="106" as="geometry" />
-        </mxCell>
-        <mxCell id="c_oauth" parent="1" style="shape=cloud;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Gemini &amp;amp; Claude&lt;/b&gt;&lt;br&gt;OAuth 2.1 PKCE · Opt-In" vertex="1">
-          <mxGeometry x="366" y="64" width="244" height="106" as="geometry" />
-        </mxCell>
-        <mxCell id="c_cli" parent="1" style="shape=manualInput;size=11;direction=west;fillColor=#c9daf8;strokeColor=#4f46e5;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Forge / CLI Hosts&lt;/b&gt;&lt;br&gt;&lt;i&gt;taskId&lt;/i&gt; + Bearer MCP" vertex="1">
-          <mxGeometry x="664" y="72" width="218" height="90" as="geometry" />
-        </mxCell>
-
-        <!-- Lane B Nodes -->
-        <mxCell id="t_oai" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;tunnel-client v0.0.22&lt;/b&gt;&lt;br&gt;SHA-256 + &lt;i&gt;mcp-stdio.env&lt;/i&gt;&lt;br&gt;&lt;i&gt;taskId&lt;/i&gt; + &lt;i&gt;create_only&lt;/i&gt; guard" vertex="1">
-          <mxGeometry x="82" y="232" width="268" height="96" as="geometry" />
-        </mxCell>
-        <mxCell id="t_relay" parent="1" style="shape=hexagon;size=18;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Cloudflare Workers Relay&lt;/b&gt;&lt;br&gt;WS Hibernation + DCR Cap&lt;br&gt;Fake-IP &amp;amp; 429 Diagnostics" vertex="1">
-          <mxGeometry x="394" y="228" width="248" height="104" as="geometry" />
-        </mxCell>
-        <mxCell id="t_backup" parent="1" style="chunkStack=1;stackCount=2;backFill=#ffffff;frontCount=1;fillColor=#fad7ac;strokeColor=#d97706;strokeWidth=1.8;dashed=1;dashPattern=6 4;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Backup Quick Tunnel&lt;/b&gt;&lt;br&gt;&lt;i&gt;public-endpoint.mjs&lt;/i&gt;&lt;br&gt;120s stand-down cooldown" vertex="1">
-          <mxGeometry x="580" y="346" width="292" height="94" as="geometry" />
-        </mxCell>
-        <mxCell id="t_ssh_fb" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Jump-Aware SSH &amp;amp; Preflight&lt;/b&gt;&lt;br&gt;&lt;i&gt;resolveJumpRoutes()&lt;/i&gt; · 255/Timeout&lt;br&gt;Never replay remote 1..254" vertex="1">
-          <mxGeometry x="296" y="346" width="262" height="94" as="geometry" />
-        </mxCell>
-
-        <!-- Lane C Nodes -->
-        <mxCell id="w_dpapi" parent="1" style="shape=cylinder3;size=14;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;DPAPI &amp;amp; Audit Ledger&lt;/b&gt;&lt;br&gt;&lt;i&gt;openai-admin-key.dpapi&lt;/i&gt;&lt;br&gt;&lt;i&gt;audit.jsonl&lt;/i&gt; (4 MiB rotate)" vertex="1">
-          <mxGeometry x="82" y="514" width="234" height="114" as="geometry" />
-        </mxCell>
-        <mxCell id="w_task" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn &amp;amp; Split-Route&lt;/b&gt;&lt;br&gt;&lt;i&gt;RestartCount=999&lt;/i&gt; (hidden &lt;i&gt;pwsh&lt;/i&gt;)&lt;br&gt;&lt;i&gt;reconcileReceipt&lt;/i&gt; + DNS check" vertex="1">
-          <mxGeometry x="360" y="520" width="246" height="102" as="geometry" />
-        </mxCell>
-        <mxCell id="w_update" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Non-Blind Re-Query &amp;amp; Scope&lt;/b&gt;&lt;br&gt;&lt;i&gt;/ext/logs?taskId&lt;/i&gt; · &lt;i&gt;/api/logs&lt;/i&gt;&lt;br&gt;&lt;i&gt;windows_status(full)&lt;/i&gt; · &lt;i&gt;review-install&lt;/i&gt;" vertex="1">
-          <mxGeometry x="648" y="520" width="234" height="102" as="geometry" />
-        </mxCell>
-
-        <!-- Step Badges rendered above cards -->
-        <mxCell id="tb1" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="1" vertex="1">
-          <mxGeometry x="72" y="222" width="22" height="22" as="geometry" />
-        </mxCell>
-        <mxCell id="tb2" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="2" vertex="1">
-          <mxGeometry x="72" y="504" width="22" height="22" as="geometry" />
-        </mxCell>
-        <mxCell id="tb3" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="3" vertex="1">
-          <mxGeometry x="638" y="510" width="22" height="22" as="geometry" />
-        </mxCell>
-        <mxCell id="tb4" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="4" vertex="1">
-          <mxGeometry x="570" y="336" width="22" height="22" as="geometry" />
-        </mxCell>
-
-        <!-- Left Panel Edges -->
-        <mxCell id="e_oai" edge="1" parent="1" source="c_oai" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#1e293b;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.43;entryY=0.0;" target="t_oai" value="&lt;b&gt;① Tunnel stdio&lt;/b&gt;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e_oauth" edge="1" parent="1" source="c_oauth" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#2563eb;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.38;entryY=0.0;" target="t_relay" value="&lt;b&gt;OAuth 2.1&lt;/b&gt;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e_dpapi_oai" edge="1" parent="1" source="w_dpapi" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0.0;entryX=0.44;entryY=1.0;" target="t_oai" value="&lt;b&gt;② DPAPI + mcp-stdio.env&lt;/b&gt;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e_backup_host" edge="1" parent="1" source="t_backup" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#334155;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.33;entryY=0.0;" target="w_update" value="&lt;b&gt;③ 39140..39150 Sync&lt;/b&gt;">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="e_failover" edge="1" parent="1" source="t_relay" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#b85450;strokeWidth=2.3;dashed=1;dashPattern=8 4;fontSize=10.5;fontColor=#7f1d1d;labelBackgroundColor=#ffffff;exitX=1.0;exitY=0.5;entryX=0.5;entryY=0.0;" target="t_backup" value="&lt;b&gt;④ Outage → Failover&lt;/b&gt;">
-          <mxGeometry relative="1" as="geometry">
-            <mxPoint x="20" y="28" as="offset" />
-            <Array as="points">
-              <mxPoint x="726" y="280" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e_cli_host" edge="1" parent="1" source="c_cli" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#4f46e5;strokeWidth=2;exitX=0.5;exitY=1.0;entryX=0.72;entryY=0.0;" target="t_relay" value="">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="773" y="198" />
-              <mxPoint x="572" y="198" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-
-        <!-- RIGHT PANEL -->
-        <mxCell id="panel" parent="1" style="shape=swimlane;startSize=32;rounded=1;fillColor=#eef2ff;swimlaneFillColor=#f8fafc;strokeColor=#64748b;strokeWidth=1.8;fontSize=13;fontStyle=1;fontColor=#0f172a;" value="Zoom-In: Three-State Continuity &amp;amp; 120s Stand-Down" vertex="1">
-          <mxGeometry x="920" y="48" width="492" height="616" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_boot" parent="1" style="ellipse;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="Continuity Probe &amp;amp; /ext/self-test" vertex="1">
-          <mxGeometry x="937" y="92" width="228" height="42" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_unblock" parent="1" style="shape=note;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.6;fontSize=9.8;fontColor=#0f172a;html=1;" value="&lt;b&gt;3-State Continuity + Budget&lt;/b&gt;&lt;br&gt;&lt;i&gt;expected-offline&lt;/i&gt; (pause/hold)&lt;br&gt;&lt;i&gt;unobserved&lt;/i&gt; (&amp;gt;35s / untested)&lt;br&gt;&lt;i&gt;real-fault&lt;/i&gt; (0/0 VPN / leak)" vertex="1">
-          <mxGeometry x="1178" y="80" width="222" height="72" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_d1" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Bridge + Port Live?&lt;/b&gt;&lt;br&gt;&lt;i&gt;bridge-port.json&lt;/i&gt;" vertex="1">
-          <mxGeometry x="942" y="156" width="218" height="90" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_heal" parent="1" style="shape=note;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.6;fontSize=9.8;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn / Pause&lt;/b&gt;&lt;br&gt;&lt;i&gt;expected-offline&lt;/i&gt; vs &lt;i&gt;fault&lt;/i&gt;" vertex="1">
-          <mxGeometry x="1244" y="172" width="152" height="58" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_d2" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Fresh + Split + Jump?&lt;/b&gt;&lt;br&gt;obs ≤35s · no 0/0 hijack" vertex="1">
-          <mxGeometry x="942" y="280" width="218" height="90" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_fb" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.6;dashed=1;dashPattern=6 4;fontSize=10;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;3-State Triage&lt;/b&gt;&lt;br&gt;&lt;i&gt;unobserved&lt;/i&gt; vs &lt;i&gt;real-fault&lt;/i&gt;" vertex="1">
-          <mxGeometry x="1244" y="296" width="152" height="58" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_d3" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Backup / Stream OK?&lt;/b&gt;&lt;br&gt;[DONE] · Colab budget" vertex="1">
-          <mxGeometry x="942" y="404" width="218" height="90" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_timer" parent="1" style="shape=process;size=12;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;120s Cooldown + &lt;i&gt;taskId&lt;/i&gt; Re-Query&lt;/b&gt;&lt;br&gt;&lt;i&gt;failoverStandDownDelayMs = 120000&lt;/i&gt;" vertex="1">
-          <mxGeometry x="936" y="520" width="290" height="56" as="geometry" />
-        </mxCell>
-        <mxCell id="rz_done" parent="1" style="ellipse;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Ready (Zero Blind Replays)&lt;/b&gt;" vertex="1">
-          <mxGeometry x="944" y="598" width="274" height="46" as="geometry" />
-        </mxCell>
-
-        <!-- Right Panel Edges -->
-        <mxCell id="rze1" edge="1" parent="1" source="rz_boot" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#334155;strokeWidth=2;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_d1" value="">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="rze_heal" edge="1" parent="1" source="rz_d1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#d97706;strokeWidth=2;fontSize=10;plainEdgeLabel=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="rz_heal" value="no">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="rze2" edge="1" parent="1" source="rz_d1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_d2" value="ready">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="rze_fb" edge="1" parent="1" source="rz_d2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#b85450;strokeWidth=2;dashed=1;dashPattern=6 4;fontSize=10;plainEdgeLabel=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="rz_fb" value="no">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="rze3" edge="1" parent="1" source="rz_d2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_d3" value="yes">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="rze4" edge="1" parent="1" source="rz_d3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.40;entryY=0.0;" target="rz_timer" value="yes">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-        <mxCell id="rze_no" edge="1" parent="1" source="rz_d3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#334155;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=1.0;exitY=0.5;entryX=1.0;entryY=0.5;" target="rz_done" value="already standby">
-          <mxGeometry relative="1" as="geometry">
-            <Array as="points">
-              <mxPoint x="1340" y="449" />
-              <mxPoint x="1340" y="621" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="rze5" edge="1" parent="1" source="rz_timer" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_done" value="">
-          <mxGeometry relative="1" as="geometry" />
-        </mxCell>
-
-        <mxCell id="ftr_legend" parent="1" style="text;html=1;fontSize=11;align=left;verticalAlign=middle;fontColor=#334155;" value="&lt;font color=&quot;#1e293b&quot;&gt;&lt;b&gt;━━&lt;/b&gt;&lt;/font&gt;&amp;nbsp;primary tunnel, jump-aware continuity &amp;amp; self-heal&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&lt;font color=&quot;#b85450&quot;&gt;&lt;b&gt;┅┅&lt;/b&gt;&lt;/font&gt;&amp;nbsp;failover / expected-offline vs real-fault&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&lt;font color=&quot;#d97706&quot;&gt;&lt;b&gt;■&lt;/b&gt;&lt;/font&gt;&amp;nbsp;DPAPI, 4 MiB audit &amp;amp; Quick Tunnel cooldown" vertex="1">
-          <mxGeometry x="28" y="678" width="1384" height="28" as="geometry" />
-        </mxCell>
-      </root>
-    </mxGraphModel>
-  </diagram>
-</mxfile>
+<mxfile host="Electron" agent="agent-continue-v6">
+  <diagram id="agent-continue-transport-recovery" name="Agent Continue Dual Transport and Recovery">
+    <mxGraphModel dx="1440" dy="720" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1440" pageHeight="720" math="0" shadow="0" background="#ffffff">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v6.2.0 — Jump-Aware Three-State Continuity, taskId Receipts &amp; 120s Failover" vertex="1">
+          <mxGeometry x="28" y="10" width="1384" height="30" as="geometry" />
+        </mxCell>
+
+        <!-- LEFT PANEL -->
+        <mxCell id="laneA" parent="1" style="fillColor=#f8fafc;strokeColor=#cbd5e1;strokeWidth=1.5;rounded=1;arcSize=4;" value="" vertex="1">
+          <mxGeometry x="28" y="48" width="874" height="140" as="geometry" />
+        </mxCell>
+        <mxCell id="laneA_strip" parent="1" style="fillColor=#002fa7;strokeColor=#002fa7;fontColor=#ffffff;fontSize=12;fontStyle=1;horizontal=0;rounded=1;" value="AI Clients" vertex="1">
+          <mxGeometry x="28" y="48" width="32" height="140" as="geometry" />
+        </mxCell>
+
+        <mxCell id="laneB" parent="1" style="fillColor=#f8fafc;strokeColor=#cbd5e1;strokeWidth=1.5;rounded=1;arcSize=4;" value="" vertex="1">
+          <mxGeometry x="28" y="210" width="874" height="248" as="geometry" />
+        </mxCell>
+        <mxCell id="laneB_strip" parent="1" style="fillColor=#002fa7;strokeColor=#002fa7;fontColor=#ffffff;fontSize=12;fontStyle=1;horizontal=0;rounded=1;" value="Dual Transport" vertex="1">
+          <mxGeometry x="28" y="210" width="32" height="248" as="geometry" />
+        </mxCell>
+
+        <mxCell id="laneC" parent="1" style="fillColor=#f8fafc;strokeColor=#cbd5e1;strokeWidth=1.5;rounded=1;arcSize=4;" value="" vertex="1">
+          <mxGeometry x="28" y="480" width="874" height="184" as="geometry" />
+        </mxCell>
+        <mxCell id="laneC_strip" parent="1" style="fillColor=#002fa7;strokeColor=#002fa7;fontColor=#ffffff;fontSize=12;fontStyle=1;horizontal=0;rounded=1;" value="Windows Host" vertex="1">
+          <mxGeometry x="28" y="480" width="32" height="184" as="geometry" />
+        </mxCell>
+
+        <!-- Lane A Nodes -->
+        <mxCell id="c_oai" parent="1" style="shape=cloud;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;ChatGPT / Dot&lt;/b&gt;&lt;br&gt;OpenAI Tunnel · Dot L3" vertex="1">
+          <mxGeometry x="82" y="64" width="232" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="c_oauth" parent="1" style="shape=cloud;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Gemini &amp;amp; Claude&lt;/b&gt;&lt;br&gt;OAuth 2.1 PKCE · Opt-In" vertex="1">
+          <mxGeometry x="366" y="64" width="244" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="c_cli" parent="1" style="shape=manualInput;size=11;direction=west;fillColor=#c9daf8;strokeColor=#4f46e5;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Forge / CLI Hosts&lt;/b&gt;&lt;br&gt;&lt;i&gt;taskId&lt;/i&gt; + Bearer MCP" vertex="1">
+          <mxGeometry x="664" y="72" width="218" height="90" as="geometry" />
+        </mxCell>
+
+        <!-- Lane B Nodes -->
+        <mxCell id="t_oai" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;tunnel-client v0.0.22&lt;/b&gt;&lt;br&gt;SHA-256 + &lt;i&gt;mcp-stdio.env&lt;/i&gt;&lt;br&gt;&lt;i&gt;taskId&lt;/i&gt; + &lt;i&gt;create_only&lt;/i&gt; guard" vertex="1">
+          <mxGeometry x="82" y="232" width="268" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="t_relay" parent="1" style="shape=hexagon;size=18;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Cloudflare Workers Relay&lt;/b&gt;&lt;br&gt;WS Hibernation + DCR Cap&lt;br&gt;Fake-IP &amp;amp; 429 Diagnostics" vertex="1">
+          <mxGeometry x="394" y="228" width="248" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="t_backup" parent="1" style="chunkStack=1;stackCount=2;backFill=#ffffff;frontCount=1;fillColor=#fad7ac;strokeColor=#d97706;strokeWidth=1.8;dashed=1;dashPattern=6 4;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Backup Quick Tunnel&lt;/b&gt;&lt;br&gt;&lt;i&gt;public-endpoint.mjs&lt;/i&gt;&lt;br&gt;120s stand-down cooldown" vertex="1">
+          <mxGeometry x="580" y="346" width="292" height="94" as="geometry" />
+        </mxCell>
+        <mxCell id="t_ssh_fb" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Jump-Aware SSH &amp;amp; Preflight&lt;/b&gt;&lt;br&gt;&lt;i&gt;resolveJumpRoutes()&lt;/i&gt; · 255/Timeout&lt;br&gt;Never replay remote 1..254" vertex="1">
+          <mxGeometry x="296" y="346" width="262" height="94" as="geometry" />
+        </mxCell>
+
+        <!-- Lane C Nodes -->
+        <mxCell id="w_dpapi" parent="1" style="shape=cylinder3;size=14;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;DPAPI &amp;amp; Audit Ledger&lt;/b&gt;&lt;br&gt;&lt;i&gt;openai-admin-key.dpapi&lt;/i&gt;&lt;br&gt;&lt;i&gt;audit.jsonl&lt;/i&gt; (4 MiB rotate)" vertex="1">
+          <mxGeometry x="82" y="514" width="234" height="114" as="geometry" />
+        </mxCell>
+        <mxCell id="w_task" parent="1" style="shape=process;size=12;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn &amp;amp; Split-Route&lt;/b&gt;&lt;br&gt;&lt;i&gt;RestartCount=999&lt;/i&gt; (hidden &lt;i&gt;pwsh&lt;/i&gt;)&lt;br&gt;&lt;i&gt;reconcileReceipt&lt;/i&gt; + DNS check" vertex="1">
+          <mxGeometry x="360" y="520" width="246" height="102" as="geometry" />
+        </mxCell>
+        <mxCell id="w_update" parent="1" style="shape=mxgraph.flowchart.multi-document;stackCount=3;backFill=#ffffff;frontCount=1;size=0.17;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Non-Blind Re-Query &amp;amp; Scope&lt;/b&gt;&lt;br&gt;&lt;i&gt;/ext/logs?taskId&lt;/i&gt; · &lt;i&gt;/api/logs&lt;/i&gt;&lt;br&gt;&lt;i&gt;windows_status(full)&lt;/i&gt; · &lt;i&gt;review-install&lt;/i&gt;" vertex="1">
+          <mxGeometry x="648" y="520" width="234" height="102" as="geometry" />
+        </mxCell>
+
+        <!-- Step Badges rendered above cards -->
+        <mxCell id="tb1" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="1" vertex="1">
+          <mxGeometry x="72" y="222" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="tb2" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="2" vertex="1">
+          <mxGeometry x="72" y="504" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="tb3" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="3" vertex="1">
+          <mxGeometry x="638" y="510" width="22" height="22" as="geometry" />
+        </mxCell>
+        <mxCell id="tb4" parent="1" style="stepBadge=1;fillColor=#f59e0b;strokeColor=#1e293b;strokeWidth=1.4;fontSize=11;fontStyle=1;fontColor=#0f172a;" value="4" vertex="1">
+          <mxGeometry x="570" y="336" width="22" height="22" as="geometry" />
+        </mxCell>
+
+        <!-- Left Panel Edges -->
+        <mxCell id="e_oai" edge="1" parent="1" source="c_oai" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#1e293b;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.43;entryY=0.0;" target="t_oai" value="&lt;b&gt;① Tunnel stdio&lt;/b&gt;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_oauth" edge="1" parent="1" source="c_oauth" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#2563eb;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.38;entryY=0.0;" target="t_relay" value="&lt;b&gt;OAuth 2.1&lt;/b&gt;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_dpapi_oai" edge="1" parent="1" source="w_dpapi" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0.0;entryX=0.44;entryY=1.0;" target="t_oai" value="&lt;b&gt;② DPAPI + mcp-stdio.env&lt;/b&gt;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_backup_host" edge="1" parent="1" source="t_backup" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#334155;strokeWidth=2.3;fontSize=10.5;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.33;entryY=0.0;" target="w_update" value="&lt;b&gt;③ 39140..39150 Sync&lt;/b&gt;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_failover" edge="1" parent="1" source="t_relay" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#b85450;strokeWidth=2.3;dashed=1;dashPattern=8 4;fontSize=10.5;fontColor=#7f1d1d;labelBackgroundColor=#ffffff;exitX=1.0;exitY=0.5;entryX=0.5;entryY=0.0;" target="t_backup" value="&lt;b&gt;④ Outage → Failover&lt;/b&gt;">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="20" y="28" as="offset" />
+            <Array as="points">
+              <mxPoint x="726" y="280" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_cli_host" edge="1" parent="1" source="c_cli" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#4f46e5;strokeWidth=2;exitX=0.5;exitY=1.0;entryX=0.72;entryY=0.0;" target="t_relay" value="">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="773" y="198" />
+              <mxPoint x="572" y="198" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- RIGHT PANEL -->
+        <mxCell id="panel" parent="1" style="shape=swimlane;startSize=32;rounded=1;fillColor=#eef2ff;swimlaneFillColor=#f8fafc;strokeColor=#64748b;strokeWidth=1.8;fontSize=13;fontStyle=1;fontColor=#0f172a;" value="Zoom-In: Three-State Continuity &amp;amp; 120s Stand-Down" vertex="1">
+          <mxGeometry x="920" y="48" width="492" height="616" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_boot" parent="1" style="ellipse;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="Continuity Probe &amp;amp; /ext/self-test" vertex="1">
+          <mxGeometry x="937" y="92" width="228" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_unblock" parent="1" style="shape=note;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.6;fontSize=9.8;fontColor=#0f172a;html=1;" value="&lt;b&gt;3-State Continuity + Budget&lt;/b&gt;&lt;br&gt;&lt;i&gt;expected-offline&lt;/i&gt; (pause/hold)&lt;br&gt;&lt;i&gt;unobserved&lt;/i&gt; (&amp;gt;35s / untested)&lt;br&gt;&lt;i&gt;real-fault&lt;/i&gt; (0/0 VPN / leak)" vertex="1">
+          <mxGeometry x="1178" y="80" width="222" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_d1" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Bridge + Port Live?&lt;/b&gt;&lt;br&gt;&lt;i&gt;bridge-port.json&lt;/i&gt;" vertex="1">
+          <mxGeometry x="942" y="156" width="218" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_heal" parent="1" style="shape=note;fillColor=#fef3c7;strokeColor=#d97706;strokeWidth=1.6;fontSize=9.8;fontColor=#0f172a;html=1;" value="&lt;b&gt;AtLogOn / Pause&lt;/b&gt;&lt;br&gt;&lt;i&gt;expected-offline&lt;/i&gt; vs &lt;i&gt;fault&lt;/i&gt;" vertex="1">
+          <mxGeometry x="1244" y="172" width="152" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_d2" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Fresh + Split + Jump?&lt;/b&gt;&lt;br&gt;obs ≤35s · no 0/0 hijack" vertex="1">
+          <mxGeometry x="942" y="280" width="218" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_fb" parent="1" style="shape=note;fillColor=#fef2f2;strokeColor=#b85450;strokeWidth=1.6;dashed=1;dashPattern=6 4;fontSize=10;fontColor=#7f1d1d;html=1;" value="&lt;b&gt;3-State Triage&lt;/b&gt;&lt;br&gt;&lt;i&gt;unobserved&lt;/i&gt; vs &lt;i&gt;real-fault&lt;/i&gt;" vertex="1">
+          <mxGeometry x="1244" y="296" width="152" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_d3" parent="1" style="rhombus;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10;fontColor=#0f172a;html=1;" value="&lt;b&gt;Backup / Stream OK?&lt;/b&gt;&lt;br&gt;[DONE] · Colab budget" vertex="1">
+          <mxGeometry x="942" y="404" width="218" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_timer" parent="1" style="shape=process;size=12;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;120s Cooldown + &lt;i&gt;taskId&lt;/i&gt; Re-Query&lt;/b&gt;&lt;br&gt;&lt;i&gt;failoverStandDownDelayMs = 120000&lt;/i&gt;" vertex="1">
+          <mxGeometry x="936" y="520" width="290" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="rz_done" parent="1" style="ellipse;fillColor=#ecfdf5;strokeColor=#059669;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Ready (Zero Blind Replays)&lt;/b&gt;" vertex="1">
+          <mxGeometry x="944" y="598" width="274" height="46" as="geometry" />
+        </mxCell>
+
+        <!-- Right Panel Edges -->
+        <mxCell id="rze1" edge="1" parent="1" source="rz_boot" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#334155;strokeWidth=2;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_d1" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rze_heal" edge="1" parent="1" source="rz_d1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#d97706;strokeWidth=2;fontSize=10;plainEdgeLabel=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="rz_heal" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rze2" edge="1" parent="1" source="rz_d1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_d2" value="ready">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rze_fb" edge="1" parent="1" source="rz_d2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#b85450;strokeWidth=2;dashed=1;dashPattern=6 4;fontSize=10;plainEdgeLabel=1;exitX=1.0;exitY=0.5;entryX=0.0;entryY=0.5;" target="rz_fb" value="no">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rze3" edge="1" parent="1" source="rz_d2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_d3" value="yes">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rze4" edge="1" parent="1" source="rz_d3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1.0;entryX=0.40;entryY=0.0;" target="rz_timer" value="yes">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="rze_no" edge="1" parent="1" source="rz_d3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#334155;strokeWidth=2;fontSize=10;labelBackgroundColor=#ffffff;exitX=1.0;exitY=0.5;entryX=1.0;entryY=0.5;" target="rz_done" value="already standby">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1340" y="449" />
+              <mxPoint x="1340" y="621" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="rze5" edge="1" parent="1" source="rz_timer" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#059669;strokeWidth=2;exitX=0.5;exitY=1.0;entryX=0.5;entryY=0.0;" target="rz_done" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="ftr_legend" parent="1" style="text;html=1;fontSize=11;align=left;verticalAlign=middle;fontColor=#334155;" value="&lt;font color=&quot;#1e293b&quot;&gt;&lt;b&gt;━━&lt;/b&gt;&lt;/font&gt;&amp;nbsp;primary tunnel, jump-aware continuity &amp;amp; self-heal&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&lt;font color=&quot;#b85450&quot;&gt;&lt;b&gt;┅┅&lt;/b&gt;&lt;/font&gt;&amp;nbsp;failover / expected-offline vs real-fault&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&amp;nbsp;&lt;font color=&quot;#d97706&quot;&gt;&lt;b&gt;■&lt;/b&gt;&lt;/font&gt;&amp;nbsp;DPAPI, 4 MiB audit &amp;amp; Quick Tunnel cooldown" vertex="1">
+          <mxGeometry x="28" y="678" width="1384" height="28" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

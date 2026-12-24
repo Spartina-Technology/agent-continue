@@ -52,7 +52,7 @@ import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 
-const BRIDGE_VERSION = '6.1.0';
+const BRIDGE_VERSION = '6.2.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 

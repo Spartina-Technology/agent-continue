@@ -1766,10 +1766,12 @@ async function copyTreeRegularFiles(srcDir, dstDir) {
 }
 
 async function inPlaceSwapWithRollback(targetDir, stagedDir, backupDir) {
+  const normRel = p => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
   const oldTree = await copyTreeRegularFiles(targetDir, backupDir);
   const newTree = collectRelativeTree(stagedDir);
-  const newFileSet = new Set(newTree.files);
-  const oldFileSet = new Set(oldTree.files);
+  const newFileSet = new Set(newTree.files.map(normRel));
+  const oldFileSet = new Set(oldTree.files.map(normRel));
+  const newDirSet = new Set(newTree.dirs.map(normRel));
 
   try {
     for (const relDir of newTree.dirs) {
@@ -1783,7 +1785,7 @@ async function inPlaceSwapWithRollback(targetDir, stagedDir, backupDir) {
     }
     // Prune stale files removed in the newer release.
     for (const oldFile of oldTree.files) {
-      if (!newFileSet.has(oldFile)) {
+      if (!newFileSet.has(normRel(oldFile))) {
         const obsoletePath = path.join(targetDir, ...oldFile.split('/'));
         await retryFsOp(() => fs.unlinkSync(obsoletePath));
       }
@@ -1791,7 +1793,7 @@ async function inPlaceSwapWithRollback(targetDir, stagedDir, backupDir) {
     // Prune empty obsolete subdirectories deepest-first.
     const sortedOldDirs = [...oldTree.dirs].sort((a, b) => b.split('/').length - a.split('/').length);
     for (const oldDir of sortedOldDirs) {
-      if (!newTree.dirs.includes(oldDir)) {
+      if (!newDirSet.has(normRel(oldDir))) {
         const dirPath = path.join(targetDir, ...oldDir.split('/'));
         try {
           if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) {
@@ -1805,7 +1807,7 @@ async function inPlaceSwapWithRollback(targetDir, stagedDir, backupDir) {
     try {
       await copyTreeRegularFiles(backupDir, targetDir);
       for (const addedFile of newTree.files) {
-        if (!oldFileSet.has(addedFile)) {
+        if (!oldFileSet.has(normRel(addedFile))) {
           const addedPath = path.join(targetDir, ...addedFile.split('/'));
           try { await retryFsOp(() => fs.unlinkSync(addedPath)); } catch { /* ignore */ }
         }

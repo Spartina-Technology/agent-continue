@@ -326,7 +326,7 @@ export default {
   "新版本文件已安全写入扩展目录；点击立即重新加载以生效。": "Updated files are written to the unpacked extension directory. Click Reload now to activate.",
   "当前为应用商店托管安装，浏览器会自动跟进更新，也可打开 Release 查看变更。": "Installed via the browser web store. Your browser updates it automatically, or open the release notes below.",
   "可一键更新本地解压扩展目录并重新加载，或打开 GitHub Release 查看详情。": "Apply the verified release directly to your registered unpacked extension directory and reload, or open the release page.",
-  "打开 GitHub Release 下载最新压缩包，或在本地桥接控制台登记解压目录以启用一键更新。": "Open the GitHub release to download the latest ZIP, or register your unpacked folder in the local Bridge console for one-click updates.",
+  "打开 GitHub Release 下载最新压缩包，或运行 windows-bridge-cli.mjs extension-dir --set <解压目录> 启用一键更新。": "Open the GitHub release to download the latest ZIP, or run windows-bridge-cli.mjs extension-dir --set <folder> to enable one-click updates.",
   "应用并重新加载": "Apply & reload",
   "立即重新加载": "Reload now",
   "查看发布页": "Open release",

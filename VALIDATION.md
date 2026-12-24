@@ -1,5 +1,14 @@
 # Validation and Evidence Boundaries
 
+## 6.2.0 release evidence, December 24, 2026
+
+- **Version parity & diagrams**: `python scripts/check_version_parity.py --expected 6.2.0` PASS across extension, Bridge, flat MCP SHA-256 payload (`26` files), docs, and Draw.io diagrams; `python scripts/render_drawio_svg.py --check` 3/3 PASS.
+- **Wave 1 (Node / Bridge / MCP / v6.2.0)**: **250/250 PASS** (`bridge/bridge.test.mjs` 46/46 after updating `desktop_ui_tree` `format.enum` assertion to include `'axtree'`, `bridge/auto-update.test.mjs` 56/56, `bridge/extension-pairing.test.mjs` 8/8, `native/desktop-commander/windows-full-mcp.test.mjs` 29/29 including live Win32 `ACInputWin32` C# compilation and bit-packing, `tests/v620-node-version-tests.mjs` 5/5, `tests/v620-autoupdate-and-ux-tests.mjs` 5/5, `tests/v610-zero-prompt-and-queue-tests.mjs` 4/4, `tests/public-documentation-tests.mjs` 20/20, plus `release-transaction`, `supervisor-launcher`, `immutable-upgrade`, `upstream-mcp-federation`, `mcp-version-contract`, `chrome-host-permission-origin`, `bridge-upgrade-pair`).
+- **Wave 2 (Extension & Playwright E2E)**: `tests/background-v2-tests.mjs` 406/406, `tests/ui-v2-tests.mjs` 102/102, `tests/connect-page-tests.mjs` 66/66, `tests/dot-adapter-tests.mjs` 129/129, `tests/editor-commit-tests.mjs` 160/160, `tests/multi-site-adapters-tests.mjs` 9/9, `tests/auto-allow-optin-tests.mjs` 14/14, `tests/approval-boundary-tests.mjs` 4/4, `tests/dialog-classifier-tests.mjs` 23/23, `tests/cws-pure-tests.mjs` 1/1.
+- **Wave 3 (Python & PowerShell & Archive)**: `python -m unittest discover -s tests -p "*.py"` 243 ran (OK, 45 skipped), `tests/bootstrap-workspace-tests.ps1` PASS, `tests/windows-bridge-release-readiness-tests.ps1` PASS, `tests/bridge-archive-smoke.mjs` on extracted `dist/agent-continue-windows-bridge.zip` PASS.
+- **Independent Cold-Read Review (`v620-gf-code`)**: **GO** (0 BLOCKER, 0 MAJOR, 3 MINOR — all 3 MINORs resolved before release). SVG XML/bounds/text audit PASS (`raster pixels: UNINSPECTED`).
+- **Honest live boundaries**: OpenAI server-side connector policy still determines whether remote approval cards appear unless the user enables **Allow all actions** in ChatGPT Settings (and workspace policy permits it); `PostMessageW` returns `queued_post_message` and cannot execute `hotkey`/`drag` in `background` mode; Firefox binary and Chrome Web Store submission remain separate gates.
+
 ## 6.1.0 release evidence, December 23, 2026
 
 - **Version parity**: `python scripts/check_version_parity.py --expected 6.1.0` must pass across manifest, package/lock, Bridge, MCP, installer, and public-site identity.

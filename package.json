@@ -1,96 +1,96 @@
-{
-  "name": "agent-continue",
-  "version": "6.1.0",
-  "description": "Consent-gated CLI for Agent Continue device setup with the official OpenAI MCP tunnel",
-  "license": "MIT",
-  "type": "module",
-  "bin": {
-    "agent-continue": "cli.mjs"
-  },
-  "files": [
-    "native/bootstrap/install.ps1",
-    "native/bootstrap/install.cmd",
-    "native/bootstrap/payload/",
-    "native/bootstrap/payload-manifest.json",
-    "native/bootstrap/windows-release.mjs",
-    "native/bootstrap/windows-release/",
-    "native/bootstrap/Prepare-ReleaseNative.ps1",
-    "native/bootstrap/native-publishers.json",
-    "cli.mjs",
-    "native/bootstrap/bin.mjs",
-    "native/bootstrap/bootstrap.mjs",
-    "native/bootstrap/browser-control.mjs",
-    "native/bootstrap/browser-wake-registration.mjs",
-    "native/bootstrap/client-acquisition.mjs",
-    "native/bootstrap/device-enrollment.mjs",
-    "native/bootstrap/device-setup.mjs",
-    "native/bootstrap/install-plan.mjs",
-    "native/bootstrap/payload-layout.mjs",
-    "native/bootstrap/payload-audit.mjs",
-    "native/bootstrap/registration-execution.mjs",
-    "native/bootstrap/registration-guidance.mjs",
-    "native/bootstrap/registration-plan.mjs",
-    "native/bootstrap/registration-render.mjs",
-    "native/bootstrap/registration-status.mjs",
-    "native/bootstrap/registration-status-view.mjs",
-    "native/bootstrap/registration-writer.mjs",
-    "native/bootstrap/registry-win.mjs",
-    "native/bootstrap/runtime-precheck.mjs",
-    "native/bootstrap/ssh-preflight.mjs"
-  ],
-  "keywords": [
-    "agent",
-    "cli",
-    "chatgpt",
-    "chrome-extension",
-    "native-messaging",
-    "automation",
-    "windows"
-  ],
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Spartina-Technology/agent-continue.git"
-  },
-  "homepage": "https://github.com/Spartina-Technology/agent-continue#readme",
-  "bugs": {
-    "url": "https://github.com/Spartina-Technology/agent-continue/issues"
-  },
-  "scripts": {
-    "prepack": "node scripts/prepare-npm-payload.mjs",
-    "test:package": "node --test tests/windows-cli-tests.mjs tests/windows-npm-release-tests.mjs tests/windows-offline-payload-tests.mjs tests/windows-current-adoption-tests.mjs tests/windows-current-adoption-dispatch-tests.mjs tests/npm-package-tests.mjs tests/installed-payload-audit-tests.mjs tests/packaged-mcp-read.test.mjs",
-    "test:windows-signing": "node --test tests/windows-signing-tests.mjs",
-    "test:windows-graphical-installer": "python -m unittest tests.windows-graphical-installer-tests",
-    "test:acceptance": "node --test tests/acceptance-evidence-tests.mjs",
-    "test:native-release": "node --test tests/native-release-assets-tests.mjs tests/native-release-installer-tests.mjs tests/native-release-preparation-tests.mjs tests/npm-native-release-snapshot-tests.mjs",
-    "prepublishOnly": "npm run test:package && npm run test:native-release && npm run test:windows-signing && npm run test:windows-graphical-installer && npm run test:acceptance && npm run check && node native/bootstrap/install-plan.test.mjs && node native/bootstrap/registration-status.test.mjs && node native/desktop-commander/runtime-precheck.test.mjs && node native/bootstrap/registration-status-view.test.mjs",
-    "test:safety": "node tests/background-state-tests.mjs && node tests/background-v2-tests.mjs && node --test tests/page-invocation-tests.mjs tests/release-adapter-tests.mjs tests/chunk-window-tests.mjs tests/browser-wake-tests.mjs tests/legacy-unknown-storage-restart-tests.mjs tests/main-commit-pause-race-tests.mjs tests/shortcut-alarm-resume-race-tests.mjs tests/sending-restart-fence-tests.mjs tests/sending-recovery-local-failure-fence-tests.mjs tests/initialization-persistence-recovery-tests.mjs && node tests/release-safety-source-tests.mjs",
-    "test:install": "node native/bootstrap/install-plan.test.mjs",
-    "test:windows-guided-install": "powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-admin-guided-install-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-administrator-installer-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-administrator-adoption-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-current-adoption-installer-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-administrator-recovery-tests.ps1",
-    "check": "node --check background.js && node --check bridge-origin.mjs && node --check connect.js && node --check official-browser-recovery.js && node --check adapter.js && node --check content.js && node --check editor-commit.js && node --check dialog-classifier.js && node --check native/desktop-commander/windows-full-mcp.mjs && node --check native/desktop-commander/runtime-diagnostics.mjs && node --check native/desktop-commander/device-native-host.mjs && node --check bridge/auto-update.mjs && node --check bridge/bridge-events.mjs && node --check bridge/bridge-launcher.mjs && node --check bridge/continuity-diagnostics.mjs && node --check bridge/extension-pairing.mjs && node --check bridge/mcp-security.mjs && node --check bridge/mcp-stdio-launcher.mjs && node --check bridge/oauth-server.mjs && node --check bridge/one-click-engine.mjs && node --check bridge/public-endpoint.mjs && node --check bridge/release-manager.mjs && node --check bridge/streamable-http-server.mjs && node --check bridge/tunnel-supervisor.mjs && node --check bridge/upstream-mcp-federation.mjs && node --check bridge/worker-relay-client.mjs && node --check bridge/windows-bridge-cli.mjs && node --test tests/editor-commit-tests.mjs tests/prompt-limits-tests.mjs tests/dialog-classifier-tests.mjs tests/pause-detection-tests.mjs native/desktop-commander/windows-full-mcp.test.mjs bridge/bridge.test.mjs tests/bridge-runtime-snapshot-tests.mjs bridge/auto-update.test.mjs bridge/release-transaction.test.mjs bridge/supervisor-launcher.test.mjs bridge/immutable-upgrade.test.mjs bridge/public-endpoint.test.mjs bridge/worker-relay.test.mjs bridge/extension-pairing.test.mjs bridge/upstream-mcp-federation.test.mjs && node --check popup.js && node --check config.js && node --check file-import.js && node --check i18n.js && node --check static-locale.js && node --check device-control.js && node --check popup-device-status.js && node --check devices.js && node --check setup.js && node --check setup-payload-audit.js && node --check native/bootstrap/payload-audit.mjs && node --check setup-model.js && node --check support.js && node --check support-info.js && node --check activity-export.js && node --check native-bridge-diagnostics.js && node --check support.js && node --test tests/i18n-tests.mjs",
-    "test:bridge": "node --test native/desktop-commander/windows-full-mcp.test.mjs bridge/bridge.test.mjs tests/bridge-runtime-snapshot-tests.mjs bridge/auto-update.test.mjs bridge/release-transaction.test.mjs bridge/supervisor-launcher.test.mjs bridge/immutable-upgrade.test.mjs bridge/public-endpoint.test.mjs bridge/worker-relay.test.mjs bridge/extension-pairing.test.mjs bridge/upstream-mcp-federation.test.mjs",
-    "test:cws-pure": "node --test tests/cws-pure-tests.mjs",
-    "test:delivery-diagnostics": "node --test tests/delivery-diagnostics-tests.mjs",
-    "test:support": "node --test tests/delivery-diagnostics-tests.mjs tests/native-bridge-diagnostics-tests.mjs tests/support-tests.mjs tests/public-documentation-tests.mjs",
-    "test:devices": "node --test tests/official-browser-recovery-tests.mjs tests/device-control-tests.mjs tests/popup-device-status-tests.mjs tests/browser-control-progress-tests.mjs tests/browser-existing-control-native-tests.mjs tests/device-dialog-tests.mjs tests/device-integration-source-tests.mjs tests/device-pause-feedback-tests.mjs tests/devices-simple-layout-tests.mjs tests/devices-account-surface-tests.mjs && node tests/device-ui-tests.mjs && npm run test:admin-controls && npm run test:admin-browser",
-    "test:admin-browser": "node --test tests/admin-browser-tests.mjs tests/admin-browser-recovery-tests.mjs tests/admin-startup-observer-integration-tests.mjs",
-    "test:admin-controls": "node --test tests/admin-control-tests.mjs tests/admin-control-parity-tests.mjs tests/admin-control-ui-tests.mjs tests/admin-installation-pause-tests.mjs tests/windows-admin-control-protocol-tests.mjs tests/windows-browser-setup-status-tests.mjs tests/windows-pause-installation-tests.mjs tests/windows-admin-reauthorization-tests.mjs",
-    "test:admin-control-ledger": "node --test tests/windows-admin-control-ledger-tests.mjs tests/windows-admin-control-observation-bridge-tests.mjs",
-    "test:current-account-setup": "node --test tests/current-account-setup-tests.mjs tests/current-account-native-protocol-tests.mjs tests/current-account-setup-integration-tests.mjs tests/current-account-installer-runner-tests.mjs",
-    "test:setup": "node --test tests/setup-model-tests.mjs tests/setup-handoff-source-tests.mjs tests/setup-handoff-tests.mjs tests/setup-controller-tests.mjs tests/setup-controller-integration-tests.mjs tests/setup-pause-integration-tests.mjs tests/setup-client-tests.mjs tests/setup-payload-audit-tests.mjs tests/setup-entry-release-tests.mjs tests/setup-entry-command-tests.mjs tests/hosted-read-acceptance-tests.mjs && npm run test:current-account-setup && node tests/setup-ui-tests.mjs && node --test tests/loopback-extension-tests.mjs",
-    "test": "npm run check && npm run test:safety && node --test tests/approval-boundary-tests.mjs && node --test tests/auto-allow-optin-tests.mjs && node --test tests/decision-unblock-tests.mjs && node --test tests/multi-site-adapters-tests.mjs && node --test tests/cross-browser-tests.mjs && node --test tests/v522-resilience-perf-tests.mjs && npm run test:support && npm run test:devices && npm run test:setup && node tests/run-adapter-tests.mjs && node tests/dot-adapter-tests.mjs && node tests/dot-keyboard-tests.mjs && node tests/file-import-tests.mjs && node tests/ui-v2-tests.mjs && node tests/mv3-integration-tests.mjs && node tests/prosemirror-keyboard-tests.mjs && node tests/editor-commit-browser-tests.mjs",
-    "vendor": "node scripts/vendor-pdfjs.mjs",
-    "test:pdf-vendor": "node --test tests/pdf-vendor-tests.mjs"
-  },
-  "devDependencies": {
-    "pdfjs-dist": "6.4.299",
-    "playwright": "1.62.1",
-    "prosemirror-keymap": "1.2.3",
-    "prosemirror-model": "1.25.12",
-    "prosemirror-schema-basic": "1.2.4",
-    "prosemirror-state": "1.4.4",
-    "prosemirror-view": "1.42.7"
-  },
-  "engines": {
-    "node": ">=22.13.0"
-  }
-}
+{
+  "name": "agent-continue",
+  "version": "6.2.0",
+  "description": "Consent-gated CLI for Agent Continue device setup with the official OpenAI MCP tunnel",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "agent-continue": "cli.mjs"
+  },
+  "files": [
+    "native/bootstrap/install.ps1",
+    "native/bootstrap/install.cmd",
+    "native/bootstrap/payload/",
+    "native/bootstrap/payload-manifest.json",
+    "native/bootstrap/windows-release.mjs",
+    "native/bootstrap/windows-release/",
+    "native/bootstrap/Prepare-ReleaseNative.ps1",
+    "native/bootstrap/native-publishers.json",
+    "cli.mjs",
+    "native/bootstrap/bin.mjs",
+    "native/bootstrap/bootstrap.mjs",
+    "native/bootstrap/browser-control.mjs",
+    "native/bootstrap/browser-wake-registration.mjs",
+    "native/bootstrap/client-acquisition.mjs",
+    "native/bootstrap/device-enrollment.mjs",
+    "native/bootstrap/device-setup.mjs",
+    "native/bootstrap/install-plan.mjs",
+    "native/bootstrap/payload-layout.mjs",
+    "native/bootstrap/payload-audit.mjs",
+    "native/bootstrap/registration-execution.mjs",
+    "native/bootstrap/registration-guidance.mjs",
+    "native/bootstrap/registration-plan.mjs",
+    "native/bootstrap/registration-render.mjs",
+    "native/bootstrap/registration-status.mjs",
+    "native/bootstrap/registration-status-view.mjs",
+    "native/bootstrap/registration-writer.mjs",
+    "native/bootstrap/registry-win.mjs",
+    "native/bootstrap/runtime-precheck.mjs",
+    "native/bootstrap/ssh-preflight.mjs"
+  ],
+  "keywords": [
+    "agent",
+    "cli",
+    "chatgpt",
+    "chrome-extension",
+    "native-messaging",
+    "automation",
+    "windows"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Spartina-Technology/agent-continue.git"
+  },
+  "homepage": "https://github.com/Spartina-Technology/agent-continue#readme",
+  "bugs": {
+    "url": "https://github.com/Spartina-Technology/agent-continue/issues"
+  },
+  "scripts": {
+    "prepack": "node scripts/prepare-npm-payload.mjs",
+    "test:package": "node --test tests/windows-cli-tests.mjs tests/windows-npm-release-tests.mjs tests/windows-offline-payload-tests.mjs tests/windows-current-adoption-tests.mjs tests/windows-current-adoption-dispatch-tests.mjs tests/npm-package-tests.mjs tests/installed-payload-audit-tests.mjs tests/packaged-mcp-read.test.mjs",
+    "test:windows-signing": "node --test tests/windows-signing-tests.mjs",
+    "test:windows-graphical-installer": "python -m unittest tests.windows-graphical-installer-tests",
+    "test:acceptance": "node --test tests/acceptance-evidence-tests.mjs",
+    "test:native-release": "node --test tests/native-release-assets-tests.mjs tests/native-release-installer-tests.mjs tests/native-release-preparation-tests.mjs tests/npm-native-release-snapshot-tests.mjs",
+    "prepublishOnly": "npm run test:package && npm run test:native-release && npm run test:windows-signing && npm run test:windows-graphical-installer && npm run test:acceptance && npm run check && node native/bootstrap/install-plan.test.mjs && node native/bootstrap/registration-status.test.mjs && node native/desktop-commander/runtime-precheck.test.mjs && node native/bootstrap/registration-status-view.test.mjs",
+    "test:safety": "node tests/background-state-tests.mjs && node tests/background-v2-tests.mjs && node --test tests/page-invocation-tests.mjs tests/release-adapter-tests.mjs tests/chunk-window-tests.mjs tests/browser-wake-tests.mjs tests/legacy-unknown-storage-restart-tests.mjs tests/main-commit-pause-race-tests.mjs tests/shortcut-alarm-resume-race-tests.mjs tests/sending-restart-fence-tests.mjs tests/sending-recovery-local-failure-fence-tests.mjs tests/initialization-persistence-recovery-tests.mjs && node tests/release-safety-source-tests.mjs",
+    "test:install": "node native/bootstrap/install-plan.test.mjs",
+    "test:windows-guided-install": "powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-admin-guided-install-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-administrator-installer-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-administrator-adoption-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-current-adoption-installer-tests.ps1 && powershell.exe -NoLogo -NoProfile -NonInteractive -File tests/windows-administrator-recovery-tests.ps1",
+    "check": "node --check background.js && node --check bridge-origin.mjs && node --check connect.js && node --check official-browser-recovery.js && node --check adapter.js && node --check content.js && node --check editor-commit.js && node --check dialog-classifier.js && node --check native/desktop-commander/windows-full-mcp.mjs && node --check native/desktop-commander/runtime-diagnostics.mjs && node --check native/desktop-commander/device-native-host.mjs && node --check bridge/auto-update.mjs && node --check bridge/bridge-events.mjs && node --check bridge/bridge-launcher.mjs && node --check bridge/continuity-diagnostics.mjs && node --check bridge/extension-pairing.mjs && node --check bridge/mcp-security.mjs && node --check bridge/mcp-stdio-launcher.mjs && node --check bridge/oauth-server.mjs && node --check bridge/one-click-engine.mjs && node --check bridge/public-endpoint.mjs && node --check bridge/release-manager.mjs && node --check bridge/streamable-http-server.mjs && node --check bridge/tunnel-supervisor.mjs && node --check bridge/upstream-mcp-federation.mjs && node --check bridge/worker-relay-client.mjs && node --check bridge/windows-bridge-cli.mjs && node --test tests/editor-commit-tests.mjs tests/prompt-limits-tests.mjs tests/dialog-classifier-tests.mjs tests/pause-detection-tests.mjs native/desktop-commander/windows-full-mcp.test.mjs bridge/bridge.test.mjs tests/bridge-runtime-snapshot-tests.mjs bridge/auto-update.test.mjs bridge/release-transaction.test.mjs bridge/supervisor-launcher.test.mjs bridge/immutable-upgrade.test.mjs bridge/public-endpoint.test.mjs bridge/worker-relay.test.mjs bridge/extension-pairing.test.mjs bridge/upstream-mcp-federation.test.mjs && node --check popup.js && node --check config.js && node --check file-import.js && node --check i18n.js && node --check static-locale.js && node --check device-control.js && node --check popup-device-status.js && node --check devices.js && node --check setup.js && node --check setup-payload-audit.js && node --check native/bootstrap/payload-audit.mjs && node --check setup-model.js && node --check support.js && node --check support-info.js && node --check activity-export.js && node --check native-bridge-diagnostics.js && node --check support.js && node --test tests/i18n-tests.mjs",
+    "test:bridge": "node --test native/desktop-commander/windows-full-mcp.test.mjs bridge/bridge.test.mjs tests/bridge-runtime-snapshot-tests.mjs bridge/auto-update.test.mjs bridge/release-transaction.test.mjs bridge/supervisor-launcher.test.mjs bridge/immutable-upgrade.test.mjs bridge/public-endpoint.test.mjs bridge/worker-relay.test.mjs bridge/extension-pairing.test.mjs bridge/upstream-mcp-federation.test.mjs",
+    "test:cws-pure": "node --test tests/cws-pure-tests.mjs",
+    "test:delivery-diagnostics": "node --test tests/delivery-diagnostics-tests.mjs",
+    "test:support": "node --test tests/delivery-diagnostics-tests.mjs tests/native-bridge-diagnostics-tests.mjs tests/support-tests.mjs tests/public-documentation-tests.mjs",
+    "test:devices": "node --test tests/official-browser-recovery-tests.mjs tests/device-control-tests.mjs tests/popup-device-status-tests.mjs tests/browser-control-progress-tests.mjs tests/browser-existing-control-native-tests.mjs tests/device-dialog-tests.mjs tests/device-integration-source-tests.mjs tests/device-pause-feedback-tests.mjs tests/devices-simple-layout-tests.mjs tests/devices-account-surface-tests.mjs && node tests/device-ui-tests.mjs && npm run test:admin-controls && npm run test:admin-browser",
+    "test:admin-browser": "node --test tests/admin-browser-tests.mjs tests/admin-browser-recovery-tests.mjs tests/admin-startup-observer-integration-tests.mjs",
+    "test:admin-controls": "node --test tests/admin-control-tests.mjs tests/admin-control-parity-tests.mjs tests/admin-control-ui-tests.mjs tests/admin-installation-pause-tests.mjs tests/windows-admin-control-protocol-tests.mjs tests/windows-browser-setup-status-tests.mjs tests/windows-pause-installation-tests.mjs tests/windows-admin-reauthorization-tests.mjs",
+    "test:admin-control-ledger": "node --test tests/windows-admin-control-ledger-tests.mjs tests/windows-admin-control-observation-bridge-tests.mjs",
+    "test:current-account-setup": "node --test tests/current-account-setup-tests.mjs tests/current-account-native-protocol-tests.mjs tests/current-account-setup-integration-tests.mjs tests/current-account-installer-runner-tests.mjs",
+    "test:setup": "node --test tests/setup-model-tests.mjs tests/setup-handoff-source-tests.mjs tests/setup-handoff-tests.mjs tests/setup-controller-tests.mjs tests/setup-controller-integration-tests.mjs tests/setup-pause-integration-tests.mjs tests/setup-client-tests.mjs tests/setup-payload-audit-tests.mjs tests/setup-entry-release-tests.mjs tests/setup-entry-command-tests.mjs tests/hosted-read-acceptance-tests.mjs && npm run test:current-account-setup && node tests/setup-ui-tests.mjs && node --test tests/loopback-extension-tests.mjs",
+    "test": "npm run check && npm run test:safety && node --test tests/approval-boundary-tests.mjs && node --test tests/auto-allow-optin-tests.mjs && node --test tests/decision-unblock-tests.mjs && node --test tests/multi-site-adapters-tests.mjs && node --test tests/cross-browser-tests.mjs && node --test tests/v522-resilience-perf-tests.mjs && npm run test:support && npm run test:devices && npm run test:setup && node tests/run-adapter-tests.mjs && node tests/dot-adapter-tests.mjs && node tests/dot-keyboard-tests.mjs && node tests/file-import-tests.mjs && node tests/ui-v2-tests.mjs && node tests/mv3-integration-tests.mjs && node tests/prosemirror-keyboard-tests.mjs && node tests/editor-commit-browser-tests.mjs",
+    "vendor": "node scripts/vendor-pdfjs.mjs",
+    "test:pdf-vendor": "node --test tests/pdf-vendor-tests.mjs"
+  },
+  "devDependencies": {
+    "pdfjs-dist": "6.4.299",
+    "playwright": "1.62.1",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.25.12",
+    "prosemirror-schema-basic": "1.2.4",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-view": "1.42.7"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
