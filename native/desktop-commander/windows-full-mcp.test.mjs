@@ -1297,7 +1297,7 @@ test('write_file handles literal [Project] bracket paths and aligns local mutati
 test('desktop_ui_tree format=skyshot compacts tokens, redacts passwords, validates format, and desktop_screenshot/ui_tree emit recovery hints', async () => {
   const { createWindowsFullMcpRuntime, formatUiTreeSkyshot, TOOLS } = await import('./windows-full-mcp.mjs');
   const uiTool = TOOLS.find(t => t.name === 'desktop_ui_tree');
-  assert.deepEqual(uiTool.inputSchema.properties.format, { type: 'string', enum: ['tree', 'skyshot'] });
+  assert.deepEqual(uiTool.inputSchema.properties.format, { type: 'string', enum: ['tree', 'skyshot', 'axtree'] });
 
   const sampleTree = {
     ok: true,
@@ -1404,7 +1404,7 @@ test('desktop_ui_tree format=skyshot compacts tokens, redacts passwords, validat
     params: { name: 'desktop_ui_tree', arguments: { format: 'xml' } },
   });
   assert.equal(badFmt.result.isError, true);
-  assert.match(badFmt.result.structuredContent.error, /format must be "tree" or "skyshot"/);
+  assert.match(badFmt.result.structuredContent.error, /format must be "tree", "skyshot", or "axtree"/);
   assert.equal(spawned.length, 0);
 
   const skyRes = await runtime.handleJsonRpcMessage({
@@ -1415,8 +1415,10 @@ test('desktop_ui_tree format=skyshot compacts tokens, redacts passwords, validat
   });
   assert.equal(skyRes.result.isError, false);
   assert.equal(skyRes.result.content.length, 1);
-  assert.match(skyRes.result.content[0].text, /\[2\] Button "Save Now" id=btnSave \(500,500\)/);
+  assert.match(skyRes.result.content[0].text, /\[s1:e2\] Button "Save Now" id=btnSave \(500,500\)/);
   assert.equal(skyRes.result.structuredContent.format, 'skyshot');
+  assert.equal(skyRes.result.structuredContent.snapshotId, 's1');
+  assert.equal(skyRes.result.structuredContent.elements[1].elementToken, 's1:e2');
   assert.equal(skyRes.result.structuredContent.elementCount, 4);
   assert.match(spawned[0].stdin, /FromHandle\(\$hw\)/);
   assert.match(spawned[0].stdin, /desktop_list_windows/);
@@ -1988,7 +1990,13 @@ test('v6.1.0 resilient CUA upgrades: additive schemas, waitForMs/set_value valid
     return child;
   }
 
-  const runtime = createWindowsFullMcpRuntime({ fullAccess: true, platform: 'win32', spawn: mockSpawn });
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    platform: 'win32',
+    spawn: mockSpawn,
+    env: {},
+    homedir: path.join(os.tmpdir(), `ac-empty-home-${process.pid}`),
+  });
 
   // Pre-spawn rejections
   for (const [toolName, badArgs, pattern] of [
@@ -2036,7 +2044,18 @@ test('v6.1.0 resilient CUA upgrades: additive schemas, waitForMs/set_value valid
 
   responder = () => ({ stdout: `AC_JSON:${JSON.stringify({ desktopState: 'interactive', currentProcessElevated: false, monitorCount: 2, virtualScreen: { x: -1920, y: 0, width: 3840, height: 1080 } })}\n`, exitCode: 0 });
   const statusRes = await runtime.callTool('windows_status', { includeSshHosts: false, includeVpnAdapters: false, includeDesktopReadiness: true });
-  assert.deepEqual(statusRes.desktopReadiness, { desktopState: 'interactive', currentProcessElevated: false, monitorCount: 2, virtualScreen: { x: -1920, y: 0, width: 3840, height: 1080 } });
+  assert.deepEqual(statusRes.desktopReadiness, {
+    desktopState: 'interactive',
+    currentProcessElevated: false,
+    monitorCount: 2,
+    virtualScreen: { x: -1920, y: 0, width: 3840, height: 1080 },
+    cuaDriver: {
+      installed: false,
+      path: null,
+      version: null,
+      telemetryDisabled: null,
+    },
+  });
 
   // Structured AC_JSON_ERR propagation across CUA tools while preserving error substrings
   const sampleErrs = [
@@ -2551,4 +2570,749 @@ test('v6.1.0: windows_powershell unified per-step guarded batch, trailing script
   assert.equal(capRes.result.structuredContent.steps.length, 1);
   assert.equal(JSON.parse(capRes.result.content[0].text).error, 'batch_response_size_exceeded');
   assert.ok(Buffer.byteLength(JSON.stringify(capRes), 'utf8') <= 6 * 1024 * 1024);
+});
+
+test('WS1: desktop_ui_tree LRU snapshot cache (max 16, 300 elements, 5m TTL), axtree, tree/skyshot/axtree tokens, password redaction, diffs, and best-effort includeScreenshot', async () => {
+  const { createWindowsFullMcpRuntime, formatUiTreeSkyshot, diffUiSnapshots, TOOLS, SERVER_VERSION } = await import('./windows-full-mcp.mjs');
+  assert.equal(TOOLS.length, 26);
+  assert.equal(SERVER_VERSION, '6.1.0');
+
+  // Verify single mcp-security.mjs import preserved for check_version_parity.py
+  const src = fs.readFileSync(SERVER_SCRIPT, 'utf8');
+  assert.equal(src.split('../../bridge/mcp-security.mjs').length - 1, 1);
+
+  // Verify additive schemas keep additionalProperties: false
+  const uiTool = TOOLS.find(t => t.name === 'desktop_ui_tree');
+  assert.equal(uiTool.inputSchema.additionalProperties, false);
+  assert.deepEqual(uiTool.inputSchema.properties.format, { type: 'string', enum: ['tree', 'skyshot', 'axtree'] });
+  for (const k of ['diffFromSnapshot', 'includeDiff', 'includeScreenshot']) {
+    assert.ok(Object.hasOwn(uiTool.inputSchema.properties, k), `desktop_ui_tree missing ${k}`);
+  }
+  const mouseTool = TOOLS.find(t => t.name === 'desktop_mouse');
+  assert.equal(mouseTool.inputSchema.additionalProperties, false);
+  for (const k of ['hwnd', 'deliveryMode', 'includeScreenshot']) {
+    assert.ok(Object.hasOwn(mouseTool.inputSchema.properties, k), `desktop_mouse missing ${k}`);
+  }
+  assert.ok(Object.hasOwn(mouseTool.inputSchema.properties.target.properties, 'elementToken'));
+  assert.ok(Object.hasOwn(mouseTool.inputSchema.properties.actions.items.properties, 'hwnd'));
+  assert.ok(Object.hasOwn(mouseTool.inputSchema.properties.actions.items.properties, 'deliveryMode'));
+  assert.ok(Object.hasOwn(mouseTool.inputSchema.properties.actions.items.properties.target.properties, 'elementToken'));
+
+  const kbTool = TOOLS.find(t => t.name === 'desktop_keyboard');
+  assert.equal(kbTool.inputSchema.additionalProperties, false);
+  for (const k of ['hwnd', 'deliveryMode', 'includeScreenshot']) {
+    assert.ok(Object.hasOwn(kbTool.inputSchema.properties, k), `desktop_keyboard missing ${k}`);
+  }
+
+  const focusTool = TOOLS.find(t => t.name === 'desktop_focus_window');
+  assert.equal(focusTool.inputSchema.additionalProperties, false);
+  for (const k of ['launchApp', 'aumid', 'backgroundOnly', 'includeScreenshot']) {
+    assert.ok(Object.hasOwn(focusTool.inputSchema.properties, k), `desktop_focus_window missing ${k}`);
+  }
+
+  // formatUiTreeSkyshot backward-compatible without snapshotId AND axtree style with snapshotId
+  const baseTree = (hwnd = 4242, saveEnabled = true, extraBtn = false) => ({
+    ok: true,
+    hwnd,
+    windowTitle: 'Demo App',
+    inspectedNodes: extraBtn ? 6 : 5,
+    truncated: false,
+    tree: {
+      controlType: 'Window',
+      name: 'Demo App',
+      automationId: '',
+      isEnabled: true,
+      isOffscreen: false,
+      isPassword: false,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      children: [
+        {
+          controlType: 'Button',
+          name: 'OK',
+          automationId: '',
+          isEnabled: saveEnabled,
+          isOffscreen: false,
+          isPassword: false,
+          bounds: { x: 100, y: 100, width: 80, height: 30 },
+        },
+        {
+          controlType: 'Button',
+          name: 'OK',
+          automationId: '',
+          isEnabled: true,
+          isOffscreen: false,
+          isPassword: false,
+          bounds: { x: 300, y: 100, width: 80, height: 30 },
+        },
+        {
+          controlType: 'Edit',
+          name: 'Password',
+          automationId: 'txtPwd',
+          isEnabled: true,
+          isOffscreen: false,
+          isPassword: true,
+          value: 'raw-secret-must-redact',
+          bounds: { x: 100, y: 200, width: 200, height: 30 },
+        },
+        ...(extraBtn ? [{
+          controlType: 'Button',
+          name: 'Cancel',
+          automationId: 'btnCancel',
+          isEnabled: true,
+          isOffscreen: false,
+          isPassword: false,
+          bounds: { x: 500, y: 100, width: 80, height: 30 },
+        }] : []),
+      ],
+    },
+  });
+
+  const compat = formatUiTreeSkyshot(baseTree());
+  assert.match(compat.lines[0], /^\[1\] Window "Demo App" \(400,300\)$/);
+  assert.equal(Object.hasOwn(compat.elements[0], 'elementToken'), false);
+
+  const ax = formatUiTreeSkyshot(baseTree(), { snapshotId: 's9', style: 'axtree' });
+  assert.match(ax.lines[0], /^- \[s9:e1\] Window "Demo App" \(400,300\)$/);
+  assert.match(ax.lines[1], /^  - \[s9:e2\] Button "OK" \(140,115\)$/);
+  assert.match(ax.lines[2], /^  - \[s9:e3\] Button "OK" \(340,115\)$/);
+  assert.equal(ax.text.includes('raw-secret-must-redact'), false);
+  assert.equal(ax.cacheElements[1].matchIndex, 0);
+  assert.equal(ax.cacheElements[2].matchIndex, 1);
+  assert.equal(ax.cacheElements[3].value, '[REDACTED_PASSWORD]');
+
+  // Runtime snapshot cache, monotonic s1..sN, TTL expiry, LRU eviction, diffs, and best-effort includeScreenshot
+  let fakeNow = 1_000_000;
+  let treePayload = baseTree(4242, true, false);
+  let failScreenshot = false;
+  function mockSpawn(file, args, opts) {
+    const rec = { stdin: '', env: { ...opts?.env } };
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', c => { rec.stdin += c.toString('utf8'); });
+    child.stdin.on('end', () => {
+      const p = JSON.parse(rec.env.AC_CU_ARGS_JSON || '{}');
+      if (rec.stdin.includes('GetWindowRect') && p.hwnd && !p.outPath && !rec.stdin.includes('UIAutomationClient')) {
+        if (failScreenshot) {
+          child.stdout.write(`AC_JSON_ERR:${JSON.stringify({ ok: false, errorCode: 'window_minimized', error: 'minimized' })}\n`);
+          child.stdout.end();
+          child.stderr.end();
+          setImmediate(() => child.emit('close', 1));
+          return;
+        }
+        child.stdout.write(`AC_JSON:${JSON.stringify({ x: 0, y: 0, width: 800, height: 600 })}\n`);
+      } else if (p.outPath) {
+        fs.writeFileSync(p.outPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+        child.stdout.write(`AC_JSON:${JSON.stringify({ ok: true, width: 800, height: 600, sourceWidth: 800, sourceHeight: 600, dpiAwareness: 'per_monitor_v2', bounds: { x: 0, y: 0, width: 800, height: 600 }, virtualScreen: { x: 0, y: 0, width: 1920, height: 1080 }, format: 'png', mimeType: 'image/png', capturedAt: '2026-12-24T00:00:00Z' })}\n`);
+      } else {
+        child.stdout.write(`AC_JSON:${JSON.stringify(treePayload)}\n`);
+      }
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    platform: 'win32',
+    spawn: mockSpawn,
+    now: () => fakeNow,
+    uiSnapshotTtlMs: 300_000,
+  });
+
+  // 1. format="tree" + includeDiff: true with no prior snapshot -> snapshotId="s1", node elementToken, diff: null, password redacted
+  const t1 = await runtime.callTool('desktop_ui_tree', { hwnd: 4242, format: 'tree', includeDiff: true });
+  assert.equal(t1.snapshotId, 's1');
+  assert.equal(t1.diff, null);
+  assert.equal(t1.tree.elementToken, 's1:e1');
+  assert.equal(t1.tree.children[0].elementToken, 's1:e2');
+  assert.equal(t1.tree.children[1].elementToken, 's1:e3');
+  assert.equal(t1.tree.children[2].value, '[REDACTED_PASSWORD]');
+  assert.equal(JSON.stringify(t1).includes('raw-secret-must-redact'), false);
+
+  // 2. format="axtree" + includeDiff: true on same hwnd -> s2, diffs against s1
+  treePayload = baseTree(4242, false, true);
+  const t2 = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, format: 'axtree', includeDiff: true, includeScreenshot: true } },
+  });
+  assert.equal(t2.result.isError, false);
+  assert.equal(t2.result.structuredContent.format, 'axtree');
+  assert.equal(t2.result.structuredContent.snapshotId, 's2');
+  assert.equal(t2.result.structuredContent.diff.baseSnapshotId, 's1');
+  assert.equal(t2.result.structuredContent.diff.added.length, 1);
+  assert.equal(t2.result.structuredContent.diff.added[0].name, 'Cancel');
+  assert.equal(t2.result.structuredContent.diff.changed.length, 1);
+  assert.equal(t2.result.structuredContent.diff.changed[0].changes.isEnabled.before, true);
+  assert.equal(t2.result.structuredContent.diff.changed[0].changes.isEnabled.after, false);
+  assert.equal(t2.result.structuredContent.screenshot.ok, true);
+  assert.match(t2.result.structuredContent.screenshot.captureNote, /CopyFromScreen/);
+  assert.ok(t2.result.content.some(c => c.type === 'image'));
+
+  // 3. Best-effort includeScreenshot failure does NOT fail an already-succeeded desktop_ui_tree
+  failScreenshot = true;
+  const t3 = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, format: 'tree', includeScreenshot: true } },
+  });
+  assert.equal(t3.result.isError, false);
+  assert.equal(t3.result.structuredContent.snapshotId, 's3');
+  assert.equal(t3.result.structuredContent.screenshot.ok, false);
+  failScreenshot = false;
+
+  // 4. diffFromSnapshot unknown / wrong-hwnd -> structured uia_snapshot_not_found
+  const badDiffUnknown = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 4, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, diffFromSnapshot: 's999' } },
+  });
+  assert.equal(badDiffUnknown.result.isError, true);
+  assert.equal(badDiffUnknown.result.structuredContent.errorCode, 'uia_snapshot_not_found');
+
+  const badDiffHwnd = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 5, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 9999, diffFromSnapshot: 's1' } },
+  });
+  assert.equal(badDiffHwnd.result.isError, true);
+  assert.equal(badDiffHwnd.result.structuredContent.errorCode, 'uia_snapshot_not_found');
+
+  // 5. LRU eviction at max 16 snapshots: touch s1 via diffFromSnapshot, add s4..s17 -> s1 survives, s2 evicted!
+  const touchS1 = await runtime.callTool('desktop_ui_tree', { hwnd: 4242, format: 'skyshot', diffFromSnapshot: 's1' });
+  assert.equal(touchS1.structuredContent.snapshotId, 's4');
+  for (let k = 5; k <= 17; k++) {
+    treePayload = baseTree(4242 + k, true, false);
+    const snap = await runtime.callTool('desktop_ui_tree', { hwnd: 4242 + k, format: 'tree' });
+    assert.equal(snap.snapshotId, `s${k}`);
+  }
+  // s2 was oldest untouched -> evicted; s1 was touched at step s4 -> still alive!
+  treePayload = baseTree(4242, true, false);
+  const evictedS2 = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 6, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, diffFromSnapshot: 's2' } },
+  });
+  assert.equal(evictedS2.result.isError, true);
+  assert.equal(evictedS2.result.structuredContent.errorCode, 'uia_snapshot_not_found');
+
+  const aliveS1 = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 7, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, diffFromSnapshot: 's1' } },
+  });
+  assert.equal(aliveS1.result.isError, false);
+
+  // 6. TTL expiry (advance past 5 minutes) -> uia_snapshot_not_found
+  fakeNow += 300_001;
+  const expiredS1 = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 8, method: 'tools/call',
+    params: { name: 'desktop_ui_tree', arguments: { hwnd: 4242, diffFromSnapshot: 's1' } },
+  });
+  assert.equal(expiredS1.result.isError, true);
+  assert.equal(expiredS1.result.structuredContent.errorCode, 'uia_snapshot_not_found');
+  assert.equal(diffUiSnapshots(null, null), null);
+});
+
+test('WS1: elementToken resolution, tri-state invokePattern, DFS/exactEmptyMatch/expectedCenter, and background PostMessageW mouse + batch + keyboard', async () => {
+  const { createWindowsFullMcpRuntime, validateDesktopTargetSelector } = await import('./windows-full-mcp.mjs');
+
+  // validateDesktopTargetSelector allows { elementToken } without name/automationId/controlType & preserves tri-state option
+  assert.deepEqual(validateDesktopTargetSelector({ elementToken: 's1:e2' }), {
+    elementToken: 's1:e2',
+    index: 0,
+    invokePattern: false,
+  });
+  assert.deepEqual(validateDesktopTargetSelector({ name: 'Save' }, { preserveTriStateInvoke: true }), {
+    name: 'Save',
+    index: 0,
+  });
+  assert.equal(validateDesktopTargetSelector({ name: 'Save', invokePattern: false }, { preserveTriStateInvoke: true }).invokePattern, false);
+  assert.equal(validateDesktopTargetSelector({ name: 'Save', invokePattern: true }, { preserveTriStateInvoke: true }).invokePattern, true);
+
+  let fakeNow = 500_000;
+  const calls = [];
+  let nextResp = () => ({ ok: true });
+  function mockSpawn(file, args, opts) {
+    const rec = { file, args: [...args], env: { ...opts?.env }, stdin: '' };
+    calls.push(rec);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', chunk => { rec.stdin += chunk.toString('utf8'); });
+    child.stdin.on('end', () => {
+      const payload = nextResp(rec);
+      child.stdout.write(`AC_JSON:${JSON.stringify(payload)}\n`);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    platform: 'win32',
+    spawn: mockSpawn,
+    now: () => fakeNow,
+  });
+
+  // Populate snapshot s1 with 80 identical unnamed Button elements to test matchIndex > 50 bypass + exactEmptyMatch
+  const manyButtons = Array.from({ length: 80 }, (_, idx) => ({
+    controlType: 'Button',
+    name: '',
+    automationId: '',
+    isEnabled: true,
+    isOffscreen: false,
+    isPassword: false,
+    bounds: { x: 10 + idx * 10, y: 20, width: 8, height: 10 },
+  }));
+  nextResp = () => ({
+    ok: true,
+    hwnd: 7777,
+    windowTitle: 'Grid',
+    inspectedNodes: 81,
+    truncated: false,
+    tree: {
+      controlType: 'Window',
+      name: 'Grid',
+      automationId: '',
+      isEnabled: true,
+      isOffscreen: false,
+      isPassword: false,
+      bounds: { x: 0, y: 0, width: 1000, height: 400 },
+      children: manyButtons,
+    },
+  });
+  const snap = await runtime.callTool('desktop_ui_tree', { hwnd: 7777, format: 'tree' });
+  assert.equal(snap.snapshotId, 's1');
+  const token75 = snap.tree.children[74].elementToken; // 75th button -> matchIndex 74 (> 50!)
+  assert.equal(token75, 's1:e76');
+
+  // Resolve token75 in desktop_mouse background mode (verifies exactEmptyMatch, expectedCenter, matchIndex=74, DFS, PostMessageW, tri-state invokePattern)
+  calls.length = 0;
+  nextResp = () => ({ ok: true, action: 'click', dispatchedEvents: 0, deliveryCertainty: 'uia_pattern', cursor: { x: 0, y: 0 } });
+  const clickTok = await runtime.callTool('desktop_mouse', {
+    action: 'click',
+    deliveryMode: 'background',
+    target: { elementToken: token75 },
+  });
+  assert.equal(clickTok.deliveryCertainty, 'uia_pattern');
+  assert.equal(calls.length, 1);
+  const pTok = JSON.parse(calls[0].env.AC_CU_ARGS_JSON);
+  assert.equal(pTok.hwnd, 7777);
+  assert.equal(pTok.deliveryMode, 'background');
+  assert.equal(pTok.target.hwnd, 7777);
+  assert.equal(pTok.target.index, 74);
+  assert.equal(pTok.target.exactEmptyMatch, true);
+  assert.equal(pTok.target.name, '');
+  assert.equal(pTok.target.automationId, '');
+  assert.deepEqual(pTok.target.expectedCenter, { x: 754, y: 25 });
+  assert.equal(pTok.target.invokePattern, true); // undefined in background -> UIA eligible
+  assert.ok(calls[0].env.AC_CU_ARGS_B64, 'Base64 JSON payload must be provided');
+  assert.match(calls[0].stdin, /System\.Collections\.Stack/); // DFS traversal!
+  assert.match(calls[0].stdin, /exactEmptyMatch/);
+  assert.match(calls[0].stdin, /expectedCenter/);
+  assert.match(calls[0].stdin, /PostMessageW/);
+  assert.match(calls[0].stdin, /SetLastError = true/);
+  assert.match(calls[0].stdin, /ChildWindowFromPointEx/);
+  assert.match(calls[0].stdin, /ScreenToClient/);
+  assert.match(calls[0].stdin, /0x0203/); // WM_LBUTTONDBLCLK
+  assert.match(calls[0].stdin, /0x020A/); // WM_MOUSEWHEEL
+  assert.match(calls[0].stdin, /0x020E/); // WM_MOUSEHWHEEL
+  assert.match(calls[0].stdin, /uia_scroll_item_post_message/);
+
+  // Tri-state invokePattern: explicit false skips UIA click cascade even in auto mode; undefined in auto enables it; undefined in foreground disables it
+  calls.length = 0;
+  nextResp = () => ({ ok: true, action: 'click', dispatchedEvents: 2, deliveryCertainty: 'send_input', cursor: { x: 0, y: 0 } });
+  await runtime.callTool('desktop_mouse', { action: 'click', deliveryMode: 'auto', target: { name: 'Save', invokePattern: false } });
+  assert.equal(JSON.parse(calls[0].env.AC_CU_ARGS_JSON).target.invokePattern, false);
+
+  await runtime.callTool('desktop_mouse', { action: 'click', deliveryMode: 'auto', target: { name: 'Save' } });
+  assert.equal(JSON.parse(calls[1].env.AC_CU_ARGS_JSON).target.invokePattern, true);
+
+  await runtime.callTool('desktop_mouse', { action: 'click', deliveryMode: 'foreground', target: { name: 'Save' } });
+  assert.equal(JSON.parse(calls[2].env.AC_CU_ARGS_JSON).target.invokePattern, false);
+
+  // Stale / mismatched hwnd validation on BOTH args.hwnd AND target.hwnd -> uia_token_stale pre-spawn
+  calls.length = 0;
+  for (const badTokenArgs of [
+    { action: 'click', hwnd: 9999, target: { elementToken: token75 } },
+    { action: 'click', target: { hwnd: 9999, elementToken: token75 } },
+    { action: 'click', target: { elementToken: 's99:e1' } },
+    { action: 'click', target: { elementToken: 's1:e999' } },
+    { action: 'batch', hwnd: 9999, actions: [{ action: 'click', target: { elementToken: token75 } }] },
+  ]) {
+    const staleRes = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 20, method: 'tools/call',
+      params: { name: 'desktop_mouse', arguments: badTokenArgs },
+    });
+    assert.equal(staleRes.result.isError, true);
+    assert.equal(staleRes.result.structuredContent.errorCode, 'uia_token_stale');
+  }
+  assert.equal(calls.length, 0, 'Stale or mismatched elementToken must reject pre-spawn');
+
+  // Background unsupported rejections pre-spawn (drag, missing hwnd, batch drag, batch hotkey, keyboard hotkey, keyboard missing hwnd)
+  for (const [toolName, badBgArgs] of [
+    ['desktop_mouse', { action: 'drag', hwnd: 7777, deliveryMode: 'background', x: 1, y: 1, endX: 10, endY: 10 }],
+    ['desktop_mouse', { action: 'click', deliveryMode: 'background', x: 10, y: 20 }],
+    ['desktop_mouse', { action: 'batch', hwnd: 7777, deliveryMode: 'background', actions: [{ action: 'drag', x: 1, y: 1, endX: 5, endY: 5 }] }],
+    ['desktop_mouse', { action: 'batch', hwnd: 7777, deliveryMode: 'background', actions: [{ action: 'hotkey', keys: ['ctrl', 'c'] }] }],
+    ['desktop_mouse', { action: 'batch', deliveryMode: 'background', actions: [{ action: 'type', text: 'abc' }] }],
+    ['desktop_keyboard', { action: 'type', deliveryMode: 'background', text: 'abc' }],
+    ['desktop_keyboard', { action: 'hotkey', hwnd: 7777, deliveryMode: 'background', keys: ['ctrl', 's'] }],
+  ]) {
+    const bgErr = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 21, method: 'tools/call',
+      params: { name: toolName, arguments: badBgArgs },
+    });
+    assert.equal(bgErr.result.isError, true, `Must reject ${toolName} ${JSON.stringify(badBgArgs)}`);
+    assert.equal(bgErr.result.structuredContent.errorCode, 'background_delivery_unsupported');
+  }
+  assert.equal(calls.length, 0, 'All unsupported background requests must reject pre-spawn');
+
+  // Batch inherits top-level hwnd & deliveryMode and allows per-item override
+  nextResp = () => ({ ok: true, action: 'batch', requestedSteps: 3, completedSteps: 3, dispatchedEvents: 5, cursor: { x: 0, y: 0 }, results: [] });
+  await runtime.callTool('desktop_mouse', {
+    action: 'batch',
+    hwnd: 7777,
+    deliveryMode: 'background',
+    actions: [
+      { action: 'scroll', delta: -120 },
+      { action: 'type', text: 'hello' },
+      { action: 'hotkey', keys: ['ctrl', 'a'], deliveryMode: 'foreground' },
+    ],
+  });
+  const batchArgs = JSON.parse(calls[0].env.AC_CU_ARGS_JSON);
+  assert.equal(batchArgs.actions[0].hwnd, 7777);
+  assert.equal(batchArgs.actions[0].deliveryMode, 'background');
+  assert.equal(batchArgs.actions[1].hwnd, 7777);
+  assert.equal(batchArgs.actions[1].deliveryMode, 'background');
+  assert.equal(batchArgs.actions[2].deliveryMode, 'foreground');
+
+  // desktop_keyboard default deliveryMode: 'foreground' without hwnd, 'auto' with hwnd; emits PostMessageW/WM_CHAR/BuildKeyLParam
+  calls.length = 0;
+  nextResp = () => ({ ok: true, action: 'type', dispatchedEvents: 5, deliveryCertainty: 'queued_post_message', targetHwnd: 7778 });
+  await runtime.callTool('desktop_keyboard', { action: 'type', text: 'hello' });
+  assert.equal(JSON.parse(calls[0].env.AC_CU_ARGS_JSON).deliveryMode, 'foreground');
+
+  await runtime.callTool('desktop_keyboard', { action: 'type', hwnd: 7777, text: 'hello' });
+  assert.equal(JSON.parse(calls[1].env.AC_CU_ARGS_JSON).deliveryMode, 'auto');
+  assert.match(calls[1].stdin, /ResolveKeyboardTargetWindow/);
+  assert.match(calls[1].stdin, /BuildKeyLParam/);
+  assert.match(calls[1].stdin, /0x0102/);
+  assert.match(calls[1].stdin, /0x0100/);
+  assert.match(calls[1].stdin, /0x0101/);
+
+  // Expired elementToken after TTL -> uia_token_stale
+  fakeNow += 300_001;
+  const expTok = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 22, method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'click', target: { elementToken: token75 } } },
+  });
+  assert.equal(expTok.result.isError, true);
+  assert.equal(expTok.result.structuredContent.errorCode, 'uia_token_stale');
+});
+
+test('WS1: desktop_focus_window AppX/AUMID validation, StartApps script safety, and two-phase lock discipline', async t => {
+  const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-ws1-focus-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const lockPath = path.join(tmp, 'desktop-gui.lock');
+
+  const calls = [];
+  let responder = () => ({ ok: true });
+  function mockSpawn(file, args, opts) {
+    const rec = { env: { ...opts?.env }, stdin: '' };
+    calls.push(rec);
+    const child = new EventEmitter();
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin.on('data', chunk => { rec.stdin += chunk.toString('utf8'); });
+    child.stdin.on('end', () => {
+      child.stdout.write(`AC_JSON:${JSON.stringify(responder(rec))}\n`);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit('close', 0));
+    });
+    child.kill = () => {};
+    return child;
+  }
+
+  const runtime = createWindowsFullMcpRuntime({
+    fullAccess: true,
+    platform: 'win32',
+    desktopGuiLockDir: tmp,
+    desktopGuiLockTimeoutMs: 80,
+    spawn: mockSpawn,
+  });
+
+  // 1. Reject PowerShell metacharacters/wildcards in launchApp and invalid AUMIDs pre-spawn
+  for (const badLaunch of [
+    { launchApp: 'Calc*' },
+    { launchApp: 'Calc?' },
+    { launchApp: 'Calc;whoami' },
+    { launchApp: 'Calc$(id)' },
+    { launchApp: 'Calc`n' },
+    { launchApp: 'Calc|out' },
+    { launchApp: 'Calc&echo' },
+    { launchApp: 'Calc<in' },
+    { launchApp: 'Calc>out' },
+    { launchApp: 'Calc[0]' },
+    { launchApp: 'Calc{1}' },
+    { aumid: 'NoBangHere' },
+    { aumid: 'Foo..Bar!App' },
+    { aumid: '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\notepad.exe' },
+    { aumid: 'A!B C' },
+    { aumid: 'a'.repeat(250) + '!App1234' },
+    { backgroundOnly: 'yes', hwnd: 1 },
+    { includeScreenshot: 'yes', hwnd: 1 },
+  ]) {
+    const r = await runtime.handleJsonRpcMessage({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'desktop_focus_window', arguments: badLaunch },
+    });
+    assert.equal(r.result.isError, true, `Must reject ${JSON.stringify(badLaunch)}`);
+  }
+  assert.equal(calls.length, 0);
+
+  // 2. Two-phase lock discipline: hold desktop-gui.lock with live PID!
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8');
+
+  // 2a. backgroundOnly: true launches and polls completely OUTSIDE withDesktopGuiLock -> SUCCEEDS even while lock held!
+  responder = () => ({
+    ok: true,
+    launched: true,
+    focused: false,
+    backgroundOnly: true,
+    aumid: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App',
+    appName: 'Calculator',
+    hwnd: 5555,
+    title: 'Calculator',
+    processName: 'CalculatorApp',
+    bounds: { x: 0, y: 0, width: 400, height: 600 },
+    shellActivationNote: 'Windows Shell may still activate newly launched windows even when backgroundOnly is true.',
+  });
+  const bgLaunch = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'desktop_focus_window', arguments: { launchApp: 'Calculator', backgroundOnly: true } },
+  });
+  assert.equal(bgLaunch.result.isError, false);
+  assert.equal(bgLaunch.result.structuredContent.focused, false);
+  assert.equal(bgLaunch.result.structuredContent.backgroundOnly, true);
+  assert.equal(calls.length, 1);
+  const pLaunch = JSON.parse(calls[0].env.AC_CU_ARGS_JSON);
+  assert.equal(pLaunch.waitForMs, 5000); // default 5000 when launching
+  assert.match(calls[0].stdin, /Test-PolicyAllowed/);
+  assert.match(calls[0].stdin, /Get-StartApps\)/); // NO -Name parameter!
+  assert.equal(calls[0].stdin.includes('Get-StartApps -Name'), false);
+  assert.match(calls[0].stdin, /app_launch_unsupported_appid/);
+  assert.match(calls[0].stdin, /shell:AppsFolder/);
+  assert.match(calls[0].stdin, /beforeHwnds/);
+
+  // 2b. backgroundOnly: false runs Phase 1 (launch+poll) OUTSIDE lock, then hits desktop_gui_busy ONLY at Phase 2 (FocusWindow)!
+  calls.length = 0;
+  const fgBusy = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'desktop_focus_window', arguments: { aumid: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', backgroundOnly: false } },
+  });
+  assert.equal(calls.length, 1, 'Phase 1 launch+poll must execute outside withDesktopGuiLock');
+  assert.equal(fgBusy.result.isError, true);
+  assert.match(fgBusy.result.structuredContent.error, /desktop_gui_busy/);
+
+  // 2c. Release lock -> backgroundOnly: false completes BOTH Phase 1 and Phase 2 FocusWindow!
+  fs.unlinkSync(lockPath);
+  calls.length = 0;
+  let phase = 0;
+  responder = () => {
+    phase += 1;
+    if (phase === 1) {
+      return {
+        ok: true, launched: true, focused: false, backgroundOnly: false,
+        aumid: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', appName: 'Calculator',
+        hwnd: 5555, title: 'Calculator', processName: 'CalculatorApp',
+        bounds: { x: 0, y: 0, width: 400, height: 600 },
+        stateVerification: { before: { hwnd: 10, processName: 'code', titleSha256: 'a'.repeat(64) }, after: { hwnd: 10, processName: 'code', titleSha256: 'a'.repeat(64) }, foregroundChanged: false },
+        shellActivationNote: 'Windows Shell may still activate newly launched windows even when backgroundOnly is true.',
+      };
+    }
+    return {
+      ok: true, focused: true, hwnd: 5555, title: 'Calculator', processName: 'CalculatorApp',
+      bounds: { x: 0, y: 0, width: 400, height: 600 },
+      afterSnap: { hwnd: 5555, processName: 'CalculatorApp', titleSha256: 'b'.repeat(64) },
+    };
+  };
+  const fgOk = await runtime.callTool('desktop_focus_window', {
+    aumid: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App',
+    verifyState: true,
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(fgOk.launched, true);
+  assert.equal(fgOk.focused, true);
+  assert.equal(fgOk.stateVerification.foregroundChanged, true);
+  assert.match(calls[1].stdin, /FocusWindow/);
+});
+
+test('WS1: windows_status cua-driver read-only probe enforces local non-symlink paths, DO_NOT_TRACK=1, and config.json telemetryDisabled', async t => {
+  const { createWindowsFullMcpRuntime, resolveCuaDriverExecutable, readCuaDriverTelemetryDisabled } = await import('./windows-full-mcp.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-ws1-cuadriver-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. telemetryDisabled strictly from ~/.cua-driver/config.json (never hardcoded true)
+  const homeA = path.join(tmp, 'homeA');
+  fs.mkdirSync(homeA, { recursive: true });
+  assert.equal(readCuaDriverTelemetryDisabled(homeA), null);
+
+  const cfgDir = path.join(homeA, '.cua-driver');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  const cfgPath = path.join(cfgDir, 'config.json');
+  fs.writeFileSync(cfgPath, '{invalid json', 'utf8');
+  assert.equal(readCuaDriverTelemetryDisabled(homeA), null);
+
+  fs.writeFileSync(cfgPath, JSON.stringify({ telemetry_enabled: true }), 'utf8');
+  assert.equal(readCuaDriverTelemetryDisabled(homeA), false);
+
+  fs.writeFileSync(cfgPath, JSON.stringify({ telemetry_enabled: false }), 'utf8');
+  assert.equal(readCuaDriverTelemetryDisabled(homeA), true);
+
+  // 2. Rejects CWD-relative and UNC PATH entries
+  assert.equal(resolveCuaDriverExecutable({
+    platform: 'win32',
+    env: { LOCALAPPDATA: '\\\\evil\\share', USERPROFILE: '\\\\evil\\profile', PATH: '.;..\\bin;\\\\evil\\bin' },
+    homedir: homeA,
+  }), null);
+
+  // 3. Resolves verified local file in %LOCALAPPDATA%\cua-driver\cua-driver.exe and probes --version with DO_NOT_TRACK=1
+  const localApp = path.join(tmp, 'LocalApp');
+  const driverDir = path.join(localApp, 'cua-driver');
+  fs.mkdirSync(driverDir, { recursive: true });
+  const fakeExe = path.join(driverDir, 'cua-driver.exe');
+  fs.writeFileSync(fakeExe, 'fake-pe-placeholder', 'utf8');
+
+  if (process.platform === 'win32') {
+    const resolved = resolveCuaDriverExecutable({
+      platform: 'win32',
+      env: { LOCALAPPDATA: localApp, USERPROFILE: homeA, PATH: '' },
+      homedir: homeA,
+    });
+    assert.ok(resolved && resolved.toLowerCase().endsWith('cua-driver.exe'));
+
+    // Also test %USERPROFILE%\.local\bin\cua-driver.exe fallback
+    const localBin = path.join(homeA, '.local', 'bin');
+    fs.mkdirSync(localBin, { recursive: true });
+    const binExe = path.join(localBin, 'cua-driver.exe');
+    fs.writeFileSync(binExe, 'fake-pe-2', 'utf8');
+    const resolvedUser = resolveCuaDriverExecutable({
+      platform: 'win32',
+      env: { LOCALAPPDATA: path.join(tmp, 'emptyLocal'), USERPROFILE: homeA, PATH: '' },
+      homedir: homeA,
+    });
+    assert.ok(resolvedUser && resolvedUser.toLowerCase().endsWith(path.join('.local', 'bin', 'cua-driver.exe').toLowerCase()));
+
+    // Rejects symlinked/junctioned cua-driver directory
+    const juncLocal = path.join(tmp, 'JuncLocal');
+    fs.mkdirSync(juncLocal, { recursive: true });
+    const juncDriverDir = path.join(juncLocal, 'cua-driver');
+    fs.symlinkSync(driverDir, juncDriverDir, 'junction');
+    assert.equal(resolveCuaDriverExecutable({
+      platform: 'win32',
+      env: { LOCALAPPDATA: juncLocal, USERPROFILE: path.join(tmp, 'emptyHome'), PATH: '' },
+      homedir: path.join(tmp, 'emptyHome'),
+    }), null);
+
+    // Spawn check inside windows_status: DO_NOT_TRACK=1 set and secrets stripped!
+    const spawnedCalls = [];
+    function mockSpawn(file, args, opts) {
+      const rec = { file, args: [...args], env: { ...opts?.env } };
+      spawnedCalls.push(rec);
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin.on('finish', () => {
+        if (String(file).toLowerCase().endsWith('cua-driver.exe')) {
+          child.stdout.write('cua-driver 0.4.2\n');
+        } else {
+          child.stdout.write(`AC_JSON:${JSON.stringify({ desktopState: 'interactive', currentProcessElevated: false, monitorCount: 1, virtualScreen: { x: 0, y: 0, width: 1920, height: 1080 } })}\n`);
+        }
+        child.stdout.end();
+        child.stderr.end();
+        setImmediate(() => child.emit('close', 0));
+      });
+      child.kill = () => setImmediate(() => child.emit('close', null));
+      return child;
+    }
+    const runtime = createWindowsFullMcpRuntime({
+      fullAccess: true,
+      platform: 'win32',
+      env: { LOCALAPPDATA: localApp, USERPROFILE: homeA, OPENAI_ADMIN_KEY: 'sk-must-strip' },
+      homedir: homeA,
+      spawn: mockSpawn,
+    });
+    const st = await runtime.callTool('windows_status', {
+      includeSshHosts: false,
+      includeVpnAdapters: false,
+      includeDesktopReadiness: true,
+    });
+    assert.equal(st.desktopReadiness.cuaDriver.installed, true);
+    assert.equal(st.desktopReadiness.cuaDriver.version, 'cua-driver 0.4.2');
+    assert.equal(st.desktopReadiness.cuaDriver.telemetryDisabled, true);
+    const drvCall = spawnedCalls.find(c => String(c.file).toLowerCase().endsWith('cua-driver.exe'));
+    assert.ok(drvCall);
+    assert.deepEqual(drvCall.args, ['--version']);
+    assert.equal(drvCall.env.DO_NOT_TRACK, '1');
+    assert.equal(drvCall.env.OPENAI_ADMIN_KEY, undefined);
+  }
+});
+
+test('WS1 Win32 live compile: ACInputWin32 PackCoordsLParam/PackWheelWParam/BuildKeyLParam and background window_not_found', { skip: process.platform !== 'win32' }, async () => {
+  const { createWindowsFullMcpRuntime } = await import('./windows-full-mcp.mjs');
+  const runtime = createWindowsFullMcpRuntime({ fullAccess: true });
+
+  // Background mouse on invalid hwnd compiles ACInputWin32 and fails cleanly with window_not_found (never SendInput!)
+  const bgMouseMiss = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call',
+    params: { name: 'desktop_mouse', arguments: { action: 'click', hwnd: 999999999, deliveryMode: 'background', x: -120, y: -45 } },
+  });
+  assert.equal(bgMouseMiss.result.isError, true);
+  assert.equal(bgMouseMiss.result.structuredContent.errorCode, 'window_not_found');
+
+  // Background keyboard on invalid hwnd compiles ACInputWin32 and fails cleanly with window_not_found
+  const bgKbMiss = await runtime.handleJsonRpcMessage({
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'desktop_keyboard', arguments: { action: 'type', hwnd: 999999999, deliveryMode: 'background', text: 'abc' } },
+  });
+  assert.equal(bgKbMiss.result.isError, true);
+  assert.equal(bgKbMiss.result.structuredContent.errorCode, 'window_not_found');
+
+  // Direct C# PackCoordsLParam / PackWheelWParam / BuildKeyLParam bit-level verification via windows_powershell
+  const src = fs.readFileSync(SERVER_SCRIPT, 'utf8');
+  const mDiag = /const CU_DIAG_CSHARP_BODY = `([\s\S]*?)`;/.exec(src);
+  const mInp = /const CU_INPUT_CSHARP = `([\s\S]*?)`;/.exec(src);
+  assert.ok(mDiag && mInp);
+  const csCode = mInp[1].replace('${CU_DIAG_CSHARP_BODY}', mDiag[1]).replace(/ACInputWin32/g, 'ACInputWin32BitCheck');
+  const psCheck = [
+    "$code = @'",
+    csCode,
+    "'@",
+    'Add-Type -TypeDefinition $code -Language CSharp',
+    '$lpNeg = [uint32]([ACInputWin32BitCheck]::PackCoordsLParam(-120, -45).ToInt64() -band 0xFFFFFFFF)',
+    '$wpNeg = [uint32]([ACInputWin32BitCheck]::PackWheelWParam(-360).ToUInt64() -band 0xFFFFFFFF)',
+    '$wpPos = [uint32]([ACInputWin32BitCheck]::PackWheelWParam(120).ToUInt64() -band 0xFFFFFFFF)',
+    '$klDown = [uint32]([ACInputWin32BitCheck]::BuildKeyLParam(0x26, $false, $true).ToInt64() -band 0xFFFFFFFF)',
+    '$klUp = [uint32]([ACInputWin32BitCheck]::BuildKeyLParam(0x26, $true, $true).ToInt64() -band 0xFFFFFFFF)',
+    'Write-Output (@{ lpNeg = $lpNeg; wpNeg = $wpNeg; wpPos = $wpPos; klDown = $klDown; klUp = $klUp } | ConvertTo-Json -Compress)',
+  ].join('\n');
+  const bitRes = await runtime.callTool('windows_powershell', { script: psCheck, timeoutSeconds: 30 });
+  assert.equal(bitRes.exitCode, 0, bitRes.stderr);
+  const bits = JSON.parse(bitRes.stdout.trim().split(/\r?\n/).at(-1));
+  assert.equal(bits.lpNeg, (((-45 & 0xFFFF) << 16) | (-120 & 0xFFFF)) >>> 0);
+  assert.equal(bits.wpNeg, ((-360 & 0xFFFF) << 16) >>> 0);
+  assert.equal(bits.wpPos, ((120 & 0xFFFF) << 16) >>> 0);
+  assert.equal((bits.klDown & 0xFFFF), 1); // repeat count 1
+  assert.equal(((bits.klDown >>> 24) & 1), 1); // extended bit
+  assert.equal(((bits.klDown >>> 30) & 3), 0); // keydown transition/prev bits = 0
+  assert.equal(((bits.klUp >>> 30) & 3), 3); // keyup transition/prev bits = 11
 });
