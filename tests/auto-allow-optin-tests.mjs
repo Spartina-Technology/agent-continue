@@ -1302,9 +1302,28 @@ test('performance regression: heavy Dot DOM with display:contents, 1400+ buttons
     const ctx = await browser.newContext();
     const url = 'https://chatgpt.com/dots/perf-test';
     await ctx.route('**/*', route => route.fulfill({ status: 200, contentType: 'text/html', body: heavyHtml }));
+    // Compare two fresh navigations to the same synthetic document. Measure the
+    // browser's own initial frame without installing either extension script.
+    const control = await ctx.newPage();
+    await control.goto(url);
+    const baseline = await control.evaluate(async () => {
+      const start = performance.now();
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve(performance.now())));
+      const first = await nextFrame();
+      const second = await nextFrame();
+      return {
+        buttons: document.querySelectorAll('button').length,
+        firstFrameMs: Math.round(first - start),
+        secondFrameMs: Math.round(second - first),
+        paints: performance.getEntriesByType('paint').map(e => [e.name, Math.round(e.startTime - start)]),
+      };
+    });
+    console.log('Dot fixture without extension', JSON.stringify(baseline));
+    await control.close();
     const page = await ctx.newPage();
     await page.goto(url);
     const metrics = await page.evaluate(async ({ cSrc, sSrc }) => {
+      const started = performance.now();
       let styleCalls = 0;
       let rectCalls = 0;
       let firstStyleAt, lastRectAt;
@@ -1340,7 +1359,6 @@ test('performance regression: heavy Dot DOM with display:contents, 1400+ buttons
       let stopRaf = false;
       let maxGap = 0;
       let slowestFrame = 0;
-      const started = performance.now();
       let last = started;
       const ind = document.querySelector('.typing-indicator');
       let frame = 0;
@@ -1371,6 +1389,8 @@ test('performance regression: heavy Dot DOM with display:contents, 1400+ buttons
       };
     }, { cSrc: classifierSrc, sSrc: contentSrc });
 
+    console.log('Dot fixture with extension', JSON.stringify(metrics));
+    assert.equal(metrics.buttonCount, baseline.buttons);
     assert.ok(metrics.buttonCount >= 1400);
     assert.equal(metrics.acked, true, 'content.js must ACK SCAN_DIALOG_CONTEXT so pingDialogObserver does not re-inject');
     assert.ok(metrics.frames && metrics.styleCalls && metrics.rectCalls, `missing frame or DOM scan: ${JSON.stringify(metrics)}`);
