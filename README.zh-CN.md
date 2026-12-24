@@ -66,7 +66,7 @@
 | **引导安装器** | 使用 GitHub 最新正式 Release 资产，不再固定到可能尚不存在的 Bridge 标签。 |
 | **持久化启动器监督器** | Bridge 子进程首次就绪后常驻，跨子进程重启持有同一个固定版本，并转发关闭信号。首次启动失败会非零退出并交给计划任务恢复；就绪后的异常退出按有界退避重启。 |
 | **Bridge 自动更新** | 子进程就绪后 5 分钟首次检查，此后每 24 小时检查；校验精确 ZIP 与 `SHA256SUMS`，不可变暂存，并在空闲时执行 OpenAI 交接与回滚。 |
-| **运行时关闭开关** | `AC_BRIDGE_AUTO_UPDATE=0` 设置启动默认值；`auto-update-control.json` 可在不重装的情况下于运行时关闭更新。 |
+| **自动更新关闭开关（opt-out）** | Bridge 自动更新**默认开启**（就绪后 5 分钟首次检查，之后每 24 小时检查）。仅在需要禁用时，于启动前设置 `AC_BRIDGE_AUTO_UPDATE=0` 主动关闭，或写入 `auto-update-control.json` 在运行时关闭而无需重装。 |
 | **多个可见输入框** | 正常发送不再仅因页面同时可见多个编辑器而阻塞；适配器会确定性地选择主输入框、当前焦点输入框或最下方输入框。 |
 | **队列循环的未知回执** | 已证明完成派发但结果未知时，队列循环前进到下一项且不重放；重复模式以及证据缺失或不支持时仍失败关闭。 |
 | **Dot / ChatGPT 决策卡** | 按视觉从上到下顺序选择第一个通过安全判定的选项，然后为每个决策指纹发送一次去重的授权回复。 |
@@ -195,16 +195,23 @@ irm https://github.com/Spartina-Technology/agent-continue/releases/latest/downlo
 
 ## Bridge 自动更新与回滚
 
-v6.1.0 将已安装的 Windows Bridge 变为受监督、可自动更新的运行时。本节仅适用于 **Windows Bridge**；不会更新浏览器扩展，也不会刷新 ChatGPT 插件元数据。
+Windows Bridge 运行受监督的自动更新运行时，且**默认开启**（子进程就绪后 5 分钟首次检查，此后每 24 小时检查），并与浏览器扩展协同提供**统一的 24 小时扩展 + Bridge 自动更新能力**，同时保持 `--cws-pure` 零 GitHub 宿主权限不变。
 
 > [!IMPORTANT]
-> **已有 5.x 安装需要先手动升级一次。** 请显式运行 v6.1.0 安装器，以安装受信任的启动器组件与监督器。自动更新无法为旧安装引导这些组件，也不会替换 `launcher/` 下的文件。
+> **已有 5.x 安装需要先手动升级一次。** 请显式运行 v6 安装器以安装受信任的启动器组件与监督器。自动更新无法为旧安装引导这些组件，也不会替换 `launcher/` 下的文件。刷新 ChatGPT 账户中缓存的插件/工具元数据仍需在 ChatGPT 中单独执行 **Plugins → 刷新**。
+
+| 组件 / 渠道 | 更新机制与周期 | 信任与安全边界 |
+| --- | --- | --- |
+| **Windows Bridge（监督器安装）** | **默认开启：** 子进程就绪后 5 分钟首次检查，之后每 24 小时检查。 | 校验精确 Bridge ZIP 与 `SHA256SUMS`，不可变暂存，仅在空闲时热切换并支持回滚。启动前设置 `AC_BRIDGE_AUTO_UPDATE=0` 为**主动关闭（opt-out）**开关，或使用 `auto-update-control.json` 运行时关闭。 |
+| **浏览器扩展 — Chrome 应用商店版** | **Chrome 应用商店原生自动更新**（`manifest.json` 含 `update_url`）；已配对扩展同时在启动时及每 24 小时通过 `POST /ext/update-status` 查询状态。 | 商店安装由 Chrome 应用商店原生更新；扩展会自动屏蔽解包版“应用并重载”磁盘写入。 |
+| **浏览器扩展 — 解包加载（Unpacked）** | 启动时 + 每 24 小时经由 Bridge 查询 `POST /ext/update-status`，并支持单次重载更新（`POST /ext/extension-update/apply`）。 | 本机操作者需先通过 `POST /api/extension-dir` 显式登记解包目录（保存在受保护的 `extension-update-target.json` 中，绝不接受 `/ext/*` 传入路径）。校验 GitHub Release 扩展 ZIP + `SHA256SUMS`，强制严格升级（`targetVersion > installedVersion`）与浏览器风味/清单 `key` 一致（保留扩展 ID 与配对状态），备份回滚并在有消息正在发送时延后重载。 |
+| **`openai/tunnel-client`** | 上游 `openai/tunnel-client` **有意不内置自更新**。 | Bridge 缓存并在 `/api/status` 与 `/ext/update-status` 中上报 `tunnelClient` 版本漂移（`installed`、`version`、`pinnedVersion`、`outdated`），且不阻塞状态轮询。 |
 
 | 阶段 | 受信任路径 | 失败行为 |
 | --- | --- | --- |
-| 观察 | 扩展 → 回环配对/状态 → Launcher Supervisor | 扩展不能直接访问 Release 文件 |
+| 观察 | 扩展 → 回环配对/状态（`GET`/`POST /ext/update-status`）→ Bridge / Launcher Supervisor | `/ext/*` 不泄露本机原始目录路径；扩展不能直接访问 Release 文件 |
 | 运行 | Supervisor → IPC + 固定 Release → Bridge 子进程 → 官方隧道/MCP | 首次就绪后，子进程异常退出会重启同一固定 Release；首次启动失败则退出并交给计划任务恢复 |
-| 检查 | Supervisor → 最新正式 GitHub Release → Bridge ZIP + `SHA256SUMS` | 无效、歧义或不受支持的 Release 会被拒绝 |
+| 检查 | Supervisor → 最新正式 GitHub Release → Bridge ZIP + `SHA256SUMS`（同步写入 `extension-update-state.json`） | 无效、歧义或不受支持的 Release 会被拒绝 |
 | 激活 | 校验和 + ZIP + 清单验证 → 不可变暂存 → 空闲交接 | 忙碌时延迟激活并重试，不重复下载 |
 | 恢复 | 提交前失败 → 恢复之前的指针对 → 重启上一个 Release | 提交后失败会明确报告，不进行不安全的自动回滚 |
 
@@ -223,9 +230,9 @@ v6.1.0 将已安装的 Windows Bridge 变为受监督、可自动更新的运行
 - **状态保留：** 事务只变更 Release 指针与 Bridge 子进程，保留 `bridge-config.json`、令牌、PIN、工作区根目录与只读授权、隧道配置档与身份、审计日志及其他所有非 Release 状态。
 - **回滚：** 候选启动、身份或提交前隧道校验失败时，会恢复之前的指针对，并在同一端口重启上一个 Release。持久化事务日志 `upgrade-transaction.json` 会在任何子进程启动前恢复被中断的事务。提交后的失败会明确报告，但不会自动回滚，因为外部请求可能已经被接收。
 
-### 运行时关闭开关与诊断
+### 运行时关闭开关（opt-out）与诊断
 
-- **启动默认值：** 在启动监督器前设置 `AC_BRIDGE_AUTO_UPDATE=0`，可将自动更新默认关闭。
+- **默认开启与启动前关闭（opt-out）：** Bridge 自动更新**默认开启**（子进程就绪后 5 分钟首次检查，此后每 24 小时检查）。仅当你希望禁用自动更新时，在启动监督器前设置 `AC_BRIDGE_AUTO_UPDATE=0` 作为**主动关闭（opt-out）**开关。
 - **运行时关闭：** 在 Bridge 数据目录写入 `auto-update-control.json`。`generation` 是非负修订号；当前运行时只校验格式，不拒绝较低值，因此不要把它当作旧写入防护。
 
 ```json
@@ -254,11 +261,23 @@ v6.1.0 将已安装的 Windows Bridge 变为受监督、可自动更新的运行
 | **持久化交互进程** | 核心 (5) | `start_process`、`interact_with_process`、`read_process_output`、`list_processes`、`kill_process` | 支持长时编译、科研训练、交互式终端跨轮次保活。 |
 | **全盘文件操作** | 核心 (8) | `read_file`、`write_file`、`edit_file`、`create_directory`、`list_directory`、`move_file`、`stat_file`、`search_files` | 跨盘符精准读写编辑，内置敏感凭证路径护栏与可选工作区白名单。 |
 | **OpenSSH 跳板机** | 核心 (2) | `ssh_exec`、`research_ssh` | 以本地 Windows 为跳板通过 `~/.ssh/config` 操控远程 Linux/GPU 节点；支持 `fallbackJumpHosts` 仅在纯传输失败（`255` 或超时）时自动切换跳板重试（绝不重放 `1..254`），并记录脱敏 `taskId` 审计关联。 |
-| **桌面 Computer Use** | **可切换 (8)** | `desktop_screenshot`、`desktop_list_windows`、`desktop_focus_window`、`desktop_ui_tree`、`desktop_mouse`、`desktop_keyboard`、`desktop_clipboard`、`desktop_browser_open` | 返回原生 MCP `ImageContent` 屏幕截图、UIA 无障碍控件树（屏蔽密码框值）、Win32 `SendInput` 键鼠、剪贴板及已登录本地浏览器打开（仅限 `http/https`）。可在 `connect.html`、`/ui` 与 `bridge-policy.json` 实时开关。 |
+| **桌面 Computer Use** | **可切换 (8)** | `desktop_screenshot`、`desktop_list_windows`、`desktop_focus_window`、`desktop_ui_tree`、`desktop_mouse`、`desktop_keyboard`、`desktop_clipboard`、`desktop_browser_open` | 后台优先 CUA v2（`deliveryMode: 'background' \| 'auto' \| 'foreground'`、稳定控件令牌 `elementToken` `s<ver>:e<idx>`、`axtree` 与 `diffFromSnapshot`/`includeDiff` 增量差异、`includeScreenshot: false` 默认值、AppX AUMID `launchApp`/`aumid`、UIA 密码脱敏及已登录本地浏览器打开）。可在 `connect.html`、`/ui` 与 `bridge-policy.json` 实时开关。 |
+
+### Windows 后台优先 CUA v2（向 26 工具清单纯增量扩展）
+
+- **稳定 `elementToken`、紧凑 `axtree` 与增量差异（`desktop_ui_tree`）：** 支持 `format: 'tree' | 'skyshot' | 'axtree'`，内置有界 LRU 快照缓存，在三种格式下均签发稳定控件令牌 `elementToken`（`s<ver>:e<idx>`）并对密码框值严格脱敏（`[REDACTED_PASSWORD]`）。传入 `diffFromSnapshot` 或 `includeDiff: true` 仅返回同一窗口的新增/移除/变化控件。`includeScreenshot` 在 `desktop_ui_tree`、`desktop_mouse`、`desktop_keyboard` 与 `desktop_focus_window` 中默认为 `false`（按需最佳努力附带截图；注意 `CopyFromScreen` 仅截取可见屏幕像素，不读取被遮挡窗口的离屏缓冲）。
+- **后台优先输入派发（`desktop_mouse`、`desktop_mouse.batch`、`desktop_keyboard`）：** 支持 `deliveryMode: 'background' | 'auto' | 'foreground'`、顶层 `hwnd` 与 `target.elementToken`（过期或窗口不匹配的令牌会以 `uia_token_stale` 失败关闭）。在 `'background'` 模式下**严禁调用 `SendInput` 与 `SetForegroundWindow`**：符合条件的点击/赋值优先走 UIA 语义模式，否则定位最深子窗口并通过 `PostMessageW` 投递。**诚实边界说明：** Win32 `PostMessageW` 返回 `deliveryCertainty: "queued_post_message"`（仅代表消息已入队，不保证目标程序消费），且 `hotkey`（含 `desktop_keyboard` 与批处理步骤）及 `drag`（`desktop_mouse`）在 `'background'` 模式下不受支持，会以 `background_delivery_unsupported` 失败关闭而不会静默抢占焦点或鼠标。
+- **Windows 11 AppX / AUMID 启动与只读 `cua-driver` 探测：** `desktop_focus_window` 支持经严格校验的 `launchApp` 或 `aumid`（`PackageFamilyName!AppId`）以及 `backgroundOnly`（跳过 `SetForegroundWindow`；Windows Shell 仍可能激活新启动的窗口）。`windows_status({ includeDesktopReadiness: true })` 仅以只读方式探测经过校验的本机非符号链接 `cua-driver.exe`（`--version`、`DO_NOT_TRACK=1`、零网络/零自动安装），并据实从 `~/.cua-driver/config.json` 读取 `telemetryDisabled`（缺失或不可读时返回 `null`）。
+
+### OpenAI / ChatGPT 官方审批真相与设置（诚实披露）
+
+- **为何显式声明只读 `annotations` 优于省略 `annotations`：** 按 MCP 规范与 OpenAI 官方连接器文档，**省略** `annotations` 会让客户端把工具默认当作写入/破坏性/开放世界操作（`readOnlyHint: false, destructiveHint: true, openWorldHint: true`），反而触发更多确认弹窗。因此在获得授权的完整权限安装中，默认 `toolApprovalMode: 'auto'` 会在全部 26 个工具上显式声明 `{ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }`（受限/只读工作区及损坏策略仍失败关闭为 `'strict'`）。
+- **ChatGPT / Your Dot 一次性界面设置：** 如需尽可能减少确认卡片，请前往 ChatGPT **`Settings → Plugins / Connectors → Permissions → Allow all actions`**，并在**全局工作区设置**与**单个连接器条目**两处同时开启。**诚实套餐边界说明：** 个人 **Plus / Pro** 账号通常允许持久化的 *Always allow* / *Allow all actions*；而 **Business / Enterprise / Edu** 工作区可能受管理员策略限制或覆盖。
+- **始终生效的本机安全护栏：** 安装前授权与 `Allow all actions` 绝不会关闭本机防护：`bridge/mcp-security.mjs` 继续拦截 `.ssh` 私钥、浏览器 `Cookies` / `Login Data`、`.aws/credentials`、守护桥密钥以及控制/更新状态文件（`bridge-policy.json`、`bridge-config.json`、`extension-update-target.json`、`extension-update-state.json`、`auto-update-control.json`、`auto-update-state.json` 及其 `.tmp.*` 变体）；托盘 / `/ui` **物理急停开关**（`423 bridge_paused`）实时有效；扩展调度器对 CAPTCHA、密码/2FA、OAuth/登录、支付、具法律约束力的协议及向他人账号提交仍坚持人工处理（0 点击）。
 
 > [!CAUTION]
 > **连接并授权后，手动完整权限安装可让会话按所选 Windows 账户权限读写文件、执行 Shell 命令、查看及管理进程，范围不限于扩展或安装目录；这不是沙箱。** 引导只读安装仅暴露 `read_file`，不提供 Shell、SSH 或桌面工具。
-> 系统默认启用敏感路径保护（拦截 `.ssh` 私钥、浏览器 `Login Data`/`Cookies`、`.aws/credentials` 与守护桥密钥）及托盘/`/ui` 物理急停开关。启用前请阅读 [`PRIVACY.md`](PRIVACY.md) 与 [`SECURITY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/SECURITY.md)。
+> 系统默认启用敏感路径保护（拦截 `.ssh` 私钥、浏览器 `Login Data`/`Cookies`、`.aws/credentials`、守护桥密钥及 `bridge-policy.json` / `bridge-config.json` / `extension-update-target.json` / `auto-update-control.json`）及托盘/`/ui` 物理急停开关。启用前请阅读 [`PRIVACY.md`](PRIVACY.md) 与 [`SECURITY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/SECURITY.md)。
 
 ---
 

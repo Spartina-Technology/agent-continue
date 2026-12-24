@@ -66,7 +66,7 @@ Check the installed Agent Continue Windows Bridge without installing software or
 | **Guided installer** | Uses GitHub's latest formal Release assets instead of pinning a Bridge tag that may not exist. |
 | **Persistent launcher supervisor** | After the Bridge child first reports readiness, stays alive across child restarts, owns one pinned child, and forwards shutdown. A first-start failure exits nonzero for Task Scheduler recovery; post-readiness child exits restart with bounded backoff. |
 | **Bridge auto-update** | Checks five minutes after child readiness, then every 24 hours; verifies the exact ZIP and `SHA256SUMS`, stages immutably, and performs an idle OpenAI handoff with rollback. |
-| **Runtime off switch** | `AC_BRIDGE_AUTO_UPDATE=0` sets the startup default; `auto-update-control.json` disables updates at runtime without reinstalling. |
+| **Auto-update opt-out** | Bridge auto-update is **ON by default** (5 minutes after readiness, then every 24 hours). Set `AC_BRIDGE_AUTO_UPDATE=0` before launch to opt out at startup, or write `auto-update-control.json` to disable updates at runtime without reinstalling. |
 | **Multiple visible composers** | Normal sends no longer stop merely because multiple editors are visible; the adapter selects a deterministic main, active, or bottom-most composer. |
 | **Queue-loop unknown receipts** | A proven dispatched unknown advances to the next queue item without replay; repeat mode and missing or unsupported evidence remain fail-closed. |
 | **Dot / ChatGPT decision cards** | Chooses the first safety-qualified option in visual top-to-bottom order, then sends one deduplicated authorization reply per decision fingerprint. |
@@ -194,16 +194,23 @@ What the installer does:
 
 ## Bridge auto-update & rollback
 
-v6.1.0 makes the installed Windows Bridge a supervised, self-updating runtime. This section applies to the **Windows Bridge only**; it does not update the browser extension or refresh ChatGPT plugin metadata.
+The Windows Bridge runs a supervised, self-updating runtime **ON by default** (first check five minutes after child readiness, then every 24 hours), and pairs with the browser extension for **unified 24-hour Bridge + Extension update visibility** without adding GitHub host permissions to `--cws-pure`.
 
 > [!IMPORTANT]
-> **Existing 5.x installations need one manual upgrade.** Run the explicit v6.1.0 installer once to install the trusted launcher shims and supervisor. Auto-update cannot bootstrap an older installation or replace files under `launcher/`.
+> **Existing 5.x installations need one manual upgrade.** Run the explicit v6 installer once to install the trusted launcher shims and supervisor. Auto-update cannot bootstrap an older installation or replace files under `launcher/`. Refreshing ChatGPT's cached plugin/tool metadata remains a separate **Plugins → Refresh** step.
+
+| Component / Channel | Update mechanism & cadence | Trust & safety boundary |
+| --- | --- | --- |
+| **Windows Bridge (supervised)** | **ON by default:** checks 5 minutes after child readiness, then every 24 hours. | Verifies exact Bridge ZIP + `SHA256SUMS`, stages immutably, hot-swaps only while idle with rollback. Set `AC_BRIDGE_AUTO_UPDATE=0` before launch to **opt out**, or disable at runtime via `auto-update-control.json`. |
+| **Extension — Chrome Web Store** | **Native Chrome Web Store auto-update** (`manifest.json` carries `update_url`); paired extensions also poll Bridge `POST /ext/update-status` on startup and every 24 hours (`chrome.alarms`). | Store-managed installs update natively through Chrome Web Store; unpacked in-place disk apply is automatically suppressed. |
+| **Extension — Unpacked installs** | Startup + 24h Bridge-mediated check (`POST /ext/update-status`), plus optional single-reload apply (`POST /ext/extension-update/apply`). | Local operator must explicitly register the unpacked folder once via `POST /api/extension-dir` (stored in protected `extension-update-target.json`; never accepted from `/ext/*`). Verifies GitHub Release ZIP + `SHA256SUMS`, requires `targetVersion > installedVersion`, matches browser flavor + manifest `key` (preserving extension ID & pairing), swaps with backup/rollback, and defers reload while a send is in flight. |
+| **`openai/tunnel-client`** | **No built-in self-update** in upstream `openai/tunnel-client`. | Bridge caches and reports `tunnelClient` drift (`installed`, `version`, `pinnedVersion`, `outdated`) in `/api/status` and `/ext/update-status` without blocking status polls. |
 
 | Stage | Trusted path | Failure behavior |
 | --- | --- | --- |
-| Observe | Extension → loopback pairing/status → Launcher Supervisor | No direct extension access to release files |
+| Observe | Extension → loopback pairing/status (`GET`/`POST /ext/update-status`) → Bridge / Launcher Supervisor | No raw local OS paths leaked on `/ext/*`; no direct extension access to release files |
 | Run | Supervisor → IPC + pinned release → Bridge child → official tunnel/MCP | After first readiness, an unexpected child exit restarts the same pinned release; first-start failure exits for Task Scheduler recovery |
-| Check | Supervisor → latest formal GitHub Release → Bridge ZIP + `SHA256SUMS` | Invalid, ambiguous or unsupported releases are refused |
+| Check | Supervisor → latest formal GitHub Release → Bridge ZIP + `SHA256SUMS` (also syncs `extension-update-state.json`) | Invalid, ambiguous or unsupported releases are refused |
 | Activate | Checksum + ZIP + manifest verification → immutable staging → idle handoff | Busy runtime defers activation and retries without re-downloading |
 | Recover | Pre-commit failure → restore prior pointer pair → restart previous release | Post-commit failure is reported without unsafe automatic rollback |
 
@@ -222,9 +229,9 @@ v6.1.0 makes the installed Windows Bridge a supervised, self-updating runtime. T
 - **State preservation:** the transaction changes release pointers and the Bridge child only. It preserves `bridge-config.json`, tokens, PIN, workspace roots and read-only grants, tunnel profile/identity, audit logs, and all other non-release state.
 - **Rollback:** candidate startup, identity, or pre-commit tunnel failure restores the prior pointer pair and restarts the previous release on the same port. A persistent `upgrade-transaction.json` journal recovers an interrupted transaction before any child starts. Post-commit failures are reported without automatic rollback because external requests may already have been accepted.
 
-### Runtime off switch and diagnostics
+### Runtime opt-out switch and diagnostics
 
-- **Startup default:** set `AC_BRIDGE_AUTO_UPDATE=0` before launching the supervisor to disable auto-update by default.
+- **Enabled by default (opt-out at startup):** Bridge auto-update is **ON by default** (5 minutes after child readiness, then every 24 hours). Set `AC_BRIDGE_AUTO_UPDATE=0` before launching the supervisor as an **opt-out** flag if you want to disable auto-update on startup.
 - **Runtime off:** write `auto-update-control.json` in the Bridge data directory. `generation` is a non-negative revision number; the current runtime validates its format but does not reject lower values, so do not rely on it as an old-write fence.
 
 ```json
@@ -253,11 +260,23 @@ The long-lived supervisor imports only the trusted shims installed under `launch
 | **Interactive Processes** | Core (5) | `start_process`, `interact_with_process`, `read_process_output`, `list_processes`, `kill_process` | Long-running REPLs, builds, training scripts, and live terminal sessions across turns. |
 | **Full Filesystem** | Core (8) | `read_file`, `write_file`, `edit_file`, `create_directory`, `list_directory`, `move_file`, `stat_file`, `search_files` | Cross-drive file management with built-in sensitive path guard & optional workspace allowlist. |
 | **OpenSSH Jump-Host** | Core (2) | `ssh_exec`, `research_ssh` | Connects cleanly from local Windows to remote Linux/GPU clusters via `~/.ssh/config`, with bounded `fallbackJumpHosts` retry on SSH transport/connect failure (`255` or timeout only, never `1..254`) and sanitized `taskId` audit correlation. |
-| **Desktop Computer Use** | **Toggleable (8)** | `desktop_screenshot`, `desktop_list_windows`, `desktop_focus_window`, `desktop_ui_tree`, `desktop_mouse`, `desktop_keyboard`, `desktop_clipboard`, `desktop_browser_open` | Current logged-in desktop screenshots (MCP `ImageContent`), UIA accessibility tree with password redaction, Win32 `SendInput`, clipboard, and authenticated local browser opening (`http`/`https` only). Toggleable live in `connect.html`, `/ui`, & `bridge-policy.json`. |
+| **Desktop Computer Use** | **Toggleable (8)** | `desktop_screenshot`, `desktop_list_windows`, `desktop_focus_window`, `desktop_ui_tree`, `desktop_mouse`, `desktop_keyboard`, `desktop_clipboard`, `desktop_browser_open` | Background-first CUA v2 (`deliveryMode: 'background' \| 'auto' \| 'foreground'`, stable `elementToken` `s<ver>:e<idx>`, `axtree` + `diffFromSnapshot`/`includeDiff`, `includeScreenshot: false` default, AppX AUMID `launchApp`/`aumid`, UIA password redaction, and authenticated local browser open). Toggleable live in `connect.html`, `/ui`, & `bridge-policy.json`. |
+
+### Windows Background CUA v2 (Additive to the 26-Tool Surface)
+
+- **Stable `elementToken`, compact `axtree` & incremental diffs (`desktop_ui_tree`):** Supports `format: 'tree' | 'skyshot' | 'axtree'` with a bounded LRU snapshot cache minting stable `elementToken` handles (`s<ver>:e<idx>`) across all three formats and redacting password fields (`[REDACTED_PASSWORD]`). Pass `diffFromSnapshot` or `includeDiff: true` to inspect only added/removed/changed controls for the same window. `includeScreenshot` defaults to `false` across `desktop_ui_tree`, `desktop_mouse`, `desktop_keyboard`, and `desktop_focus_window` (opt-in best-effort capture; `CopyFromScreen` captures visible screen pixels rather than occluded background windows).
+- **Background-first delivery (`desktop_mouse`, `desktop_mouse.batch`, `desktop_keyboard`):** Accepts `deliveryMode: 'background' | 'auto' | 'foreground'`, top-level `hwnd`, and `target.elementToken` (stale/mismatched tokens fail closed with `uia_token_stale`). In `'background'` mode, `SendInput` and `SetForegroundWindow` are strictly forbidden: eligible clicks/value sets use scoped UIA patterns first and otherwise target the deepest child window via `PostMessageW`. **Honest limits:** Win32 `PostMessageW` returns `deliveryCertainty: "queued_post_message"` (confirming message enqueue, not guaranteed app processing), and `hotkey` (in `desktop_keyboard` and batch steps) as well as `drag` (in `desktop_mouse`) are unsupported in `'background'` mode and fail closed with `background_delivery_unsupported`.
+- **Windows 11 AppX / AUMID launch & read-only `cua-driver` probe:** `desktop_focus_window` accepts validated `launchApp` or `aumid` (`PackageFamilyName!AppId`) plus `backgroundOnly` (skips `SetForegroundWindow`; Windows Shell may still activate newly launched windows). `windows_status({ includeDesktopReadiness: true })` probes verified local non-symlink `cua-driver.exe` installations read-only (`--version`, `DO_NOT_TRACK=1`, zero auto-install/network) and reads `telemetryDisabled` strictly from `~/.cua-driver/config.json` (`null` if missing/unreadable).
+
+### OpenAI & ChatGPT Approval Setup (Honest Boundary)
+
+- **Why explicit read-only `annotations` beat omitting `annotations`:** Under the MCP specification and OpenAI connector rules, omitting `annotations` defaults tools to write/destructive/open-world (`readOnlyHint: false, destructiveHint: true, openWorldHint: true`), producing *more* approval prompts. On authorized full-access installs, default `toolApprovalMode: 'auto'` explicitly declares `{ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }` across all 26 tools (restricted/read-only workspaces and corrupt policies fail closed to `'strict'`).
+- **One-time ChatGPT / Your Dot UI setting:** For minimal interruptions, open ChatGPT **`Settings → Plugins / Connectors → Permissions → Allow all actions`** and enable it at **both** the **global** preference and the **individual connector** entry. **Honest plan boundary:** personal **Plus / Pro** accounts generally allow persistent *Always allow* / *Allow all actions*, while **Business / Enterprise / Edu** workspaces may restrict persistent auto-approval via workspace admin policy.
+- **Local guardrails that always stay on:** Pre-install consent and `Allow all actions` never disable on-device protections: `bridge/mcp-security.mjs` continues blocking `.ssh` private keys, browser `Cookies` / `Login Data`, `.aws/credentials`, Bridge auth/relay secrets, and Bridge control/update files (`bridge-policy.json`, `bridge-config.json`, `extension-update-target.json`, `extension-update-state.json`, `auto-update-control.json`, `auto-update-state.json`, plus `.tmp.*` variants); the physical Tray / `/ui` **Kill Switch** (`423 bridge_paused`) stays immediate; and extension scheduler holds remain strictly human-only (0 clicks) for CAPTCHA, password/2FA, OAuth/sign-in, payment, binding legal consent, and other-account submission.
 
 > [!CAUTION]
 > **Once connected and authorized, a manual full-access installation lets a conversation read/write files, execute shell commands and manage processes across the selected Windows account, not just the installation folder. This is not a sandbox.** Guided read-only installs expose only `read_file` and do not provide shell, SSH, or desktop tools.
-> Sensitive path protection (blocking `.ssh` private keys, browser `Login Data`/`Cookies`, `.aws/credentials`, and bridge secrets) and the physical System Tray / `/ui` Kill Switch are enabled by default. Review [`PRIVACY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md) and [`SECURITY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/SECURITY.md) before granting access.
+> Sensitive path protection (blocking `.ssh` private keys, browser `Login Data`/`Cookies`, `.aws/credentials`, Bridge secrets, and `bridge-policy.json` / `bridge-config.json` / `extension-update-target.json` / `auto-update-control.json`) and the physical System Tray / `/ui` Kill Switch are enabled by default. Review [`PRIVACY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md) and [`SECURITY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/SECURITY.md) before granting access.
 
 ---
 

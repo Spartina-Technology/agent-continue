@@ -437,19 +437,47 @@ export function reconcileTunnelProcesses({
   };
 }
 
+export const MIN_SUPPORTED_NODE_VERSION = '22.13.0';
+
 export function parseSemverTuple(text) {
-  const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(text || ''));
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  if (typeof text !== 'string') return null;
+  const m = /(\d+)\.(\d+)\.(\d+)/.exec(text);
+  if (!m) return null;
+  const tuple = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return tuple.every(n => Number.isSafeInteger(n) && n >= 0) ? tuple : null;
+}
+
+function parseStrictSemver(text) {
+  if (typeof text !== 'string') return null;
+  const m = /^\s*[vV]?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(text);
+  if (!m) return null;
+  const tuple = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (!tuple.every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+  return { tuple, prerelease: m[4] || '' };
+}
+
+function isValidSemverTuple(value) {
+  return Array.isArray(value) && value.length === 3 && value.every(n => Number.isSafeInteger(n) && n >= 0);
 }
 
 export function compareSemver(a, b) {
-  const ta = Array.isArray(a) ? a : parseSemverTuple(a);
-  const tb = Array.isArray(b) ? b : parseSemverTuple(b);
+  const ta = isValidSemverTuple(a) ? a : parseSemverTuple(a);
+  const tb = isValidSemverTuple(b) ? b : parseSemverTuple(b);
   if (!ta || !tb) return 0;
   for (let i = 0; i < 3; i++) {
     if (ta[i] !== tb[i]) return ta[i] > tb[i] ? 1 : -1;
   }
   return 0;
+}
+
+export function isSupportedNodeVersion(v, min = MIN_SUPPORTED_NODE_VERSION) {
+  const parsed = parseStrictSemver(v);
+  const minParsed = parseStrictSemver(min);
+  if (!parsed || !minParsed) return false;
+  const cmp = compareSemver(parsed.tuple, minParsed.tuple);
+  if (cmp !== 0) return cmp > 0;
+  if (parsed.prerelease && !minParsed.prerelease) return false;
+  return true;
 }
 
 export function parseTunnelClientVersion(exePath, runSpawnSync = spawnSync) {
@@ -804,8 +832,10 @@ export async function ensureTunnelForKey(options = {}) {
 export function detectEnvironment(options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const platform = options.platform ?? process.platform;
-  const nodeVersion = process.versions.node;
-  const nodeOk = Number(nodeVersion.split('.')[0]) >= 20;
+  const nodeVersion = Object.prototype.hasOwnProperty.call(options, 'nodeVersion') && options.nodeVersion !== undefined
+    ? options.nodeVersion
+    : process.versions.node;
+  const nodeOk = isSupportedNodeVersion(nodeVersion, MIN_SUPPORTED_NODE_VERSION);
 
   let sshPath = null;
   try {
@@ -2551,12 +2581,15 @@ export async function runOneClickSetupAndHeal(options = {}) {
 
   // Step 1: Environment check
   const envInfo = detectEnvironment(options);
+  const formattedNodeVersion = typeof envInfo.nodeVersion === 'string' && envInfo.nodeVersion.trim()
+    ? `v${envInfo.nodeVersion.trim().replace(/^v/i, '')}`
+    : '(unknown)';
   steps.push({
     id: 'env',
     title: 'Environment Check',
     titleZh: '本机环境检查',
     status: envInfo.nodeOk && envInfo.powershellOk ? 'pass' : 'fail',
-    detail: `Node v${envInfo.nodeVersion} · PowerShell ${envInfo.powershellOk ? 'OK' : 'Missing'} · OpenSSH ${envInfo.sshAvailable ? 'Ready' : 'Optional'}`,
+    detail: `Node ${formattedNodeVersion}${envInfo.nodeOk ? '' : ` (requires >= ${MIN_SUPPORTED_NODE_VERSION})`} · PowerShell ${envInfo.powershellOk ? 'OK' : 'Missing'} · OpenSSH ${envInfo.sshAvailable ? 'Ready' : 'Optional'}`,
   });
 
   // Step 2: Official tunnel-client v0.0.22 auto-install / upgrade

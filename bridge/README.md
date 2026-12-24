@@ -85,7 +85,7 @@ Open the extension's **Connect this computer** full-tab flow (or `http://127.0.0
 
 ---
 
-## v6 supervisor and auto-update
+## v6 supervisor, unified 24h auto-update & `tunnel-client` drift
 
 The v6 installer starts `bridge-launcher.mjs start --supervisor`. After the
 Bridge child first reports readiness, the supervisor stays alive across child
@@ -95,23 +95,48 @@ backoff. Existing 5.x installations require one explicit v6 installer run before
 this capability is available; auto-update never replaces trusted files under
 `launcher/`.
 
-The updater checks the latest formal GitHub Release five minutes after child
-readiness and every 24 hours thereafter. It downloads only the Bridge ZIP and
-`SHA256SUMS`, verifies the unique checksum and strict ZIP entry policy, stages an
-immutable release, validates Bridge/MCP/manifest labels and release policy, and
-switches only while the Bridge is idle. Same-major updates are automatic;
-cross-major updates require explicit candidate policy. Candidate admission stays
-closed until authenticated OpenAI tunnel readiness and commit.
+**Bridge auto-update is ON by default.** The updater checks the latest formal
+GitHub Release five minutes after child readiness and every 24 hours thereafter.
+It downloads only the Bridge ZIP and `SHA256SUMS`, verifies the unique checksum
+and strict ZIP entry policy, stages an immutable release, validates
+Bridge/MCP/manifest labels and release policy, and switches only while the
+Bridge is idle. Same-major updates are automatic; cross-major updates require
+explicit candidate policy. Candidate admission stays closed until authenticated
+OpenAI tunnel readiness and commit.
 
 `auto-update-state.json` contains sanitized status, `auto-update-events.jsonl` is
-append-only, and `upgrade-transaction.json` recovers interrupted handoffs. Set
-`AC_BRIDGE_AUTO_UPDATE=0` before supervisor launch for the startup default, or
-write `auto-update-control.json` with `{ "schemaVersion": 1, "disabled": true,
-"generation": 1 }` in the Bridge data directory to disable at runtime.
-`generation` is a non-negative revision number; the current runtime validates its
-format but does not reject lower values. See the root
+append-only, and `upgrade-transaction.json` recovers interrupted handoffs. To
+**opt out** of auto-update before supervisor launch, set
+`AC_BRIDGE_AUTO_UPDATE=0`, or write `auto-update-control.json` with
+`{ "schemaVersion": 1, "disabled": true, "generation": 1 }` in the Bridge data
+directory to disable updates at runtime. `generation` is a non-negative revision
+number; the current runtime validates its format but does not reject lower
+values.
+
+**Unified Extension + Bridge 24h auto-update & `tunnel-client` drift:**
+- **Extension status endpoints (`GET /ext/update-status`, `POST /ext/update-status`):** Paired extensions poll on startup and every 24 hours (`chrome.alarms`) over loopback without adding GitHub host permissions to `--cws-pure`. `GET /ext/update-status` is strictly read-only; `POST /ext/update-status` supports bounded refresh (rate-limited, paused-aware `423`). Both return `{ bridge, extension, extensionDirRegistered, canAutoApply, tunnelClient }` without ever leaking raw local OS directory paths to `/ext/*`. Local operators can also trigger a bounded refresh via `POST /api/update-check`.
+- **Store vs. Unpacked single-reload update (`GET`/`POST /api/extension-dir`, `POST /ext/extension-update/apply`):** Chrome Web Store installs (`manifest.json` includes `update_url`) update natively via the Store, and unpacked disk apply is suppressed automatically. For unpacked installs, the local operator registers the permanent unpacked directory once via `POST /api/extension-dir` (validated non-symlink, non-`.git`, outside `dataDir`, containing valid Agent Continue MV3 sentinel files, persisted in protected `extension-update-target.json`). Clicking **Apply & Reload** calls `POST /ext/extension-update/apply` (ignoring any caller-supplied path or version), verifies the latest GitHub Release extension ZIP + `SHA256SUMS`, enforces `targetVersion > installedVersion` plus browser flavor (`chromium` / `firefox`) and manifest `key` equality (preserving extension ID, `chrome.storage.local`, and pairing), swaps with backup/rollback, and completes with a single extension reload (deferred if a prompt send is active).
+- **`openai/tunnel-client` drift telemetry:** Upstream `openai/tunnel-client` intentionally has **no built-in self-update**. The Bridge caches `parseTunnelClientVersion` (keyed by `{ path, mtimeMs, size }` with 5-minute TTL so `/api/status` polls never block the event loop) and surfaces `officialProfile.tunnelClient` (`installed`, `version`, `pinnedVersion`, `outdated`) via `/api/status` and `/ext/update-status`.
+
+See the root
 [Bridge auto-update & rollback](../README.md#bridge-auto-update--rollback)
 section for the complete trust and recovery model.
+
+---
+
+## OpenAI official approval truth & Windows Background CUA v2
+
+### OpenAI / ChatGPT approval behavior
+
+- **Explicit read-only `annotations` vs. omitting `annotations`:** Both the MCP specification and OpenAI connector documentation default omitted `annotations` to write/destructive/open-world (`readOnlyHint: false, destructiveHint: true, openWorldHint: true`), increasing confirmation prompts. On authorized full-access installs, `toolApprovalMode: 'auto'` explicitly emits `{ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }` across all 26 tools (restricted/read-only workspaces and corrupt policies fail closed to `'strict'`).
+- **ChatGPT / Your Dot one-time UI setting:** Open **`Settings → Plugins / Connectors → Permissions → Allow all actions`** and enable it in **both** the **global** workspace setting and the **individual connector** entry. **Honest plan limit:** personal **Plus / Pro** accounts generally allow persistent *Always allow* / *Allow all actions*, while **Business / Enterprise / Edu** workspaces may restrict persistent auto-approval via admin policy.
+- **On-device protections remain active:** Neither `toolApprovalMode: 'auto'` nor `Allow all actions` weakens `bridge/mcp-security.mjs` path/env guards, the physical System Tray / `/ui` Kill Switch (`423 bridge_paused`), or extension scheduler human-only holds (CAPTCHA, password/2FA, OAuth/sign-in, payment, binding legal consent, other-account submission).
+
+### Windows Background CUA v2 (`windows-full-mcp.mjs`, additive to 26 tools)
+
+- **`desktop_ui_tree`:** Supports `format: 'tree' | 'skyshot' | 'axtree'`, minting stable `elementToken` handles (`s<ver>:e<idx>`) from a bounded LRU snapshot cache across all three formats with `[REDACTED_PASSWORD]` redaction, plus `diffFromSnapshot` / `includeDiff` incremental control diffs and `includeScreenshot: false` default (`CopyFromScreen` captures visible screen pixels, not occluded background windows).
+- **`desktop_mouse`, `desktop_mouse.batch` & `desktop_keyboard`:** Accept `deliveryMode: 'background' | 'auto' | 'foreground'`, top-level `hwnd`, and `target.elementToken` (stale/mismatched tokens fail closed with `uia_token_stale`). In `'background'` mode, `SendInput` and `SetForegroundWindow` are strictly forbidden: eligible clicks/value sets use scoped UIA patterns first and otherwise post to the deepest child window via `PostMessageW`. **Honest limits:** `PostMessageW` reports `deliveryCertainty: "queued_post_message"` (message enqueued, not guaranteed consumed by the target app), and `hotkey` (keyboard & batch) plus `drag` (mouse) are unsupported in `'background'` mode (`errorCode: "background_delivery_unsupported"`).
+- **`desktop_focus_window` & `windows_status`:** `desktop_focus_window` adds validated Windows 11 AppX / AUMID launch (`launchApp` / `aumid` + `backgroundOnly`, noting Windows Shell may still activate newly launched windows). `windows_status({ includeDesktopReadiness: true })` probes verified local non-symlink `cua-driver.exe` installations read-only (`--version`, `DO_NOT_TRACK=1`, zero auto-install/network) and reads `telemetryDisabled` strictly from `~/.cua-driver/config.json` (`null` when missing/unreadable).
 
 ---
 
@@ -306,5 +331,5 @@ authorization. Check `nextStep` separately before making a read-only call.
 - **OAuth 2.1 + PKCE (`S256`)** with RFC 9728 / 8414 / 7591 discovery, RFC 9207 `iss`, `client_secret_basic` support, null-prototype token maps (`Object.hasOwn`), 10-attempt PIN brute-force lockout (`429`), and Operator PIN consent gate.
 - **Strict Loopback Control Plane**: `/ui`, `/api/*`, and `/ext/*` reject any request carrying proxy headers (`Cf-Connecting-Ip`, `Cf-Ray`, `X-Forwarded-For`, `X-Forwarded-Host`, `Tailscale-User-Login`, `X-Agent-Continue-Relay`, etc.) or non-loopback `Host` with `403`. `/ext/reveal-secrets` requires paired extension origin/token, returns `Cache-Control: no-store`, and writes an audit record.
 - **Physical Kill Switch & Fail-Closed Revoke**: 1-click **Pause Remote Access** blocks all remote `tools/call` invocations; **Revoke All** revokes extension + OAuth tokens, rotates static Bearer, stops the public HTTPS endpoint, and deletes both `cloudflared-token.txt` and `worker-relay-secret.txt`.
-- **Sensitive Path & Env Protection (On by Default)**: Blocks reads/writes against `.ssh` private keys, browser `Login Data`/`Cookies`, `.aws/credentials`, and bridge secrets (`oauth-state.json`, `operator-pin.txt`, `bearer-token.txt`, `cloudflared-token.txt`, `worker-relay-secret.txt`, `local-control-token.txt`, `extension-tokens.json`, `extension-pairing.json`, `secrets/`), and strips `TUNNEL_*` / `CLOUDFLARED_TOKEN` / `RELAY_SECRET` / `AC_RELAY_SECRET` from child shells (`-WorkspaceOnly -Workspace "D:\MyProject"` optional).
+- **Sensitive Path & Env Protection (On by Default)**: Blocks reads/writes against `.ssh` private keys, browser `Login Data`/`Cookies`, `.aws/credentials`, bridge secrets (`oauth-state.json`, `operator-pin.txt`, `bearer-token.txt`, `cloudflared-token.txt`, `worker-relay-secret.txt`, `local-control-token.txt`, `extension-tokens.json`, `extension-pairing.json`, `secrets/`), and Bridge control/policy/update files (`bridge-policy.json`, `bridge-config.json`, `extension-update-target.json`, `extension-update-state.json`, `auto-update-control.json`, `auto-update-state.json`, plus `.tmp.*` variants), and strips `TUNNEL_*` / `CLOUDFLARED_TOKEN` / `RELAY_SECRET` / `AC_RELAY_SECRET` from child shells (`-WorkspaceOnly -Workspace "D:\MyProject"` optional).
 - **Sanitized Audit Log**: Every call is recorded to `%LOCALAPPDATA%\AgentContinueBridge\audit.jsonl` with secrets redacted.
