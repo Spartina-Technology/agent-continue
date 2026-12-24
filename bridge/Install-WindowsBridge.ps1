@@ -455,7 +455,10 @@ function Test-NodeBinaryVersion {
   param([string]$ExePath)
   if (-not $ExePath -or -not (Test-Path -LiteralPath $ExePath)) { return $false }
   try {
-    $verStr = (& $ExePath -p "process.versions.node" 2>$null | Select-Object -First 1)
+    # Windows PowerShell can terminate the probe early when Select-Object stops reading.
+    $lines = @(& $ExePath -p "process.versions.node" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $lines.Count -ne 1) { return $false }
+    $verStr = $lines[0]
     $parsed = $null
     return ([version]::TryParse([string]$verStr, [ref]$parsed) -and $parsed -ge [version]'22.13.0')
   } catch { return $false }
