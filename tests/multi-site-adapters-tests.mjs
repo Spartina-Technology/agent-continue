@@ -721,6 +721,26 @@ test('Playwright Anthropic Claude fixture: ProseMirror fieldset, ordinal turn ke
   }
 });
 
+// The observer debounces mutations for 500 ms, then runs in an idle callback.
+// Functional assertions need the event, not a guess about Chromium's first paint.
+async function waitForObservation(page, type) {
+  await page.waitForFunction(expected => window.__ipcMessages.includes(expected), type, { timeout: 5000 });
+}
+
+async function startObservedPage(page, contentScript) {
+  await page.evaluate(() => {
+    const classify = window.__agentContinueClassifyDialog;
+    window.__scanCount = 0;
+    window.__agentContinueClassifyDialog = (...args) => {
+      const result = classify(...args);
+      window.__scanCount++;
+      return result;
+    };
+  });
+  await page.addScriptTag({ content: contentScript });
+  await page.waitForFunction(() => window.__scanCount > 0, null, { timeout: 5000 });
+}
+
 test('Playwright content.js observer: wakes on Gemini MDC card & mid-stream Claude tool-use-approval, suppresses disabled MDC & ql-editor noise, blocks non-Dot takeover', async () => {
   const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
   const contentScript = fs.readFileSync(path.join(root, 'content.js'), 'utf8');
@@ -741,8 +761,7 @@ test('Playwright content.js observer: wakes on Gemini MDC card & mid-stream Clau
     });
     await gemPage.goto('https://gemini.google.com/app/obs1');
     await gemPage.addScriptTag({ content: classifierScript });
-    await gemPage.addScriptTag({ content: contentScript });
-    await gemPage.waitForTimeout(250);
+    await startObservedPage(gemPage, contentScript);
     assert.equal((await gemPage.evaluate(() => window.__ipcMessages)).includes('TAKEOVER_PROMPT_OBSERVED'), false, 'Gemini must never emit TAKEOVER_PROMPT_OBSERVED');
 
     await gemPage.evaluate(() => {
@@ -750,15 +769,18 @@ test('Playwright content.js observer: wakes on Gemini MDC card & mid-stream Clau
       card.innerHTML = '<p>Let Gemini use filesystem?</p><button><span><span><span><span><span>Don\'t allow</span></span></span></span></span></button><button id="gem-allow"><span><span><span><span><span>Allow once</span></span></span></span></span></button>';
       document.getElementById('m').appendChild(card);
     });
-    await gemPage.waitForTimeout(350);
+    await waitForObservation(gemPage, 'ROUTINE_APPROVAL_OBSERVED');
     assert.equal((await gemPage.evaluate(() => window.__ipcMessages)).includes('ROUTINE_APPROVAL_OBSERVED'), true);
+    assert.equal((await gemPage.evaluate(() => window.__ipcMessages)).includes('TAKEOVER_PROMPT_OBSERVED'), false);
 
-    await gemPage.evaluate(() => {
+    const beforeDisabled = await gemPage.evaluate(() => {
       window.__ipcMessages = [];
       document.querySelectorAll('remy-confirmation-card-v2 button').forEach(b => b.classList.add('mat-mdc-button-disabled'));
       document.querySelector('.ql-editor').textContent = 'typing noise';
+      return window.__scanCount;
     });
-    await gemPage.waitForTimeout(350);
+    // Don't let a negative assertion pass before the changed DOM has been read.
+    await gemPage.waitForFunction(n => window.__scanCount > n, beforeDisabled, { timeout: 12000 });
     assert.equal((await gemPage.evaluate(() => window.__ipcMessages)).includes('ROUTINE_APPROVAL_OBSERVED'), false, 'disabled MDC card & ql-editor typing must not wake');
     await gemCtx.close();
 
@@ -776,15 +798,14 @@ test('Playwright content.js observer: wakes on Gemini MDC card & mid-stream Clau
     });
     await cldPage.goto('https://claude.ai/chat/obs2');
     await cldPage.addScriptTag({ content: classifierScript });
-    await cldPage.addScriptTag({ content: contentScript });
-    await cldPage.waitForTimeout(200);
+    await startObservedPage(cldPage, contentScript);
     await cldPage.evaluate(() => {
       const approval = document.createElement('div');
       approval.setAttribute('data-testid', 'tool-use-approval');
       approval.innerHTML = '<p>Allow Claude to use windows_powershell?</p><button>Deny</button><button>Allow once</button>';
       document.querySelector('[data-is-streaming="true"]').appendChild(approval);
     });
-    await cldPage.waitForTimeout(350);
+    await waitForObservation(cldPage, 'ROUTINE_APPROVAL_OBSERVED');
     assert.equal((await cldPage.evaluate(() => window.__ipcMessages)).includes('ROUTINE_APPROVAL_OBSERVED'), true, 'mid-stream tool-use-approval inside [data-is-streaming="true"] must wake observer');
     await cldCtx.close();
   } finally {
@@ -1028,7 +1049,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
     await page.goto('https://chatgpt.com/c/v610-observer-card');
     await page.addScriptTag({ content: classifierScript });
     await page.addScriptTag({ content: contentScript });
-    await page.waitForTimeout(750);
+    await waitForObservation(page, 'DECISION_CARD_OBSERVED');
     const msgs1 = await page.evaluate(() => [...window.__ipcMessages]);
     assert.equal(msgs1.includes('DECISION_CARD_OBSERVED'), true, 'standalone sibling card after lastUserTurn with no assistant turn must emit DECISION_CARD_OBSERVED: ' + JSON.stringify(msgs1));
     assert.equal(msgs1.includes('TAKEOVER_PROMPT_OBSERVED'), false, 'ordinary ChatGPT must never emit TAKEOVER_PROMPT_OBSERVED');
@@ -1044,7 +1065,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
       document.body.appendChild(dlg);
       for (const fn of window.__onMsg) fn({ type: 'SCAN_DIALOG_CONTEXT', reset: true }, { id: 'obs-chatgpt' }, () => {});
     });
-    await page.waitForTimeout(250);
+    await waitForObservation(page, 'ROUTINE_APPROVAL_OBSERVED');
     const msgs2 = await page.evaluate(() => [...window.__ipcMessages]);
     assert.equal(msgs2.includes('ROUTINE_APPROVAL_OBSERVED'), true, 'Allow your dot + MCP dialog must wake ROUTINE_APPROVAL_OBSERVED: ' + JSON.stringify(msgs2));
     assert.equal(msgs2.includes('DIALOG_EXCEPTION'), false, 'Allow your dot + MCP dialog must never emit DIALOG_EXCEPTION');
