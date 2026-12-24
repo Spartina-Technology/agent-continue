@@ -278,4 +278,13 @@ export default {
   '检测到决策卡仍处于阻塞状态，准备发送提示词授权回复。': 'Decision card remains blocked; preparing prompt-authorized reply.',
   '检测到无法点击的工具授权请求，准备发送全自动始终允许回复。': 'Unclickable tool request detected; preparing full auto-approval Always allow reply.',
   '检测到会话过期，任务保持启用，将在下一周期重试。': 'Session expired; keeping task enabled and retrying on the next interval.',
+  '最多同时管理 8 个并行任务；请先移除不再使用的任务。': 'Up to 8 parallel tasks are supported. Remove an unused task first.',
+  '已开始，正在立即检查并处理待确认提示。': 'Started; immediately checking and handling the pending confirmation prompt.',
+  'Agent Continue — {0}/{1} 个任务运行中': 'Agent Continue — {0}/{1} running',
+  'Agent Continue — {0}/{1} 个任务运行中，{2} 个待检查': 'Agent Continue — {0}/{1} running, {2} need check',
+  '已暂停全部任务；后续定时发送已停止。': 'All tasks paused; future scheduled sends have stopped.',
+  '已移除任务。': 'Task removed.',
+  '任务未找到或已移除。': 'Task not found or already removed.',
+  '未找到与该任务匹配的打开标签页。': 'No open tab matches this task.',
+  '目标任务标签页当前地址不匹配。': 'The target tab URL does not match this task.',
 };
