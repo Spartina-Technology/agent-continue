@@ -527,7 +527,11 @@
   }
   function getAssistantScanNodes(scanCache = null) {
     if (scanCache && scanCache.assistantScanNodes !== undefined) return scanCache.assistantScanNodes;
-    const raw = document.querySelectorAll(assistantTurnScanSelector);
+    const mainEl = typeof document.querySelector === 'function' ? document.querySelector('main') : null;
+    const mainRaw = mainEl && typeof mainEl.querySelectorAll === 'function'
+      ? mainEl.querySelectorAll(assistantTurnScanSelector)
+      : null;
+    const raw = (mainRaw && mainRaw.length > 0) ? mainRaw : document.querySelectorAll(assistantTurnScanSelector);
     if (scanCache) scanCache.assistantScanNodes = raw;
     return raw;
   }
@@ -1677,7 +1681,9 @@
   const getMinScanGapMs = () => {
     const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const baseGap = isHidden ? 15000 : 2000;
-    const maxGap = isHidden ? 30000 : 10000;
+    const maxGap = lastScanDurationMs > 50
+      ? (isHidden ? 60000 : 30000)
+      : (isHidden ? 30000 : 10000);
     return lastScanDurationMs > 50 ? Math.min(maxGap, Math.max(baseGap, Math.round(lastScanDurationMs * 40))) : baseGap;
   };
   let lastKind = null;
