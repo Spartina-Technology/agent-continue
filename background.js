@@ -6723,7 +6723,18 @@ chrome.alarms.onAlarm.addListener(alarm => {
   }
   if (alarm.name !== ALARM_NAME) return;
   const version = globalEpoch;
-  ensureInitialized().then(() => drainDueTasks(version)).catch(() => undefined);
+  ensureInitialized().then(async () => {
+    // A periodic alarm can arrive after Pause cleared the previous one.
+    // Serialize the fresh check with Start/Resume so a sibling keeps its timer.
+    const active = await transact(async () => {
+      if (version !== globalEpoch) return false;
+      const tasks = await getTasks();
+      if (Object.values(tasks).some(task => task?.enabled === true)) return true;
+      await chrome.alarms.clear(ALARM_NAME);
+      return false;
+    });
+    if (active) await drainDueTasks(version);
+  }).catch(() => undefined);
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   clearVerifiedTopDocument(tabId);
