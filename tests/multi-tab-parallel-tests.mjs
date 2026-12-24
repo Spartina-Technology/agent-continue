@@ -208,6 +208,23 @@ async function createHarness(seed = {}) {
   return h;
 }
 
+test('a late periodic heartbeat after PAUSE clears itself without dispatching', async () => {
+  const h = await createHarness();
+  const start = await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Late heartbeat', intervalMinutes: 10, keepAwake: false } });
+  assert.equal(start.ok, true);
+  const paused = await h.message({ type: 'PAUSE' });
+  assert.equal(paused.ok, true);
+  assert.equal(paused.job.enabled, false);
+  const name = 'agent-continue-heartbeat';
+  assert.equal(h.state.alarms.has(name), false);
+  const before = h.sends().length;
+  h.state.alarms.set(name, { name, scheduledTime: Date.now(), periodInMinutes: 1 });
+  h.fireAlarm(name);
+  await until(() => !h.state.alarms.has(name), 'clear late heartbeat');
+  assert.equal(h.sends().length, before);
+});
+
 test('parallel START on two origins keeps both active, preserves config, and isolates PAUSE_TASK', async () => {
   const h = await createHarness();
   const baseConfig = { prompt: 'BASE_DRAFT', intervalMinutes: 5 };

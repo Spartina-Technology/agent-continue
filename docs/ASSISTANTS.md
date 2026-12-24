@@ -1,6 +1,12 @@
-# Multi-Assistant Connector & Browser Scheduler Hub (`v5.13.0`)
+# Browser scheduling and assistant connections in v6.3.0
 
-Agent Continue (`v5.13.0`) keeps **OpenAI Official Managed Tunnel** as the zero-CF, zero-URL default for **single-org ChatGPT / Your Dot** (`sk-admin-...`) while requiring **Node.js >= 22.13.0** on Windows Bridge and combining:
+To schedule browser prompts, bind an existing chat in the extension. A profile can bind up to eight tabs. Up to three scheduled dispatches can run at once. ChatGPT and Your Dot share an origin, so the scheduler spaces their attempts by 1.2 seconds. [See the five-chat example](ENGINEERING-BLOG.md) or [inspect the selection logic](../task-pool.js).
+
+For local tools, install the Windows Bridge separately and [verify a read from each client](../bridge/README.md#workspace-read-check). Browser site access alone grants no desktop access.
+
+## Connection options
+
+Agent Continue keeps **OpenAI Official Managed Tunnel** as the zero-CF, zero-URL default for **single-org ChatGPT / Your Dot** (`sk-admin-...`) while requiring **Node.js >= 22.13.0** on Windows Bridge and combining:
 1. An opt-in **Public HTTPS MCP + OAuth 2.1 (`PKCE S256`) Hub** in `connect.html` & `/ui` defaulting to **`tailscale-funnel`** (Zero Cloudflare, Zero API Key, permanent `https://<pc>.ts.net/mcp` across multi-account ChatGPT `Server URL + OAuth`, Gemini, and Claude), plus **[1-Click Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay)** (`cloudflare-worker`, supporting MCP `2026-07-28` `server/discover` + `Mcp-Method`/`Mcp-Name` headers), **Zero-Account Quick Tunnel**, and **Standby Auto-Failover**.
 2. **Runtime Optional-Host Browser Scheduler & Hardened Consent Adapters** in the extension for existing **Google Gemini** (`https://gemini.google.com/app/...`, paired Deny+Allow controls inside `<remy-confirmation-card*>` & `.gem-banner-container`) and **Anthropic Claude** (`https://claude.ai/chat/...`) alongside `https://chatgpt.com/*` — while keeping install-time `host_permissions` strictly `["https://chatgpt.com/*"]` and Dot takeover delegation strictly isolated to `chatgpt.com/dots/*`.
 3. **Programmatic Host Scope Matrix (`HOST_SUPPORT_MATRIX`), Universal `taskId` Re-Queryability & Reversible `create_only` Delivery** (`config.js`, `bridge/mcp-security.mjs`, `native/desktop-commander/windows-full-mcp.mjs`, `bridge/streamable-http-server.mjs`, [`FORGE-INTERFACE.md`](FORGE-INTERFACE.md)).

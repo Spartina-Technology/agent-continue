@@ -1,10 +1,26 @@
-# 构建 Agent Continue v5.13.0：六层验证模型、MCP 联邦网关、Windows CUA 升级与 OS 持久控制平面
+# Agent Continue v6.3.0 如何调度多个对话并验证本机访问
 
 **语言版本：** [English](ENGINEERING-BLOG.md) · **简体中文** · [网页交互版](https://1235357.github.io/agent-continue-blog.html) · [项目主页 README](../README.zh-CN.md) · [L1–L6 排障矩阵](TROUBLESHOOTING.md)
 
 ---
 
-在真实的长时 AI 编码与科研工作流中，自动化助手往往卡在两件看似平庸却致命的小事上：浏览器后台标签页进入休眠或被复杂决策/确认框阻断，以及本机 MCP 守护桥在端口冲突、Windows 重启、Fake-IP 虚拟网卡规则、单条 SSH 路径中断或未受控的 `stdio` 子进程调用后静默失效或显示假绿连接。**Agent Continue v5.13.0** 将两者收束为同一套可分层验证的工程体系：带 Fail-Closed Layer-3 自动解阻与双态监控的 Manifest V3 后台调度扩展（**Product A**），以及系统级常驻、支持 `L1–L6` 在线自检、多浏览器批量配对、可选局域网 MCP 联邦与多跳 SSH 容错的 Windows + OpenSSH MCP 守护桥（**Product B**）。
+调度器显示“运行中”，某个对话却迟迟没有新消息。此时先看这个标签页是否轮到执行。如果消息已经送达，助手却读不到文件，再检查可选的 Windows Bridge。两种故障需要的证据不同。
+
+## 为什么排在第二位的对话要等？
+
+[调度测试](../tests/task-pool-tests.mjs)让五个对话同时处于到期状态。三个位置都空着。按到期顺序排在最前面的两个对话都在 `chatgpt.com`。[选择函数](../task-pool.js)选中第一个后，会为这个来源保留本批唯一的位置。接下来选中的是 Gemini 和 Claude。排在最后的 Your Dot 也在 `chatgpt.com`，因此要和第二个对话一起等。
+
+![五个到期任务中，首批选中三个来源各异的对话](figures/agent-continue-scheduler.svg)
+
+同一浏览器配置文件最多绑定八个标签页。[后台调度器](../background.js)对到期任务最多同时发起三次调度，同源间隔为 1.2 秒。假设 0.5 秒前刚调度过同源任务，即使有空位，也还得等至少 0.7 秒。测试验证了这段等待时间。实际启动时间还受浏览器唤醒影响，消息是否送达则要看原对话。
+
+## 如何确认助手读到了文件？
+
+先查看 Bridge 的 L1–L6 自检，定位本机哪一步失败。再按[工作区读取流程](../bridge/README.md#workspace-read-check)，在一个已授权目录内生成临时标记，让目标客户端读取一次，在本机比对返回值。ChatGPT 和 Dot 要分别验证。匹配的标记只证明这次读取成功，写入权限和重启恢复仍需各自验证。
+
+## 从 v5.13.0 回看系统设计
+
+下文保留 v5.13.0 的五个历史设计阶段及当时的版本示例。配图反映 v6.3.0 的实现。安装包和升级流程请查阅[发布记录](../CHANGELOG.md)和[当前安装指南](../README.zh-CN.md)。
 
 > **初学者速查词表（5 个核心概念）：**
 > - **MCP (`Model Context Protocol`)**：AI 助手发现工具（`tools/list`）与调用本地能力（`tools/call`）的标准 JSON-RPC 2.0 协议。
@@ -13,9 +29,9 @@
 > - **DPAPI 静态加密**：利用 Windows 当前用户级加密接口保护本机 OpenAI Admin Key，避免明文落盘。
 > - **Kill Switch 急停（`423 bridge_paused`）**：托盘、`/ui` 与扩展共享的物理级暂停开关，毫秒级切断远程调用。
 
-本文采用 **“先看双栏架构图，再按 5 个阶段递进拆解”** 的方式，还原每一处工程设计背后的失效现场、源码实现与冷验证守门规则。
 
-![Agent Continue v5.13.0 全链路系统架构与统一安全决策树](figures/agent-continue-architecture.svg)
+
+![Agent Continue v6.3.0 全链路系统架构与统一安全决策树](figures/agent-continue-architecture.svg)
 
 *图表源文件：[架构总览 SVG](figures/agent-continue-architecture.svg) · [可编辑 Draw.io XML](figures/agent-continue-architecture.drawio)*
 
@@ -48,7 +64,7 @@
 
 ---
 
-## 为什么“简单脚本 + 裸连隧道”必然失败
+## 简单脚本和隧道各自有哪些故障模式
 
 一套能在下午快速跑通的原型系统，放到多小时真实任务和跨重启场景中会迅速暴露五个断层：
 
@@ -89,7 +105,7 @@ Agent Continue v5.13.0 在五个核心演进阶段之上进一步收束 `L1–L6
 
 ## 阶段三：双传输平面的高可用切换与 `120s` 冷却降级
 
-![Agent Continue v5.13.0 双传输架构、DPAPI 密钥保护与故障转移决策树](figures/agent-continue-transport-recovery.svg)
+![Agent Continue v6.3.0 双传输架构、DPAPI 密钥保护与故障转移决策树](figures/agent-continue-transport-recovery.svg)
 
 *图表源文件：[传输与恢复 SVG](figures/agent-continue-transport-recovery.svg) · [可编辑 Draw.io XML](figures/agent-continue-transport-recovery.drawio)*
 
@@ -119,7 +135,7 @@ Agent Continue v5.13.0 在五个核心演进阶段之上进一步收束 `L1–L6
 
 自 v5.6.0 起统一了 HTTP 与 OpenAI Tunnel `stdio` 安全门禁，**v5.9.1** 在 [`bridge/mcp-security.mjs`](../bridge/mcp-security.mjs) 与 [`bridge/streamable-http-server.mjs`](../bridge/streamable-http-server.mjs) 上收束全链路可验证性：
 
-![Agent Continue v5.13.0 L1-L6 分层模型与有界自检时序图](figures/agent-continue-l1-l6-selftest.svg)
+![Agent Continue v6.3.0 L1-L6 分层模型与有界自检时序图](figures/agent-continue-l1-l6-selftest.svg)
 
 *图表源文件：[L1–L6 自检闭环 SVG](figures/agent-continue-l1-l6-selftest.svg) · [可编辑 Draw.io XML](figures/agent-continue-l1-l6-selftest.drawio)*
 

@@ -1743,7 +1743,10 @@
         const pauseSyncClock = () => { syncElapsedMs += Math.max(0, nowPerfMs() - syncStart); };
         const resumeSyncClock = () => { syncStart = nowPerfMs(); };
         try {
-          let context = runClassifyDialogContext();
+          // Classification and overlay checks synchronously read the same DOM.
+          // Share computed styles only, never visibility decisions or layout.
+          let styleCache = new WeakMap();
+          let context = runClassifyDialogContext({ styleCache });
           if (context.recheckAfterMs) scheduleDialogCheck(context.recheckAfterMs);
           const kind = context.safe ? null : context.kind;
           if (!kind) initializationRetryKind = null;
@@ -1785,16 +1788,23 @@
                   scheduleDialogCheck(1500);
                 }
               }
-              context = runClassifyDialogContext();
+              styleCache = new WeakMap();
+              context = runClassifyDialogContext({ styleCache });
             }
           } else if (!kind) {
             lastExceptionMaskToken = null;
             lastExceptionMaskCount = 0;
           }
-          let styleCache = new WeakMap();
           let scanCache = createScanCache();
           let overlayCtx = getOverlayContext(styleCache);
           let notBlockedByAuth = !['session-expired', 'oauth-popup'].includes(context.kind);
+          const refreshAfterReply = () => {
+            styleCache = new WeakMap();
+            context = runClassifyDialogContext({ styleCache });
+            notBlockedByAuth = !['session-expired', 'oauth-popup'].includes(context.kind);
+            scanCache = createScanCache();
+            overlayCtx = getOverlayContext(styleCache);
+          };
           let routineHandledThisTick = false;
           if (notBlockedByAuth) {
             const routineCard = hasUnansweredRoutineToolCard(overlayCtx.overlayRoots, styleCache, scanCache);
@@ -1815,11 +1825,7 @@
                 if (appReply === null || appReply?.transient === true) {
                   scheduleDialogCheck(1500);
                 }
-                context = runClassifyDialogContext();
-                notBlockedByAuth = !['session-expired', 'oauth-popup'].includes(context.kind);
-                styleCache = new WeakMap();
-                scanCache = createScanCache();
-                overlayCtx = getOverlayContext(styleCache);
+                refreshAfterReply();
                 if (didRoutineAction && hasUnansweredRoutineToolCard(overlayCtx.overlayRoots, styleCache, scanCache).found) {
                   scheduleDialogCheck(250, true);
                 }
@@ -1849,6 +1855,7 @@
               });
               resumeSyncClock();
               if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
+              refreshAfterReply();
               if (actReply === null || actReply?.transient === true) {
                 scheduleDialogCheck(1500);
               } else {
@@ -1903,6 +1910,7 @@
                 });
                 resumeSyncClock();
                 if (scanCtxEpoch !== scanEpoch || myScanId !== activeScanId) return;
+                refreshAfterReply();
                 if (decReply === null || decReply?.transient === true) {
                   observedDecisionFingerprints.delete(decisionObs.fingerprint);
                   scheduleDialogCheck(1500);

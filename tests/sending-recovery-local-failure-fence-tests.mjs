@@ -37,7 +37,10 @@ test('sending recovery must fence START after paused local write failure and ses
       },
     });
     recovered.beforeStorageRemove = (area, key) => {
-      if (area === 'local' && key === 'resumeJob') removals += 1;
+      if (area === 'local' && Array.isArray(key) && key.includes('resumeJob')) {
+        assert.deepEqual(key, ['resumeTasks', 'resumeJob']);
+        removals += 1;
+      }
     };
     try {
       await until(() => failedWrites === 1, 'paused local recovery write');
@@ -49,6 +52,7 @@ test('sending recovery must fence START after paused local write failure and ses
     assert.equal(failedWrites, 1);
     assert.equal(removals, 1);
     assert.equal(recovered.state.local.resumeJob, undefined);
+    assert.equal(recovered.state.local.resumeTasks, undefined);
     assert.equal(recovered.state.session.job.enabled, false);
     assert.ok(recovered.state.session.job.submissionFenceUntil >= deadline);
 

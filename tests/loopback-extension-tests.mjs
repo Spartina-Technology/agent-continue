@@ -13,7 +13,13 @@ test('installed test extension embeds only its loopback panel and keeps pairing 
   const profile = await fs.mkdtemp(path.join(base, 'agent-continue-embed-'));
   let context, session, unrelated, releaseHeld;
   try {
-    context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true, args: [
+    // Keep Chromium's Linux crash database separate from the shared runner account.
+    const launchEnv = {};
+    if (process.platform === 'linux') {
+      const config = await fs.mkdtemp(path.join(profile, 'xdg-'));
+      launchEnv.env = { ...process.env, XDG_CONFIG_HOME: config, CHROME_CONFIG_HOME: config };
+    }
+    context = await chromium.launchPersistentContext(profile, { ...launchEnv, channel: 'chromium', headless: true, args: [
       '--disable-background-networking', '--no-first-run', `--disable-extensions-except=${root}`, `--load-extension=${root}`,
     ] });
     const worker = context.serviceWorkers().find(item => item.url().endsWith('/background.js')) ||

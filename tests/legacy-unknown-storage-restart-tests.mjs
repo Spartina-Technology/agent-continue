@@ -121,7 +121,8 @@ for (const restart of ['worker', 'browser']) {
       },
     });
     failed.beforeStorageRemove = (name, key) => {
-      if (name === 'local' && key === 'resumeJob') {
+      if (name === 'local' && Array.isArray(key) && key.includes('resumeJob')) {
+        assert.deepEqual(key, ['resumeTasks', 'resumeJob']);
         failedRemovals += 1;
         throw new Error('Synthetic stale recovery removal failure');
       }
@@ -139,6 +140,7 @@ for (const restart of ['worker', 'browser']) {
     assert.equal(failed.sends().length, 0);
     const persisted = { session: copy(failed.state.session), local: copy(failed.state.local) };
     assert.equal(persisted.session.job.enabled, false);
+    assert.ok(Object.hasOwn(persisted.local.resumeTasks, legacy.id));
     assert.equal(persisted.local.resumeJob.enabled, true);
     assert.equal(persisted.local.resumeJob.unknownRecoveryVersion, undefined);
     failed.chrome.alarms.onAlarm.emit({ name: alarmName });

@@ -187,16 +187,24 @@ class PublicSiteTests(unittest.TestCase):
             "https://1235357.github.io/",
         ):
             self.assertIn(nav_link, privacy_links)
-        self.assertIn('<meta name="theme-color" content="#fafaf8">', source)
-        self.assertIn('<meta name="theme-color" content="#fafaf8">', privacy_source)
-        self.assertIn("Zhentong (Tony) Ye · Agent Continue", source)
-        self.assertIn("Zhentong (Tony) Ye · Agent Continue", privacy_source)
+        self.assertIn('<meta name="theme-color" content="#fbfaf8">', source)
+        self.assertIn('<meta name="theme-color" content="#fbfaf8">', privacy_source)
+        self.assertIn('Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a>', source)
+        self.assertIn('Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a>', privacy_source)
         self.assertIn("ChatGPT (including OpenAI Your Dot)", source)
         self.assertIn('href="index.html" aria-current="page"', source)
         self.assertIn('href="privacy.html" aria-current="page"', privacy_source)
         for legacy in ("#ff6b35", "#c5e803", "#ffd500", "#fbf8ef", "blog.html", "agent-continue-blog.html"):
             self.assertNotIn(legacy, source)
             self.assertNotIn(legacy, privacy_source)
+
+    def test_scheduler_example_and_read_check_are_distinct(self):
+        source = self.pages["index.html"]
+        for label in ("eight chat tabs", "three scheduled dispatches", "1.2 seconds",
+                      "ChatGPT B and Your Dot", "Test ChatGPT and Dot separately",
+                      "/tests/task-pool-tests.mjs", "/bridge/README.md"):
+            self.assertIn(label, source)
+        self.assertNotIn("verify every hop", source)
 
     def test_version_drift_between_manifest_and_package_is_rejected(self):
         fake_root = Path(self.temp.name) / "drift-root"
@@ -243,17 +251,18 @@ class PublicSiteTests(unittest.TestCase):
         self.assertEqual(before, {name: (self.output / name).read_bytes() for name in self.pages})
         self.assertLess(sum(map(len, before.values())), 128 * 1024)
 
-    def test_dark_mode_media_query_appears_after_base_light_rules(self):
-        styles = re.findall(r"<style>(.*?)</style>", self.pages["index.html"], re.S)
-        self.assertEqual(len(styles), 1)
-        css = styles[0]
-        dark_pos = css.index("@media (prefers-color-scheme: dark)")
-        self.assertGreater(dark_pos, css.index("main {"))
-        self.assertGreater(dark_pos, css.index(".card {"))
-        self.assertGreater(dark_pos, css.index("a {"))
-        self.assertGreater(dark_pos, css.index("details.release-notes {"))
-        self.assertNotIn("1235357/agent-continue", self.pages["index.html"])
-        self.assertNotIn("1235357/agent-continue", self.pages["privacy.html"])
+    def test_pages_are_locked_to_light_editorial_paper_with_brush_accent(self):
+        for name, source in self.pages.items():
+            with self.subTest(page=name):
+                self.assertNotIn("prefers-color-scheme: dark", source)
+                self.assertIn('content="light"', source)
+                self.assertIn("color-scheme: light;", source)
+                self.assertNotIn("color-scheme: light dark", source)
+                self.assertNotIn("#100f0d", source)
+                self.assertNotIn("#161513", source)
+                self.assertIn('<em class="brush-accent">', source)
+                self.assertIn('<svg class="brush-underline"', source)
+                self.assertNotIn("1235357/agent-continue", source)
 
     def test_output_with_unexpected_files_is_rejected_without_deletion(self):
         unexpected = self.output / "runtime.key"

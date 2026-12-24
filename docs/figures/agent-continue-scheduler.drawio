@@ -1,0 +1,91 @@
+<mxfile host="Electron">
+  <diagram id="agent-continue-scheduler" name="Multi-tab scheduling example">
+    <mxGraphModel dx="1440" dy="720" page="1" pageScale="1" pageWidth="1440" pageHeight="720" background="#ffffff">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;fontSize=35;fontStyle=1;align=left;verticalAlign=middle;fontColor=#172642;" value="Five chats are due. Which three can start?" vertex="1">
+          <mxGeometry x="48" y="28" width="1340" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" parent="1" style="text;html=1;fontSize=20;fontStyle=0;align=left;verticalAlign=middle;fontColor=#435370;" value="Scheduler example   /   One browser profile   /   No dispatches in flight   /   No recent activity on any origin" vertex="1">
+          <mxGeometry x="48" y="90" width="1344" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="heading0" parent="1" style="text;html=1;fontSize=17;fontStyle=1;align=left;verticalAlign=middle;fontColor=#415373;" value="DUE ORDER" vertex="1">
+          <mxGeometry x="48" y="160" width="310" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="heading1" parent="1" style="text;html=1;fontSize=17;fontStyle=1;align=left;verticalAlign=middle;fontColor=#415373;" value="WEB ORIGIN" vertex="1">
+          <mxGeometry x="380" y="160" width="346" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="heading2" parent="1" style="text;html=1;fontSize=17;fontStyle=1;align=left;verticalAlign=middle;fontColor=#415373;" value="FIRST BATCH" vertex="1">
+          <mxGeometry x="748" y="160" width="270" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="heading3" parent="1" style="text;html=1;fontSize=17;fontStyle=1;align=left;verticalAlign=middle;fontColor=#415373;" value="WHY" vertex="1">
+          <mxGeometry x="1040" y="160" width="350" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="tab0" parent="1" style="text;html=1;fontSize=23;fontStyle=1;align=left;verticalAlign=middle;fontColor=#172642;" value="01   ChatGPT A" vertex="1">
+          <mxGeometry x="48" y="208" width="310" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="domain0" parent="1" style="text;html=1;fontSize=22;fontStyle=0;align=left;verticalAlign=middle;fontColor=#435370;" value="chatgpt.com" vertex="1">
+          <mxGeometry x="380" y="208" width="346" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="state0" parent="1" style="rounded=1;arcSize=10;fillColor=#DDF5EC;strokeColor=#DDF5EC;strokeWidth=1;html=1;fontSize=21;fontStyle=1;align=center;verticalAlign=middle;fontColor=#124C48;" value="Selected" vertex="1">
+          <mxGeometry x="748" y="208" width="235" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="why0" parent="1" style="text;html=1;fontSize=21;fontStyle=0;align=left;verticalAlign=middle;fontColor=#172642;" value="First chat on this origin" vertex="1">
+          <mxGeometry x="1040" y="208" width="354" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="tab1" parent="1" style="text;html=1;fontSize=23;fontStyle=1;align=left;verticalAlign=middle;fontColor=#172642;" value="02   ChatGPT B" vertex="1">
+          <mxGeometry x="48" y="279" width="310" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="domain1" parent="1" style="text;html=1;fontSize=22;fontStyle=0;align=left;verticalAlign=middle;fontColor=#435370;" value="chatgpt.com" vertex="1">
+          <mxGeometry x="380" y="279" width="346" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="state1" parent="1" style="rounded=1;arcSize=10;fillColor=#FFF0D9;strokeColor=#FFF0D9;strokeWidth=1;html=1;fontSize=21;fontStyle=1;align=center;verticalAlign=middle;fontColor=#86461B;" value="Wait" vertex="1">
+          <mxGeometry x="748" y="279" width="235" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="why1" parent="1" style="text;html=1;fontSize=21;fontStyle=0;align=left;verticalAlign=middle;fontColor=#172642;" value="Shares origin with A" vertex="1">
+          <mxGeometry x="1040" y="279" width="354" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="tab2" parent="1" style="text;html=1;fontSize=23;fontStyle=1;align=left;verticalAlign=middle;fontColor=#172642;" value="03   Gemini" vertex="1">
+          <mxGeometry x="48" y="350" width="310" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="domain2" parent="1" style="text;html=1;fontSize=22;fontStyle=0;align=left;verticalAlign=middle;fontColor=#435370;" value="gemini.google.com" vertex="1">
+          <mxGeometry x="380" y="350" width="346" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="state2" parent="1" style="rounded=1;arcSize=10;fillColor=#DDF5EC;strokeColor=#DDF5EC;strokeWidth=1;html=1;fontSize=21;fontStyle=1;align=center;verticalAlign=middle;fontColor=#124C48;" value="Selected" vertex="1">
+          <mxGeometry x="748" y="350" width="235" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="why2" parent="1" style="text;html=1;fontSize=21;fontStyle=0;align=left;verticalAlign=middle;fontColor=#172642;" value="Second distinct origin" vertex="1">
+          <mxGeometry x="1040" y="350" width="354" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="tab3" parent="1" style="text;html=1;fontSize=23;fontStyle=1;align=left;verticalAlign=middle;fontColor=#172642;" value="04   Claude" vertex="1">
+          <mxGeometry x="48" y="421" width="310" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="domain3" parent="1" style="text;html=1;fontSize=22;fontStyle=0;align=left;verticalAlign=middle;fontColor=#435370;" value="claude.ai" vertex="1">
+          <mxGeometry x="380" y="421" width="346" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="state3" parent="1" style="rounded=1;arcSize=10;fillColor=#DDF5EC;strokeColor=#DDF5EC;strokeWidth=1;html=1;fontSize=21;fontStyle=1;align=center;verticalAlign=middle;fontColor=#124C48;" value="Selected" vertex="1">
+          <mxGeometry x="748" y="421" width="235" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="why3" parent="1" style="text;html=1;fontSize=21;fontStyle=0;align=left;verticalAlign=middle;fontColor=#172642;" value="Third distinct origin" vertex="1">
+          <mxGeometry x="1040" y="421" width="354" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="tab4" parent="1" style="text;html=1;fontSize=23;fontStyle=1;align=left;verticalAlign=middle;fontColor=#172642;" value="05   Your Dot" vertex="1">
+          <mxGeometry x="48" y="492" width="310" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="domain4" parent="1" style="text;html=1;fontSize=22;fontStyle=0;align=left;verticalAlign=middle;fontColor=#435370;" value="chatgpt.com" vertex="1">
+          <mxGeometry x="380" y="492" width="346" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="state4" parent="1" style="rounded=1;arcSize=10;fillColor=#FFF0D9;strokeColor=#FFF0D9;strokeWidth=1;html=1;fontSize=21;fontStyle=1;align=center;verticalAlign=middle;fontColor=#86461B;" value="Wait" vertex="1">
+          <mxGeometry x="748" y="492" width="235" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="why4" parent="1" style="text;html=1;fontSize=21;fontStyle=0;align=left;verticalAlign=middle;fontColor=#172642;" value="Shares origin with A" vertex="1">
+          <mxGeometry x="1040" y="492" width="354" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="footer" parent="1" style="rounded=1;arcSize=10;fillColor=#ECF2FF;strokeColor=#ECF2FF;strokeWidth=1;html=1;fontSize=22;fontStyle=0;align=center;verticalAlign=middle;fontColor=#103875;" value="The scheduler can reconsider another chatgpt.com tab after 1.2 s if a slot is free.&lt;br&gt;Selection starts a dispatch attempt. Confirm delivery in the conversation." vertex="1">
+          <mxGeometry x="48" y="587" width="1344" height="100" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

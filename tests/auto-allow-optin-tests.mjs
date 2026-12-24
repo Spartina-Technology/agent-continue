@@ -1302,15 +1302,43 @@ test('performance regression: heavy Dot DOM with display:contents, 1400+ buttons
     const ctx = await browser.newContext();
     const url = 'https://chatgpt.com/dots/perf-test';
     await ctx.route('**/*', route => route.fulfill({ status: 200, contentType: 'text/html', body: heavyHtml }));
+    // Compare two fresh navigations to the same synthetic document. Measure the
+    // browser's own initial frame without installing either extension script.
+    const control = await ctx.newPage();
+    await control.goto(url);
+    const baseline = await control.evaluate(async () => {
+      const start = performance.now();
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => resolve(performance.now())));
+      const first = await nextFrame();
+      const second = await nextFrame();
+      return {
+        buttons: document.querySelectorAll('button').length,
+        firstFrameMs: Math.round(first - start),
+        secondFrameMs: Math.round(second - first),
+        paints: performance.getEntriesByType('paint').map(e => [e.name, Math.round(e.startTime - start)]),
+      };
+    });
+    console.log('Dot fixture without extension', JSON.stringify(baseline));
+    await control.close();
     const page = await ctx.newPage();
     await page.goto(url);
     const metrics = await page.evaluate(async ({ cSrc, sSrc }) => {
+      const started = performance.now();
       let styleCalls = 0;
       let rectCalls = 0;
+      let firstStyleAt, lastRectAt;
       const origStyle = window.getComputedStyle;
-      window.getComputedStyle = function (...a) { styleCalls++; return origStyle.apply(this, a); };
+      window.getComputedStyle = function (...a) {
+        if (++styleCalls === 1) firstStyleAt = performance.now();
+        return origStyle.apply(this, a);
+      };
       const origRect = Element.prototype.getBoundingClientRect;
-      Element.prototype.getBoundingClientRect = function (...a) { rectCalls++; return origRect.apply(this, a); };
+      Element.prototype.getBoundingClientRect = function (...a) {
+        rectCalls++;
+        const rect = origRect.apply(this, a);
+        lastRectAt = performance.now();
+        return rect;
+      };
       const listeners = [];
       window.chrome = {
         runtime: {
@@ -1330,11 +1358,13 @@ test('performance regression: heavy Dot DOM with display:contents, 1400+ buttons
       }
       let stopRaf = false;
       let maxGap = 0;
-      let last = performance.now();
+      let slowestFrame = 0;
+      let last = started;
       const ind = document.querySelector('.typing-indicator');
       let frame = 0;
       const tick = () => {
         const now = performance.now();
+        if (now - last > maxGap) slowestFrame = frame + 1;
         maxGap = Math.max(maxGap, now - last);
         last = now;
         frame++;
@@ -1351,14 +1381,22 @@ test('performance regression: heavy Dot DOM with display:contents, 1400+ buttons
         styleCalls,
         rectCalls,
         maxGap: +maxGap.toFixed(2),
+        frames: frame,
+        slowestFrame,
+        firstStyleMs: Math.round(firstStyleAt - started),
+        lastRectMs: Math.round(lastRectAt - started),
+        paints: performance.getEntriesByType('paint').map(e => [e.name, Math.round(e.startTime - started)]),
       };
     }, { cSrc: classifierSrc, sSrc: contentSrc });
 
+    console.log('Dot fixture with extension', JSON.stringify(metrics));
+    assert.equal(metrics.buttonCount, baseline.buttons);
     assert.ok(metrics.buttonCount >= 1400);
     assert.equal(metrics.acked, true, 'content.js must ACK SCAN_DIALOG_CONTEXT so pingDialogObserver does not re-inject');
+    assert.ok(metrics.frames && metrics.styleCalls && metrics.rectCalls, `missing frame or DOM scan: ${JSON.stringify(metrics)}`);
     assert.ok(metrics.styleCalls < 2500, `expected <2500 getComputedStyle calls during observer scans, got ${metrics.styleCalls}`);
     assert.ok(metrics.rectCalls < 100, `expected <100 rect reads during observer scans, got ${metrics.rectCalls}`);
-    assert.ok(metrics.maxGap < 250, `expected responsive rAF loop (<250ms max gap), got ${metrics.maxGap}ms`);
+    assert.ok(metrics.maxGap < 250, `expected responsive rAF loop (<250ms max gap), got ${metrics.maxGap}ms ${JSON.stringify(metrics)}`);
 
     const adapterStart = performance.now();
     const adapterRes = await page.evaluate(pageAction, {

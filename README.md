@@ -54,9 +54,9 @@
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md">L1–L6 Troubleshooting</a> ·
 
-  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md">Assistants Guide (v5.13 baseline)</a> ·
+  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md">Assistants Guide</a> ·
 
-  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">Engineering Blog (historical)</a> ·
+  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">Engineering Blog</a> ·
 
   <a href="https://1235357.github.io/agent-continue-blog.html">Web Showcase</a> ·
 
@@ -139,39 +139,15 @@ Check the installed Agent Continue Windows Bridge without installing software or
 
 ---
 
-## Visual Preview
+## Five chats are due. Which three can start?
 
+In this [scheduler test](https://github.com/Spartina-Technology/agent-continue/blob/main/tests/task-pool-tests.mjs), all three slots are free and no origin has a recent dispatch. The first ChatGPT chat, Gemini and Claude enter the first batch. The second ChatGPT chat and Your Dot share `chatgpt.com` with the first chat. Another task on that origin can start once 1.2 seconds have elapsed and a slot is free. A sleeping browser can delay the next check.
 
+![ChatGPT A, Gemini and Claude are selected. ChatGPT B and Your Dot wait because they share an origin with A.](https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-scheduler.svg)
 
-<table>
+Selection starts an attempt. Check the conversation for delivery. If you also use local tools, [verify a workspace read from the intended client](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check) separately.
 
-  <tr>
-
-    <td width="46%" align="center" valign="top">
-
-      <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/assets/preview-extension.png" alt="Agent Continue Chrome Web Store Pure Scheduler" width="100%"/>
-
-      <br/>
-
-      <sub><strong>Product A · Chrome Web Store Pure Extension</strong><br/>Background prompt queues, local PDF/DOCX import, opt-in unlimited progression, zero focus stealing.</sub>
-
-    </td>
-
-    <td width="54%" align="center" valign="top">
-
-      <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/assets/preview-bridge-ui.png" alt="Agent Continue Windows Bridge One-Click Control Center" width="100%"/>
-
-      <br/>
-
-      <sub><strong>Product B · Standalone Windows Control Center (<code>/ui</code>)</strong><br/>Literal 1-click setup + SHA-256 <code>tunnel-client v0.0.22</code> + integrated official <code>doctor</code> + persistent launcher supervisor and Task Scheduler watchdog.</sub>
-
-    </td>
-
-  </tr>
-
-</table>
-
-
+[Editable diagram](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-scheduler.drawio) · [Scheduler code](https://github.com/Spartina-Technology/agent-continue/blob/main/task-pool.js) · Archived v5.5.0 screenshots [Extension](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/assets/preview-extension.png) / [Windows Bridge](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/assets/preview-bridge-ui.png)
 
 ---
 
@@ -193,7 +169,7 @@ Check the installed Agent Continue Windows Bridge without installing software or
 
   <strong>Deep-Dive &amp; Editable Sources:</strong>
 
-  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">5-Stage Engineering Blog (v5.13.0 historical)</a> ·
+  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">Scheduler walkthrough and architecture history</a> ·
 
   <a href="https://1235357.github.io/agent-continue-blog.html">Interactive Web Edition</a> ·
 
@@ -563,7 +539,7 @@ The long-lived supervisor imports only the trusted shims installed under `launch
 
 | **Documentation Index & `L1–L6` Troubleshooting** | [`docs/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/README.md) · [`docs/TROUBLESHOOTING.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md) · [`skills/agent-continue-local-ops/SKILL.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/skills/agent-continue-local-ops/SKILL.md) |
 
-| **5-Stage Engineering Deep-Dive (v5.13.0 historical, EN / 中文)** | [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-continue-blog.html) |
+| **Scheduler and Bridge engineering notes (EN / 中文)** | [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-continue-blog.html) |
 
 | **Editable Architecture Diagrams (Draw.io)** | [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.drawio) · [`agent-continue-l1-l6-selftest.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.drawio) |
 
