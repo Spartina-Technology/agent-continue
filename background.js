@@ -183,6 +183,15 @@ function fullAutoHoldHumanState(current, result, code, message, now = Date.now()
   return { next, shouldLog };
 }
 async function holdUnknownLocked(job, message, diagnostic = null, now = Date.now(), extraJobFields = {}) {
+  const isChunkFailure = job?.fullAutoApproval === true
+    && (diagnostic?.code === 'chunk-mismatch' || diagnostic?.code === 'chunk-unconfirmed');
+  let backoffMs = job.intervalMinutes * 60_000;
+  if (isChunkFailure) {
+    const count = (chunkFailureStreaks.get(job.id) || 0) + 1;
+    chunkFailureStreaks.set(job.id, count);
+    const stepMs = [60_000, 300_000, 900_000][Math.min(count - 1, 2)];
+    backoffMs = Math.max(backoffMs, stepMs);
+  }
   const held = {
     ...job,
     ...extraJobFields,
@@ -203,7 +212,7 @@ async function holdUnknownLocked(job, message, diagnostic = null, now = Date.now
     needsAttention: false,
     lastResult: 'unknown',
     lastDiagnosticCode: diagnostic?.code ?? job.lastDiagnosticCode ?? null,
-    nextAt: now + job.intervalMinutes * 60_000,
+    nextAt: now + backoffMs,
     agentStatus: makeAgentStatus({ state: 'unknown', recoveryStep: 0 }, job.agentStatus, now),
     statusText: message,
   };
@@ -432,6 +441,7 @@ let incidentDiscardPrevious = false;
 let diagnosticReportedClearFailure = null;
 let diagnosticHealthDraining = false;
 let diagnosticHealthPending = null;
+let diagnosticLastPersistedState = 'available';
 const diagnosticSnapshots = new Map();
 let activityEpoch = 0;
 let activityDraining = false;
@@ -451,6 +461,9 @@ const DISCARD_WAKE_TTL_MS = 120_000;
 const orphanWakeAttempts = new Map();
 const ORPHAN_WAKE_COOLDOWN_MS = 60_000;
 const spaRebindTimers = new Map();
+// In-memory retry/streak maps (reset on MV3 service-worker restart).
+const unboundTabRetries = new Map();
+const chunkFailureStreaks = new Map();
 /* @cws-device-start */
 const nativeBridgeDiagnosticTimes = new Map();
 /* @cws-device-end */
@@ -488,7 +501,8 @@ async function readUntilInvalidated(read, signal) {
 function diagnosticFailure(epoch = diagnosticEpoch) {
   if (epoch !== diagnosticEpoch) return;
   diagnosticWriteFailures++;
-  diagnosticHealthPending = { epoch, writeFailures: diagnosticWriteFailures };
+  diagnosticLastPersistedState = 'degraded';
+  diagnosticHealthPending = { epoch, persistence: 'degraded', writeFailures: diagnosticWriteFailures };
   if (!diagnosticHealthDraining) void drainDiagnosticHealth();
 }
 async function drainDiagnosticHealth() {
@@ -503,9 +517,25 @@ async function drainDiagnosticHealth() {
       diagnosticHealthPending = null;
       if (!pending || pending.epoch !== diagnosticEpoch) continue;
       diagnosticHealthWrite = (async () => {
+        const persistence = pending.persistence === 'available' ? 'available' : 'degraded';
+        const payload = { diagnosticsHealth: { persistence, writeFailures: pending.writeFailures } };
+        let sessionOk = false;
+        let localOk = false;
         try {
-          await chrome.storage.session.set({ diagnosticsHealth: { persistence: 'degraded', writeFailures: pending.writeFailures } });
+          await chrome.storage.session.set(payload);
+          sessionOk = true;
         } catch { /* Diagnostics never delay the sender or Pause. */ }
+        try {
+          await chrome.storage.local.set(payload);
+          localOk = true;
+        } catch { /* Diagnostics never delay the sender or Pause. */ }
+        if (pending.epoch === diagnosticEpoch) {
+          if (persistence === 'available' && sessionOk && localOk) {
+            diagnosticLastPersistedState = 'available';
+          } else if (persistence === 'degraded' && (sessionOk || localOk)) {
+            diagnosticLastPersistedState = 'degraded';
+          }
+        }
       })();
       await diagnosticHealthWrite;
     }
@@ -701,6 +731,7 @@ function clearDeliveryDiagnostics() {
   diagnosticSnapshots.clear();
   diagnosticWriteFailures = 0;
   diagnosticHealthPending = null;
+  diagnosticLastPersistedState = 'available';
   for (const pending of pendingPageResults.values()) { clearTimeout(pending.traceTimer); pending.trace = null; }
   // Wait only for an admitted write, not a drain that may itself await Clear.
   const priorHealth = diagnosticHealthWrite;
@@ -728,8 +759,11 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
   diagnosticDraining = true;
   diagnosticQueue = (async () => {
     try { while (diagnosticSnapshots.size) {
+      const failuresBeforeBatch = diagnosticWriteFailures;
+      let batchHadFailure = false;
       const barrier = diagnosticClearBarrier;
       await barrier.catch(() => {
+        batchHadFailure = true;
         if (barrier === diagnosticClearBarrier && diagnosticReportedClearFailure !== barrier) {
           diagnosticReportedClearFailure = barrier;
           diagnosticFailure();
@@ -740,7 +774,7 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
       const batch = [...diagnosticSnapshots.values()]; diagnosticSnapshots.clear();
       const currentEpoch = batch.at(-1).epoch;
       const signal = diagnosticReadInvalidation;
-      const healthTimer = setTimeout(() => diagnosticFailure(currentEpoch), 2000);
+      const healthTimer = setTimeout(() => { batchHadFailure = true; diagnosticFailure(currentEpoch); }, 2000);
       try {
         const result = await readUntilInvalidated(() => chrome.storage.local.get(['deliveryDiagnostics', 'deliveryEvictions']), signal);
         if (result.invalidated || currentEpoch !== diagnosticEpoch) continue;
@@ -761,6 +795,7 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
           try {
             const incResult = await readUntilInvalidated(() => chrome.storage.local.get('incidentDeliveries'), signal);
             if (incResult.error) {
+              batchHadFailure = true;
               diagnosticFailure(currentEpoch);
             } else if (!incResult.invalidated && currentEpoch === diagnosticEpoch) {
               const rawStored = incResult.value?.incidentDeliveries;
@@ -777,7 +812,7 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
               }
               markIncCleaned = true;
             }
-          } catch { diagnosticFailure(currentEpoch); }
+          } catch { batchHadFailure = true; diagnosticFailure(currentEpoch); }
         }
         const ordered = [...traces, ...fresh].sort((a, b) => a.sequence - b.sequence);
         const write = chrome.storage.local.set({ deliveryDiagnostics: ordered.slice(-20),
@@ -792,8 +827,17 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
             incidentDeliveriesCleaned = true;
             incidentDiscardPrevious = false;
           }
+          if (diagnosticWriteFailures === failuresBeforeBatch
+              && !batchHadFailure
+              && diagnosticWriteFailures > 0
+              && diagnosticLastPersistedState === 'degraded'
+              && !activityDraining
+              && activityEvents.length === 0) {
+            diagnosticHealthPending = { epoch: currentEpoch, persistence: 'available', writeFailures: diagnosticWriteFailures };
+            if (!diagnosticHealthDraining) void drainDiagnosticHealth();
+          }
         }
-      } catch { diagnosticFailure(currentEpoch); }
+      } catch { batchHadFailure = true; diagnosticFailure(currentEpoch); }
       finally { clearTimeout(healthTimer); }
     } } finally {
       // Release ownership in the same reaction as the final empty-map check.
@@ -1270,7 +1314,7 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
   if (epoch === activityEpoch) activityDiscardPrevious = false;
 }
 function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.now()) {
-  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only'];
+  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only'];
   const targetKinds = ['dot', 'chatgpt', 'gemini', 'claude'];
   const runKinds = ['send', 'takeover-reply', 'reply-check', 'approval-check', 'check'];
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
@@ -2966,7 +3010,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       || (value.status === 'draft' && value.diagnosticCode === 'existing-draft')
       || (value.status === 'busy' && ['send-not-ready', 'approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'tab-frozen', 'decision-required', 'decision-policy-acted', 'hold-human-only'].includes(value.diagnosticCode))
       || (value.status === 'blocked' && ['commit-not-dispatched', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'composer-unavailable', 'oauth-required', 'captcha-required', 'pre-dispatch-storage', 'decision-blocked-safety', 'decision-still-blocked', 'approval-unclickable'].includes(value.diagnosticCode))
-      || (value.status === 'unknown' && ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced'].includes(value.diagnosticCode)) ? value.diagnosticCode : null;
+      || (value.status === 'unknown' && ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced'].includes(value.diagnosticCode)) ? value.diagnosticCode : null;
     const dispatchAttempts = value.diagnosticProgress?.counters?.dispatchAttempts;
     terminalRetryable = !manualSubmission && value.retryable === true && ['blocked', 'draft', 'busy', 'error'].includes(value.status);
     return { status: value.status, message: String(value.message || '').slice(0, 300), identity: typeof value.identity === 'string' ? value.identity.slice(0, 500) : null, assistantToken: typeof value.assistantToken === 'string' ? value.assistantToken.slice(0, 500) : null, assistantCount: Number(value.assistantCount) || 0, ...(typeof value.takeoverAssistantToken === 'string' ? { takeoverAssistantToken: value.takeoverAssistantToken.slice(0, 500) } : {}), ...(value.takeoverLanguage === 'zh_CN' || value.takeoverLanguage === 'en' ? { takeoverLanguage: value.takeoverLanguage } : {}), ...(typeof value.surface === 'string' ? { surface: value.surface } : {}), ...(typeof value.optionKind === 'string' ? { optionKind: value.optionKind } : {}), ...(Array.isArray(value.evidenceFlags) ? { evidenceFlags: value.evidenceFlags } : {}), ...(DECISION_REQUEST_TYPES.includes(value.requestType) ? { requestType: value.requestType } : {}), ...(DECISION_POLICY_OUTCOMES.includes(value.policyOutcome) ? { policyOutcome: value.policyOutcome } : {}), ...(typeof value.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(value.decisionFingerprint) ? { decisionFingerprint: value.decisionFingerprint } : {}), ...(Number.isSafeInteger(value.optionCount) && value.optionCount >= 2 && value.optionCount <= 4 ? { optionCount: value.optionCount } : {}), ...(Number.isSafeInteger(value.assistantTextLen) && value.assistantTextLen >= 0 ? { assistantTextLen: value.assistantTextLen } : {}), ...(typeof value.cardDismissed === 'boolean' ? { cardDismissed: value.cardDismissed } : {}), ...(typeof value.agentResumed === 'boolean' ? { agentResumed: value.agentResumed } : {}), ...(typeof value.progressObserved === 'boolean' ? { progressObserved: value.progressObserved } : {}), diagnosticCode, executionDiagnostic: executionDiagnostic(), manualSubmission,
@@ -3425,6 +3469,8 @@ async function start(configInput, version, tabId, expectedUrl, options = {}) {
     }
     await recordActivityEvent('started', t`开始任务，间隔 ${config.intervalMinutes} 分钟，${config.maxSends ? t`上限 ${config.maxSends} 次` : t('不限次数')}。`,
       jobLogContext(job, null, { code: 'task-started', trigger: 'user' }));
+    unboundTabRetries.delete(job.id);
+    chunkFailureStreaks.delete(job.id);
     if (awaitingApproval && !immediateApprovalHandoff) {
       const preflightEvidence = Array.isArray(result.evidenceFlags)
         ? (autoHandleEnabled ? result.evidenceFlags.filter(flag => flag !== 'auto-allow-off') : result.evidenceFlags)
@@ -3496,6 +3542,8 @@ async function resumeTaskLocked(current, cap, { parallel = false } = {}) {
   for (const key of exceptionDedupMap.keys()) {
     if (key.startsWith(`${current.id}:`)) exceptionDedupMap.delete(key);
   }
+  unboundTabRetries.delete(current.id);
+  chunkFailureStreaks.delete(current.id);
   let protection = {};
   try {
     const tab = await chrome.tabs.get(current.tabId);
@@ -3881,9 +3929,10 @@ async function resolveTarget(snapshot) {
   if (!tab || normalizeUrl(tab.url) !== snapshot.url) {
     const allTabs = await queryGrantedTargetTabs();
     const matches = allTabs.filter(item => normalizeUrl(item.url) === snapshot.url);
-    if (matches.length !== 1) return { status: 'busy', message: matches.length ? t('找到多个相同目标页，等待只保留一个或重新绑定。') : t('等待原目标页面重新打开；任务仍保持启用。') };
+    if (matches.length !== 1) return { status: 'busy', unboundTabRetry: true, message: matches.length ? t('找到多个相同目标页，等待只保留一个或重新绑定。') : t('等待原目标页面重新打开；任务仍保持启用。') };
     tab = matches[0];
   }
+  unboundTabRetries.delete(snapshot.id);
   if (snapshot.tabId !== tab.id) {
     const changed = await transact(async () => {
       const current = await getJob(snapshot.id);
@@ -4088,6 +4137,8 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
     }
     if (['sent', 'manual-sent'].includes(result.status) && current.runKind === 'takeover-reply') {
       clearRecoveryState();
+      chunkFailureStreaks.delete(job.id);
+      unboundTabRetries.delete(job.id);
       await clearRecoveryVerifyAlarm(job.id);
       job.lastRecoveredDecision = undefined;
       job.lastHeldHumanKey = undefined;
@@ -4109,6 +4160,8 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
         { ...replyDiag, manualReply });
     } else if (['sent', 'manual-sent'].includes(result.status)) {
       clearRecoveryState();
+      chunkFailureStreaks.delete(job.id);
+      unboundTabRetries.delete(job.id);
       job.lastRecoveredDecision = undefined;
       job.lastHeldHumanKey = undefined;
       job.agentStatus = makeAgentStatus({ state: 'working', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, now);
@@ -4344,9 +4397,15 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       const errorBackoff = result.status === 'error'
         && (job.consecutiveErrorCount >= 2 || (delivery?.traceSummary?.timings?.domWriteMs || 0) >= 5000);
       const useInterval = result.diagnosticCode === 'composer-unstable' || errorBackoff;
-      const backoffMs = result.diagnosticCode === 'composer-unstable'
+      let backoffMs = result.diagnosticCode === 'composer-unstable'
         ? job.intervalMinutes * 60_000
         : errorBackoff ? Math.max(RETRY_MS, job.intervalMinutes * 60_000) : RETRY_MS;
+      if (result.status === 'busy' && !result.diagnosticCode && result.unboundTabRetry === true) {
+        const count = (unboundTabRetries.get(job.id) || 0) + 1;
+        unboundTabRetries.set(job.id, count);
+        const unboundBackoff = [60_000, 120_000, 300_000, 900_000][Math.min(count - 1, 3)];
+        backoffMs = Math.max(RETRY_MS, unboundBackoff);
+      }
       job.nextAt = now + backoffMs;
       if (result.status === 'busy' && Number.isInteger(job.tabId)) {
         prunePendingDiscardWakes(now);
@@ -4417,7 +4476,7 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
 }
 const TRACE_BUSY_REASONS = ['approval-required', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'takeover-needed', 'agent-paused', 'agent-busy', 'tab-frozen', 'hold-human-only'];
 const TRACE_BLOCKED_REASONS = ['composer-unavailable', 'oauth-required', 'captcha-required', 'pre-dispatch-storage', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'approval-unclickable'];
-const TRACE_UNKNOWN_REASONS = ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'composer-slow-write', 'document-replaced'];
+const TRACE_UNKNOWN_REASONS = ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'composer-slow-write', 'document-replaced'];
 async function executeActiveSendLifecycle(initialSnapshot, version, delivery, trace, traceEpoch, buildStep) {
   let snapshot = initialSnapshot;
   let result;
@@ -4426,7 +4485,10 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
   for (;;) {
     try {
       const resolved = await resolveTarget(snapshot);
-      if (!resolved.tab) result = resolved;
+      if (!resolved.tab) {
+        if (!resolved.revokedPermission && delivery) delivery.skipEmptyUnboundTrace = true;
+        result = resolved;
+      }
       else if (!await runStillCurrent(snapshot) || !deliveryIntentCurrent(delivery) || hasDeliveryEvidence(delivery)) result = { status: 'cancelled' };
       else if (resolved.tab.discarded) {
         recordPendingDiscardWake(resolved.tab.id, snapshot.id, delivery?.intent ?? version);
@@ -4579,7 +4641,9 @@ async function settleSendLifecycle(snapshot, version, delivery, trace, traceEpoc
       : result?.status === 'unknown' && TRACE_UNKNOWN_REASONS.includes(result?.diagnosticCode) ? result.diagnosticCode : undefined,
   }, Date.now()) : null;
   if (updatedTrace) {
-    void persistDeliveryTrace(updatedTrace, traceEpoch);
+    const skipEmptyUnbound = delivery?.skipEmptyUnboundTrace === true
+      && (updatedTrace.counters?.pageAdmissions || 0) === 0;
+    if (!skipEmptyUnbound) void persistDeliveryTrace(updatedTrace, traceEpoch);
     if (delivery) {
       delivery.traceSummary = {
         sequence: updatedTrace.sequence,
@@ -6159,6 +6223,7 @@ async function rebindOrphanedJobIfUnique(version, expectedTabId = null, _options
         statusText: t('已重新连接原目标页面；准备继续定时检查。') };
       await setJob(nextJob, nextJob.id);
       await syncAlarm(nextJob);
+      unboundTabRetries.delete(nextJob.id);
       await recordActivityEvent('restored', nextJob.statusText, jobLogContext(nextJob, null, { code: 'rebound-tab', trigger: 'rebind' }));
       await updateBadge(nextJob);
       clearSpaRebindTimer(tab.id);
@@ -6405,6 +6470,8 @@ async function dispatch(message, sender, version, taskIntent = null) {
         if (paused?.autoDiscardableChanged) await restoreDiscard(paused);
         await clearRecoveryVerifyAlarm(message.taskId).catch(() => undefined);
         inFlightTaskIds.delete(message.taskId);
+        unboundTabRetries.delete(message.taskId);
+        chunkFailureStreaks.delete(message.taskId);
         await setJob(null, message.taskId);
         for (const key of exceptionDedupMap.keys()) {
           if (key.startsWith(`${message.taskId}:`)) exceptionDedupMap.delete(key);
@@ -6922,6 +6989,18 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       const allTasks = await getTasks();
       const matchingOrphan = Object.values(allTasks).find(item => item?.enabled && item.tabId === null && item.phase === 'idle' && normalizeUrl(changeInfo.url) === item.url);
       if (matchingOrphan && version === globalEpoch) {
+        if (unboundTabRetries.has(matchingOrphan.id)) {
+          await transact(async () => {
+            const current = await getJob(matchingOrphan.id);
+            if (!current?.enabled || !unboundTabRetries.has(current.id)) return;
+            unboundTabRetries.delete(current.id);
+            const clampAt = Date.now() + 1000;
+            const nextAt = Number.isFinite(current.nextAt) ? Math.min(current.nextAt, clampAt) : clampAt;
+            const updated = { ...current, nextAt };
+            await setJob(updated, updated.id);
+            await syncAlarm(updated);
+          });
+        }
         attemptedRebind = true;
         const rebound = await rebindOrphanedJobIfUnique(version, tabId, { allowSpa: true });
         if (rebound) {
