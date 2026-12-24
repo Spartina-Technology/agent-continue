@@ -187,10 +187,10 @@ class PublicSiteTests(unittest.TestCase):
             "https://1235357.github.io/",
         ):
             self.assertIn(nav_link, privacy_links)
-        self.assertIn('<meta name="theme-color" content="#fafaf8">', source)
-        self.assertIn('<meta name="theme-color" content="#fafaf8">', privacy_source)
-        self.assertIn("Zhentong (Tony) Ye · Agent Continue", source)
-        self.assertIn("Zhentong (Tony) Ye · Agent Continue", privacy_source)
+        self.assertIn('<meta name="theme-color" content="#fbfaf8">', source)
+        self.assertIn('<meta name="theme-color" content="#fbfaf8">', privacy_source)
+        self.assertIn('Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a>', source)
+        self.assertIn('Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a>', privacy_source)
         self.assertIn("ChatGPT (including OpenAI Your Dot)", source)
         self.assertIn('href="index.html" aria-current="page"', source)
         self.assertIn('href="privacy.html" aria-current="page"', privacy_source)
