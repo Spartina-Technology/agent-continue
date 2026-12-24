@@ -1,5 +1,23 @@
 # Changelog
 
+## [6.3.0] - 2026-12-24
+
+### Added
+- **Multi-Tab Parallel Scheduler (`task-pool.js`, `background.js`, `popup.html`, `popup.js`, `popup.css`, `i18n-*.js`):**
+  - Run up to **8 bound chat tabs** (ChatGPT, OpenAI Your Dot, Google Gemini, Anthropic Claude) in a single browser profile with bounded concurrency (`MAX_CONCURRENT_DISPATCH = 3`) and same-origin dispatch staggering (`ORIGIN_STAGGER_MS = 1200`).
+  - Dual-layer MV3 storage (`tasks`/`activeTaskId`/`activeDomInvocations`/`pendingActivationRuns` in `session`; `resumeTasks`/`mostRecentPausedRuns`/`submissionFenceByTask` in `local`) with legacy mirrors (`job`, `resumeJob`, `activeDomInvocation`, `pendingActivationRun`, `mostRecentPausedRun`, `submissionFenceUntil`) for seamless upgrades and zero regressions across single-task workflows.
+  - Two-level intent isolation (`globalEpoch` + per-task `intentVersionByTask`/`pendingStopIntentsByTask`/`failedStopVersionByTask`), strict `findTaskIdForRun` (no `tabId` fallback, backed by `pendingRunIds`), integer-only `findTaskIdForTab` for runless observers, single multiplexed `ALARM_NAME` (`periodInMinutes: 1`) + `recoveryVerifyByTask` driving `RECOVERY_VERIFY_ALARM`, per-task `PAUSE_TASK`/`RESUME_TASK`/`REMOVE_TASK`/`SEND_NOW_TASK`/`SELECT_ACTIVE_TASK`, and global `PAUSE_ALL`/`RESUME_ALL`.
+  - Compact `#parallelTasksCard` in Popup/Full Console with unbound-only `#parallelTargetSelect` (keeping `#targetSelect` disabled contract untouched), live `tabular-nums` countdowns, site badges, and full EN/`zh_CN` parity across `380px`, `650px`, and `1280px`.
+- **Release Notes Page & Zero-Paywall Voluntary Support (`whats-new.html`, `whats-new.css`, `whats-new.js`, `sponsorship.js`, `.github/FUNDING.yml`, `support.html`, `support.js`):**
+  - Opens internal `whats-new.html` once per real version upgrade (`previousVersion !== currentVersion`, deduplicated via `acLastSeenWhatsNewVersion`, `active: !connectRes?.opened`) with release highlights, 100% free MIT pledge, **Open GitHub Homepage** CTA, **Full Release Notes** link, dynamic voluntary donation slots (zero dead or fabricated links), and honestly labeled **Spartina Studio (Official Shop)**.
+  - CWS-compliant: avoids unsolicited external redirects on `onInstalled`, contains zero CWS banned tokens/loopback URLs, and ships `.github/FUNDING.yml` ready to enable verified Buy Me a Coffee / PayPal / GitHub Sponsors handles.
+- **Google Gemini Custom MCP Connector Honesty (`docs/ASSISTANTS.md`, `connect.html`, `connect.js`):**
+  - Added verified Gemini approval documentation alongside OpenAI's `Allow all actions`: consumer web UI (`Don't allow` / `Allow once` / `Always allow` persistence caveat), Gemini Enterprise / Cloud Console (`annotations.readOnlyHint: true` vs admin-enabled writes), and Gemini CLI local policy engine.
+
+### Fixed
+- **`auto-allow-off` preflight log & 60s start delay (`background.js` `start()`):** Eliminated the misleading `'auto-allow-off'` evidence tag logged during non-mutating start preflight when `autoAllow` or `fullAutoApproval` is already enabled; when `startImmediately` is enabled (and not blocked by handover-off policy), immediately hands off to `runRoundForTask` (running all human-only safety guards) instead of sleeping 60 seconds.
+- **Store listing line endings & support preview fixture:** Normalized `docs/STORE-LISTING.en.md` `CRLF` line endings (restoring `support-tests.mjs` 33/33) and added `sponsorship.js` to `tests/support-browser-fixture.mjs`.
+
 ## [6.2.0] - 2026-12-24
 
 ### Added

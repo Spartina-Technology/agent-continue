@@ -122,7 +122,7 @@ test('support.html and support.js link cleanly to whats-new.html and sponsorship
   assert.match(html, /id="whats-new-link"[^>]*href="whats-new\.html"/);
   assert.match(html, /id="official-shop-link"[^>]*href="https:\/\/studio\.spartina\.tech"/);
   assert.match(html, /100% free/);
-  assert.match(js, /import\s*\{\s*SPONSORSHIP_LINKS,\s*getActiveDonationLinks\s*\}\s*from\s*'\.\/sponsorship\.js'/);
+  assert.match(js, /import\s*\{\s*SPONSORSHIP_LINKS(?:\s*,\s*getActiveDonationLinks)?\s*\}\s*from\s*'\.\/sponsorship\.js'/);
   assert.doesNotMatch(js, /\bfetch\s*\(|XMLHttpRequest|sendBeacon|sendNativeMessage|requestKeepAwake|\.tabs\.|clipboard/);
 });
 

@@ -918,13 +918,13 @@ async function getTasksState() {
     chrome.storage.session.get([TASKS_KEY, ACTIVE_TASK_ID_KEY]),
   ]);
   const normalized = normalizeTaskMap(stored?.[TASKS_KEY], jobRes?.job || null, stored?.[ACTIVE_TASK_ID_KEY] ?? null, MAX_PARALLEL_TASKS);
+  const keys = Object.keys(normalized.tasks);
   const legacySessionJob = jobRes?.job;
-  if (isPlainObj(legacySessionJob) && typeof legacySessionJob.id === 'string' && legacySessionJob.id
-      && (!Object.hasOwn(normalized.tasks, legacySessionJob.id)
-        || JSON.stringify(normalized.tasks[legacySessionJob.id]) !== JSON.stringify(legacySessionJob))) {
-    // Preserve compatibility if a legacy caller/fixture updated session.job directly without updating session.tasks.
-    normalized.tasks[legacySessionJob.id] = legacySessionJob;
-    normalized.activeTaskId = legacySessionJob.id;
+  // Single-task in-place legacy overlay only: never resurrect deleted tasks or overwrite multi-task maps.
+  if (keys.length === 1 && isPlainObj(legacySessionJob) && legacySessionJob.id === keys[0]
+      && JSON.stringify(normalized.tasks[keys[0]]) !== JSON.stringify(legacySessionJob)) {
+    normalized.tasks[keys[0]] = legacySessionJob;
+    normalized.activeTaskId = keys[0];
   }
   return normalized;
 }
@@ -943,16 +943,31 @@ async function getJob(taskId = null) {
 }
 async function setActiveTaskId(taskId) {
   if (typeof taskId !== 'string' || !taskId) throw fail(t('任务未找到或已移除。'));
-  const { tasks } = await getTasksState();
+  const [taskState, sessionMeta] = await Promise.all([
+    getTasksState(),
+    chrome.storage.session.get([ACTIVE_DOM_INVOCATIONS_KEY]),
+  ]);
+  const { tasks } = taskState;
   if (!Object.hasOwn(tasks, taskId)) throw fail(t('任务未找到或已移除。'));
   const target = tasks[taskId];
-  await chrome.storage.session.set({ [ACTIVE_TASK_ID_KEY]: taskId, job: target });
+  const invocations = isPlainObj(sessionMeta?.[ACTIVE_DOM_INVOCATIONS_KEY]) ? sessionMeta[ACTIVE_DOM_INVOCATIONS_KEY] : {};
+  await chrome.storage.session.set({
+    [ACTIVE_TASK_ID_KEY]: taskId,
+    job: target,
+    [DOM_INVOCATION]: Object.hasOwn(invocations, taskId) ? (invocations[taskId] || null) : null,
+  });
   try {
-    const localState = await chrome.storage.local.get([RESUME_TASKS_KEY, 'resumeJob']);
+    const localState = await chrome.storage.local.get([RESUME_TASKS_KEY, 'resumeJob', MOST_RECENT_PAUSED_RUNS_KEY]);
     const resumeTasks = normalizeTaskMap(localState?.[RESUME_TASKS_KEY], localState?.resumeJob || null, taskId, MAX_PARALLEL_TASKS).tasks;
     const mirror = Object.hasOwn(resumeTasks, taskId) ? resumeTasks[taskId] : null;
+    const pausedRuns = isPlainObj(localState?.[MOST_RECENT_PAUSED_RUNS_KEY]) ? localState[MOST_RECENT_PAUSED_RUNS_KEY] : {};
     if (mirror) await chrome.storage.local.set({ resumeJob: mirror });
     else await chrome.storage.local.remove('resumeJob');
+    if (typeof pausedRuns[taskId] === 'string' && pausedRuns[taskId]) {
+      await chrome.storage.local.set({ [PAUSE_MARKER]: pausedRuns[taskId] });
+    } else {
+      await chrome.storage.local.remove(PAUSE_MARKER);
+    }
   } catch { /* Mirror update is best-effort for active tab switch. */ }
   return target;
 }
@@ -1209,10 +1224,9 @@ async function setJob(job, taskId = null, options = {}) {
       job: removed.activeTaskId ? (removed.tasks[removed.activeTaskId] || null) : null,
       [ACTIVE_DOM_INVOCATIONS_KEY]: nextInvocations,
       [PENDING_ACTIVATION_RUNS_KEY]: nextActivations,
+      [DOM_INVOCATION]: removed.activeTaskId && Object.hasOwn(nextInvocations, removed.activeTaskId)
+        ? (nextInvocations[removed.activeTaskId] || null) : null,
     };
-    if (removed.activeTaskId === null || sessionState?.[DOM_INVOCATION]?.runId === existingTasks[taskId]?.runId) {
-      sessionPayload[DOM_INVOCATION] = null;
-    }
     await chrome.storage.session.set(sessionPayload);
     if (removed.activeTaskId === null || (removedActivationRun && sessionState?.[ACTIVATION_MARKER] === removedActivationRun)) {
       await chrome.storage.session.remove(ACTIVATION_MARKER).catch(() => undefined);
@@ -1223,11 +1237,18 @@ async function setJob(job, taskId = null, options = {}) {
     const nextPausedRuns = isPlainObj(localState?.[MOST_RECENT_PAUSED_RUNS_KEY]) ? { ...localState[MOST_RECENT_PAUSED_RUNS_KEY] } : {};
     delete nextPausedRuns[taskId];
     const nextMirror = removed.activeTaskId && Object.hasOwn(existingResume, removed.activeTaskId) ? existingResume[removed.activeTaskId] : null;
+    const nextPausedMirror = removed.activeTaskId && typeof nextPausedRuns[removed.activeTaskId] === 'string' && nextPausedRuns[removed.activeTaskId]
+      ? nextPausedRuns[removed.activeTaskId] : null;
     await chrome.storage.local.set({
       [RESUME_TASKS_KEY]: existingResume,
       [MOST_RECENT_PAUSED_RUNS_KEY]: nextPausedRuns,
       ...(nextMirror ? { resumeJob: nextMirror } : {}),
     });
+    if (!nextPausedMirror) {
+      await chrome.storage.local.remove(PAUSE_MARKER).catch(() => undefined);
+    } else {
+      await chrome.storage.local.set({ [PAUSE_MARKER]: nextPausedMirror }).catch(() => undefined);
+    }
     if (!nextMirror) await chrome.storage.local.remove('resumeJob');
     pruneLastOriginDispatchAt(removed.tasks);
   } else {
@@ -3919,7 +3940,6 @@ async function scheduleRecoveryVerifyAlarm(delayMs = RECOVERY_VERIFY_STEP1_MS, t
 async function clearRecoveryVerifyAlarm(taskId = null) {
   if (typeof taskId === 'string' && taskId) {
     recoveryVerifyByTask.delete(taskId);
-    recoveryVerifyByTask.delete('__default__');
   } else {
     recoveryVerifyByTask.clear();
   }
@@ -4904,12 +4924,12 @@ async function initialize() {
     const localFenceMap = isPlainObj(localMeta?.[SUBMISSION_FENCE_BY_TASK_KEY]) ? localMeta[SUBMISSION_FENCE_BY_TASK_KEY] : {};
 
     const normalizedRecovery = normalizeTaskMap(localMeta?.[RESUME_TASKS_KEY], savedLegacyResume || null, null, MAX_PARALLEL_TASKS);
-    // Preserve compatibility if a legacy caller/fixture updated local.resumeJob directly without clearing local.resumeTasks.
-    if (isPlainObj(savedLegacyResume) && typeof savedLegacyResume.id === 'string' && savedLegacyResume.id
-        && (!Object.hasOwn(normalizedRecovery.tasks, savedLegacyResume.id)
-          || JSON.stringify(normalizedRecovery.tasks[savedLegacyResume.id]) !== JSON.stringify(savedLegacyResume))) {
-      normalizedRecovery.tasks[savedLegacyResume.id] = savedLegacyResume;
-      normalizedRecovery.activeTaskId = savedLegacyResume.id;
+    const recKeys = Object.keys(normalizedRecovery.tasks);
+    // Single-task in-place legacy overlay only: never resurrect deleted tasks or clobber multi-task maps.
+    if (recKeys.length === 1 && isPlainObj(savedLegacyResume) && savedLegacyResume.id === recKeys[0]
+        && JSON.stringify(normalizedRecovery.tasks[recKeys[0]]) !== JSON.stringify(savedLegacyResume)) {
+      normalizedRecovery.tasks[recKeys[0]] = savedLegacyResume;
+      normalizedRecovery.activeTaskId = recKeys[0];
     }
     const recoveryTasks = {};
     let recoveryChanged = false;
@@ -4937,13 +4957,13 @@ async function initialize() {
     const sessionInvocationsMap = isPlainObj(sessionMeta?.[ACTIVE_DOM_INVOCATIONS_KEY]) ? sessionMeta[ACTIVE_DOM_INVOCATIONS_KEY] : {};
 
     const hasSessionTasksObject = isPlainObj(sessionMeta?.[TASKS_KEY]);
-    const hadSessionJob = hasSessionTasksObject ? Object.keys(sessionMeta[TASKS_KEY]).length > 0 : Boolean(sessionLegacyJob);
+    const hadSessionJob = hasSessionTasksObject ? true : Boolean(sessionLegacyJob);
     const normalizedSession = normalizeTaskMap(sessionMeta?.[TASKS_KEY], sessionLegacyJob || null, sessionMeta?.[ACTIVE_TASK_ID_KEY] ?? null, MAX_PARALLEL_TASKS);
-    if (isPlainObj(sessionLegacyJob) && typeof sessionLegacyJob.id === 'string' && sessionLegacyJob.id
-        && (!Object.hasOwn(normalizedSession.tasks, sessionLegacyJob.id)
-          || JSON.stringify(normalizedSession.tasks[sessionLegacyJob.id]) !== JSON.stringify(sessionLegacyJob))) {
-      normalizedSession.tasks[sessionLegacyJob.id] = sessionLegacyJob;
-      normalizedSession.activeTaskId = sessionLegacyJob.id;
+    const sessKeys = Object.keys(normalizedSession.tasks);
+    if (sessKeys.length === 1 && isPlainObj(sessionLegacyJob) && sessionLegacyJob.id === sessKeys[0]
+        && JSON.stringify(normalizedSession.tasks[sessKeys[0]]) !== JSON.stringify(sessionLegacyJob)) {
+      normalizedSession.tasks[sessKeys[0]] = sessionLegacyJob;
+      normalizedSession.activeTaskId = sessKeys[0];
     }
     const restoredFromLocal = !hadSessionJob && Object.keys(recoveryTasks).length > 0;
 
@@ -5011,8 +5031,10 @@ async function initialize() {
         && saved.tabId === job.tabId && saved.url === job.url && !saved.manualSubmissionPending
         && job.preDispatch === false && job.editorCommitRunId === job.runId && !job.manualSubmissionPending
         && !recoverPause && !taskActivationRun && Number.isInteger(job.tabId)) {
-        let handle = isPlainObj(sessionInvocationsMap[id]) ? sessionInvocationsMap[id] : null;
-        if (isMirror) {
+        let handle = Object.hasOwn(sessionInvocationsMap, id)
+          ? (isPlainObj(sessionInvocationsMap[id]) ? sessionInvocationsMap[id] : null)
+          : null;
+        if (isSingleTask || (isMirror && !Object.hasOwn(sessionInvocationsMap, id))) {
           const legacyHandleRes = await chrome.storage.session.get(DOM_INVOCATION).catch(() => null);
           if (legacyHandleRes === null) {
             handle = null;
@@ -5148,7 +5170,7 @@ async function initialize() {
         ...(workingTasks[nextActiveId]?.phase !== 'sending' ? { [DOM_INVOCATION]: null } : {}),
       });
       await chrome.storage.local.set({
-        [RESUME_TASKS_KEY]: { ...recoveryTasks, ...workingTasks },
+        [RESUME_TASKS_KEY]: workingTasks,
         resumeJob: workingTasks[nextActiveId] || null,
       });
     } else if (!pausedByActivation.length && !pausedByRecoverPause.length) {

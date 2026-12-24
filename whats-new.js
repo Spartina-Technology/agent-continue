@@ -97,7 +97,11 @@ function readVersionLabel() {
 function applyAppearance(theme, accent) {
   const root = document.documentElement;
   if (!root?.dataset) return;
-  const resolvedTheme = theme === 'dark' ? 'dark' : 'light';
+  const resolvedTheme = theme === 'dark'
+    ? 'dark'
+    : theme === 'system' && globalThis.matchMedia?.('(prefers-color-scheme: dark)')?.matches
+      ? 'dark'
+      : 'light';
   root.dataset.theme = resolvedTheme;
   if (root.style) root.style.colorScheme = resolvedTheme;
   const validAccents = ['ikb', 'safety-orange', 'lemon-green', 'lemon'];

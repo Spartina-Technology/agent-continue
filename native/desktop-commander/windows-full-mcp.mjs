@@ -19,7 +19,7 @@ import {
 } from '../../bridge/mcp-security.mjs';
 
 export const SERVER_NAME = 'agent-continue-windows-full-mcp';
-export const SERVER_VERSION = '6.2.0';
+export const SERVER_VERSION = '6.3.0';
 export const DESKTOP_BROWSER_CHANNELS = Object.freeze([
   'default',
   'chrome',

@@ -297,7 +297,7 @@ export function pickNextDispatchBatch(
     if (waitMs === 0 && readyIds.length < slots) {
       readyIds.push(id);
       reservedOrigins.add(origin);
-    } else if (waitMs > 0) {
+    } else if (waitMs > 0 && readyIds.length < slots) {
       nextStaggerWaitMs = nextStaggerWaitMs === null ? waitMs : Math.min(nextStaggerWaitMs, waitMs);
     }
   }

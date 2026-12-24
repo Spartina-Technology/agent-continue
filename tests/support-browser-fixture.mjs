@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 
 const root = new URL('../', import.meta.url);
-const assets = new Set(['support.html', 'support.css', 'support.js', 'support-info.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js', 'i18n.js', 'icons/icon-48.png']);
+const assets = new Set(['support.html', 'support.css', 'support.js', 'support-info.js', 'sponsorship.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js', 'i18n.js', 'icons/icon-48.png']);
 const fixture = String.raw`
 (() => {
   const state = { uiLanguage: 'en', logs: [

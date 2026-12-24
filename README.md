@@ -20,7 +20,7 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
 
-[![Release version 6.2.0](https://img.shields.io/badge/Release_Version-v6.2.0-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Release version 6.3.0](https://img.shields.io/badge/Release_Version-v6.3.0-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 
@@ -82,7 +82,7 @@
 
 > [!NOTE]
 
-> **v6.2.0 release boundary:** The source tree, `manifest.json`, package metadata, and v6 release manifests are locked to `6.2.0`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release.
+> **v6.3.0 release boundary:** The source tree, `manifest.json`, package metadata, and v6 release manifests are locked to `6.3.0`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release.
 
 >
 
@@ -120,7 +120,14 @@ Check the installed Agent Continue Windows Bridge without installing software or
 
 
 
-## What’s new in v6.2.0
+## What’s new in v6.3.0
+
+- **Multi-Tab Parallel Scheduler (`task-pool.js`, `background.js`, `popup.*`)**: Run up to **8 bound chat tabs** (ChatGPT, OpenAI Your Dot, Gemini, Claude) inside one browser profile (`MAX_CONCURRENT_DISPATCH = 3`, `1.2s` same-origin stagger) with per-tab Pause/Resume/Remove, global Pause all / Resume all, two-level intent isolation, and single multiplexed `chrome.alarms` wakeup.
+- **Fixed `auto-allow-off` Startup Delay & Misleading Log**: Start-time preflight no longer records misleading `auto-allow-off` evidence when auto-allow or full auto-approval is enabled, and hands off immediately to a full-guard send/check round when `startImmediately` is on instead of waiting 60 seconds.
+- **Google Gemini Custom MCP Connector Honesty**: Added verified Gemini approval notes (consumer web `Always allow` persistence caveat, Gemini Enterprise/Cloud Console `readOnlyHint: true` vs admin-gated writes, Gemini CLI local policy engine) in [Assistants Guide](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md), `connect.html`, and `connect.js`.
+- **Update Notes & 100% Free Voluntary Support**: On each real version upgrade, opens the CWS-compliant internal `whats-new.html` page with release notes, a direct **Open GitHub Homepage** CTA, and optional voluntary support links (no paywalls, no feature limits, no forced external redirects). See [FUNDING.yml](https://github.com/Spartina-Technology/agent-continue/blob/main/.github/FUNDING.yml) to sponsor when verified donation handles are published, or visit [Spartina Studio (Official Shop)](https://studio.spartina.tech) *(retail phone cases & wallpapers, not a donation endpoint)*.
+
+### Previous v6.2.0 Highlights
 
 | Area | Release behavior |
 | --- | --- |
@@ -176,7 +183,7 @@ Check the installed Agent Continue Windows Bridge without installing software or
 
 <p align="center">
 
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.2.0 — End-to-End Architecture & Unified Security Gate" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.3.0 — End-to-End Architecture & Unified Security Gate" width="100%"/>
 
 </p>
 
@@ -252,7 +259,7 @@ Agent Continue deliberately builds strictly on **standard official protocols and
 
 | --- | :---: | :---: | :---: |
 
-| **Target Package** | `agent-continue-6.2.0-cws-store.zip` / `agent-continue-6.2.0-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.2.0.zip` |
+| **Target Package** | `agent-continue-6.3.0-cws-store.zip` / `agent-continue-6.3.0-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.3.0.zip` |
 
 | **ChatGPT, Your Dot & Optional Gemini/Claude Scheduler** | ✅ | — *(OS Daemon)* | ✅ |
 
@@ -300,7 +307,7 @@ Open **Agent Continue** in Chrome or Edge (fresh installs open [`connect.html`](
 
 ### 1. Install the Scheduler Extension (Chrome / Edge / Firefox)
 
-- Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)**, or check **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** for the published version first. Release artifact names: `agent-continue-6.2.0.zip`, `agent-continue-6.2.0-cws-store.zip`, `agent-continue-6.2.0-firefox.zip`, and the Windows Bridge assets (`agent-continue-windows-bridge.zip`, `install-bridge.ps1`, `SHA256SUMS`). Follow [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md).
+- Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)**, or check **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** for the published version first. Release artifact names: `agent-continue-6.3.0.zip`, `agent-continue-6.3.0-cws-store.zip`, `agent-continue-6.3.0-firefox.zip`, and the Windows Bridge assets (`agent-continue-windows-bridge.zip`, `install-bridge.ps1`, `SHA256SUMS`). Follow [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md).
 
 - Open any ChatGPT or Your Dot tab on `chatgpt.com` (or click **Grant Gemini / Claude access** in the extension to bind existing `/app/<id>` or `/chat/<id>` conversations), enter a prompt (or import local PDF/DOCX/MD), bind the target, and start. Pause anytime with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd>.
 
@@ -642,7 +649,7 @@ A terminal unknown result is never replayed. In `queue-loop` mode, a result prov
 
 
 
-On supported Dot and ChatGPT decision cards, when the relevant auto-decision policy is enabled, v6.2.0 chooses the first safety-qualified option in visual top-to-bottom order, with left-to-right and DOM order as tie-breakers. It does not prioritize a “recommended” badge over that order. After a successful automatic click, the scheduler appends one authorization reply per decision fingerprint and suppresses duplicate clicks or replies for the same unchanged card.
+On supported Dot and ChatGPT decision cards, when the relevant auto-decision policy is enabled, v6.3.0 chooses the first safety-qualified option in visual top-to-bottom order, with left-to-right and DOM order as tie-breakers. It does not prioritize a “recommended” badge over that order. After a successful automatic click, the scheduler appends one authorization reply per decision fingerprint and suppresses duplicate clicks or replies for the same unchanged card.
 
 
 
@@ -726,7 +733,7 @@ Generates `agent-continue-windows-private-chatgpt.zip` containing `.codex-plugin
 
 
 
-- **Release & Version Boundaries**: The v6.2.0 source tree, `manifest.json`, package metadata, and release manifests are locked to `6.2.0`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release, not necessarily this source snapshot. The historical v2.2.1 release remains scheduler-only with historical schema 3 diagnostics; current builds use **schema 7**.
+- **Release & Version Boundaries**: The v6.3.0 source tree, `manifest.json`, package metadata, and release manifests are locked to `6.3.0`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release, not necessarily this source snapshot. The historical v2.2.1 release remains scheduler-only with historical schema 3 diagnostics; current builds use **schema 7**.
 
 - **Diagnostic Exports (`schema 7`)**: Manual JSON exports omit prompts, chat text, paths, keys, and raw exceptions, using relative millisecond timings by default (`Include exact timestamps` is opt-in only on the support page). A `timing-probe` diagnostic can retain `kind`, `status`, numeric `durationMs` / `firstMs`, and boolean `hidden`, `ok`, and `allowed` values. Exporting never uploads data automatically.
 

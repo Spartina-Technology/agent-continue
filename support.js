@@ -1,6 +1,6 @@
 import { initializeLanguage, getLanguage, setLanguage, subscribeLanguage } from './i18n.js';
 import { DEVELOPER_CONTACT } from './support-info.js';
-import { SPONSORSHIP_LINKS, getActiveDonationLinks } from './sponsorship.js';
+import { SPONSORSHIP_LINKS } from './sponsorship.js';
 import { buildActivityExport, readExportHealth } from './activity-export.js';
 
 const copy = {
@@ -72,7 +72,6 @@ const officialShopLink = $('official-shop-link');
 if (officialShopLink && sponsorshipLinks?.officialShopUrl) {
   officialShopLink.href = sponsorshipLinks.officialShopUrl;
 }
-if (typeof getActiveDonationLinks === 'function') getActiveDonationLinks();
 let extensionVersion = 'unknown';
 let versionLabel = '';
 try {
