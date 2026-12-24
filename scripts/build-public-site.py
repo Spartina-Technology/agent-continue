@@ -620,10 +620,31 @@ def render_index(version: str | None = None) -> str:
     release_version = version or load_release_version()
     return render_page("Agent Continue", f"""<span class="eyebrow">OPEN-SOURCE BRIDGE · V{escape(release_version)}</span>
 <h1>Agent Continue</h1>
-<p>Agent Continue is a browser extension that keeps long-running tasks moving across ChatGPT (including OpenAI Your Dot), Gemini, and Claude, and optionally connects them to your local Windows desktop and SSH servers through a verified bridge. Built-in 6-step health checks (L1–L6) verify every hop across 26 local tools (18 Core + 8 Toggleable Computer Use).</p>
+<p>Schedule prompts in ChatGPT (including OpenAI Your Dot), Gemini and Claude. The extension can bind up to eight chat tabs in one browser profile. Install the optional Windows Bridge if your assistant also needs access to local tools or SSH hosts.</p>
+<p><a href="{REPOSITORY}/blob/main/README.md">Installation guide</a> · <a href="{REPOSITORY}/blob/main/README.zh-CN.md">中文指南</a> · <a href="{REPOSITORY}/blob/main/CHANGELOG.md">Release history</a></p>
+<section class="card">
+<h2>Five chats are due. Why do two wait?</h2>
+<p>The scheduler can start up to three scheduled dispatches at once. It spaces attempts from the same web origin by 1.2 seconds. Here is an example with all three slots free and no recent dispatches.</p>
+<div class="guarantees-grid">
+<div class="guarantee-item">
+<h3 class="guarantee-title">First batch</h3>
+<p class="guarantee-desc">ChatGPT A, Gemini and Claude each use a different origin. All three can start.</p>
+</div>
+<div class="guarantee-item">
+<h3 class="guarantee-title">Waiting for a slot and the interval</h3>
+<p class="guarantee-desc">ChatGPT B and Your Dot share <code>chatgpt.com</code> with A. Only one can go next on that origin.</p>
+</div>
+</div>
+<p>Check the chat to confirm delivery. <a href="{REPOSITORY}/blob/main/docs/ENGINEERING-BLOG.md">Read the walkthrough</a> or <a href="{REPOSITORY}/blob/main/tests/task-pool-tests.mjs">inspect the scheduler test</a>.</p>
+</section>
+<section class="card">
+<h2>Can your assistant read a local file?</h2>
+<p>The Bridge includes 26 built-in tools (18 Core + 8 Toggleable Computer Use). Your settings determine which tools a client can use. The L1–L6 checks help locate faults in the installation, transport or permissions.</p>
+<p>To check client access, create a temporary marker in one authorized directory. Ask the intended client to read it once and compare the result locally. Test ChatGPT and Dot separately. <a href="{REPOSITORY}/blob/main/bridge/README.md">Follow the workspace read check</a>.</p>
+</section>
 <div class="card">
-<h2>Developer, Showcase &amp; Support</h2>
-<p>Developer: Zhentong Ye</p>
+<h2>Project and support</h2>
+<p>Spartina Technology · Project contact · Zhentong Ye</p>
 <ul>
 <li><a href="{PORTFOLIO_SHOWCASE}">Agent Continue case study &amp; architecture overview</a></li>
 <li><a href="{AGENT_CONTINUE_NOTE}">Engineering note: L1–L6 recovery architecture</a></li>

@@ -1,10 +1,26 @@
-# Designing Agent Continue v5.13.0: 6-Layer Verification, MCP Federation, Windows CUA & OS-Persistent Control
+# How Agent Continue v6.3.0 schedules chats and checks local access
 
 **Language:** **English** · [简体中文](ENGINEERING-BLOG.zh-CN.md) · [Interactive Web Edition](https://1235357.github.io/agent-continue-blog.html) · [Project README](../README.md) · [L1–L6 Troubleshooting](TROUBLESHOOTING.md)
 
 ---
 
-Modern AI coding and research workflows stall on two deceptively boring problems: browser tabs fall asleep mid-task or prompt for confirmation, and local tool bridges silently break or report "Connected" falsely after a port collision, a Windows reboot, a Fake-IP proxy rule, or an unguarded remote call. **Agent Continue v5.13.0** solves both halves together: an isolated Manifest V3 browser scheduler with fail-closed Layer-3 Auto-Unblock and dual status visibility (**Product A**) paired with an OS-persistent, 6-layer verifiable Windows + multi-hop OpenSSH + federated LAN MCP control bridge (**Product B**).
+The scheduler says “Running,” but a chat has no new message. First check whether the tab was due and selected. If the message arrived but the assistant cannot read a file, check the optional Windows Bridge. Those observations point to different parts of the system.
+
+## Why does the second chat wait?
+
+In a [scheduler test](../tests/task-pool-tests.mjs), five chats are due and all three dispatch slots are free. The first two chats in the queue both use `chatgpt.com`. Once the [selection function](../task-pool.js) picks the first chat, it reserves that origin for the batch. Gemini and Claude take the other two slots. Your Dot also runs on `chatgpt.com`, so it waits alongside the second chat.
+
+![Five due tasks yield three selections from distinct origins](figures/agent-continue-scheduler.svg)
+
+One browser profile can bind eight tabs. The [background scheduler](../background.js) limits concurrent scheduled dispatches to three and spaces attempts on the same origin by 1.2 seconds. If the last attempt started 0.5 seconds ago, the test expects another 0.7 seconds of waiting even with a free slot. Browser suspension can delay the next check. Confirm delivery in the conversation.
+
+## How can you tell whether the assistant read a file?
+
+Use the L1–L6 diagnostics to locate a failing layer. Then follow the [workspace read procedure](../bridge/README.md#workspace-read-check). Create a temporary marker in one authorized directory, ask the intended client to read it once and compare the returned value locally. Test ChatGPT and Dot separately. A match confirms that read. Write access and recovery after a restart need separate checks.
+
+## Architecture history from v5.13.0
+
+The five stages below retain the implementation examples and package names from v5.13.0. The diagrams reflect v6.3.0. For installation and updates, use the [release history](../CHANGELOG.md) and [current guide](../README.md).
 
 > **Newcomer Quick Key (5 Terms):**
 > - **MCP (`Model Context Protocol`)**: Standard JSON-RPC 2.0 protocol letting AI assistants discover (`tools/list`) and invoke (`tools/call`) authorized local tools.
@@ -13,9 +29,9 @@ Modern AI coding and research workflows stall on two deceptively boring problems
 > - **DPAPI**: Windows per-user OS encryption (`ProtectedData::Protect`) keeping your OpenAI Admin Key encrypted at rest on disk.
 > - **Kill Switch (`423 bridge_paused`)**: Physical pause toggle in `/ui`, popup, and System Tray that blocks remote tool calls instantaneously.
 
-This post follows the **read-the-diagram-first, 5-stage progression** behind v5.13.0—showing **why naive scripts fail**, **how each failure motivated the production mechanism**, and **which exact runtime invariants and verification gates hold it together**.
 
-![Agent Continue v5.13.0 End-to-End Architecture & Unified Security Gate](figures/agent-continue-architecture.svg)
+
+![Agent Continue v6.3.0 End-to-End Architecture & Unified Security Gate](figures/agent-continue-architecture.svg)
 
 *Download or edit source: [Architecture SVG](figures/agent-continue-architecture.svg) · [Editable Draw.io XML](figures/agent-continue-architecture.drawio)*
 
@@ -98,7 +114,7 @@ Meanwhile, `onInstalled` (`reason === 'update'`) in [`background.js`](../backgro
 
 ## Stage 3: Dual Transport & `120s` Failover Stand-Down Cooldown
 
-![Agent Continue v5.13.0 Dual Transport, DPAPI Secrets & Failover Recovery](figures/agent-continue-transport-recovery.svg)
+![Agent Continue v6.3.0 Dual Transport, DPAPI Secrets & Failover Recovery](figures/agent-continue-transport-recovery.svg)
 
 *Download or edit source: [Transport & Recovery SVG](figures/agent-continue-transport-recovery.svg) · [Editable Draw.io XML](figures/agent-continue-transport-recovery.drawio)*
 
@@ -128,7 +144,7 @@ On the Cloudflare Workers Free-Plan transport path, [`bridge/worker-relay-client
 
 By v5.6.0+, unifying HTTP and OpenAI Tunnel stdio eliminated standalone subprocess policy drift; **v5.9.1** completes protocol hardening across [`bridge/mcp-security.mjs`](../bridge/mcp-security.mjs) and [`bridge/streamable-http-server.mjs`](../bridge/streamable-http-server.mjs) with canonical `L1–L6` observability and bounded live probing:
 
-![Agent Continue v5.13.0 L1-L6 Health Model & Bounded /ext/self-test Sequence](figures/agent-continue-l1-l6-selftest.svg)
+![Agent Continue v6.3.0 L1-L6 Health Model & Bounded /ext/self-test Sequence](figures/agent-continue-l1-l6-selftest.svg)
 
 *Download or edit source: [L1–L6 Self-Test SVG](figures/agent-continue-l1-l6-selftest.svg) · [Editable Draw.io XML](figures/agent-continue-l1-l6-selftest.drawio)*
 

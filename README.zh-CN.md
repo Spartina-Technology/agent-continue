@@ -54,9 +54,9 @@
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md">L1–L6 故障排查</a> ·
 
-  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md">多助手接入指南（v5.13 基线）</a> ·
+  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md">多助手接入指南</a> ·
 
-  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md">工程技术长文（历史）</a> ·
+  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md">工程技术长文</a> ·
 
   <a href="https://1235357.github.io/agent-continue-blog.html">网页交互博客</a> ·
 
@@ -139,39 +139,15 @@
 
 ---
 
-## 界面实拍
+## 五个对话同时到期，哪些会先运行？
 
+下图复现[调度器单元测试](tests/task-pool-tests.mjs)的一组输入。三个并发位置都空着，各站点近期也没有调度记录。第一个 ChatGPT 对话、Gemini 和 Claude 进入首批。第二个 ChatGPT 对话和 Your Dot 同属 `chatgpt.com`，需要等待。距上一次同源调度至少 1.2 秒且有空位时，调度器才能再选一个。浏览器休眠可能延长等待时间。
 
+![首批选中 ChatGPT A、Gemini 和 Claude，同源的 ChatGPT B 和 Your Dot 等待](docs/figures/agent-continue-scheduler.svg)
 
-<table>
+被选中只代表开始尝试。请在对应对话中核对消息。需要本机工具时，再单独[验证客户端能否读取工作区](bridge/README.md#workspace-read-check)。
 
-  <tr>
-
-    <td width="46%" align="center" valign="top">
-
-      <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/assets/preview-extension.png" alt="Agent Continue Chrome 应用商店纯净版控制台" width="100%"/>
-
-      <br/>
-
-      <sub><strong>Product A · Chrome 应用商店纯净扩展</strong><br/>后台定时续发、本地 PDF/DOCX 导入、一键无限循环、零剪贴板与零切页打扰。</sub>
-
-    </td>
-
-    <td width="54%" align="center" valign="top">
-
-      <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/assets/preview-bridge-ui.png" alt="Agent Continue Windows 一键统一控制台" width="100%"/>
-
-      <br/>
-
-      <sub><strong>Product B · 独立 Windows 统一控制台（<code>/ui</code>）</strong><br/>一键环境检测 + 自动安装 <code>tunnel-client v0.0.22</code> + 集成官方 <code>doctor</code> + 持久化启动器监督器与计划任务看门狗。</sub>
-
-    </td>
-
-  </tr>
-
-</table>
-
-
+[可编辑图源](docs/figures/agent-continue-scheduler.drawio) · [调度代码](task-pool.js) · v5.5.0 历史截图 [扩展](docs/assets/preview-extension.png) / [Windows Bridge](docs/assets/preview-bridge-ui.png)
 
 ---
 
@@ -193,7 +169,7 @@
 
   <strong>深度技术解析与可编辑图源：</strong>
 
-  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md">5 阶段工程实践长文（v5.13.0 历史）</a> ·
+  <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md">多标签调度与架构演进</a> ·
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">English Blog</a> ·
 
@@ -565,7 +541,7 @@ Windows Bridge 运行受监督的自动更新运行时，且**默认开启**（�
 
 | **文档总导航与 `L1–L6` 排障矩阵** | [`docs/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/README.md) · [`docs/TROUBLESHOOTING.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md) · [`skills/agent-continue-local-ops/SKILL.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/skills/agent-continue-local-ops/SKILL.md) |
 
-| **5 阶段深度工程博客（v5.13.0 历史，中文 / EN）** | [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-continue-blog.html) |
+| **多标签调度与 Bridge 架构演进（中文 / EN）** | [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-continue-blog.html) |
 
 | **可编辑双栏架构图源文件 (Draw.io)** | [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.drawio) · [`agent-continue-l1-l6-selftest.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.drawio) |
 

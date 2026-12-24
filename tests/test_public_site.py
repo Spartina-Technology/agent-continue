@@ -198,6 +198,14 @@ class PublicSiteTests(unittest.TestCase):
             self.assertNotIn(legacy, source)
             self.assertNotIn(legacy, privacy_source)
 
+    def test_scheduler_example_and_read_check_are_distinct(self):
+        source = self.pages["index.html"]
+        for label in ("eight chat tabs", "three scheduled dispatches", "1.2 seconds",
+                      "ChatGPT B and Your Dot", "Test ChatGPT and Dot separately",
+                      "/tests/task-pool-tests.mjs", "/bridge/README.md"):
+            self.assertIn(label, source)
+        self.assertNotIn("verify every hop", source)
+
     def test_version_drift_between_manifest_and_package_is_rejected(self):
         fake_root = Path(self.temp.name) / "drift-root"
         fake_root.mkdir()

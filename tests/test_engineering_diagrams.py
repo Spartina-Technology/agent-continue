@@ -13,12 +13,15 @@ import render_drawio_svg  # noqa: E402
 
 
 FIGURES = (
+    "agent-continue-scheduler",
     "agent-continue-architecture",
     "agent-continue-transport-recovery",
     "agent-continue-l1-l6-selftest",
 )
 
 SANITIZED_DOCS = (
+    ROOT / "docs" / "figures" / "agent-continue-scheduler.drawio",
+    ROOT / "docs" / "figures" / "agent-continue-scheduler.svg",
     ROOT / "docs" / "figures" / "agent-continue-architecture.drawio",
     ROOT / "docs" / "figures" / "agent-continue-architecture.svg",
     ROOT / "docs" / "figures" / "agent-continue-transport-recovery.drawio",
@@ -69,6 +72,7 @@ class EngineeringDiagramsTests(unittest.TestCase):
         for name, blog_name in (("README.md", "ENGINEERING-BLOG.md"), ("README.zh-CN.md", "ENGINEERING-BLOG.zh-CN.md")):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertNotIn("```mermaid", text, f"{name} still uses raw Mermaid instead of compiled SVG")
+            self.assertIn("docs/figures/agent-continue-scheduler.svg", text)
             self.assertIn("docs/figures/agent-continue-architecture.svg", text)
             self.assertIn("docs/figures/agent-continue-transport-recovery.drawio", text)
             self.assertIn(f"docs/{blog_name}", text)
@@ -77,6 +81,7 @@ class EngineeringDiagramsTests(unittest.TestCase):
     def test_engineering_blogs_cover_five_stages_and_decomposition(self):
         for rel in ("docs/ENGINEERING-BLOG.md", "docs/ENGINEERING-BLOG.zh-CN.md"):
             text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("figures/agent-continue-scheduler.svg", text)
             self.assertIn("figures/agent-continue-architecture.svg", text)
             self.assertIn("figures/agent-continue-architecture.drawio", text)
             self.assertIn("figures/agent-continue-transport-recovery.svg", text)
