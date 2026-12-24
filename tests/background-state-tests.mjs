@@ -1939,8 +1939,8 @@ await scenario('Bridge v5.0.0 self-heal codes, incident exclusion, badge priorit
   assert.ok(bridgeHelperSrc, 'Bridge helper block missing in background.js');
   const badgeCalls = [];
   const evalCtx = {
-    getJob: async () => evalCtx.mockJob,
-    updateBadge: async j => { badgeCalls.push({ delegatedToJob: j.id }); },
+    getTasks: async () => evalCtx.mockTasks,
+    updateBadge: async tasks => { badgeCalls.push({ delegatedTasks: copy(tasks) }); },
     chrome: {
       action: {
         async setBadgeText(arg) { badgeCalls.push({ text: arg.text }); },
@@ -1958,7 +1958,7 @@ await scenario('Bridge v5.0.0 self-heal codes, incident exclusion, badge priorit
     bridgeClearEpoch: 0,
     t: s => s,
     logEvent: async () => {},
-    mockJob: null,
+    mockTasks: {},
   };
   runInNewContext(`${bridgeHelperSrc}\nthis.fns = { applyBridgeStatusBadge, isBridgePayloadReady, classifyBridgeHealth };`, evalCtx);
   const { applyBridgeStatusBadge, isBridgePayloadReady, classifyBridgeHealth } = evalCtx.fns;
@@ -1987,15 +1987,26 @@ await scenario('Bridge v5.0.0 self-heal codes, incident exclusion, badge priorit
   assert.deepEqual(requests, []);
   badgeCalls.length = 0;
 
-  // Active scheduler job badge always wins over degraded bridge alert
-  evalCtx.mockJob = { id: 'job-active', enabled: true };
+  // An enabled task gives the scheduler priority over Bridge warnings. It
+  // needs the entire pool, including paused tasks, for its aggregate badge.
+  const active = { id: 'job-active', enabled: true };
+  const paused = { id: 'job-paused', enabled: false };
+  evalCtx.mockTasks = { [active.id]: active };
   await applyBridgeStatusBadge('degraded');
-  assert.deepEqual(badgeCalls[0], { delegatedToJob: 'job-active' });
-  evalCtx.mockJob = null;
+  evalCtx.mockTasks = { [paused.id]: paused, [active.id]: active };
   await applyBridgeStatusBadge('degraded');
-  assert.deepEqual(badgeCalls[1], { text: '!' });
+  evalCtx.mockTasks = { [paused.id]: paused };
+  await applyBridgeStatusBadge('degraded');
+  evalCtx.mockTasks = {};
+  await applyBridgeStatusBadge('degraded');
   await applyBridgeStatusBadge('paused');
-  assert.deepEqual(badgeCalls[2], { text: '' });
+  assert.deepEqual(badgeCalls, [
+    { delegatedTasks: { [active.id]: active } },
+    { delegatedTasks: { [paused.id]: paused, [active.id]: active } },
+    { text: '!' },
+    { text: '!' },
+    { text: '' },
+  ]);
 
   // 4. persistIncidentLogAndStats excludes routine bridge-healthy and bridge-paused from incidentLogs
   assert.match(backgroundSource, /!\['sent', 'manual-sent'\]\.includes\(event\)[\s\S]*diagnostic\?\.code === 'bridge-healthy'[\s\S]*diagnostic\?\.code === 'bridge-paused'/);
