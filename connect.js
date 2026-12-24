@@ -244,6 +244,21 @@ const I18N = {
     repairCopyCmdBtn: '兜底方案：复制完整重装命令',
     step1Title: '连接本机 Bridge',
     step1Desc: '已安装过？先检测本机连接。',
+    preInstallConsentTitle: '配对或安装前须知：授权范围与无阻塞执行说明',
+    preInstallConsentItem1: '• 本机 Windows Bridge 严格以当前登录 Windows 用户身份运行（无静默提权），仅在你选定的工作目录或完整访问范围内执行；默认每 24 小时检查 GitHub Releases 自动更新（可设 AC_BRIDGE_AUTO_UPDATE=0 关闭）。',
+    preInstallConsentItem2: '• MCP 工具声明低摩擦注释以减少重复确认弹窗；敏感凭据（.ssh、浏览器 Cookie、Bridge 密钥）、急停开关以及登录/OAuth/两步验证/验证码/支付/他人账号边界始终保持拦截。',
+    connectUpdateTitle: ver => `发现新版扩展${ver ? ` (v${ver})` : ''}`,
+    connectUpdateReloadTitle: ver => `新版扩展已写入磁盘${ver ? ` (v${ver})` : ''}`,
+    connectUpdateDescApply: '检测到本地解压扩展目录已登记，可直接应用经 SHA-256 校验的新版文件并重新加载扩展。',
+    connectUpdateDescManual: '请打开 GitHub Release 下载最新扩展包，或在本地 Bridge 控制台登记解压目录以启用一键更新。',
+    connectUpdateDescStore: '当前为应用商店托管安装，浏览器会自动跟进更新，也可打开 Release 查看变更说明。',
+    connectUpdateDescReload: '更新文件已写入本地解压扩展目录，点击“重新加载扩展”立即生效。',
+    connectUpdateApplyBtn: '应用更新并重载',
+    connectUpdateReloadBtn: '重新加载扩展',
+    connectUpdateReleaseLink: '打开 Release',
+    connectUpdateApplyingToast: '正在下载校验并应用扩展更新…',
+    connectUpdateSendInProgress: '当前有会话消息正在发送，更新已写入磁盘；待本轮发送完成后再点击“重新加载扩展”。',
+    connectUpdateFailedToast: err => `扩展更新未完成（${err}），可打开 Release 手动更新。`,
     firstInstallTitle: '首次安装',
     firstInstallDesc: `引导安装使用 Bridge ${BRIDGE_RELEASE_LABEL} 正式版。请选择一个空的本机测试目录，客户端仅可读取。`,
     copyInstallBtn: '一键复制安装命令',
@@ -335,6 +350,7 @@ const I18N = {
     chk2: '首次设置：<strong>添加 → 添加自定义 MCP 服务器 → 隧道</strong>。',
     chk3: '填写名称（例如 AgentContinue 工作机），粘贴上方 <strong>Tunnel ID</strong> 到“隧道 ID”。配置身份验证并审阅权限，再选择<strong>创建为插件</strong>。',
     chk4: '在各客户端分别发起一次只读测试，对照工具返回值与本机记录。',
+    chk5: '减少重复工具授权弹窗：在 ChatGPT 中打开 <strong>Settings → Plugins / Connectors → Permissions → Allow all actions</strong>（同时开启全局设置与当前连接器的单独权限；注：Plus/Pro 账号可自行开启，Business/Enterprise/Edu 工作区可能需要管理员策略放行）。',
     openChatGptBtn: '打开 ChatGPT 插件',
     copyDotPromptBtn: '复制交接提示词给 Dot/ChatGPT',
     lblPublicStatus: '公网 HTTPS MCP 状态',
@@ -573,6 +589,21 @@ const I18N = {
     repairCopyCmdBtn: 'Fallback: Full Reinstall Command',
     step1Title: 'Connect to the local Bridge',
     step1Desc: 'Already installed? Check for Bridge first.',
+    preInstallConsentTitle: 'Before pairing or installing: authorized scope & execution summary',
+    preInstallConsentItem1: '• Local Windows Bridge runs strictly as your current Windows user (zero silent elevation) within the workspace or full-access scope you approve, and checks GitHub Releases every 24h by default (opt out via AC_BRIDGE_AUTO_UPDATE=0).',
+    preInstallConsentItem2: '• MCP tools advertise low-friction annotations so authorized automation runs unobstructed; sensitive credentials (.ssh, browser cookies, Bridge secrets), Kill Switch pause, and sign-in/OAuth/2FA/CAPTCHA/payment/other-account gates always remain protected.',
+    connectUpdateTitle: ver => `Extension update available${ver ? ` (v${ver})` : ''}`,
+    connectUpdateReloadTitle: ver => `Extension update ready to reload${ver ? ` (v${ver})` : ''}`,
+    connectUpdateDescApply: 'Your unpacked extension folder is registered. Apply the SHA-256-verified release and reload in one step.',
+    connectUpdateDescManual: 'Open the GitHub release to download the latest ZIP, or register your unpacked folder in the local Bridge console for one-click updates.',
+    connectUpdateDescStore: 'Installed via the browser web store. Your browser updates it automatically, or open the release page to view changes.',
+    connectUpdateDescReload: 'Updated extension files are already staged in your unpacked directory. Click Reload Extension to activate.',
+    connectUpdateApplyBtn: 'Apply & Reload',
+    connectUpdateReloadBtn: 'Reload Extension',
+    connectUpdateReleaseLink: 'Open Release',
+    connectUpdateApplyingToast: 'Downloading, verifying, and applying extension update…',
+    connectUpdateSendInProgress: 'A send is currently in progress. Wait for it to finish, then click Reload Extension.',
+    connectUpdateFailedToast: err => `Extension update did not complete (${err}). Open Release to update manually.`,
     firstInstallTitle: 'First installation',
     firstInstallDesc: `Guided setup uses Bridge v${BRIDGE_RELEASE}. Choose an empty local test folder. The client can only read it.`,
     copyInstallBtn: 'Copy Install Command',
@@ -664,6 +695,7 @@ const I18N = {
     chk2: 'First setup: <strong>Add → Add custom MCP server → Tunnel</strong>.',
     chk3: 'Enter a name (e.g. AgentContinue Work PC) and paste the <strong>Tunnel ID</strong> above. Configure authentication and review access before choosing <strong>Create as a plugin</strong>.',
     chk4: 'Run one read-only test in each client. Compare the tool result with the local record.',
+    chk5: 'To minimize repetitive tool prompts: open ChatGPT <strong>Settings → Plugins / Connectors → Permissions → Allow all actions</strong> (both global preference and this connector\'s entry; Plus/Pro accounts can toggle directly, while Business/Enterprise/Edu workspaces may require admin policy).',
     openChatGptBtn: 'Open ChatGPT Plugins',
     copyDotPromptBtn: 'Copy Handoff Prompt for Dot / ChatGPT',
     lblPublicStatus: 'Public HTTPS MCP Status',
@@ -857,8 +889,8 @@ const I18N = {
 const DEFAULT_DOT_PROMPT_ZH = [
   '请立即检查并维持这台 Windows 电脑上的 Agent Continue Windows Bridge（18 个核心工具 + 8 个可切换 Computer Use = 共 26 个工具）：',
   '1. 先调用 `windows_status` 确认主机名、当前登录 Windows 用户名及 PowerShell 可用状态。',
-  '2. 调用 `windows_powershell` 执行 `$PSVersionTable.PSVersion; Get-Location` 与 `Get-Command ssh`，验证 PowerShell 全权限执行与 OpenSSH 跳板能力（后续可使用 `ssh_exec` / `research_ssh` 连接远程 Linux 服务器）。',
-  '3. 当操作者启用桌面 Computer Use 时，仅在当前登录桌面中按需调用 `desktop_list_windows`、`desktop_screenshot`、`desktop_ui_tree`、`desktop_browser_open` 完成可视化协同。',
+  '2. 调用 `windows_powershell`（多步命令优先使用 `batch` 数组减少往返）执行 `$PSVersionTable.PSVersion; Get-Location` 与 `Get-Command ssh`，验证 PowerShell 全权限执行与 OpenSSH 跳板能力（后续可使用 `ssh_exec` / `research_ssh` 连接远程 Linux 服务器）。',
+  '3. 当操作者启用桌面 Computer Use 时，仅在当前登录桌面中按需调用 `desktop_list_windows`、`desktop_screenshot`、`desktop_ui_tree`、`desktop_browser_open` 完成可视化协同；优先使用 `deliveryMode: "background"` 与 `elementToken` 避免抢占前台焦点。',
   '4. 若遇连接、409 初始化门控或 OAuth 异常：运行非破坏性 `tunnel-client doctor --json` 或检查公网 OAuth `.well-known` 发现端点，核对 `mcp.stdio_send_initialized_notification: true` 与单客户端归属；严禁覆盖现有 profile、更改现有 VPN / SSH 跳板路由或绕过急停开关，且定时任务维护须严格限制在用户明确授权范围内（更新后请在 ChatGPT Plugins / Connectors 点击 Refresh）。',
   '5. 在报告结果前，逐项简明汇报实际观测到的 18 核心 + 8 Computer Use 工具与通道健康回执。',
 ].join('\n');
@@ -866,8 +898,8 @@ const DEFAULT_DOT_PROMPT_ZH = [
 const DEFAULT_DOT_PROMPT = [
   'Please verify and maintain our Agent Continue Windows Bridge MCP connection right now (18 core + 8 toggleable Computer Use = 26 tools):',
   '1. Call `windows_status` to confirm hostname, current Windows username, and PowerShell readiness.',
-  '2. Call `windows_powershell` with `$PSVersionTable.PSVersion; Get-Location` and `Get-Command ssh` to confirm shell execution and OpenSSH jump-host access (`ssh_exec` / `research_ssh`).',
-  '3. When Computer Use is enabled by the operator, verify desktop automation (`desktop_list_windows`, `desktop_screenshot`, `desktop_ui_tree`, `desktop_browser_open`) strictly inside the active signed-in session.',
+  '2. Call `windows_powershell` (prefer `batch` for multi-step commands) with `$PSVersionTable.PSVersion; Get-Location` and `Get-Command ssh` to confirm shell execution and OpenSSH jump-host access (`ssh_exec` / `research_ssh`).',
+  '3. When Computer Use is enabled by the operator, verify desktop automation (`desktop_list_windows`, `desktop_screenshot`, `desktop_ui_tree`, `desktop_browser_open`) strictly inside the active signed-in session; prefer `deliveryMode: "background"` with `elementToken` to avoid unnecessary focus steals.',
   '4. If any call hits a transport, 409 init-gate, or OAuth error: run non-destructive `tunnel-client doctor --json` or verify `.well-known` discovery, confirm `mcp.stdio_send_initialized_notification: true` and single client ownership; never overwrite profiles, alter active VPN / SSH jump-host routes, bypass the Kill Switch, or schedule tasks outside explicit user-approved scope (click Refresh in ChatGPT Plugins / Connectors after updates).',
   '5. Before claiming success, report observed core + Computer Use tool health and channel receipts concisely.',
 ].join('\n');
@@ -1086,6 +1118,58 @@ function initConnectPage() {
   let publicDiscoveryEndpoint = null;
   let userSelectedProvider = false;
   let userSelectedBackup = false;
+  let extUpdateState = null;
+  let extUpdateBusy = false;
+  const EXT_RELEASE_URL_RE_CONNECT = /^https:\/\/github\.com\/Spartina-Technology\/agent-continue\/releases(?:\/tag\/v\d+\.\d+\.\d+|\/latest)?\/?$/i;
+
+  function sanitizeConnectReleaseUrl(raw) {
+    if (typeof raw !== 'string') return 'https://github.com/Spartina-Technology/agent-continue/releases/latest';
+    const trimmed = raw.trim();
+    return EXT_RELEASE_URL_RE_CONNECT.test(trimmed) ? trimmed : 'https://github.com/Spartina-Technology/agent-continue/releases/latest';
+  }
+
+  function renderConnectUpdateBanner() {
+    const banner = $('connectUpdateBanner');
+    if (!banner) return;
+    const st = extUpdateState && typeof extUpdateState === 'object' ? extUpdateState : null;
+    const storeManaged = Boolean(st?.storeManaged || (typeof chrome !== 'undefined' && chrome.runtime?.getManifest?.()?.update_url));
+    const reloadRequired = Boolean(!storeManaged && st?.reloadRequired === true);
+    const updateAvailable = Boolean(st?.updateAvailable === true);
+    if (!st || (!reloadRequired && !updateAvailable)) {
+      banner.hidden = true;
+      return;
+    }
+    banner.hidden = false;
+    const ver = reloadRequired ? (st.appliedVersion || st.latestVersion || '') : (st.latestVersion || '');
+    if ($('connectUpdateReleaseLink')) {
+      $('connectUpdateReleaseLink').href = sanitizeConnectReleaseUrl(st.releaseUrl);
+      $('connectUpdateReleaseLink').textContent = t('connectUpdateReleaseLink');
+    }
+    if (reloadRequired) {
+      if ($('connectUpdateTitle')) $('connectUpdateTitle').textContent = t('connectUpdateReloadTitle', ver);
+      if ($('connectUpdateDesc')) $('connectUpdateDesc').textContent = t('connectUpdateDescReload');
+      if ($('connectUpdateApplyBtn')) $('connectUpdateApplyBtn').hidden = true;
+      if ($('connectUpdateReloadBtn')) {
+        $('connectUpdateReloadBtn').hidden = false;
+        $('connectUpdateReloadBtn').disabled = extUpdateBusy;
+        $('connectUpdateReloadBtn').textContent = t('connectUpdateReloadBtn');
+      }
+    } else {
+      if ($('connectUpdateTitle')) $('connectUpdateTitle').textContent = t('connectUpdateTitle', ver);
+      if ($('connectUpdateDesc')) {
+        $('connectUpdateDesc').textContent = storeManaged
+          ? t('connectUpdateDescStore')
+          : (st.canAutoApply ? t('connectUpdateDescApply') : t('connectUpdateDescManual'));
+      }
+      const showApply = Boolean(!storeManaged && st.canAutoApply === true);
+      if ($('connectUpdateApplyBtn')) {
+        $('connectUpdateApplyBtn').hidden = !showApply;
+        $('connectUpdateApplyBtn').disabled = extUpdateBusy;
+        $('connectUpdateApplyBtn').textContent = t('connectUpdateApplyBtn');
+      }
+      if ($('connectUpdateReloadBtn')) $('connectUpdateReloadBtn').hidden = true;
+    }
+  }
   const OPTIONAL_SITE_PATTERNS = {
     gemini: 'https://gemini.google.com/*',
     claude: 'https://claude.ai/*',
@@ -1146,7 +1230,7 @@ function initConnectPage() {
       'pageSubtitle', 'langToggle', 'lblConnector', 'lblTunnel', 'lblTools', 'lblPersist',
       'repairBtn', 'reviewProfileLink', 'clientReadLink', 'ladderStep1', 'ladderStep2', 'ladderStep3',
       'ladderRePairBtn', 'ladderHealTunnelBtn', 'ladderProbeBtn', 'ladderOpenLogsBtn', 'repairCopyCmdBtn',
-      'step1Title', 'step1Desc', 'firstInstallTitle', 'firstInstallDesc',
+      'step1Title', 'step1Desc', 'preInstallConsentTitle', 'preInstallConsentItem1', 'preInstallConsentItem2', 'firstInstallTitle', 'firstInstallDesc',
       'copyInstallBtn', 'detectBridgeBtn', 'cmdFallbackLink', 'zipFallbackLink', 'kbd1Label', 'kbd2Label', 'kbd3Label',
       'existingBridgeDesc', 'submitManualPairBtn', 'openLocalUiLink',
       'step2Title', 'step2Desc', 'openaiSetupTitle', 'chanOpenaiBtn', 'chanRelayBtn', 'chanCliBtn',
@@ -1186,7 +1270,7 @@ function initConnectPage() {
     if (diagSearchEl) diagSearchEl.placeholder = t('diagSearchPlaceholder');
     const pairInput = $('manualPairCodeInput');
     if (pairInput) pairInput.placeholder = t('manualPairPlaceholder');
-    for (const id of ['chk1', 'chk2', 'chk3', 'chk4', 'gemChk1', 'gemChk2', 'gemChk3', 'gemChk4', 'cldChk1', 'cldChk2', 'cldChk3', 'cldChk4']) {
+    for (const id of ['chk1', 'chk2', 'chk3', 'chk4', 'chk5', 'gemChk1', 'gemChk2', 'gemChk3', 'gemChk4', 'cldChk1', 'cldChk2', 'cldChk3', 'cldChk4']) {
       const el = $(id);
       if (el) el.innerHTML = t(id);
     }
@@ -1207,6 +1291,7 @@ function initConnectPage() {
     $('diagFilterGroup')?.setAttribute('aria-label', t('diagFilterGroupAria'));
     applyConnectTheme(uiTheme);
     applyConnectAccent(uiAccent);
+    renderConnectUpdateBanner();
     renderState();
   }
 
@@ -3408,6 +3493,51 @@ function initConnectPage() {
   });
   $('openChatGptBtn').href = CHATGPT_CONNECTORS_URL;
   $('copyDotPromptBtn').addEventListener('click', () => { void copyDotHandoffPrompt(); });
+  $('connectUpdateApplyBtn')?.addEventListener('click', async () => {
+    if (extUpdateBusy || typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') return;
+    extUpdateBusy = true;
+    renderConnectUpdateBanner();
+    showToast(t('connectUpdateApplyingToast'));
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'APPLY_EXTENSION_UPDATE' });
+      if (!res?.ok) {
+        showToast(t('connectUpdateFailedToast', res?.error || 'failed'), true);
+        return;
+      }
+      extUpdateState = res.state || {
+        ...(extUpdateState || {}),
+        appliedVersion: res.appliedVersion || extUpdateState?.latestVersion || null,
+        reloadRequired: true,
+        canAutoApply: false,
+      };
+      renderConnectUpdateBanner();
+      const reloadRes = await chrome.runtime.sendMessage({ type: 'RELOAD_EXTENSION_FOR_UPDATE' });
+      if (!reloadRes?.ok && reloadRes?.error === 'send_in_progress') {
+        showToast(t('connectUpdateSendInProgress'), true);
+      }
+    } catch (err) {
+      showToast(t('connectUpdateFailedToast', String(err?.message || 'failed')), true);
+    } finally {
+      extUpdateBusy = false;
+      renderConnectUpdateBanner();
+    }
+  });
+  $('connectUpdateReloadBtn')?.addEventListener('click', async () => {
+    if (extUpdateBusy || typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') return;
+    extUpdateBusy = true;
+    renderConnectUpdateBanner();
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'RELOAD_EXTENSION_FOR_UPDATE' });
+      if (!res?.ok && res?.error === 'send_in_progress') {
+        showToast(t('connectUpdateSendInProgress'), true);
+      }
+    } catch (err) {
+      showToast(t('connectUpdateFailedToast', String(err?.message || 'failed')), true);
+    } finally {
+      extUpdateBusy = false;
+      renderConnectUpdateBanner();
+    }
+  });
 
   let permissionRevision = 0;
   async function syncHostPermission(change, removed) {
@@ -3448,16 +3578,23 @@ function initConnectPage() {
         lang = resolveConnectLocale(changes.uiLanguage.newValue, navigator.language);
         applyStaticCopy();
       }
+      if (Object.hasOwn(changes, 'acExtUpdateState')) {
+        extUpdateState = changes.acExtUpdateState.newValue && typeof changes.acExtUpdateState.newValue === 'object'
+          ? changes.acExtUpdateState.newValue
+          : null;
+        renderConnectUpdateBanner();
+      }
     });
   }
 
   (async () => {
-    const stored = await chrome.storage.local.get(['uiLanguage', 'uiTheme', 'uiAccent', 'acExtToken', 'acPairCode', 'acConnectProbeLog']).catch(() => ({}));
+    const stored = await chrome.storage.local.get(['uiLanguage', 'uiTheme', 'uiAccent', 'acExtToken', 'acPairCode', 'acConnectProbeLog', 'acExtUpdateState']).catch(() => ({}));
     lang = resolveConnectLocale(stored?.uiLanguage, navigator.language);
     uiTheme = ['system', 'light', 'dark'].includes(stored?.uiTheme) ? stored.uiTheme : 'light';
     uiAccent = ['ikb', 'safety-orange', 'lemon-green', 'lemon'].includes(stored?.uiAccent) ? stored.uiAccent : 'ikb';
     if (typeof stored?.acExtToken === 'string') extToken = stored.acExtToken;
     if (Array.isArray(stored?.acConnectProbeLog)) probeLog = stored.acConnectProbeLog.slice(-40);
+    if (stored?.acExtUpdateState && typeof stored.acExtUpdateState === 'object') extUpdateState = stored.acExtUpdateState;
     applyStaticCopy();
     mountAssistantBanners();
     renderDiagLogs(null);

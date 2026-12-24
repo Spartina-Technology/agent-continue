@@ -320,5 +320,19 @@ export default {
   "决策策略配置格式不正确。": "Invalid decision policy format.",
   "开关设置必须为布尔值。": "Toggle settings must be boolean values.",
   "请选择有效的发布审批策略。": "Select a valid release approval policy.",
-  "语言设置保存失败。": "Language preference could not be saved."
+  "语言设置保存失败。": "Language preference could not be saved.",
+  "发现新版本扩展": "Extension update available",
+  "扩展更新已就绪，需要重新加载": "Extension update ready to reload",
+  "新版本文件已安全写入扩展目录；点击立即重新加载以生效。": "Updated files are written to the unpacked extension directory. Click Reload now to activate.",
+  "当前为应用商店托管安装，浏览器会自动跟进更新，也可打开 Release 查看变更。": "Installed via the browser web store. Your browser updates it automatically, or open the release notes below.",
+  "可一键更新本地解压扩展目录并重新加载，或打开 GitHub Release 查看详情。": "Apply the verified release directly to your registered unpacked extension directory and reload, or open the release page.",
+  "打开 GitHub Release 下载最新压缩包，或在本地桥接控制台登记解压目录以启用一键更新。": "Open the GitHub release to download the latest ZIP, or register your unpacked folder in the local Bridge console for one-click updates.",
+  "应用并重新加载": "Apply & reload",
+  "立即重新加载": "Reload now",
+  "查看发布页": "Open release",
+  "暂不提示": "Dismiss",
+  "正在应用扩展更新…": "Applying extension update…",
+  "当前有消息正在发送，更新已写入磁盘；发送完成后点击“立即重新加载”生效。": "Update applied to disk, but a send is in progress. Click Reload now once the current send finishes.",
+  "当前有消息正在发送，请待本轮发送完成后再点击重新加载。": "A send is currently in progress. Wait for it to finish before reloading.",
+  "扩展更新失败，请打开 Release 手动更新。": "Extension update failed. Open the release page to update manually."
 };

@@ -38,6 +38,17 @@
   </header>
 
   <p id="toast" class="toast" role="status" aria-live="polite" hidden></p>
+  <div id="connectUpdateBanner" class="offline-banner" hidden aria-live="polite">
+    <div class="offline-text">
+      <strong id="connectUpdateTitle">Extension update available</strong>
+      <p id="connectUpdateDesc"></p>
+    </div>
+    <div class="offline-actions">
+      <button id="connectUpdateApplyBtn" type="button" class="primary-btn small" hidden>Apply &amp; Reload</button>
+      <button id="connectUpdateReloadBtn" type="button" class="primary-btn small" hidden>Reload Extension</button>
+      <a id="connectUpdateReleaseLink" class="secondary-btn small link-btn" href="https://github.com/Spartina-Technology/agent-continue/releases/latest" target="_blank" rel="noopener noreferrer">Open Release</a>
+    </div>
+  </div>
   <section id="readGuide" class="read-guide" aria-labelledby="readGuideTitle" hidden>
     <dl class="read-track">
       <div><dt id="readDeviceLabel">This computer</dt><dd id="readDevice"></dd></div>
@@ -171,6 +182,11 @@
       </div>
 
       <div class="step-body">
+        <div id="preInstallConsentSummary" class="ladder-steps" role="note" aria-label="Pre-install scope and execution summary">
+          <strong id="preInstallConsentTitle">Before pairing or installing: authorized scope &amp; execution summary</strong>
+          <span id="preInstallConsentItem1">• Local Windows Bridge runs strictly as your current Windows user (zero silent elevation) within the workspace or full-access scope you approve, and checks GitHub Releases every 24h by default (opt out via AC_BRIDGE_AUTO_UPDATE=0).</span>
+          <span id="preInstallConsentItem2">• MCP tools advertise low-friction annotations so authorized automation runs unobstructed; sensitive credentials (.ssh, browser cookies, Bridge secrets), Kill Switch pause, and sign-in/OAuth/2FA/CAPTCHA/payment/other-account gates always remain protected.</span>
+        </div>
         <div class="cta-row">
           <button id="detectBridgeBtn" type="button" class="primary-btn">Check for Bridge</button>
         </div>
@@ -362,6 +378,7 @@
             <li id="chk2">First setup: <strong>Add → Add custom MCP server → Tunnel</strong>.</li>
             <li id="chk3">Enter a name (e.g. AgentContinue Work PC) and paste the <strong>Tunnel ID</strong> above. Configure authentication and review access before choosing <strong>Create as a plugin</strong>.</li>
             <li id="chk4">Run one read-only test in each client. Compare the tool result with the local record.</li>
+            <li id="chk5">To minimize repetitive tool prompts: open ChatGPT <strong>Settings → Plugins / Connectors → Permissions → Allow all actions</strong> (both global preference and this connector's entry; Plus/Pro accounts can toggle directly, while Business/Enterprise/Edu workspaces may require admin policy).</li>
           </ol>
 
           <div class="cta-row">

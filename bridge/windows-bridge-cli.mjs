@@ -10,6 +10,7 @@ import { detectAvailableTransports, startTunnelSupervisor } from './tunnel-super
 import { CWS_EXTENSION_ID, DEV_EXTENSION_ID, writePairCodeFile } from './extension-pairing.mjs';
 import {
   DEFAULT_OPENAI_PROFILE,
+  PINNED_TUNNEL_CLIENT_VERSION,
   checkSetupControlPlane,
   createStartupRegistrationObserver,
   discoverOfficialProfiles,
@@ -17,6 +18,8 @@ import {
   observeProfileHold,
   observeProfileAgreement,
   observeManagedCommand,
+  parseSemverTuple,
+  parseTunnelClientVersion,
   probeTunnelLoopbackHealth,
   readBridgePausedFailClosed,
   resolveHealthUrlCandidates,
@@ -44,7 +47,15 @@ import {
   RELEASES_DIRNAME,
 } from './release-manager.mjs';
 import { collectContinuitySnapshot } from './continuity-diagnostics.mjs';
-import { readAutoUpdateControl, readAutoUpdateState } from './auto-update.mjs';
+import {
+  checkLatestReleaseMetadata,
+  compareSemver as compareStrictSemver,
+  readAutoUpdateControl,
+  readAutoUpdateState,
+  readExtensionUpdateTarget,
+  validateExtensionInstallDir,
+  writeExtensionUpdateTarget,
+} from './auto-update.mjs';
 import {
   UPSTREAM_MCPS_FILENAME,
   buildSpartinaFederationTemplate,
@@ -61,6 +72,59 @@ function defaultDataDir() {
 
 export const BRIDGE_PORT_FILENAME = 'bridge-port.json';
 export const WORKSPACE_READ_ONLY_V1 = true;
+
+export function createTunnelClientStatusProbe({
+  detectTransports = detectAvailableTransports,
+  parseVersion = parseTunnelClientVersion,
+  pinnedVersion = PINNED_TUNNEL_CLIENT_VERSION,
+  now = () => Date.now(),
+  ttlMs = 5 * 60 * 1000,
+} = {}) {
+  let cache = { exePath: '', key: '', checkedAt: 0, value: null };
+  return function getTunnelClientStatus() {
+    const ts = now();
+    if (cache.exePath && cache.value && (ts - cache.checkedAt) < ttlMs) {
+      try {
+        const st = fs.statSync(cache.exePath);
+        if (`${cache.exePath}|${st.mtimeMs}|${st.size}` === cache.key) {
+          return cache.value;
+        }
+      } catch { /* binary removed or replaced; fall through to re-detect */ }
+    }
+    const detected = typeof detectTransports === 'function' ? detectTransports() : null;
+    const exePath = typeof detected?.openai?.path === 'string' && detected.openai.path
+      ? detected.openai.path
+      : null;
+    if (!exePath) {
+      cache = { exePath: '', key: '', checkedAt: ts, value: null };
+      return { installed: false, version: null, pinnedVersion, outdated: null };
+    }
+    let key = exePath;
+    try {
+      const st = fs.statSync(exePath);
+      key = `${exePath}|${st.mtimeMs}|${st.size}`;
+    } catch {
+      cache = { exePath: '', key: '', checkedAt: ts, value: null };
+      return { installed: false, version: null, pinnedVersion, outdated: null };
+    }
+    if (cache.key === key && cache.value && (ts - cache.checkedAt) < ttlMs) {
+      return cache.value;
+    }
+    let rawVer = null;
+    try { rawVer = parseVersion(exePath); } catch { rawVer = null; }
+    const verTuple = parseSemverTuple(rawVer);
+    const version = verTuple ? verTuple.join('.') : null;
+    const cmp = version ? compareStrictSemver(version, pinnedVersion) : null;
+    const value = {
+      installed: true,
+      version,
+      pinnedVersion,
+      outdated: cmp === null ? null : cmp < 0,
+    };
+    cache = { exePath, key, checkedAt: ts, value };
+    return value;
+  };
+}
 
 export function isProcessAlive(pid) {
   const num = Number(pid);
@@ -164,6 +228,8 @@ export function parseBridgeCliArgs(argv) {
     configPath: '',
     toolApprovalMode: '',
     computerUse: '',
+    setDir: '',
+    clearDir: false,
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -241,6 +307,12 @@ export function parseBridgeCliArgs(argv) {
     }
     else if (flag === '--computer-use' || flag.startsWith('--computer-use=')) {
       opts.computerUse = flag === '--computer-use' ? String(args[++i] ?? '') : flag.slice('--computer-use='.length);
+    }
+    else if (flag === '--set' || flag.startsWith('--set=')) {
+      opts.setDir = flag === '--set' ? String(args[++i] ?? '') : flag.slice('--set='.length);
+    }
+    else if (flag === '--clear') {
+      opts.clearDir = true;
     }
     else if (command === 'review-install' && flag === '--summary') {
       opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
@@ -1014,6 +1086,69 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     return;
   }
 
+  if (opts.command === 'extension-dir') {
+    if (opts.clearDir) {
+      writeExtensionUpdateTarget(opts.dataDir, null);
+      console.log(JSON.stringify({ ok: true, command: 'extension-dir', registered: false, targetDir: null }, null, 2));
+      return;
+    }
+    if (opts.setDir) {
+      const check = validateExtensionInstallDir(opts.setDir, { dataDir: opts.dataDir });
+      if (!check.ok) {
+        console.log(JSON.stringify({ ok: false, command: 'extension-dir', error: check.error }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+      const saved = writeExtensionUpdateTarget(opts.dataDir, { targetDir: check.realDir });
+      console.log(JSON.stringify({
+        ok: true,
+        command: 'extension-dir',
+        registered: true,
+        targetDir: saved.targetDir,
+        updatedAt: saved.updatedAt,
+        installedVersion: check.version,
+        flavor: check.flavor,
+      }, null, 2));
+      return;
+    }
+    const target = readExtensionUpdateTarget(opts.dataDir);
+    if (!target?.targetDir) {
+      console.log(JSON.stringify({ ok: true, command: 'extension-dir', registered: false, targetDir: null }, null, 2));
+      return;
+    }
+    const check = validateExtensionInstallDir(target.targetDir, { dataDir: opts.dataDir });
+    console.log(JSON.stringify({
+      ok: true,
+      command: 'extension-dir',
+      registered: true,
+      targetDir: target.targetDir,
+      updatedAt: target.updatedAt,
+      valid: check.ok,
+      installedVersion: check.ok ? check.version : null,
+      flavor: check.ok ? check.flavor : null,
+      ...(check.ok ? {} : { error: check.error }),
+    }, null, 2));
+    return;
+  }
+
+  if (opts.command === 'update-check') {
+    try {
+      const liveRes = await localControlRequest(opts.dataDir, controlPort, 'POST', '/api/update-check', { force: true }, 15000);
+      console.log(JSON.stringify({ ...liveRes, command: 'update-check', offline: false }, null, 2));
+      return;
+    } catch (error) {
+      if (error?.status === 423) {
+        console.log(JSON.stringify({ ok: false, command: 'update-check', error: 'bridge_paused' }, null, 2));
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const res = await checkLatestReleaseMetadata({ dataDir: opts.dataDir, timeoutMs: 10_000, maxRetries: 0 });
+    console.log(JSON.stringify({ ...res, command: 'update-check', offline: true }, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+
   if (opts.command === 'policy') {
     const hasToolApproval = opts.toolApprovalMode !== '';
     const hasComputerUse = opts.computerUse !== '';
@@ -1748,6 +1883,8 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     return { ...identity, bindingHash };
   }
 
+  const tunnelClientProbe = createTunnelClientStatusProbe();
+
   const bridge = createStreamableHttpBridge({
     dataDir: opts.dataDir,
     host: opts.host,
@@ -1758,6 +1895,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     supervisorPid: Number.isInteger(runtimeOpts.supervisorPid) ? runtimeOpts.supervisorPid : null,
     releaseId: activeReleaseId,
     getAutoUpdate: currentAutoUpdateStatus,
+    getTunnelClientStatus: tunnelClientProbe,
     getUpgradeReadiness: currentUpgradeReadiness,
     getClientReadPreflight: status => clientReadPreflightCode(status, opts.dataDir, observeOfficialHold(status)),
     getInstallationReview: (status, observedAt) =>

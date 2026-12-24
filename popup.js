@@ -168,6 +168,10 @@ let degradedDiagnosticHealth = null;
 let diagnosticsReadUnconfirmed = false;
 let targets = [];
 let optionalSites = { gemini: false, claude: false };
+let extUpdateState = null;
+let extUpdateDismissedVersion = '';
+let extUpdateBusy = false;
+const EXT_RELEASE_URL_RE_POPUP = /^https:\/\/github\.com\/Spartina-Technology\/agent-continue\/releases(?:\/tag\/v\d+\.\d+\.\d+|\/latest)?\/?$/i;
 const optionalSiteOrigins = {
   gemini: 'https://gemini.google.com/*',
   claude: 'https://claude.ai/*',
@@ -1855,6 +1859,106 @@ async function openConnectWizardPage(event) {
     await openExtensionPage(chrome.runtime.getURL(step3 && continueChatGPTSetup ? 'connect.html#cardStep3' : 'connect.html'));
   } catch { tell(t('无法打开电脑连接向导。'), true); }
 }
+function sanitizeExtReleaseUrlPopup(raw) {
+  if (typeof raw !== 'string') return 'https://github.com/Spartina-Technology/agent-continue/releases/latest';
+  const trimmed = raw.trim();
+  return EXT_RELEASE_URL_RE_POPUP.test(trimmed) ? trimmed : 'https://github.com/Spartina-Technology/agent-continue/releases/latest';
+}
+function renderExtUpdateBanner() {
+  const banner = $('extUpdateBanner');
+  if (!banner) return;
+  const st = extUpdateState && typeof extUpdateState === 'object' ? extUpdateState : null;
+  const storeManaged = Boolean(st?.storeManaged || chrome.runtime?.getManifest?.()?.update_url);
+  const reloadRequired = Boolean(!storeManaged && st?.reloadRequired === true);
+  const updateAvailable = Boolean(st?.updateAvailable === true);
+  const targetVer = reloadRequired ? (st?.appliedVersion || st?.latestVersion || '') : (st?.latestVersion || '');
+  if (!st || (!reloadRequired && !updateAvailable) || (!reloadRequired && extUpdateDismissedVersion && extUpdateDismissedVersion === targetVer)) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  if ($('extUpdateVersion')) $('extUpdateVersion').textContent = targetVer ? `v${targetVer}` : '';
+  if ($('extUpdateReleaseLink')) {
+    $('extUpdateReleaseLink').href = sanitizeExtReleaseUrlPopup(st.releaseUrl);
+    $('extUpdateReleaseLink').textContent = t('查看发布页');
+  }
+  if ($('extUpdateDismissBtn')) $('extUpdateDismissBtn').textContent = t('暂不提示');
+  if (reloadRequired) {
+    if ($('extUpdateTitle')) $('extUpdateTitle').textContent = t('扩展更新已就绪，需要重新加载');
+    if ($('extUpdateDesc')) $('extUpdateDesc').textContent = t('新版本文件已安全写入扩展目录；点击立即重新加载以生效。');
+    if ($('extUpdateApplyBtn')) $('extUpdateApplyBtn').hidden = true;
+    if ($('extUpdateReloadBtn')) {
+      $('extUpdateReloadBtn').hidden = false;
+      $('extUpdateReloadBtn').disabled = extUpdateBusy;
+      $('extUpdateReloadBtn').textContent = t('立即重新加载');
+    }
+  } else {
+    if ($('extUpdateTitle')) $('extUpdateTitle').textContent = t('发现新版本扩展');
+    if ($('extUpdateDesc')) {
+      $('extUpdateDesc').textContent = storeManaged
+        ? t('当前为应用商店托管安装，浏览器会自动跟进更新，也可打开 Release 查看变更。')
+        : (st.canAutoApply
+          ? t('可一键更新本地解压扩展目录并重新加载，或打开 GitHub Release 查看详情。')
+          : t('打开 GitHub Release 下载最新压缩包，或在本地桥接控制台登记解压目录以启用一键更新。'));
+    }
+    const showApply = Boolean(!storeManaged && st.canAutoApply === true);
+    if ($('extUpdateApplyBtn')) {
+      $('extUpdateApplyBtn').hidden = !showApply;
+      $('extUpdateApplyBtn').disabled = extUpdateBusy;
+      $('extUpdateApplyBtn').textContent = t('应用并重新加载');
+    }
+    if ($('extUpdateReloadBtn')) $('extUpdateReloadBtn').hidden = true;
+  }
+}
+$('extUpdateApplyBtn')?.addEventListener('click', async () => {
+  if (extUpdateBusy) return;
+  extUpdateBusy = true;
+  renderExtUpdateBanner();
+  tell(t('正在应用扩展更新…'));
+  try {
+    const res = await request({ type: 'APPLY_EXTENSION_UPDATE' });
+    if (!res?.ok) {
+      tell(t('扩展更新失败，请打开 Release 手动更新。'), true);
+      return;
+    }
+    extUpdateState = res.state || {
+      ...(extUpdateState || {}),
+      appliedVersion: res.appliedVersion || extUpdateState?.latestVersion || null,
+      reloadRequired: true,
+      canAutoApply: false,
+    };
+    renderExtUpdateBanner();
+    const reloadRes = await request({ type: 'RELOAD_EXTENSION_FOR_UPDATE' });
+    if (!reloadRes?.ok && reloadRes?.error === 'send_in_progress') {
+      tell(t('当前有消息正在发送，更新已写入磁盘；发送完成后点击“立即重新加载”生效。'), true);
+    }
+  } catch {
+    tell(t('扩展更新失败，请打开 Release 手动更新。'), true);
+  } finally {
+    extUpdateBusy = false;
+    renderExtUpdateBanner();
+  }
+});
+$('extUpdateReloadBtn')?.addEventListener('click', async () => {
+  if (extUpdateBusy) return;
+  extUpdateBusy = true;
+  renderExtUpdateBanner();
+  try {
+    const res = await request({ type: 'RELOAD_EXTENSION_FOR_UPDATE' });
+    if (!res?.ok && res?.error === 'send_in_progress') {
+      tell(t('当前有消息正在发送，请待本轮发送完成后再点击重新加载。'), true);
+    }
+  } catch {
+    tell(t('扩展更新失败，请打开 Release 手动更新。'), true);
+  } finally {
+    extUpdateBusy = false;
+    renderExtUpdateBanner();
+  }
+});
+$('extUpdateDismissBtn')?.addEventListener('click', () => {
+  extUpdateDismissedVersion = extUpdateState?.latestVersion || extUpdateState?.appliedVersion || 'dismissed';
+  if ($('extUpdateBanner')) $('extUpdateBanner').hidden = true;
+});
 $('connectComputer')?.addEventListener('click', openConnectWizardPage);
 $('openConnectWizard')?.addEventListener('click', openConnectWizardPage);
 $('openConnectFromLogs')?.addEventListener('click', openConnectWizardPage);
@@ -2123,6 +2227,12 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && Object.hasOwn(changes, 'uiAccent')) {
     applyAccent(changes.uiAccent.newValue);
   }
+  if (area === 'local' && Object.hasOwn(changes, 'acExtUpdateState')) {
+    extUpdateState = changes.acExtUpdateState.newValue && typeof changes.acExtUpdateState.newValue === 'object'
+      ? changes.acExtUpdateState.newValue
+      : null;
+    renderExtUpdateBanner();
+  }
   if (area === 'local' && changes.deliveryDiagnostics) {
     diagnosticListRevision++;
     deliveryDiagnostics = Array.isArray(changes.deliveryDiagnostics.newValue) ? changes.deliveryDiagnostics.newValue : [];
@@ -2175,7 +2285,7 @@ subscribeLanguage(() => {
   if ($('language')) $('language').value = getLanguage();
   hidePrompt();
   queueSignature = ''; targetSignature = '';
-  paint(latestJob); renderTemplates(); renderLogs(); renderMaintenancePromptCard(); renderBridgeLogPanels(); void refreshBridgeSummaryAndLogs();
+  paint(latestJob); renderTemplates(); renderLogs(); renderMaintenancePromptCard(); renderBridgeLogPanels(); renderExtUpdateBanner(); void refreshBridgeSummaryAndLogs();
   for (const [id, render] of messageRecipes) $(id).textContent = render();
   lastTranslation = null;
 });
@@ -2189,11 +2299,12 @@ void refreshBridgeSummaryAndLogs();
 (async () => {
   const currentTemplateRevision = templateRevision;
   try {
-    const local = await chrome.storage.local.get(['templates', 'uiTheme', 'uiAccent', 'draftClearPending']);
+    const local = await chrome.storage.local.get(['templates', 'uiTheme', 'uiAccent', 'draftClearPending', 'acExtUpdateState']);
     if (currentTemplateRevision === templateRevision && local.draftClearPending !== true) {
       templates = Array.isArray(local.templates) ? local.templates.filter(item => typeof item?.id === 'string' && typeof item.name === 'string' && typeof item.prompt === 'string' && Array.isArray(item.queue)).slice(0, 30) : [];
     }
+    extUpdateState = local.acExtUpdateState && typeof local.acExtUpdateState === 'object' ? local.acExtUpdateState : null;
     const theme = ['system', 'light', 'dark'].includes(local.uiTheme) ? local.uiTheme : 'light';
-    $('theme').value = theme; applyTheme(theme); applyAccent(local.uiAccent); renderTemplates();
+    $('theme').value = theme; applyTheme(theme); applyAccent(local.uiAccent); renderTemplates(); renderExtUpdateBanner();
   } catch { tell(t('部分本机偏好未能载入。'), true); }
 })();

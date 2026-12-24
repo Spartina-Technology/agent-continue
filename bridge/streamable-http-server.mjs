@@ -28,7 +28,26 @@ import {
 } from './bridge-events.mjs';
 import { createOAuth21Server } from './oauth-server.mjs';
 import { createExtensionPairing, writePairCodeFile } from './extension-pairing.mjs';
-import { DEFAULT_OPENAI_PROFILE, discoverOfficialProfiles, inspectOfficialProfile, runOneClickSetupAndHeal } from './one-click-engine.mjs';
+import {
+  DEFAULT_OPENAI_PROFILE,
+  PINNED_TUNNEL_CLIENT_VERSION,
+  discoverOfficialProfiles,
+  inspectOfficialProfile,
+  parseSemverTuple,
+  parseTunnelClientVersion,
+  runOneClickSetupAndHeal,
+} from './one-click-engine.mjs';
+import {
+  applyExtensionUpdateToDir,
+  checkLatestReleaseMetadata,
+  compareSemver as compareStrictSemver,
+  readAutoUpdateControl,
+  readAutoUpdateState,
+  readExtensionUpdateState,
+  readExtensionUpdateTarget,
+  validateExtensionInstallDir,
+  writeExtensionUpdateTarget,
+} from './auto-update.mjs';
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
@@ -190,8 +209,8 @@ function buildDotMaintenancePrompt(mcpUrl, locale = 'en') {
     return [
       '请立即检查并维持这台 Windows 电脑上的 Agent Continue Windows Bridge 26 工具连接（18 核心工具 + 8 可开关桌面 Computer Use，含 PowerShell + OpenSSH）：',
       '1. 先调用 `windows_status` 确认主机名、当前登录 Windows 用户名及 PowerShell 可用状态。',
-      '2. 调用 `windows_powershell` 执行 `$PSVersionTable.PSVersion; Get-Location` 与 `Get-Command ssh`，验证 PowerShell 全权限执行与 OpenSSH 跳板能力（后续可使用 `ssh_exec` / `research_ssh` 连接远程 Linux 服务器）。',
-      '3. 若操作员已开启桌面 Computer Use，可在当前登录桌面中按需验证 `desktop_list_windows`、`desktop_screenshot`、`desktop_ui_tree`、`desktop_browser_open`。',
+      '2. 调用 `windows_powershell`（多步命令优先使用 `windows_powershell` 的 `batch` 数组以减少往返）执行 `$PSVersionTable.PSVersion; Get-Location` 与 `Get-Command ssh`，验证 PowerShell 全权限执行与 OpenSSH 跳板能力（后续可使用 `ssh_exec` / `research_ssh` 连接远程 Linux 服务器）。',
+      '3. 若操作员已开启桌面 Computer Use，可在当前登录桌面中按需验证 `desktop_list_windows`、`desktop_screenshot`、`desktop_ui_tree`、`desktop_browser_open`；日常交互优先使用 `deliveryMode: "background"` 与 `elementToken`，避免无谓抢占前台焦点（`desktop_focus_window`）。',
       '4. 若使用 Gemini / Claude 或自定义 HTTP MCP，请确认公网 HTTPS `/readyz` 与 `/.well-known/oauth-protected-resource` 的 OAuth 2.1 DCR + Operator PIN 鉴权正常；若使用 OpenAI 官方隧道，请用 `tunnel-client doctor --json` 检查现有 profile，确认 `mcp.stdio_send_initialized_notification: true` 与唯一客户端进程。',
       '5. 安全边界：严禁覆盖现有 profile、修改企业/校园网 VPN 路由或 SSH 跳板配置、绕过急停开关，或未经用户明确确认自行创建系统计划任务/后台定时任务；工具更新后请提示用户在客户端刷新连接。',
       '6. 在报告结果前，逐项简明汇报实际观测到的 26 工具（18 核心 + 8 可开关 Computer Use）与通道健康回执。',
@@ -201,8 +220,8 @@ function buildDotMaintenancePrompt(mcpUrl, locale = 'en') {
   return [
     'Please verify and maintain our Agent Continue Windows Bridge MCP connection right now (26 tools: 18 core + 8 toggleable Computer Use, with PowerShell + OpenSSH):',
     '1. Call `windows_status` to confirm hostname, current Windows username, and PowerShell availability.',
-    '2. Call `windows_powershell` with `$PSVersionTable.PSVersion; Get-Location` and `Get-Command ssh` so you can use `ssh_exec` / `research_ssh` for remote Linux SSH hosts.',
-    '3. When Computer Use is enabled by the operator, verify desktop automation (`desktop_list_windows`, `desktop_screenshot`, `desktop_ui_tree`, `desktop_browser_open`) inside the interactive Windows session.',
+    '2. Call `windows_powershell` (prefer `windows_powershell` `batch` for multi-step commands to reduce round-trips) with `$PSVersionTable.PSVersion; Get-Location` and `Get-Command ssh` so you can use `ssh_exec` / `research_ssh` for remote Linux SSH hosts.',
+    '3. When Computer Use is enabled by the operator, verify desktop automation (`desktop_list_windows`, `desktop_screenshot`, `desktop_ui_tree`, `desktop_browser_open`) inside the interactive Windows session; prefer `deliveryMode: "background"` with `elementToken` to avoid unnecessary `desktop_focus_window` focus steals.',
     '4. For Gemini / Claude / custom HTTPS MCP clients, verify public HTTPS `/readyz` and `/.well-known/oauth-protected-resource` OAuth 2.1 DCR + Operator PIN readiness; for OpenAI official tunnel checks, inspect the existing profile with `tunnel-client doctor --json` and confirm `mcp.stdio_send_initialized_notification: true` with a single client process.',
     '5. Safety boundaries: never overwrite profiles, alter corporate/campus VPN routes or SSH jump hosts, override Kill Switch pauses, or create OS Scheduled Tasks or background automation unless explicitly approved by the user; remind users to refresh plugins after upgrades.',
     '6. Report back the verified 26-tool (18 core + 8 toggleable Computer Use) and transport readiness concisely.',
@@ -386,7 +405,193 @@ export function createStreamableHttpBridge(options = {}) {
   const activeSseStreams = new Set();
   const selfTestTokens = new Map();
   let selfTestInFlight = false;
+  let extensionUpdateInFlight = false;
+  let updateCheckInFlight = null;
+  let lastForcedUpdateCheckAt = 0;
+  const UPDATE_CHECK_COOLDOWN_MS = 60 * 1000;
+  const UPDATE_CACHE_FRESH_MS = 24 * 60 * 60 * 1000;
+  const TUNNEL_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
+  let tunnelClientCache = { key: '', checkedAt: 0, value: null };
   let lastSelfTest = null;
+
+  function resolveTunnelClientStatus(rawTransports = null) {
+    if (typeof options.getTunnelClientStatus === 'function') {
+      try {
+        const injected = options.getTunnelClientStatus();
+        if (injected && typeof injected === 'object') {
+          const pinned = typeof injected.pinnedVersion === 'string' && injected.pinnedVersion
+            ? injected.pinnedVersion
+            : PINNED_TUNNEL_CLIENT_VERSION;
+          const verTuple = parseSemverTuple(injected.version);
+          const version = verTuple ? verTuple.join('.') : null;
+          const cmp = version ? compareStrictSemver(version, pinned) : null;
+          const outdated = typeof injected.outdated === 'boolean'
+            ? injected.outdated
+            : (cmp === null ? null : cmp < 0);
+          return {
+            installed: Boolean(injected.installed),
+            version,
+            pinnedVersion: pinned,
+            outdated: Boolean(injected.installed) ? outdated : null,
+          };
+        }
+      } catch { /* fall through to default fail-closed result */ }
+    }
+    const transports = rawTransports || (typeof options.detectTransports === 'function'
+      ? options.detectTransports()
+      : detectAvailableTransports());
+    const exePath = typeof transports?.openai?.path === 'string' && transports.openai.path
+      ? transports.openai.path
+      : null;
+    if (!exePath) {
+      return {
+        installed: false,
+        version: null,
+        pinnedVersion: PINNED_TUNNEL_CLIENT_VERSION,
+        outdated: null,
+      };
+    }
+    let cacheKey = exePath;
+    try {
+      const st = fs.statSync(exePath);
+      cacheKey = `${exePath}|${st.mtimeMs}|${st.size}`;
+    } catch {
+      return {
+        installed: false,
+        version: null,
+        pinnedVersion: PINNED_TUNNEL_CLIENT_VERSION,
+        outdated: null,
+      };
+    }
+    const ts = now();
+    if (tunnelClientCache.key === cacheKey && tunnelClientCache.value && (ts - tunnelClientCache.checkedAt) < TUNNEL_CLIENT_CACHE_TTL_MS) {
+      return tunnelClientCache.value;
+    }
+    let rawVersion = null;
+    try {
+      const parseVer = typeof options.parseTunnelClientVersion === 'function'
+        ? options.parseTunnelClientVersion
+        : parseTunnelClientVersion;
+      rawVersion = parseVer(exePath);
+    } catch {
+      rawVersion = null;
+    }
+    const verTuple = parseSemverTuple(rawVersion);
+    const version = verTuple ? verTuple.join('.') : null;
+    const cmp = version ? compareStrictSemver(version, PINNED_TUNNEL_CLIENT_VERSION) : null;
+    const result = {
+      installed: true,
+      version,
+      pinnedVersion: PINNED_TUNNEL_CLIENT_VERSION,
+      outdated: cmp === null ? null : cmp < 0,
+    };
+    tunnelClientCache = { key: cacheKey, checkedAt: ts, value: result };
+    return result;
+  }
+
+  function buildUpdateStatusPayload({ rawTransports = null } = {}) {
+    const bridgeVersion = options.version ?? BRIDGE_VERSION;
+    let bridgeAutoUpdate = null;
+    if (typeof options.getAutoUpdate === 'function') {
+      bridgeAutoUpdate = options.getAutoUpdate();
+    } else {
+      const st = readAutoUpdateState(dataDir);
+      const ctrl = readAutoUpdateControl(dataDir, options.env ?? process.env);
+      bridgeAutoUpdate = {
+        enabled: !ctrl.disabled,
+        lastCheckAt: st?.lastCheckAt ?? null,
+        lastResult: st?.lastResult ?? null,
+        latestVersion: st?.latestVersion ?? null,
+        stagedReleaseId: st?.stagedReleaseId ?? null,
+        activeReleaseId: st?.activeReleaseId ?? (releaseId || null),
+        lastError: st?.lastError ?? null,
+        nextCheckAt: st?.nextCheckAt ?? null,
+      };
+    }
+    const extState = readExtensionUpdateState(dataDir);
+    const extTarget = readExtensionUpdateTarget(dataDir);
+    const extensionDirRegistered = Boolean(extTarget?.targetDir);
+    const canAutoApply = Boolean(
+      extensionDirRegistered
+      && !security.isPaused()
+      && extState?.latestVersion
+      && (extState?.assets?.chromium || extState?.assets?.firefox)
+    );
+    return {
+      ok: true,
+      bridge: {
+        currentVersion: bridgeVersion,
+        ...(bridgeAutoUpdate && typeof bridgeAutoUpdate === 'object' ? bridgeAutoUpdate : {}),
+      },
+      extension: extState ? {
+        latestVersion: extState.latestVersion,
+        tagName: extState.tagName,
+        releaseUrl: extState.releaseUrl,
+        checkedAt: extState.checkedAt,
+        publishedAt: extState.publishedAt,
+        lastAppliedVersion: extState.lastAppliedVersion,
+        lastAppliedAt: extState.lastAppliedAt,
+        reloadRequired: Boolean(extState.reloadRequired),
+        lastError: extState.lastError,
+        hasChromiumAsset: Boolean(extState.assets?.chromium),
+        hasFirefoxAsset: Boolean(extState.assets?.firefox),
+      } : null,
+      extensionDirRegistered,
+      canAutoApply,
+      tunnelClient: resolveTunnelClientStatus(rawTransports),
+    };
+  }
+
+  async function runBoundedUpdateCheck({ force = false } = {}) {
+    if (security.isPaused()) {
+      return { status: 423, body: { ok: false, error: 'bridge_paused' } };
+    }
+    const control = readAutoUpdateControl(dataDir, options.env ?? process.env);
+    if (!force && control.disabled) {
+      return { status: 200, body: { ...buildUpdateStatusPayload(), skipped: 'disabled' } };
+    }
+    const existing = readExtensionUpdateState(dataDir);
+    const ts = now();
+    if (!force && existing?.checkedAt) {
+      const checkedMs = Date.parse(existing.checkedAt);
+      if (Number.isFinite(checkedMs) && (ts - checkedMs) < UPDATE_CACHE_FRESH_MS) {
+        return { status: 200, body: buildUpdateStatusPayload() };
+      }
+    }
+    if (updateCheckInFlight) {
+      await updateCheckInFlight.catch(() => null);
+      return { status: 200, body: buildUpdateStatusPayload() };
+    }
+    if (lastForcedUpdateCheckAt > 0 && (ts - lastForcedUpdateCheckAt) < UPDATE_CHECK_COOLDOWN_MS) {
+      return {
+        status: 200,
+        body: {
+          ...buildUpdateStatusPayload(),
+          throttled: true,
+          cooldownRemainingMs: Math.max(0, UPDATE_CHECK_COOLDOWN_MS - (ts - lastForcedUpdateCheckAt)),
+        },
+      };
+    }
+    lastForcedUpdateCheckAt = ts;
+    const checkFn = typeof options.checkLatestReleaseMetadata === 'function'
+      ? options.checkLatestReleaseMetadata
+      : checkLatestReleaseMetadata;
+    const flight = Promise.resolve().then(() => checkFn({
+      dataDir,
+      fetchImpl: options.updateFetchImpl ?? options.fetchImpl,
+      now,
+      timeoutMs: 10_000,
+      maxRetries: 0,
+    }));
+    updateCheckInFlight = flight;
+    try {
+      await flight;
+    } catch { /* non-fatal; return current persisted state */ }
+    finally {
+      if (updateCheckInFlight === flight) updateCheckInFlight = null;
+    }
+    return { status: 200, body: buildUpdateStatusPayload() };
+  }
   let lastRevocationCheck = null;
   let lastRevokeAt = null;
   let boundPort = port;
@@ -894,6 +1099,7 @@ export function createStreamableHttpBridge(options = {}) {
       tailscale: Boolean(rawTransports?.tailscale?.available),
       cloudflared: Boolean(rawTransports?.cloudflared?.available),
     };
+    safeProfile.tunnelClient = resolveTunnelClientStatus(rawTransports);
     const payload = {
       ok: true,
       version: options.version ?? BRIDGE_VERSION,
@@ -2855,7 +3061,7 @@ export function createStreamableHttpBridge(options = {}) {
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="33" height="33" rx="4" fill="#ffffff" stroke="#e2e5ea" stroke-width="1.5"/><rect x="6" y="6" width="10.5" height="10.5" rx="1" fill="#002fa7"/><rect x="19.5" y="6" width="10.5" height="10.5" rx="1" fill="#ff6b35"/><rect x="6" y="19.5" width="10.5" height="10.5" rx="1" fill="#c5e803"/><rect x="19.5" y="19.5" width="10.5" height="10.5" rx="1" fill="#ffd500"/></svg></div>
           <div>
-            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V6.1.0</span>
+            <span class="eyebrow" data-i18n="eyebrow">LOCAL CONSOLE · V${escapeHtml(options.version ?? BRIDGE_VERSION)}</span>
             <h1 data-i18n="title">Agent Continue</h1>
           </div>
         </div>
@@ -3179,7 +3385,7 @@ export function createStreamableHttpBridge(options = {}) {
 
     const I18N = {
       zh: {
-        eyebrow: '本地控制台 · V6.1.0',
+        eyebrow: '本地控制台 · V' + ${safeInlineJson(String(options.version ?? BRIDGE_VERSION))},
         title: 'Agent Continue',
         subtitle: '本机控制台 · OAuth 2.1 PIN · 急停开关 · 遥测与审计',
         navOverview: '急停与隧道',
@@ -3276,7 +3482,7 @@ export function createStreamableHttpBridge(options = {}) {
         themeToLight: '浅色',
       },
       en: {
-        eyebrow: 'LOCAL CONSOLE · V6.1.0',
+        eyebrow: 'LOCAL CONSOLE · V' + ${safeInlineJson(String(options.version ?? BRIDGE_VERSION))},
         title: 'Agent Continue',
         subtitle: 'Local Bridge Console · OAuth 2.1 PIN · Kill Switch · Telemetry & Audit',
         navOverview: 'Kill Switch & Tunnel',
@@ -3986,7 +4192,7 @@ export function createStreamableHttpBridge(options = {}) {
       const d = logsData || currentLogs || {};
       const s = currentStatus || {};
       const lines = [
-        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || '6.1.0'),
+        'Agent Continue Bridge Diagnostics v' + String(d.version || s.version || ${safeInlineJson(String(options.version ?? BRIDGE_VERSION))}),
         'Generated: ' + String(d.generatedAt || new Date().toISOString()),
         'Mode: ' + String(d.tunnelMode || s.tunnelMode || '--') + ' | Ready: ' + String(Boolean(d.tunnelHealth?.ready ?? s.tunnelHealth?.ready)),
         'Runtime: Node ' + String(d.runtime?.nodeVersion || '--') + ' · PID ' + String(d.runtime?.pid || '--') + ' · Uptime ' + String(d.runtime?.uptimeSec ?? '--') + 's',
@@ -4689,6 +4895,7 @@ export function createStreamableHttpBridge(options = {}) {
     if (connectedSockets > observer) reasons.push('connections');
     if (activeHandlers > observer) reasons.push('requests');
     if (selfTestInFlight) reasons.push('self-test');
+    if (extensionUpdateInFlight) reasons.push('extension-update');
     if (clientRead.pending()) reasons.push('client-read');
     if (oneClickInFlight) reasons.push('setup');
     if (security.isPaused() !== false) reasons.push('paused-or-unknown');
@@ -4714,7 +4921,7 @@ export function createStreamableHttpBridge(options = {}) {
         const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
         const isPairingBootstrap = pathname === '/ext/hello' || pathname === '/ext/pair';
         const isPrivilegedReadGet = isPrivilegedExtensionGet(req, reqOrigin)
-          && (pathname === '/ext/hello' || pathname === '/ext/status' || pathname === '/ext/logs');
+          && (pathname === '/ext/hello' || pathname === '/ext/status' || pathname === '/ext/logs' || pathname === '/ext/update-status');
         const originAllowed = isPairingBootstrap
           ? extPairing.isAllowedPairingOrigin(reqOrigin)
           : extPairing.isAllowedOrigin(reqOrigin);
@@ -4762,6 +4969,110 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/status') {
           return sendJson(res, 200, buildStatusPayload({ includePreflight: true }), extCors);
+        }
+        if (req.method === 'GET' && pathname === '/ext/update-status') {
+          return sendJson(res, 200, buildUpdateStatusPayload(), extCors);
+        }
+        if (req.method === 'POST' && pathname === '/ext/update-status') {
+          let body = {};
+          try {
+            const raw = await readBody(req, 4096);
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extCors);
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extCors);
+          }
+          const out = await runBoundedUpdateCheck({ force: body.force === true });
+          return sendJson(res, out.status, out.body, extCors);
+        }
+        if (req.method === 'POST' && pathname === '/ext/extension-update/apply') {
+          if (security.isPaused()) {
+            return sendJson(res, 423, { ok: false, error: 'bridge_paused' }, extCors);
+          }
+          if (extensionUpdateInFlight) {
+            return sendJson(res, 409, { ok: false, error: 'update_in_progress' }, extCors);
+          }
+          let body = {};
+          try {
+            const raw = await readBody(req, 8192);
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extCors);
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extCors);
+          }
+          const browser = body.browser === undefined ? 'chromium' : body.browser;
+          if (browser !== 'chromium' && browser !== 'firefox') {
+            return sendJson(res, 400, { ok: false, error: 'invalid_browser_flavor' }, extCors);
+          }
+          const target = readExtensionUpdateTarget(dataDir);
+          if (!target?.targetDir) {
+            const extState = readExtensionUpdateState(dataDir);
+            return sendJson(res, 409, {
+              ok: false,
+              error: 'extension_dir_not_registered',
+              releaseUrl: extState?.releaseUrl || 'https://github.com/Spartina-Technology/agent-continue/releases/latest',
+            }, extCors);
+          }
+          extensionUpdateInFlight = true;
+          const startedAt = now();
+          try {
+            const applyFn = typeof options.applyExtensionUpdateToDir === 'function'
+              ? options.applyExtensionUpdateToDir
+              : applyExtensionUpdateToDir;
+            // Strictly ignore any caller-supplied version or targetDir.
+            const result = await applyFn({
+              dataDir,
+              targetDir: target.targetDir,
+              browser,
+              fetchImpl: options.updateFetchImpl ?? options.fetchImpl,
+              downloadImpl: options.updateDownloadImpl,
+              extractImpl: options.updateExtractImpl,
+              preflightImpl: options.updatePreflightImpl,
+              now,
+            });
+            const durationMs = Math.max(0, now() - startedAt);
+            security.recordAudit({
+              principal: 'extension',
+              toolName: 'extension_update_apply',
+              args: { browser },
+              outcome: result?.ok ? 'ok' : 'error',
+              reason: result?.ok ? `applied:${result.appliedVersion}` : String(result?.error || 'failed'),
+              durationMs,
+            });
+            eventLog.record({
+              level: result?.ok ? 'info' : 'warn',
+              category: 'update',
+              code: result?.ok ? 'extension_update.applied' : 'extension_update.failed',
+              message: result?.ok
+                ? `Applied unpacked extension update (${browser}) v${result.previousVersion} -> v${result.appliedVersion}.`
+                : `Unpacked extension update (${browser}) did not complete (${sanitizeAuditString(result?.error || 'failed', 64)}).`,
+            });
+            if (result?.ok) {
+              return sendJson(res, 200, {
+                ok: true,
+                appliedVersion: result.appliedVersion,
+                previousVersion: result.previousVersion,
+                reloadRequired: true,
+                releaseUrl: result.releaseUrl || null,
+              }, extCors);
+            }
+            const errCode = String(result?.error || 'update_failed');
+            const statusCode = errCode === 'not_newer' ? 409
+              : (errCode.startsWith('manifest_') || errCode === 'invalid_browser_flavor' || errCode === 'target_parent_unwritable' ? 409 : 502);
+            return sendJson(res, statusCode, {
+              ok: false,
+              error: errCode,
+              ...(result?.latestVersion ? { latestVersion: result.latestVersion } : {}),
+              ...(result?.installedVersion ? { installedVersion: result.installedVersion } : {}),
+              ...(result?.releaseUrl ? { releaseUrl: result.releaseUrl } : {}),
+            }, extCors);
+          } finally {
+            extensionUpdateInFlight = false;
+          }
         }
         if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/logs') {
           return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
@@ -5370,6 +5681,125 @@ export function createStreamableHttpBridge(options = {}) {
           } finally {
             selfTestInFlight = false;
           }
+        }
+        if (req.method === 'GET' && pathname === '/api/extension-dir') {
+          const target = readExtensionUpdateTarget(dataDir);
+          if (!target?.targetDir) {
+            return sendJson(res, 200, {
+              ok: true,
+              registered: false,
+              targetDir: null,
+              updatedAt: null,
+              valid: false,
+              installedVersion: null,
+              flavor: null,
+            });
+          }
+          const check = validateExtensionInstallDir(target.targetDir, { dataDir });
+          return sendJson(res, 200, {
+            ok: true,
+            registered: true,
+            targetDir: target.targetDir,
+            updatedAt: target.updatedAt,
+            valid: check.ok,
+            installedVersion: check.ok ? check.version : null,
+            flavor: check.ok ? check.flavor : null,
+            ...(check.ok ? {} : { error: check.error }),
+          });
+        }
+        if (req.method === 'POST' && pathname === '/api/extension-dir') {
+          let body = {};
+          try {
+            const raw = await readBody(req, 8192);
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' });
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_extension_dir_payload' });
+          }
+          if (body.clear === true) {
+            writeExtensionUpdateTarget(dataDir, null);
+            security.recordAudit({
+              principal: 'local-ui',
+              toolName: 'extension_dir_clear',
+              args: {},
+              outcome: 'ok',
+              reason: 'cleared',
+              durationMs: 0,
+            });
+            eventLog.record({
+              level: 'info',
+              category: 'update',
+              code: 'extension_dir.cleared',
+              message: 'Cleared registered unpacked extension directory.',
+            });
+            return sendJson(res, 200, { ok: true, registered: false, targetDir: null });
+          }
+          if (typeof body.targetDir !== 'string' || !body.targetDir.trim()) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_target_dir' });
+          }
+          const check = validateExtensionInstallDir(body.targetDir, { dataDir });
+          if (!check.ok) {
+            return sendJson(res, 400, { ok: false, error: check.error });
+          }
+          const saved = writeExtensionUpdateTarget(dataDir, {
+            targetDir: check.realDir,
+            updatedAt: new Date(now()).toISOString(),
+          });
+          security.recordAudit({
+            principal: 'local-ui',
+            toolName: 'extension_dir_set',
+            args: { flavor: check.flavor, version: check.version },
+            outcome: 'ok',
+            reason: 'registered',
+            durationMs: 0,
+          });
+          eventLog.record({
+            level: 'info',
+            category: 'update',
+            code: 'extension_dir.registered',
+            message: `Registered unpacked extension directory (${check.flavor} v${check.version}).`,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            registered: true,
+            targetDir: saved.targetDir,
+            updatedAt: saved.updatedAt,
+            installedVersion: check.version,
+            flavor: check.flavor,
+          });
+        }
+        if (req.method === 'POST' && pathname === '/api/update-check') {
+          if (security.isPaused()) {
+            return sendJson(res, 423, { ok: false, error: 'bridge_paused' });
+          }
+          let body = {};
+          try {
+            const raw = await readBody(req, 4096);
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' });
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' });
+          }
+          const out = await runBoundedUpdateCheck({ force: body.force !== false });
+          security.recordAudit({
+            principal: 'local-ui',
+            toolName: 'update_check',
+            args: { force: body.force !== false },
+            outcome: out.status === 200 ? 'ok' : 'error',
+            reason: out.body?.throttled ? 'throttled' : (out.body?.skipped || 'checked'),
+            durationMs: 0,
+          });
+          eventLog.record({
+            level: 'info',
+            category: 'update',
+            code: 'update_check.completed',
+            message: `Update check completed (extensionLatest=${out.body?.extension?.latestVersion || 'unknown'}).`,
+          });
+          return sendJson(res, out.status, out.body);
         }
         if (req.method === 'POST' && pathname === '/api/rotate-pin') {
           const nextPin = oauth.rotatePin();

@@ -76,9 +76,11 @@ const SENSITIVE_PATH_PATTERNS = [
   /(?:^|[\\/])\.git-credentials$/i,
   /(?:^|[\\/])google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
   /(?:^|[\\/])microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
-  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp\.[^\\/]+)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
+  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
   /(?:^|[\\/])upstream-mcps\.json$/i,
-  /(?:^|[\\/])bridge-(?:policy|config)\.json(?:\.tmp\.[^\\/]+)?$/i,
+  /(?:^|[\\/])bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
+  /(?:^|[\\/])extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
+  /(?:^|[\\/])auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
 ];
 
 const SENSITIVE_CONTAINER_DIR_PATTERNS = [
@@ -90,9 +92,11 @@ const SENSITIVE_CONTAINER_DIR_PATTERNS = [
 ];
 
 const SENSITIVE_SHELL_PATTERNS = [
-  /agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp\.[^\\/]+)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
+  /agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
   /upstream-mcps\.json/i,
   /bridge-(?:policy|config)\.json/i,
+  /extension-update-(?:target|state)\.json/i,
+  /auto-update-(?:control|state)\.json/i,
   /audit(?:[.*_?]+)?\.(?:previous\.)?jsonl(?:\.lock)?/i,
   /google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
   /microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
@@ -121,13 +125,19 @@ export function isSensitivePath(targetPath, {
     }
   }
   if (typeof policyFilePath === 'string' && policyFilePath.trim()) {
-    const normPolicy = normalizeForComparison(policyFilePath, platform);
-    const siblingConfig = normalizeForComparison(path.join(path.dirname(policyFilePath.trim()), 'bridge-config.json'), platform);
-    if (normalized === normPolicy || normalized === siblingConfig ||
-        normalized.startsWith(`${normPolicy}.tmp.`) ||
-        normalized.startsWith(`${siblingConfig}.tmp.`) ||
-        (normalized.startsWith(`${siblingConfig}.`) && normalized.endsWith('.tmp'))) {
-      return true;
+    const policyDir = path.dirname(policyFilePath.trim());
+    const protectedSiblings = [
+      normalizeForComparison(policyFilePath, platform),
+      ...['bridge-config.json', 'extension-update-target.json', 'extension-update-state.json', 'auto-update-control.json', 'auto-update-state.json']
+        .map(filename => normalizeForComparison(path.join(policyDir, filename), platform)),
+    ];
+    for (const candidate of protectedSiblings) {
+      if (normalized === candidate ||
+          normalized === `${candidate}.tmp` ||
+          normalized.startsWith(`${candidate}.tmp.`) ||
+          (normalized.startsWith(`${candidate}.`) && normalized.endsWith('.tmp'))) {
+        return true;
+      }
     }
   }
   return false;

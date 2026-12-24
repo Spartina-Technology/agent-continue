@@ -56,11 +56,17 @@ const RECOVERY_VERIFY_ALARM = 'ac-decision-recovery-verify';
 const RECOVERY_VERIFY_STEP1_MS = 10_000;
 const RECOVERY_VERIFY_STEP2_MS = 25_000;
 const BRIDGE_HEAL_ALARM = 'ac-bridge-heal';
+const EXT_UPDATE_ALARM = 'ac-ext-update-check';
+const EXT_UPDATE_INTERVAL_MIN = 1440;
+const EXT_UPDATE_STORAGE_KEY = 'acExtUpdateState';
+const EXT_RELEASE_URL_RE = /^https:\/\/github\.com\/Spartina-Technology\/agent-continue\/releases(?:\/tag\/v\d+\.\d+\.\d+|\/latest)?\/?$/i;
 const BRIDGE_ORIGIN = DEFAULT_BRIDGE_ORIGIN;
 const BRIDGE_HOST_PATTERN = getDeclaredBridgeHostPattern();
 const BRIDGE_HEAL_INTERVAL_MIN = 5;
 const BRIDGE_REPAIR_COOLDOWN_MS = 15 * 60 * 1000;
 let bridgeHealInFlight = false;
+let extUpdateCheckInFlight = false;
+let extUpdateApplyInFlight = false;
 let bridgeClearEpoch = 0;
 const DRAFT_CLEAR_MARKER = 'draftClearPending';
 const ACTIVATION_MARKER = 'pendingActivationRun';
@@ -1205,6 +1211,301 @@ async function scheduleAndRunBridgeHealIfPaired() {
     await runBridgeSelfHealCheck();
   } catch { /* ignore */ }
 }
+function parseSemverTuple(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(raw.trim());
+  if (!m) return null;
+  const tuple = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return tuple.every(Number.isSafeInteger) ? tuple : null;
+}
+function compareSemverTuple(a, b) {
+  const left = Array.isArray(a) ? a : parseSemverTuple(a);
+  const right = Array.isArray(b) ? b : parseSemverTuple(b);
+  if (!left || !right) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+  }
+  return 0;
+}
+function isStoreManagedExtension() {
+  try {
+    return Boolean(chrome.runtime?.getManifest?.()?.update_url);
+  } catch {
+    return false;
+  }
+}
+function detectExtensionBrowserFlavor() {
+  try {
+    const m = chrome.runtime?.getManifest?.();
+    const hasSw = typeof m?.background?.service_worker === 'string' && m.background.service_worker.length > 0;
+    const hasScripts = Array.isArray(m?.background?.scripts) && m.background.scripts.length > 0;
+    const hasGecko = Boolean(m?.browser_specific_settings?.gecko?.id);
+    if (!hasSw && hasScripts && hasGecko) return 'firefox';
+  } catch { /* default chromium */ }
+  return 'chromium';
+}
+function sanitizeExtReleaseUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return EXT_RELEASE_URL_RE.test(trimmed) ? trimmed : null;
+}
+async function clearExtUpdateAlarm() {
+  try {
+    await chrome.alarms?.clear?.(EXT_UPDATE_ALARM)?.catch?.(() => undefined);
+  } catch { /* ignore */ }
+}
+async function syncExtUpdateAlarm() {
+  try {
+    const stored = await chrome.storage?.local?.get?.(['acExtToken']).catch(() => null);
+    const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
+    if (!token) {
+      await clearExtUpdateAlarm();
+      return;
+    }
+    const existing = await chrome.alarms?.get?.(EXT_UPDATE_ALARM);
+    if (!existing || existing.periodInMinutes !== EXT_UPDATE_INTERVAL_MIN) {
+      await chrome.alarms?.create?.(EXT_UPDATE_ALARM, { periodInMinutes: EXT_UPDATE_INTERVAL_MIN });
+    }
+  } catch { /* ignore */ }
+}
+async function fetchExtUpdateStatusWithRetry(bridgeOrigin, token, force, timeoutMs = 12000) {
+  const url = `${bridgeOrigin}/ext/update-status`;
+  const doFetch = () => fetch(url, {
+    method: 'POST',
+    headers: {
+      'X-Agent-Continue-Ext-Token': token,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ force: Boolean(force) }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  try {
+    return await doFetch();
+  } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') throw err;
+    await new Promise(resolve => setTimeout(resolve, 350));
+    return doFetch();
+  }
+}
+async function readStoredExtUpdateState() {
+  try {
+    const stored = await chrome.storage?.local?.get?.([EXT_UPDATE_STORAGE_KEY]).catch(() => null);
+    const raw = stored?.[EXT_UPDATE_STORAGE_KEY];
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+async function reconcileExtUpdateStateAfterInstall() {
+  const epoch = bridgeClearEpoch;
+  try {
+    const existing = await readStoredExtUpdateState();
+    if (!existing || epoch !== bridgeClearEpoch) return;
+    const currentVersion = chrome.runtime?.getManifest?.()?.version || '';
+    if (!parseSemverTuple(currentVersion)) return;
+    const storeManaged = isStoreManagedExtension();
+    const next = { ...existing, currentVersion, storeManaged };
+    let changed = next.currentVersion !== existing.currentVersion || next.storeManaged !== existing.storeManaged;
+    if (existing.appliedVersion && (compareSemverTuple(currentVersion, existing.appliedVersion) ?? -1) >= 0) {
+      if (next.reloadRequired !== false) {
+        next.reloadRequired = false;
+        changed = true;
+      }
+    }
+    if (existing.latestVersion && (compareSemverTuple(currentVersion, existing.latestVersion) ?? -1) >= 0) {
+      if (next.updateAvailable !== false || next.canAutoApply !== false || next.reloadRequired !== false) {
+        next.updateAvailable = false;
+        next.canAutoApply = false;
+        next.reloadRequired = false;
+        changed = true;
+      }
+    }
+    if (storeManaged && (next.canAutoApply !== false || next.reloadRequired !== false)) {
+      next.canAutoApply = false;
+      next.reloadRequired = false;
+      changed = true;
+    }
+    if (changed && epoch === bridgeClearEpoch) {
+      await chrome.storage?.local?.set?.({ [EXT_UPDATE_STORAGE_KEY]: next }).catch(() => undefined);
+    }
+  } catch { /* ignore */ }
+}
+async function runExtensionUpdateCheck({ force = false } = {}) {
+  if (extUpdateCheckInFlight) {
+    return { ok: true, inFlight: true, state: await readStoredExtUpdateState() };
+  }
+  const epoch = bridgeClearEpoch;
+  extUpdateCheckInFlight = true;
+  try {
+    const stored = await chrome.storage?.local?.get?.(['acExtToken']).catch(() => null);
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared', state: null };
+    const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
+    if (!token) {
+      await clearExtUpdateAlarm();
+      return { ok: false, error: 'not_paired', state: await readStoredExtUpdateState() };
+    }
+    const granted = await hasBridgeOriginAccess();
+    if (epoch !== bridgeClearEpoch || !granted) {
+      return { ok: false, error: 'origin_not_granted', state: await readStoredExtUpdateState() };
+    }
+
+    let activeBridgeOrigin = BRIDGE_ORIGIN;
+    if (getSupportedBridgePorts().length > 1) {
+      const discovery = await discoverBridgeOrigin({ retryOnce: true }).catch(() => ({ ok: false, origin: BRIDGE_ORIGIN }));
+      if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared', state: null };
+      activeBridgeOrigin = discovery?.origin || BRIDGE_ORIGIN;
+    }
+
+    const res = await fetchExtUpdateStatusWithRetry(activeBridgeOrigin, token, force, 12000);
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared', state: null };
+    if (res.status === 401 || res.status === 403) {
+      await clearExtUpdateAlarm();
+      return { ok: false, error: 'invalid_extension_token', state: await readStoredExtUpdateState() };
+    }
+    if (res.status === 423) {
+      return { ok: false, error: 'bridge_paused', state: await readStoredExtUpdateState() };
+    }
+    const data = await res.json().catch(() => null);
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared', state: null };
+    if (!res.ok || data?.ok !== true) {
+      return { ok: false, error: String(data?.error || `http_${res.status}`), state: await readStoredExtUpdateState() };
+    }
+
+    const currentVersion = chrome.runtime?.getManifest?.()?.version || '';
+    const storeManaged = isStoreManagedExtension();
+    const browserFlavor = detectExtensionBrowserFlavor();
+    const ext = data.extension && typeof data.extension === 'object' ? data.extension : null;
+    const latestVersion = typeof ext?.latestVersion === 'string' && parseSemverTuple(ext.latestVersion) ? ext.latestVersion : null;
+    const appliedVersion = typeof ext?.lastAppliedVersion === 'string' && parseSemverTuple(ext.lastAppliedVersion) ? ext.lastAppliedVersion : null;
+    const updateAvailable = Boolean(latestVersion && currentVersion && (compareSemverTuple(latestVersion, currentVersion) ?? 0) > 0);
+    const reloadRequired = Boolean(
+      !storeManaged
+      && ext?.reloadRequired === true
+      && appliedVersion
+      && currentVersion
+      && (compareSemverTuple(appliedVersion, currentVersion) ?? 0) > 0
+    );
+    const hasFlavorAsset = browserFlavor === 'firefox' ? Boolean(ext?.hasFirefoxAsset) : Boolean(ext?.hasChromiumAsset);
+    const canAutoApply = Boolean(!storeManaged && data.canAutoApply === true && updateAvailable && hasFlavorAsset && !reloadRequired);
+    const nextState = {
+      checkedAt: Date.now(),
+      currentVersion,
+      latestVersion,
+      updateAvailable,
+      releaseUrl: sanitizeExtReleaseUrl(ext?.releaseUrl) || 'https://github.com/Spartina-Technology/agent-continue/releases/latest',
+      extensionDirRegistered: Boolean(data.extensionDirRegistered),
+      canAutoApply,
+      storeManaged,
+      browserFlavor,
+      appliedVersion,
+      reloadRequired,
+      bridgeCurrentVersion: typeof data.bridge?.currentVersion === 'string' ? data.bridge.currentVersion : null,
+      bridgeLatestVersion: typeof data.bridge?.latestVersion === 'string' ? data.bridge.latestVersion : null,
+      bridgeLastResult: typeof data.bridge?.lastResult === 'string' ? data.bridge.lastResult : null,
+      tunnelClient: data.tunnelClient && typeof data.tunnelClient === 'object' ? {
+        installed: Boolean(data.tunnelClient.installed),
+        version: typeof data.tunnelClient.version === 'string' ? data.tunnelClient.version : null,
+        pinnedVersion: typeof data.tunnelClient.pinnedVersion === 'string' ? data.tunnelClient.pinnedVersion : null,
+        outdated: typeof data.tunnelClient.outdated === 'boolean' ? data.tunnelClient.outdated : null,
+      } : null,
+      lastError: null,
+    };
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared', state: null };
+    await chrome.storage?.local?.set?.({ [EXT_UPDATE_STORAGE_KEY]: nextState }).catch(() => undefined);
+    return { ok: true, state: nextState };
+  } catch {
+    return { ok: false, error: 'unreachable', state: await readStoredExtUpdateState() };
+  } finally {
+    extUpdateCheckInFlight = false;
+  }
+}
+async function scheduleAndRunExtUpdateIfPaired() {
+  try {
+    const stored = await chrome.storage?.local?.get?.(['acExtToken']).catch(() => null);
+    if (typeof stored?.acExtToken !== 'string' || !stored.acExtToken.trim()) {
+      await clearExtUpdateAlarm();
+      return;
+    }
+    if (!(await hasBridgeOriginAccess())) return;
+    await syncExtUpdateAlarm();
+    await runExtensionUpdateCheck({ force: false });
+  } catch { /* ignore */ }
+}
+async function applyExtensionUpdateViaBridge() {
+  if (isStoreManagedExtension()) {
+    return { ok: false, error: 'store_managed_extension' };
+  }
+  if (extUpdateApplyInFlight) {
+    return { ok: false, error: 'update_in_progress' };
+  }
+  const epoch = bridgeClearEpoch;
+  extUpdateApplyInFlight = true;
+  try {
+    const stored = await chrome.storage?.local?.get?.(['acExtToken']).catch(() => null);
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared' };
+    const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
+    if (!token) return { ok: false, error: 'not_paired' };
+    if (!(await hasBridgeOriginAccess())) return { ok: false, error: 'origin_not_granted' };
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared' };
+
+    let activeBridgeOrigin = BRIDGE_ORIGIN;
+    if (getSupportedBridgePorts().length > 1) {
+      const discovery = await discoverBridgeOrigin({ retryOnce: true }).catch(() => ({ ok: false, origin: BRIDGE_ORIGIN }));
+      if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared' };
+      activeBridgeOrigin = discovery?.origin || BRIDGE_ORIGIN;
+    }
+
+    const browser = detectExtensionBrowserFlavor();
+    const res = await fetch(`${activeBridgeOrigin}/ext/extension-update/apply`, {
+      method: 'POST',
+      headers: {
+        'X-Agent-Continue-Ext-Token': token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ browser }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (epoch !== bridgeClearEpoch) return { ok: false, error: 'cleared' };
+    const data = await res.json().catch(() => null);
+    if (!res.ok || data?.ok !== true) {
+      return {
+        ok: false,
+        error: String(data?.error || `http_${res.status}`),
+        releaseUrl: sanitizeExtReleaseUrl(data?.releaseUrl) || null,
+      };
+    }
+
+    const prior = (await readStoredExtUpdateState()) || {};
+    const currentVersion = chrome.runtime?.getManifest?.()?.version || '';
+    const updatedState = {
+      ...prior,
+      checkedAt: Date.now(),
+      currentVersion,
+      latestVersion: typeof data.appliedVersion === 'string' ? data.appliedVersion : (prior.latestVersion || null),
+      appliedVersion: typeof data.appliedVersion === 'string' ? data.appliedVersion : null,
+      reloadRequired: true,
+      canAutoApply: false,
+      storeManaged: false,
+      browserFlavor: browser,
+      releaseUrl: sanitizeExtReleaseUrl(data.releaseUrl) || prior.releaseUrl || 'https://github.com/Spartina-Technology/agent-continue/releases/latest',
+      lastError: null,
+    };
+    if (epoch === bridgeClearEpoch) {
+      await chrome.storage?.local?.set?.({ [EXT_UPDATE_STORAGE_KEY]: updatedState }).catch(() => undefined);
+    }
+    return {
+      ok: true,
+      appliedVersion: data.appliedVersion,
+      previousVersion: data.previousVersion,
+      reloadRequired: true,
+      state: updatedState,
+    };
+  } catch {
+    return { ok: false, error: 'unreachable' };
+  } finally {
+    extUpdateApplyInFlight = false;
+  }
+}
 async function applyBridgeStatusBadge(bridgeState) {
   try {
     const job = await getJob().catch(() => null);
@@ -1389,6 +1690,7 @@ async function runBridgeSelfHealCheck() {
       await chrome.storage?.local?.set?.({ acBridgeHealth: { state: 'needs-pair', checkedAt: Date.now() } }).catch(() => undefined);
       await chrome.storage?.local?.remove?.('acExtToken').catch(() => undefined);
       await chrome.alarms?.clear?.(BRIDGE_HEAL_ALARM)?.catch?.(() => undefined);
+      await clearExtUpdateAlarm();
       if (epoch !== bridgeClearEpoch) return;
       await applyBridgeStatusBadge('needs-pair');
       if (prevState !== 'needs-pair') {
@@ -1460,6 +1762,7 @@ async function runBridgeSelfHealCheck() {
         await chrome.storage?.local?.set?.({ acBridgeHealth: { state: 'needs-pair', checkedAt: Date.now() } }).catch(() => undefined);
         await chrome.storage?.local?.remove?.('acExtToken').catch(() => undefined);
         await chrome.alarms?.clear?.(BRIDGE_HEAL_ALARM)?.catch?.(() => undefined);
+        await clearExtUpdateAlarm();
         await chrome.alarms?.clear?.(RECOVERY_VERIFY_ALARM)?.catch?.(() => undefined);
         if (epoch !== bridgeClearEpoch) return;
         await applyBridgeStatusBadge('needs-pair');
@@ -5065,7 +5368,7 @@ async function dispatch(message, sender, version) {
   }
   if (!message || typeof message.type !== 'string') throw fail(t('无效请求。'));
   const ownExtensionPage = chrome.runtime.id && sender.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
-  if (['PREPARE_START', 'CANCEL_START', 'START', 'PAUSE', 'RESUME', 'CLEAR_DATA', 'SAVE_DRAFT', 'SAVE_TEMPLATES', 'SYNC_OPTIONAL_SITE_SCRIPTS'].includes(message.type) && !ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+  if (['PREPARE_START', 'CANCEL_START', 'START', 'PAUSE', 'RESUME', 'CLEAR_DATA', 'SAVE_DRAFT', 'SAVE_TEMPLATES', 'SYNC_OPTIONAL_SITE_SCRIPTS', 'GET_EXTENSION_UPDATE_STATE', 'CHECK_EXTENSION_UPDATE', 'APPLY_EXTENSION_UPDATE', 'RELOAD_EXTENSION_FOR_UPDATE'].includes(message.type) && !ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
   /* @cws-device-start */
   if (message.type === 'ACTIVITY_DIAGNOSTIC') {
     if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
@@ -5116,6 +5419,42 @@ async function dispatch(message, sender, version) {
     case 'SYNC_OPTIONAL_SITE_SCRIPTS': {
       if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
       return { ok: true, optionalSites: await syncOptionalSiteContentScripts({ injectOptionalTabsOnly: true }) };
+    }
+    case 'GET_EXTENSION_UPDATE_STATE': {
+      if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+      const currentVersion = chrome.runtime?.getManifest?.()?.version || '';
+      const storeManaged = isStoreManagedExtension();
+      const browserFlavor = detectExtensionBrowserFlavor();
+      const storedState = await readStoredExtUpdateState();
+      return {
+        ok: true,
+        currentVersion,
+        storeManaged,
+        browserFlavor,
+        state: storedState ? { ...storedState, currentVersion, storeManaged, browserFlavor } : null,
+      };
+    }
+    case 'CHECK_EXTENSION_UPDATE': {
+      if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+      return await runExtensionUpdateCheck({ force: message.force === true });
+    }
+    case 'APPLY_EXTENSION_UPDATE': {
+      if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+      return await applyExtensionUpdateViaBridge();
+    }
+    case 'RELOAD_EXTENSION_FOR_UPDATE': {
+      if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+      if (isStoreManagedExtension()) {
+        return { ok: false, error: 'store_managed_extension' };
+      }
+      const currentJob = await getJob();
+      if (currentJob?.phase === 'sending' || pendingPageResults.size > 0) {
+        return { ok: false, error: 'send_in_progress' };
+      }
+      setTimeout(() => {
+        try { chrome.runtime?.reload?.(); } catch { /* ignore */ }
+      }, 120);
+      return { ok: true, reloading: true };
     }
     case 'CHECK_PAGE': return checkPage(message.tabId, message.targetUrl);
     case 'CHECK_TIMING': return timingDiagnostics();
@@ -5192,8 +5531,9 @@ async function dispatch(message, sender, version) {
         clearing = clearDeliveryDiagnostics();
         activityClearing = clearActivityLog();
         await chrome.alarms?.clear?.(BRIDGE_HEAL_ALARM)?.catch?.(() => undefined);
+        await chrome.alarms?.clear?.(EXT_UPDATE_ALARM)?.catch?.(() => undefined);
         await chrome.alarms?.clear?.(RECOVERY_VERIFY_ALARM)?.catch?.(() => undefined);
-        for (const key of ['uiTheme', /* @cws-device-start */ ADMIN_BROWSER_RESTORE, /* @cws-device-end */ PAUSE_MARKER, 'acExtToken', 'acPairCode', 'acPairCreatedAt', 'acBridgeHealth', 'acBridgeLastHealAt']) await chrome.storage.local.remove(key);
+        for (const key of ['uiTheme', /* @cws-device-start */ ADMIN_BROWSER_RESTORE, /* @cws-device-end */ PAUSE_MARKER, 'acExtToken', 'acPairCode', 'acPairCreatedAt', 'acBridgeHealth', 'acBridgeLastHealAt', EXT_UPDATE_STORAGE_KEY]) await chrome.storage.local.remove(key);
         if (BUNDLED_PROMPT) await chrome.storage.local.set({ privatePresetImported: true });
       });
       draftClearing = draftQueue.then(async () => {
@@ -5271,6 +5611,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === BRIDGE_HEAL_ALARM) {
     ensureInitialized().then(() => runBridgeSelfHealCheck()).catch(() => undefined);
+    return;
+  }
+  if (alarm.name === EXT_UPDATE_ALARM) {
+    ensureInitialized().then(() => runExtensionUpdateCheck({ force: false })).catch(() => undefined);
     return;
   }
   /* @cws-device-start */
@@ -5623,6 +5967,7 @@ chrome.runtime.onStartup?.addListener?.(() => {
       if (version === intentVersion) setTimeout(() => runRound(false, null, version).catch(() => undefined), 2500);
     } finally {
       void scheduleAndRunBridgeHealIfPaired();
+      void scheduleAndRunExtUpdateIfPaired();
       void syncOptionalSiteContentScripts({ injectOptionalTabsOnly: true });
     }
   }).catch(() => undefined);
@@ -5654,12 +5999,25 @@ chrome.commands.onCommand.addListener(command => {
 chrome.runtime.onInstalled?.addListener?.(details => {
   ensureInitialized().then(async () => {
     const reason = details?.reason;
+    if (reason === 'update') {
+      await reconcileExtUpdateStateAfterInstall();
+    }
     if (reason === 'install' || reason === 'update') {
       await ensureConnectPageIfDisconnected(reason);
     }
     void scheduleAndRunBridgeHealIfPaired();
+    void scheduleAndRunExtUpdateIfPaired();
     await syncOptionalSiteContentScripts({ injectAllGrantedTabs: true });
   }).catch(() => undefined);
+});
+chrome.storage?.onChanged?.addListener?.((changes, area) => {
+  if (area !== 'local' || !Object.hasOwn(changes, 'acExtToken')) return;
+  const nextToken = typeof changes.acExtToken.newValue === 'string' ? changes.acExtToken.newValue.trim() : '';
+  if (!nextToken) {
+    void clearExtUpdateAlarm();
+  } else {
+    void syncExtUpdateAlarm();
+  }
 });
 chrome.permissions?.onAdded?.addListener?.(() => {
   ensureInitialized().then(() => syncOptionalSiteContentScripts({ injectOptionalTabsOnly: true })).catch(() => undefined);
