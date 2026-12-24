@@ -55,7 +55,7 @@ async function launch() {
       if (match) { clearTimeout(timer); resolve(match[1]); }
     });
     child.once('error', error => { clearTimeout(timer); reject(error); });
-    child.once('exit', code => { clearTimeout(timer); reject(new Error(`Chromium exited ${code}`)); });
+    child.once('exit', (code, signal) => { clearTimeout(timer); reject(new Error(`Chromium exited ${signal ?? code}`)); });
   });
   browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   const context = browser.contexts()[0];

@@ -15,6 +15,11 @@ chmod u+x "$work/powershell/pwsh"
 "$work/powershell/pwsh" -NoProfile -Version
 echo "$work/powershell" >> "${GITHUB_PATH:?}"
 
+# A disposable user-data-dir does not isolate Chromium's Linux crash database.
+# Scope config to this job, including raw child-process launches after Playwright.
+mkdir "$work/config"
+printf 'XDG_CONFIG_HOME=%s\nCHROME_CONFIG_HOME=%s\n' "$work/config" "$work/config" >> "${GITHUB_ENV:?}"
+
 # Preserve the headed tests. Playwright's --with-deps would require sudo.
 export PLAYWRIGHT_BROWSERS_PATH="$work/browsers"
 echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "${GITHUB_ENV:?}"
