@@ -43,7 +43,7 @@ EXACT_ALLOWED_HREFS = frozenset({
 
 STYLE = """
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --grey-1: #fbfaf8;
   --paper: #fffefa;
   --paper-2: #f5f4f1;
@@ -167,19 +167,47 @@ main {
 }
 h1 {
   font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
-  font-size: 2.1rem;
-  font-weight: 600;
-  line-height: 1.2;
-  margin: 0.8rem 0 0.55rem;
-  letter-spacing: -0.015em;
+  font-size: clamp(1.95rem, 3.2vw, 2.45rem);
+  font-weight: 560;
+  line-height: 1.16;
+  margin: 0.85rem 0 0.65rem;
+  letter-spacing: -0.02em;
   color: var(--ink);
   text-wrap: balance;
+}
+h1 em.brush-accent {
+  font-style: italic;
+  font-weight: 445;
+  color: var(--blue, var(--accent, #002fa7));
+  position: relative;
+  display: inline-block;
+  white-space: nowrap;
+}
+h1 em.brush-accent svg {
+  position: absolute;
+  left: -0.02em;
+  bottom: -0.19em;
+  width: 103%;
+  height: 0.18em;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.55;
+  stroke-linecap: round;
 }
 h2 {
   font-size: 1.15rem;
   margin: 0 0 0.75rem;
   color: var(--ink);
   text-wrap: balance;
+}
+.card h2 {
+  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
+  font-size: 1.32rem;
+  font-weight: 580;
+  line-height: 1.24;
+  letter-spacing: -0.014em;
 }
 p { color: var(--body); margin: 0.75rem 0; }
 .meta {
@@ -336,26 +364,6 @@ details.release-notes code {
 .page-footer a:hover {
   color: var(--accent);
   text-decoration: underline;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --grey-1: #161513;
-    --paper: #100f0d;
-    --paper-2: #1c1b18;
-    --ink: #f4f3ef;
-    --body: #e2e0da;
-    --secondary: #b9b7b2;
-    --line: #393833;
-    --line-subtle: #2f2e2a;
-    --line-strong: #88857e;
-    --accent: #8ab0ff;
-    --accent-deep: #c2d6ff;
-    --accent-soft: #212b3d;
-    --ok: #6fc7ae;
-    --ok-soft: rgba(111, 199, 174, 0.16);
-    --coral: #e8957e;
-  }
-  main { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); }
 }
 @media (max-width: 640px) {
   .header-inner { min-height: 3.5rem; padding: 0.38rem 0.85rem; gap: 0.15rem 0.6rem; }
@@ -605,7 +613,7 @@ def render_page(title: str, content: str, active_page: str = "index.html") -> st
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <meta name="theme-color" content="#fbfaf8">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -625,7 +633,7 @@ def render_page(title: str, content: str, active_page: str = "index.html") -> st
 def render_index(version: str | None = None) -> str:
     release_version = version or load_release_version()
     return render_page("Agent Continue", f"""<span class="eyebrow">OPEN-SOURCE BRIDGE · V{escape(release_version)}</span>
-<h1>Agent Continue</h1>
+<h1>Agent Continue: schedule &amp; bridge <em class="brush-accent">AI agents.<svg class="brush-underline" viewBox="0 0 290 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15Q131 -4 286 7 M46 16Q185 2 264 11"/></svg></em></h1>
 <p>Schedule prompts in ChatGPT (including OpenAI Your Dot), Gemini and Claude. The extension can bind up to eight chat tabs in one browser profile. Install the optional Windows Bridge if your assistant also needs access to local tools or SSH hosts.</p>
 <p><a href="{REPOSITORY}/blob/main/README.md">Installation guide</a> · <a href="{REPOSITORY}/blob/main/README.zh-CN.md">中文指南</a> · <a href="{REPOSITORY}/blob/main/CHANGELOG.md">Release history</a></p>
 <section class="card">
@@ -689,7 +697,7 @@ def render_privacy(policy: str, version: str | None = None) -> str:
         )
 
     return render_page("Privacy and Data Handling | Agent Continue", f"""<span class="eyebrow">PRIVACY &amp; DATA HANDLING · V{escape(release_version)}</span>
-<h1>Privacy and Data Handling</h1>
+<h1>Privacy and <em class="brush-accent">Data Handling<svg class="brush-underline" viewBox="0 0 290 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15Q131 -4 286 7 M46 16Q185 2 264 11"/></svg></em></h1>
 <p class="meta">{meta_line}</p>
 <section class="card" aria-labelledby="core-guarantees-heading">
 <h2 id="core-guarantees-heading">Core Privacy Guarantees</h2>
