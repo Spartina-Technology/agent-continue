@@ -105,8 +105,8 @@ jobs:
       - name: Prepare compatibility payload manifest
         run: node --input-type=module -e "import { prepareCompatibilityPayload } from './scripts/prepare-npm-payload.mjs'; prepareCompatibilityPayload();"
 
-      - name: Install the Chromium test browser
-        run: npx playwright install --with-deps chromium
+      - name: Prepare isolated Linux test tools
+        run: bash scripts/prepare-linux-ci.sh
 
       - name: Run release syntax, bridge, and packaging checks
         run: |

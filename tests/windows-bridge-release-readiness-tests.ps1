@@ -13,16 +13,18 @@ function Assert-Fixture([bool]$Condition, [string]$Label) {
 
 $nodeFixtureRoot = Join-Path ([IO.Path]::GetTempPath()) ('ac-node-version-fixture-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $nodeFixtureRoot
-function New-NodeVersionFixture([string]$Version) {
+function New-NodeVersionFixture([string]$Version, [int]$ExitCode = 0) {
   $path = Join-Path $nodeFixtureRoot ('node-' + $Version + '.cmd')
-  [IO.File]::WriteAllText($path, "@echo off`r`necho $Version`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+  [IO.File]::WriteAllText($path, "@echo off`r`necho $Version`r`nexit /b $ExitCode`r`n", [Text.Encoding]::ASCII)
   return $path
 }
 try {
   Assert-Fixture (-not (Test-NodeBinaryVersion (New-NodeVersionFixture '21.9.0'))) 'Node 21 is rejected'
   Assert-Fixture (-not (Test-NodeBinaryVersion (New-NodeVersionFixture '22.12.0'))) 'Node 22.12 is rejected'
+  Assert-Fixture (-not (Test-NodeBinaryVersion (New-NodeVersionFixture '22.13.0' 7))) 'failed probe cannot report a supported version'
   Assert-Fixture (Test-NodeBinaryVersion (New-NodeVersionFixture '22.13.0')) 'Node 22.13 is accepted'
   Assert-Fixture (Test-NodeBinaryVersion (New-NodeVersionFixture '23.0.0')) 'Node 23 is accepted'
+  Assert-Fixture ($LASTEXITCODE -eq 0) 'successful probe completed without pipeline cancellation'
   Assert-Fixture (-not (Test-NodeBinaryVersion (Join-Path $nodeFixtureRoot 'missing.exe'))) 'missing Node is rejected'
 } finally {
   Remove-Item -LiteralPath $nodeFixtureRoot -Recurse -Force

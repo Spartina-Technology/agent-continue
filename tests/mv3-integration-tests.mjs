@@ -143,7 +143,7 @@ async function launch() {
       if (match) { clearTimeout(timeout); resolve(match[1]); }
     });
     browserProcess.once('error', error => { clearTimeout(timeout); reject(error); });
-    browserProcess.once('exit', code => { clearTimeout(timeout); reject(new Error(`Isolated Chrome exited (${code}) before connecting`)); });
+    browserProcess.once('exit', (code, signal) => { clearTimeout(timeout); reject(new Error(`Isolated Chrome exited (${signal ?? code}) before connecting`)); });
   });
   browser = await playwright.chromium.connectOverCDP(endpoint, { noDefaults: true });
   const launched = browser.contexts()[0];

@@ -141,13 +141,13 @@
 
 ## 五个对话同时到期，哪些会先运行？
 
-下图复现[调度器单元测试](tests/task-pool-tests.mjs)的一组输入。三个并发位置都空着，各站点近期也没有调度记录。第一个 ChatGPT 对话、Gemini 和 Claude 进入首批。第二个 ChatGPT 对话和 Your Dot 同属 `chatgpt.com`，需要等待。距上一次同源调度至少 1.2 秒且有空位时，调度器才能再选一个。浏览器休眠可能延长等待时间。
+下图复现[调度器单元测试](https://github.com/Spartina-Technology/agent-continue/blob/main/tests/task-pool-tests.mjs)的一组输入。三个并发位置都空着，各站点近期也没有调度记录。第一个 ChatGPT 对话、Gemini 和 Claude 进入首批。第二个 ChatGPT 对话和 Your Dot 同属 `chatgpt.com`，需要等待。距上一次同源调度至少 1.2 秒且有空位时，调度器才能再选一个。浏览器休眠可能延长等待时间。
 
-![首批选中 ChatGPT A、Gemini 和 Claude，同源的 ChatGPT B 和 Your Dot 等待](docs/figures/agent-continue-scheduler.svg)
+![首批选中 ChatGPT A、Gemini 和 Claude，同源的 ChatGPT B 和 Your Dot 等待](https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-scheduler.svg)
 
-被选中只代表开始尝试。请在对应对话中核对消息。需要本机工具时，再单独[验证客户端能否读取工作区](bridge/README.md#workspace-read-check)。
+被选中只代表开始尝试。请在对应对话中核对消息。需要本机工具时，再单独[验证客户端能否读取工作区](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check)。
 
-[可编辑图源](docs/figures/agent-continue-scheduler.drawio) · [调度代码](task-pool.js) · v5.5.0 历史截图 [扩展](docs/assets/preview-extension.png) / [Windows Bridge](docs/assets/preview-bridge-ui.png)
+[可编辑图源](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-scheduler.drawio) · [调度代码](https://github.com/Spartina-Technology/agent-continue/blob/main/task-pool.js) · v5.5.0 历史截图 [扩展](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/assets/preview-extension.png) / [Windows Bridge](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/assets/preview-bridge-ui.png)
 
 ---
 
