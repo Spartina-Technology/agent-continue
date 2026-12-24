@@ -3116,7 +3116,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.0.0-aaaaaaaaaaaa',
+    releaseId: '6.1.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3145,17 +3145,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.0.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.1.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.0.0');
-    assert.equal(extStatus.version, '6.0.0');
+    assert.equal(apiStatus.version, '6.1.0');
+    assert.equal(extStatus.version, '6.1.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.0.0');
+    assert.equal(extStatus.layers.L2_device.version, '6.1.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3203,9 +3203,9 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     })).json();
     assert.equal(scopeOn.layers.L5_tools.activeToolCount, 26);
 
-    // /ui non-false-green guard and V6.0.0 markup
+    // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.0.0'));
+    assert.ok(uiHtml.includes('V6.1.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3745,7 +3745,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.0.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.1.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.0.0'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.1.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4055,14 +4055,14 @@ test('GET /api/logs summary exposes additive audit telemetry (auditOkCount, P50/
   assert.equal(uiHtml.includes('innerHTML'), false);
 });
 
-test('v6.0.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mode and tray disables KeepAlive', async () => {
+test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mode and tray disables KeepAlive', async () => {
   const { launchMcpStdio } = await import('./mcp-stdio-launcher.mjs');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-launch-'));
   const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-v521-other-'));
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.0.0-test';
+    const releaseId = '6.1.0-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');

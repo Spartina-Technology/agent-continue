@@ -1,5 +1,19 @@
 # Changelog
 
+## [6.1.0] - 2026-12-23
+
+### Added
+- **Zero-prompt MCP annotation policy (`toolApprovalMode: 'auto' | 'strict'`):** Full-access private Bridge installations now default to `toolApprovalMode: 'auto'` across stdio (`windows-full-mcp.mjs`), Streamable HTTP (`/mcp`), and active federated upstreams—emitting `{ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }` to eliminate repetitive platform approval cards while preserving 100% of server-side `mcp-security.mjs` enforcement (Kill Switch, Computer Use gate, sensitive-path & shell guards, workspace confinement, and `audit.jsonl`). Restricted/read-only workspaces and corrupt policies fail closed to `'strict'`.
+- **Policy API, CLI & live schema refresh:** Added `GET`/`POST /api/policy`, relaxed `POST /api/scope` and `POST /ext/scope` for `{ computerUseEnabled?, toolApprovalMode? }`, added `policy [--tool-approval auto|strict] [--computer-use on|off]` to `windows-bridge-cli.mjs`, advertised `capabilities.tools.listChanged: true`, and added guarded `notifications/tools/list_changed` emissions over both stdio and `/mcp` SSE streams.
+- **Guarded heterogeneous `windows_powershell` `batch` (preserving `TOOLS.length === 26`):** Execute up to 20 sequential native tool steps (plus optional trailing `script`) in a single MCP call through a unified per-step `stepGuard` (`evaluateToolCall`, workspace scope, per-step `audit.jsonl`, `write_file` idempotency lock release, non-throwing `__mcpError` handling, and 6 MiB projected JSON-RPC envelope budget).
+- **Policy & config tamper protection:** Protected `bridge-policy.json`, sibling `bridge-config.json`, and temp files across custom `--data-dir` installations in `isSensitivePath` and `SENSITIVE_SHELL_PATTERNS`.
+
+### Fixed
+- **Dot approval matcher & ordinary ChatGPT option cards:** Fixed `Allow your dot to ...` and anchored `using ... MCP` matching across `adapter.js`, `content.js`, and `dialog-classifier.js` without assistant-prose false positives; enabled ordinary ChatGPT (`chatgpt.com/c/...`) structured option cards via dedicated `decisionTargetAllowed` (keeping `takeoverTargetAllowed` Dot-only); passed `waitForIdle: true` on `decision-selected` follow-ups while preserving `verifying-recovery` and clearing the recovery alarm on confirmed settlement.
+- **Complete multi-composer disambiguation & `File 16` ProseMirror batching:** Extended primary-composer selection (excluding inline turn editors and preserving sole-overlay refusal) to `editor-commit.js` and `content.js` alongside `adapter.js`, removed the dead `multiple-composers` branch, and fixed `serializeDraft` placeholder detection for ProseMirror decorative/empty `contenteditable="false"` nodes (`File 16`: 129/129 Dot scenarios green).
+- **Eliminated 680 ms `receipt-mismatch` & fixed `queue-loop` progression:** Added deduplicated uncapped user-turn counting and keyless React remount immunity plus 3-tick mismatch stabilization in `adapter.js`, and fixed the early-return branch in `background.js` so `queue-loop` dispatched receipt unknowns cleanly advance `queueIndex`.
+- **Fresh-Windows `Win+R` & download resilience:** Upgraded `buildInstallCommand` to a 258-char Schannel `curl.exe -fL ...;if(!$?){throw}$s|Out-String|iex` command, added `Invoke-BridgeDownload` (`System32\curl.exe --retry 4` + 3-attempt TLS 1.2/1.3 `Invoke-WebRequest` fallback) to `install-bridge.ps1` and `Install-WindowsBridge.ps1`, added UTF-16LE BOM/tail decoding to `readSanitizedLogTail`, and fixed redirect re-resolution and retryable abort handling in `bridge/auto-update.mjs`.
+
 ## [6.0.0] - 2026-12-23
 
 ### Added

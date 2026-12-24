@@ -5,7 +5,7 @@
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
 
-        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v6.0.0 — L1–L6 Verifiable MV3, taskId Reversible Delivery &amp; Security Gate" vertex="1">
+        <mxCell id="hdr_title" parent="1" style="text;html=1;fontSize=19;fontStyle=1;align=left;verticalAlign=middle;fontColor=#0f172a;" value="Agent Continue v6.1.0 — L1–L6 Verifiable MV3, taskId Reversible Delivery &amp; Security Gate" vertex="1">
           <mxGeometry x="28" y="10" width="1384" height="30" as="geometry" />
         </mxCell>
 
@@ -35,7 +35,7 @@
         <mxCell id="ext_targets" parent="1" style="shape=cloud;fillColor=#eff6ff;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;AI Web Chats&lt;/b&gt;&lt;br&gt;ChatGPT · Dot (L3)&lt;br&gt;Gemini · Claude (Opt-In)" vertex="1">
           <mxGeometry x="72" y="64" width="212" height="110" as="geometry" />
         </mxCell>
-        <mxCell id="ext_sched" parent="1" style="shape=manualInput;size=11;direction=east;fillColor=#c9daf8;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Dual Status &amp;amp; Host Matrix&lt;/b&gt;&lt;br&gt;Scheduler ≠ Agent · &lt;i&gt;taskId&lt;/i&gt;&lt;br&gt;L3 &lt;i&gt;decisionPolicy&lt;/i&gt; (Dot-only)&lt;br&gt;1-shot guard + &lt;i&gt;still-blocked&lt;/i&gt;" vertex="1">
+        <mxCell id="ext_sched" parent="1" style="shape=manualInput;size=11;direction=east;fillColor=#c9daf8;strokeColor=#2563eb;strokeWidth=1.8;fontSize=10.5;fontColor=#0f172a;html=1;" value="&lt;b&gt;Dual Status &amp;amp; Host Matrix&lt;/b&gt;&lt;br&gt;Scheduler ≠ Agent · &lt;i&gt;taskId&lt;/i&gt;&lt;br&gt;L3 &lt;i&gt;decisionPolicy&lt;/i&gt; (Dot + ChatGPT)&lt;br&gt;1-shot guard + &lt;i&gt;still-blocked&lt;/i&gt;" vertex="1">
           <mxGeometry x="320" y="66" width="296" height="104" as="geometry" />
         </mxCell>
         <mxCell id="ext_probe" parent="1" style="shape=trapezoid;direction=east;size=12;fillColor=#eef2ff;strokeColor=#4f46e5;strokeWidth=1.8;fontSize=11;fontColor=#0f172a;html=1;" value="&lt;b&gt;Loopback Port Probe&lt;/b&gt;&lt;br&gt;&lt;i&gt;discoverBridgeOrigin()&lt;/i&gt;&lt;br&gt;127.0.0.1:39140..39150" vertex="1">
