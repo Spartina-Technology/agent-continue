@@ -16,7 +16,7 @@ const DIAGNOSTICS = new Set([
   'adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft',
   'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment',
   'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed',
-  'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'document-replaced',
+  'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced',
   'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'oauth-required', 'captcha-required',
   'takeover-needed', 'takeover-replied', 'approval-unclickable', 'approval-prompt-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'composer-unavailable',
   'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached',
