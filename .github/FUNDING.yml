@@ -1,0 +1,10 @@
+# Verified GitHub Funding configuration for Agent Continue.
+# Spartina Studio is Spartina Technology's official shop (phone cases & wallpapers),
+# not a direct donation portal. Only add direct sponsorship handles once verified.
+
+custom: ['https://studio.spartina.tech']
+
+# Uncomment and set verified handles when ready:
+# github: ['<verified-github-sponsors-handle>']
+# buy_me_a_coffee: '<verified-buymeacoffee-handle>'
+# ko_fi: '<verified-kofi-handle>'
