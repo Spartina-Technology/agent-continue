@@ -142,7 +142,9 @@ foreach ($name in 'Get-BridgeDaemonObservation','Test-BridgeSameDaemonObservatio
   . ([scriptblock]::Create($node.Extent.Text))
 }
 function Assert-Fixture([bool]$Value, [string]$Label) { if (!$Value) { throw "fixture failed: $Label" } }
-$InstallDir='C:\fixture'; $Port=39140; $nodeExe='C:\fixture\node.exe'; $effectiveMode='openai'; $OpenAIProfile='fixture'
+# Join-Path and the identity check use the host filesystem's path rules.
+$InstallDir=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'bridge-fixture'))
+$Port=39140; $nodeExe=Join-Path $InstallDir 'node.exe'; $effectiveMode='openai'; $OpenAIProfile='fixture'
 $started=[datetime]::new(2026,1,1,12,0,0,400,[DateTimeKind]::Utc)
 $script:supervisorAlive=$true; $script:parentPid=45678; $script:receiptSupervisor=45678; $script:identitySupervisor=45678
 function Read-BridgeRuntimeFile([string]$Path) {
