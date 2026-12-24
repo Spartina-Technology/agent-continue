@@ -141,13 +141,13 @@ Check the installed Agent Continue Windows Bridge without installing software or
 
 ## Five chats are due. Which three can start?
 
-In this [scheduler test](tests/task-pool-tests.mjs), all three slots are free and no origin has a recent dispatch. The first ChatGPT chat, Gemini and Claude enter the first batch. The second ChatGPT chat and Your Dot share `chatgpt.com` with the first chat. Another task on that origin can start once 1.2 seconds have elapsed and a slot is free. A sleeping browser can delay the next check.
+In this [scheduler test](https://github.com/Spartina-Technology/agent-continue/blob/main/tests/task-pool-tests.mjs), all three slots are free and no origin has a recent dispatch. The first ChatGPT chat, Gemini and Claude enter the first batch. The second ChatGPT chat and Your Dot share `chatgpt.com` with the first chat. Another task on that origin can start once 1.2 seconds have elapsed and a slot is free. A sleeping browser can delay the next check.
 
-![ChatGPT A, Gemini and Claude are selected. ChatGPT B and Your Dot wait because they share an origin with A.](docs/figures/agent-continue-scheduler.svg)
+![ChatGPT A, Gemini and Claude are selected. ChatGPT B and Your Dot wait because they share an origin with A.](https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-scheduler.svg)
 
-Selection starts an attempt. Check the conversation for delivery. If you also use local tools, [verify a workspace read from the intended client](bridge/README.md#workspace-read-check) separately.
+Selection starts an attempt. Check the conversation for delivery. If you also use local tools, [verify a workspace read from the intended client](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check) separately.
 
-[Editable diagram](docs/figures/agent-continue-scheduler.drawio) · [Scheduler code](task-pool.js) · Archived v5.5.0 screenshots [Extension](docs/assets/preview-extension.png) / [Windows Bridge](docs/assets/preview-bridge-ui.png)
+[Editable diagram](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-scheduler.drawio) · [Scheduler code](https://github.com/Spartina-Technology/agent-continue/blob/main/task-pool.js) · Archived v5.5.0 screenshots [Extension](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/assets/preview-extension.png) / [Windows Bridge](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/assets/preview-bridge-ui.png)
 
 ---
 
