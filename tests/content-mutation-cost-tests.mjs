@@ -64,6 +64,66 @@ test('delayed idle scan coalesces mutations and observes the latest reset', asyn
   assert.equal(typeof timer, 'function');
 });
 
+test('Dot dialog style reads are shared only until the DOM can change', async () => {
+  const children = Array.from({ length: 600 }, () => ({
+    nodeType: 1,
+    getBoundingClientRect: () => ({ width: 20, height: 10 }),
+  }));
+  const dialog = {
+    nodeType: 1, isConnected: true, childNodes: children,
+    getAttribute: name => name === 'role' ? 'dialog' : null,
+    textContent: 'Sign in with Google',
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const reads = new Map();
+  const exceptions = [];
+  let visible = false, timer, idle, message;
+  const context = {
+    window: { location: { hostname: 'chatgpt.com', pathname: '/dots/style-fixture' } },
+    document: {
+      ...emptyPage(),
+      querySelectorAll: selector => selector.startsWith('[role="dialog"]') ? [dialog] : [],
+    },
+    chrome: { runtime: {
+      id: 'fixture',
+      onMessage: { addListener(fn) { message = fn; } },
+      async sendMessage(msg) {
+        if (msg.type === 'DIALOG_EXCEPTION') {
+          exceptions.push(msg.kind);
+          visible = false;
+        }
+        return { handled: true };
+      },
+    } },
+    getComputedStyle(node) {
+      reads.set(node, (reads.get(node) || 0) + 1);
+      return { display: node === dialog ? 'contents' : visible && node === children[0] ? 'block' : 'none' };
+    },
+    setTimeout(fn) { timer = fn; return 1; },
+    clearTimeout() {},
+    requestIdleCallback(fn) { idle = fn; },
+  };
+  for (const file of ['dialog-classifier.js', 'content.js']) {
+    vm.runInNewContext(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), context);
+  }
+  timer();
+  await idle();
+  assert.deepEqual(exceptions, []);
+  assert.equal(reads.get(children[511]), 1, 'classifier must still visit its full search budget');
+  assert.equal(reads.get(children[0]), 1, 'overlay scan should reuse the synchronous style read');
+
+  reads.clear();
+  visible = true;
+  message({ type: 'SCAN_DIALOG_CONTEXT', reset: true });
+  timer();
+  await idle();
+  assert.deepEqual(exceptions, ['oauth-popup'], 'newly visible dialog must block');
+  assert.equal(reads.get(children[0]), 2, 're-read styles after the background reply');
+  assert.equal(reads.get(children[511]), 1, 'the hidden subtree must be scanned again');
+});
+
 test('Gemini/Claude turn scan avoids getComputedStyle across old assistant turns', async () => {
   let idle, pending;
   const styledNodes = [];

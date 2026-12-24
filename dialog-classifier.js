@@ -530,7 +530,7 @@
       if (options?.reset === true) {
         resetDialogTimers();
       }
-      const styleCache = new WeakMap();
+      const styleCache = options?.styleCache instanceof WeakMap ? options.styleCache : new WeakMap();
       const dialogVisibleCache = new WeakMap();
       const isDialogVisible = dialog => {
         if (!dialog) return false;
