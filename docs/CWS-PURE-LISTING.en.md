@@ -1,6 +1,6 @@
 # Chrome Web Store Pure Listing Copy (v5.9.0 — Single-Purpose Edition)
 
-> **Historical v5.9.0 listing copy.** The current v6.3.0 review source is [`STORE-LISTING.en.md`](STORE-LISTING.en.md). This file is retained for audit provenance and does not certify the current package.
+> **Historical v5.9.0 listing copy.** The current v6.4.0 review source is [`STORE-LISTING.en.md`](STORE-LISTING.en.md). This file is retained for audit provenance and does not certify the current package.
 
 Use this listing copy together with **`agent-continue-5.9.0-cws-store.zip`** (built by `python scripts/package.py --cws-pure`).
 

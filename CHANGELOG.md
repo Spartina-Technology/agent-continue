@@ -1,5 +1,18 @@
 # Changelog
 
+## [6.4.0] - 2026-12-24
+
+### Fixed
+- **Bounded Receipt Confirmation (`adapter.js`, `delivery-diagnostics.js`, `activity-export.js`, `background.js`):** Fixed the infinite receipt-polling hang observed in live `v6.3.0` (`seq 729`: 8.4 hours, `28,932` receipt checks, `57,919` authorization checks). `confirmSubmission()` now enforces bounded ceilings even when `unlimitedReadiness` is enabled (default hard `180 s` / idle `90 s`, grace `<= 45 s`, pure read-only streaming check, checked before `wait()`), settling as `unknown` with `'receipt-timeout'` across all diagnostic/export allowlists so `queue-loop` advances safely without replaying prompts.
+- **Unbound-Tab Trace Hygiene & Exponential Backoff (`background.js`):** Stopped persisting zero-admission `blocked / page / starting` traces when `resolveTarget()` fails to bind a tab (preserving `revokedPermission` traces), preventing eviction of real `sent` snapshots (`3,481` evicted in Log 1, `393` in live `v6.3.0`). Added per-task exponential retry backoff (`60 s -> 120 s -> 300 s -> 900 s`) reset on tab resolution, Start/Resume, task removal, or matching `tabs.onUpdated` (clamping `nextAt` only while backed off).
+- **Fast Empty-Composer Dot `pre-html`, Hidden Early Bailout & Safe Fallback (`adapter.js`, `background.js`):** Kept baseline `chunkSize = 1000` while starting empty-composer Dot `pre-html` passes at `8000` (cap `12000`, reducing `28.5 KB` prompts from ~29 writes to 3 writes); added hidden-tab `consecutiveSlowBatchChunks` early bailout (`composer-slow-write`); added one-shot plain-text fallback on `chunk-mismatch` / `chunk-unconfirmed` strictly when the composer is empty or unchanged (never deleting concurrent drafts); added full-auto `chunkFailureStreaks` circuit-breaker backoff (`Math.max(intervalMs, 60 s -> 300 s -> 900 s)`).
+- **Descendant ProseMirror Discovery (`editor-commit.js`):** Safely resolves single connected, visible, editable, non-excluded `.ProseMirror` / immediate-child `pmViewDesc.view` candidates only when `el.editor == null && el.pmViewDesc == null`, pinning `resolved.dom` and dispatching events directly on `resolved.dom` while keeping `'prosemirror'` diagnostic enum compatibility.
+- **Heavy-Page Throttling & `diagnosticsHealth` Recovery (`content.js`, `background.js`):** Raised heavy-page (`lastScanDurationMs > 50`) `getMinScanGapMs()` caps to `30 s` visible / `60 s` hidden (keeping base gaps and `MutationObserver` noise filtering intact), scoped `getAssistantScanNodes()` to `<main>` only when it contains matching turns, and serialized `diagnosticsHealth` recovery (`'degraded' -> 'available'`, preserving `writeFailures` count) across both `session` and `local` after a clean full persistence batch.
+- **Prose & Code-Block `oauth-or-login` False Positives (`adapter.js`):** Excluded `<pre>`/`<code>`/`<blockquote>` text in `checkTakeoverConversationPrompt()` and required imperative verb-bridged EN/ZH auth-request wording so technical prose discussing OAuth/login no longer triggers false `hold-human-only` holds while every real auth/CAPTCHA/2FA/payment/legal/other-account gate stays strictly enforced (zero fall-through to `takeover-needed`).
+
+### Notes
+- Recorded DeepSeek `dsh-cua` incremental UI tree diff ideas as a future Bridge enhancement note in `docs/DESIGN-v6.4.0-DOT-RELIABILITY-AND-PERF.md`; `windows-full-mcp.mjs` remains at `TOOLS.length === 26`.
+
 ## [6.3.0] - 2026-12-24
 
 ### Added

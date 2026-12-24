@@ -52,27 +52,27 @@
     </section>
 
     <section class="highlights" aria-labelledby="highlights-title">
-      <h2 id="highlights-title" data-copy="highlightsHeading">v6.3.0 release highlights</h2>
+      <h2 id="highlights-title" data-copy="highlightsHeading">v6.4.0 release highlights</h2>
       <div class="highlight-grid">
         <article class="highlight-card accent-blue" id="highlight-parallel">
           <span class="card-index" aria-hidden="true">01</span>
-          <h3 data-copy="hlParallelTitle">Multi-Tab Parallel Scheduler</h3>
-          <p data-copy="hlParallelBody">Bind up to 8 chat tabs inside one browser profile (up to 3 dispatching concurrently, staggered per origin), with per-tab Pause, Resume, Remove, and global Pause all / Resume all controls.</p>
+          <h3 data-copy="hlParallelTitle">Bounded Receipt Timeouts</h3>
+          <p data-copy="hlParallelBody">Added bounded idle (90s) and hard (180s) receipt confirmation limits so a stalled tab settles cleanly as receipt-timeout instead of hanging indefinitely, letting queue-loop advance safely.</p>
         </article>
         <article class="highlight-card accent-orange" id="highlight-preflight">
           <span class="card-index" aria-hidden="true">02</span>
-          <h3 data-copy="hlPreflightTitle">auto-allow-off Preflight Fix</h3>
-          <p data-copy="hlPreflightBody">Fixed the misleading startup log and 60-second wait when auto-allow is already on and a routine confirmation card is waiting. Human-only safety gates (CAPTCHA, 2FA, OAuth, payment, other-account) stay protected.</p>
+          <h3 data-copy="hlPreflightTitle">3x-7x Faster Dot Delivery & Safe Fallback</h3>
+          <p data-copy="hlPreflightBody">Empty Dot composers start pre-html writes at 8,000 chars (cutting 28 KB prompts from ~29 writes to 3), resolve single descendant ProseMirror views safely, add hidden slow-write bailouts, and back off cleanly on chunk errors without wiping drafts.</p>
         </article>
         <article class="highlight-card accent-green" id="highlight-gemini">
           <span class="card-index" aria-hidden="true">03</span>
-          <h3 data-copy="hlGeminiTitle">Google Gemini MCP Connector Honesty</h3>
-          <p data-copy="hlGeminiBody">Added verified approval behavior notes for Gemini consumer web (Don't allow / Allow once / Always allow persistence caveat), Gemini Enterprise / Cloud Console (readOnlyHint vs admin-gated writes), and Gemini CLI local policy rules.</p>
+          <h3 data-copy="hlGeminiTitle">Unbound-Tab Hygiene & Heavy-Page Throttling</h3>
+          <p data-copy="hlGeminiBody">Stopped unbound-tab retries from evicting real delivery logs, added exponential backoff when tabs close, raised heavy-page scan caps (30s/60s), and recovered diagnostics health after clean writes.</p>
         </article>
         <article class="highlight-card accent-amber" id="highlight-support">
           <span class="card-index" aria-hidden="true">04</span>
-          <h3 data-copy="hlSupportTitle">Zero-Paywall Voluntary Support</h3>
-          <p data-copy="hlSupportBody">Added this offline-ready update notes page and verified project links. There are no paywalls, accounts, telemetry redirects, or placeholder donation endpoints.</p>
+          <h3 data-copy="hlSupportTitle">Smarter Safety Holds & Zero Paywalls</h3>
+          <p data-copy="hlSupportBody">Stopped code/quote prose mentioning OAuth or login from triggering false human-only holds while keeping real login, CAPTCHA, 2FA, payment, and legal gates strictly enforced. Always 100% free and MIT open source.</p>
         </article>
       </div>
     </section>

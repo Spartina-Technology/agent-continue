@@ -1940,7 +1940,8 @@ await scenario('Bridge v5.0.0 self-heal codes, incident exclusion, badge priorit
   const badgeCalls = [];
   const evalCtx = {
     getJob: async () => evalCtx.mockJob,
-    updateBadge: async j => { badgeCalls.push({ delegatedToJob: j.id }); },
+    getTasks: async () => (evalCtx.mockJob ? { [evalCtx.mockJob.id]: evalCtx.mockJob } : {}),
+    updateBadge: async j => { const first = j?.id ? j : Object.values(j || {})[0]; badgeCalls.push({ delegatedToJob: first?.id }); },
     chrome: {
       action: {
         async setBadgeText(arg) { badgeCalls.push({ text: arg.text }); },

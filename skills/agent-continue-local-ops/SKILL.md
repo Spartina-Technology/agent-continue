@@ -1,15 +1,15 @@
 ---
 name: agent-continue-local-ops
-description: Operating over an authorized Agent Continue v6.3.0 Windows + OpenSSH MCP Bridge cleanly within user-approved workspace and security boundaries. Use when connected to agent-continue-windows-full-mcp (18 Core + 8 Toggleable Computer Use = 26 Tools) to run PowerShell, file edits, interactive build processes, SSH Jump clusters, or opt-in GUI checks safely.
+description: Operating over an authorized Agent Continue v6.4.0 Windows + OpenSSH MCP Bridge cleanly within user-approved workspace and security boundaries. Use when connected to agent-continue-windows-full-mcp (18 Core + 8 Toggleable Computer Use = 26 Tools) to run PowerShell, file edits, interactive build processes, SSH Jump clusters, or opt-in GUI checks safely.
 ---
 
-# Agent Continue Local Ops (`v6.3.0`)
+# Agent Continue Local Ops (`v6.4.0`)
 
-This skill defines the discipline for AI coding and research agents operating through an authorized **Agent Continue v6.3.0** Windows Bridge (`openai/tunnel-client v0.0.22` stdio or MCP `2025-11-25` Streamable HTTP).
+This skill defines the discipline for AI coding and research agents operating through an authorized **Agent Continue v6.4.0** Windows Bridge (`openai/tunnel-client v0.0.22` stdio or MCP `2025-11-25` Streamable HTTP).
 
 ## 1. Respect the Dual-Transport & Kill-Switch Contract
 
-- **Check health without altering secrets:** Run `echo` and `windows_status` first to confirm bridge version (`6.3.0`), active port (`127.0.0.1:39140..39150`), and target workspace before heavy commands.
+- **Check health without altering secrets:** Run `echo` and `windows_status` first to confirm bridge version (`6.4.0`), active port (`127.0.0.1:39140..39150`), and target workspace before heavy commands.
 - **Honor `423 bridge_paused`:** If any call returns HTTP `423` with `bridge_paused`, STOP immediately. The user engaged the physical System Tray / `/ui` Kill Switch; never try alternate paths or retry around the block.
 - **Honor hidden Computer Use:** When **Computer Use** is disabled in `bridge-policy.json`, the 8 GUI tools (`desktop_screenshot`, `desktop_list_windows`, `desktop_focus_window`, `desktop_ui_tree`, `desktop_mouse`, `desktop_keyboard`, `desktop_clipboard`, `desktop_browser_open`) are intentionally hidden (`18` tools remain). Ask the user to enable Computer Use rather than simulating GUI input through PowerShell.
 - **Never read or expose bridge secrets:** `mcp-security.mjs` blocks `.ssh` private keys, browser `Login Data`/`Cookies`, `.aws/credentials`, `operator-pin.txt`, `worker-relay-secret.txt`, `cloudflared-token.txt`, `local-control-token.txt`, and `secrets/`. Never attempt to locate or print secrets.

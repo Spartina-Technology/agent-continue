@@ -149,7 +149,7 @@ async function harness(seed = {}) {
     runtime: {
       id: 'synth-ext-id',
       getURL(p = '') { return `chrome-extension://synth-ext-id/${p}`; },
-      getManifest() { return { version: '6.3.0', name: 'Agent Continue' }; },
+      getManifest() { return { version: '6.4.0', name: 'Agent Continue' }; },
       async sendMessage() {},
       onMessage: messageEvent,
       onStartup: startupEvent,
@@ -283,13 +283,11 @@ test('unbound-tab exponential backoff 60->120->300->900s and onUpdated clamp onl
     assert.ok(delta >= expected - 2000 && delta <= expected + 5000, `expected ~${expected}ms, got ${delta}ms`);
   }
 
-  // Simulate tab URL re-appearing while backed off (tabId set to null like orphaned job)
-  h.state.session.job.tabId = null;
-  h.state.session.tasks[h.state.session.job.id].tabId = null;
+  // Simulate tab URL re-appearing while backed off WITH stale non-null tabId (MAJOR #3)
   h.state.tabs.set(12, { id: 12, url: chatUrl, active: true, status: 'complete', autoDiscardable: true });
   const beforeUpdate = Date.now();
   h.chrome.tabs.onUpdated.emit(12, { url: chatUrl, status: 'complete' }, copy(h.state.tabs.get(12)));
-  await until(() => (h.state.session.job.nextAt - beforeUpdate) < 10_000, 'onUpdated clamp for backed-off unbound task');
+  await until(() => (h.state.session.job.nextAt - beforeUpdate) < 10_000, 'onUpdated clamp for backed-off unbound task with stale non-null tabId');
 
   // Verify normal future schedule without backoff is NOT accelerated
   const saved = {
@@ -392,6 +390,14 @@ test('diagnosticsHealth stays degraded on failing batch and recovers to availabl
       && h.state.local.diagnosticsHealth?.persistence === 'available',
     'recovered diagnosticsHealth in session and local'
   );
+  assert.equal(h.state.session.diagnosticsHealth.writeFailures, failuresAfterError);
+  assert.equal(h.state.local.diagnosticsHealth.writeFailures, failuresAfterError);
+
+  // Third clean batch must KEEP local & session at available (BLOCKER #1 regression guard)
+  await h.message({ type: 'SEND_NOW' });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(h.state.session.diagnosticsHealth.persistence, 'available');
+  assert.equal(h.state.local.diagnosticsHealth.persistence, 'available');
   assert.equal(h.state.session.diagnosticsHealth.writeFailures, failuresAfterError);
   assert.equal(h.state.local.diagnosticsHealth.writeFailures, failuresAfterError);
 });

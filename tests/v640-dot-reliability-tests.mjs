@@ -157,7 +157,7 @@ test('confirmSubmission skips stopSelector query when isTakeoverReply=true', asy
 
 test('adapter.js preserves chunkSize=1000 baseline, boosts empty Dot pre-html to 8000, and guards hidden bailout', () => {
   assert.ok(adapterSource.includes('let chunkSize = 1000;'));
-  assert.ok(adapterSource.includes("batchMode === 'pre-html' && previousPlainText === '' && args.persistentDelivery === true"));
+  assert.ok(adapterSource.includes("batchMode === 'pre-html' && !allowProbeFallback && previousPlainText === '' && args.persistentDelivery === true"));
   assert.ok(adapterSource.includes('chunkSize = Math.max(chunkSize, 8000);'));
   assert.ok(adapterSource.includes('let consecutiveSlowBatchChunks = 0;'));
   assert.ok(adapterSource.includes("document.visibilityState === 'hidden'"));
@@ -431,9 +431,8 @@ test('editorCommit step (3) rejects ambiguous multiple descendant views', () => 
 // ---------------------------------------------------------------------------
 
 test('content.js raises minScanGapMs cap only when lastScanDurationMs > 50 and keeps MO filtering & document-scoped controls', () => {
-  assert.ok(contentSource.includes('const maxGap = lastScanDurationMs > 50'));
-  assert.ok(contentSource.includes('? (isHidden ? 60000 : 30000)'));
-  assert.ok(contentSource.includes(': (isHidden ? 30000 : 10000);'));
+  assert.ok(contentSource.includes('const maxGap = isHidden ? 60000 : 30000;'));
+  assert.ok(contentSource.includes('return lastScanDurationMs > 50 ? Math.min(maxGap, Math.max(baseGap, Math.round(lastScanDurationMs * 40))) : baseGap;'));
   assert.ok(!contentSource.includes('records.length > 128'), 'must not bypass MO noise filtering');
 
   // Verify getAllControlNodes stays document-scoped

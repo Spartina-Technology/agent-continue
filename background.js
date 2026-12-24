@@ -815,10 +815,13 @@ function persistDeliveryTrace(trace, epoch = diagnosticEpoch) {
           } catch { batchHadFailure = true; diagnosticFailure(currentEpoch); }
         }
         const ordered = [...traces, ...fresh].sort((a, b) => a.sequence - b.sequence);
+        const nextDiagPersistence = (diagnosticWriteFailures === failuresBeforeBatch && !batchHadFailure)
+          ? diagnosticLastPersistedState
+          : (diagnosticWriteFailures ? 'degraded' : 'available');
         const write = chrome.storage.local.set({ deliveryDiagnostics: ordered.slice(-20),
           deliveryEvictions: evictionCounts(diagnosticDiscardPrevious ? null : stored.deliveryEvictions, ordered.slice(0, -20)),
           ...incidentUpdate,
-          diagnosticsHealth: { persistence: diagnosticWriteFailures ? 'degraded' : 'available', writeFailures: diagnosticWriteFailures } });
+          diagnosticsHealth: { persistence: nextDiagPersistence, writeFailures: diagnosticWriteFailures } });
         diagnosticStorageWrite = write;
         await write;
         if (currentEpoch === diagnosticEpoch) {
@@ -4422,8 +4425,13 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
         pendingDiscardWakeTabIds.delete(job.tabId);
       }
       job.needsAttention = ['blocked', 'error'].includes(result.status);
-      job.statusText = (result.message || t('页面暂不可用。')) + (useInterval
-        ? t(' 按原间隔再次检查，任务仍保持启用。') : t(' 一分钟后再检查，任务仍保持启用。'));
+      const unboundRetryMinutes = result.unboundTabRetry === true && Number.isFinite(job.nextAt)
+        ? Math.max(1, Math.round((job.nextAt - now) / 60_000))
+        : null;
+      job.statusText = (result.message || t('页面暂不可用。')) + (unboundRetryMinutes !== null
+        ? t` ${unboundRetryMinutes} 分钟后再检查，任务仍保持启用。`
+        : useInterval
+          ? t(' 按原间隔再次检查，任务仍保持启用。') : t(' 一分钟后再检查，任务仍保持启用。'));
       if (current.lastResult !== result.status || (current.lastDiagnosticCode ?? null) !== (result.diagnosticCode ?? null)) {
         await recordActivityEvent(result.status, result.status === 'draft' ? t('保留附件，等待附件移除后再检查。') : result.status === 'busy' ? t('目标暂忙或未就绪，延后检查。') : t('页面暂不可用，保持启用并等待恢复。'),
           result.diagnosticCode ? buildRoundDiag(result.diagnosticCode, job) : null);
@@ -6612,6 +6620,8 @@ async function dispatch(message, sender, version, taskIntent = null) {
         autoDiscardProtectAt.clear();
         pendingDiscardWakeTabIds.clear();
         orphanWakeAttempts.clear();
+        unboundTabRetries.clear();
+        chunkFailureStreaks.clear();
         clearSpaRebindTimer();
         /* @cws-device-start */
         nativeBridgeDiagnosticTimes.clear();
@@ -6987,20 +6997,27 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         if (leftTarget) return;
       }
       const allTasks = await getTasks();
-      const matchingOrphan = Object.values(allTasks).find(item => item?.enabled && item.tabId === null && item.phase === 'idle' && normalizeUrl(changeInfo.url) === item.url);
-      if (matchingOrphan && version === globalEpoch) {
-        if (unboundTabRetries.has(matchingOrphan.id)) {
+      const updatedUrl = normalizeUrl(changeInfo.url);
+      if (version === globalEpoch && updatedUrl) {
+        const backedOffMatches = Object.values(allTasks).filter(item =>
+          item?.enabled && item.phase === 'idle' && updatedUrl === item.url && unboundTabRetries.has(item.id));
+        if (backedOffMatches.length > 0) {
           await transact(async () => {
-            const current = await getJob(matchingOrphan.id);
-            if (!current?.enabled || !unboundTabRetries.has(current.id)) return;
-            unboundTabRetries.delete(current.id);
-            const clampAt = Date.now() + 1000;
-            const nextAt = Number.isFinite(current.nextAt) ? Math.min(current.nextAt, clampAt) : clampAt;
-            const updated = { ...current, nextAt };
-            await setJob(updated, updated.id);
-            await syncAlarm(updated);
+            for (const match of backedOffMatches) {
+              const current = await getJob(match.id);
+              if (!current?.enabled || current.phase !== 'idle' || updatedUrl !== current.url || !unboundTabRetries.has(current.id)) continue;
+              unboundTabRetries.delete(current.id);
+              const clampAt = Date.now() + 1000;
+              const nextAt = Number.isFinite(current.nextAt) ? Math.min(current.nextAt, clampAt) : clampAt;
+              const updated = { ...current, nextAt };
+              await setJob(updated, updated.id);
+              await syncAlarm(updated);
+            }
           });
         }
+      }
+      const matchingOrphan = Object.values(allTasks).find(item => item?.enabled && item.tabId === null && item.phase === 'idle' && updatedUrl === item.url);
+      if (matchingOrphan && version === globalEpoch) {
         attemptedRebind = true;
         const rebound = await rebindOrphanedJobIfUnique(version, tabId, { allowSpa: true });
         if (rebound) {

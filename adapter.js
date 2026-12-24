@@ -1864,7 +1864,7 @@ export async function pageAction(args) {
           if (decisionOtherAccountContextPattern.test(bodyText)) {
             return humanOnlyHold('account-mismatch', 'assistant-turn', 'other-account', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['safety-guard'] });
           }
-          const imperativeAuthPattern = /\b(?:please\s+(?:complete|finish|perform|do|manually)?\s*.{0,24}(?:sign[\s-]?in|log[\s-]?in|oauth|re-?auth(?:orize|enticate)?|account[\s-]?linking)|(?:need|ask(?:ing)?)\s+you\s+to\s+.{0,24}(?:sign[\s-]?in|log[\s-]?in|authorize|authenticate|connect\s+(?:your\s+)?account|link\s+(?:your\s+)?account)|session\s+(?:has\s+)?expired|requires?\s+(?:account[\s-]?linking|sign[\s-]?in|log[\s-]?in|re-?auth(?:orization|entication)?)|manually\s+(?:sign[\s-]?in|log[\s-]?in|authorize|authenticate))\b|(?:请(?:你|您)?(?:先)?(?:完成|进行|手动|点击)?|需要(?:你|您)?(?:先)?(?:手动)?|去).{0,24}(?:登录|重新授权|OAuth|绑定账号|关联账号)|会话已过期|需要(?:重新)?(?:登录|授权)/i;
+          const imperativeAuthPattern = /\b(?:(?:please|could\s+you|kindly)\s+(?:(?:complete|finish|perform|do|manually)\s+(?:(?:the|your|[a-z0-9_.-]+)\s+){0,2}|go\s+(?:ahead\s+and\s+)?)?(?:sign[\s-]?in|log[\s-]?in|login|oauth|authorize|authenticate|re-?auth(?:orize|enticate)?|account[\s-]?linking|connect\s+(?:your\s+)?account|link\s+(?:your\s+)?account)\b|(?:complete|finish|perform)\s+(?:(?:the|your|[a-z0-9_.-]+)\s+){0,2}(?:sign[\s-]?in|log[\s-]?in|login|oauth|auth(?:entication|orization)|re-?auth(?:orization|entication)|account[\s-]?linking)\b|take\s+over\s+and\s+(?:sign|log)[\s-]?in\b|(?:needs?|wants?|ask(?:ing)?)\s+you\s+to\s+(?:(?:manually|first|please)\s+)?(?:(?:complete|finish|perform|do)\s+(?:(?:the|your|[a-z0-9_.-]+)\s+){0,2})?(?:sign[\s-]?in|log[\s-]?in|login|oauth|authorize|authenticate|re-?auth(?:orize|enticate)?|connect\s+(?:your\s+)?account|link\s+(?:your\s+)?account)\b|session\s+(?:has\s+)?expired\b|requires?\s+(?:account[\s-]?linking|sign[\s-]?in|log[\s-]?in|login|re-?auth(?:orization|entication)?)\b|manually\s+(?:sign[\s-]?in|log[\s-]?in|login|authorize|authenticate)\b)|请(?![你您]?\s*(?:确认|告诉我|说明|检查|看看|评估|决定))(?:你|您)?(?:先)?(?:完成|进行|手动|点击|重新)?(?:(?:.{0,12}(?:登录|重新授权|OAuth\s*(?:登录|授权)|绑定账号|关联账号))|(?:登录|授权|绑定账号|关联账号))|(?<![去明前今往每])去(?:手动|先|重新)?(?:登录|授权|绑定账号|关联账号)|需要(?:你|您)?(?:先)?(?:手动)?(?:完成|进行)?(?:.{0,8})?(?:登录|重新授权|OAuth\s*(?:登录|授权)|绑定账号|关联账号)|会话已过期|需要(?:重新)?(?:登录|授权)/i;
           if (dotInlineCardTextPattern.test(bodyText) || imperativeAuthPattern.test(bodyText)) {
             return humanOnlyHold('oauth-or-login', 'assistant-turn', 'oauth-text', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['oauth-text'] });
           }
@@ -4533,7 +4533,7 @@ export async function pageAction(args) {
       if (batchEditor) {
         metrics.observations.batchMode = batchMode;
         metrics.observations.batchSkipReason = 'none';
-        if (batchMode === 'pre-html' && previousPlainText === '' && args.persistentDelivery === true) {
+        if (batchMode === 'pre-html' && !allowProbeFallback && previousPlainText === '' && args.persistentDelivery === true) {
           chunkSize = Math.max(chunkSize, 8000);
         }
       }
@@ -4698,7 +4698,7 @@ export async function pageAction(args) {
           if (chunkElapsed >= 5000) consecutiveSlowBatchChunks++;
           else consecutiveSlowBatchChunks = 0;
         }
-        if (document.visibilityState === 'hidden'
+        if (usedBatch && document.visibilityState === 'hidden'
             && (consecutiveSlowBatchChunks >= 2 || (metrics.counters.slowChunks >= 2 && metrics.timings.domWriteMs >= 60_000))) {
           throw unstableComposer;
         }
@@ -5055,7 +5055,8 @@ export async function pageAction(args) {
         catch (error) {
           if ([chunkMismatch, unconfirmedChunk].includes(error)
               && !batchFallbackUsed
-              && (metrics.counters.batchedChunks > 0 || batchUnconfirmed)
+              && metrics.counters.batchedChunks > 0
+              && document.activeElement === editor
               && !hasAttachment()) {
             const currentDraftAfterBatchFail = plainDraft(editor, true);
             const safeToFallback = currentDraftAfterBatchFail === ''
@@ -5076,7 +5077,7 @@ export async function pageAction(args) {
               continue;
             }
           }
-          if (metrics.counters.batchedChunks || batchUnconfirmed) throw error;
+          if (batchFallbackUsed || metrics.counters.batchedChunks || batchUnconfirmed) throw error;
           if (![chunkMismatch, unconfirmedChunk].includes(error) || args.persistentDelivery !== true || args.unlimitedReadiness !== true) throw error;
           if (++restartCount > 2) {
             if (args.persistentDelivery === true) {
@@ -5223,7 +5224,6 @@ export async function pageAction(args) {
     const receiptIdleGraceMs = Math.min(45_000, effectiveIdleMs);
     const receiptStartedAt = Date.now();
     let lastActiveSignalAt = receiptStartedAt;
-    const receiptScope = { styleCache: new WeakMap(), isInOverlay: currentOverlayScope() };
     let mismatchStreak = 0;
     let mismatchCandidate = null;
     while (args.unlimitedReadiness === true || Date.now() < confirmDeadline) {
@@ -5285,9 +5285,12 @@ export async function pageAction(args) {
       if (receiptActiveRow) {
         lastActiveSignalAt = nowAfterCheck;
       } else if (args.isTakeoverReply !== true
-          && (nowAfterCheck - lastActiveSignalAt) >= receiptIdleGraceMs
-          && hasVisibleMainMatch(stopSelector, document, receiptScope)) {
-        lastActiveSignalAt = nowAfterCheck;
+          && (nowAfterCheck - lastActiveSignalAt) >= receiptIdleGraceMs) {
+        const freshReceiptStyleCache = new WeakMap();
+        const freshReceiptScope = { styleCache: freshReceiptStyleCache, isInOverlay: currentOverlayScope(freshReceiptStyleCache) };
+        if (hasVisibleMainMatch(stopSelector, document, freshReceiptScope)) {
+          lastActiveSignalAt = nowAfterCheck;
+        }
       }
       const receiptElapsedMs = nowAfterCheck - receiptStartedAt;
       const receiptIdleForMs = nowAfterCheck - lastActiveSignalAt;

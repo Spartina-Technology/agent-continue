@@ -387,7 +387,10 @@ export function editorCommit(args) {
         return Boolean(
           el?.editor == null && el?.pmViewDesc == null
           && resolved.dom && resolved.dom !== el && el?.contains?.(resolved.dom)
-          && resolved.dom.isConnected && resolved.dom?.pmViewDesc?.view === resolved.view
+          && resolved.dom.isConnected && resolved.dom.isContentEditable && visible(resolved.dom)
+          && !resolved.dom.closest?.('[contenteditable="false"], [inert], [hidden], [aria-disabled="true"]')
+          && !resolved.dom.closest?.(overlaySelector) && !resolved.dom.closest?.(turnBoundarySelector)
+          && resolved.dom?.pmViewDesc?.view === resolved.view
           && resolved.view.dom === resolved.dom
         );
       }

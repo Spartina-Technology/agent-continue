@@ -60,7 +60,7 @@ async function createHarness(seed = {}) {
   };
   const grantedOrigins = new Set(seed.grantedOrigins || ['https://gemini.google.com/*', 'https://claude.ai/*']);
   const grantedPermissions = new Set(seed.grantedPermissions || ['power']);
-  const manifestVersion = seed.version || '6.3.0';
+  const manifestVersion = seed.version || '6.4.0';
   const h = {
     state,
     listeners,
@@ -502,14 +502,14 @@ test('PAUSE_ALL, RESUME_ALL skip reasons, CLEAR_DATA preserves acLastSeenWhatsNe
 });
 
 test('onInstalled opens whats-new.html once per version update, reuses existing tab, and respects connectRes.opened', async () => {
-  const h = await createHarness({ version: '6.3.0' });
+  const h = await createHarness({ version: '6.4.0' });
   // Update with missing previousVersion -> skips whats-new.html
   h.listeners.onInstalled[0]({ reason: 'update' });
   await delay(40);
   assert.equal(h.state.createdUrls.some(o => o.url.includes('whats-new.html')), false);
 
   // Update with same version -> skips whats-new.html
-  h.listeners.onInstalled[0]({ reason: 'update', previousVersion: '6.3.0' });
+  h.listeners.onInstalled[0]({ reason: 'update', previousVersion: '6.4.0' });
   await delay(40);
   assert.equal(h.state.createdUrls.some(o => o.url.includes('whats-new.html')), false);
 
@@ -519,7 +519,7 @@ test('onInstalled opens whats-new.html once per version update, reuses existing 
   const created = h.state.createdUrls.find(o => o.url.includes('whats-new.html'));
   assert.ok(created, 'whats-new.html must open on real update');
   assert.equal(created.active, true);
-  assert.equal(h.state.local.acLastSeenWhatsNewVersion, '6.3.0');
+  assert.equal(h.state.local.acLastSeenWhatsNewVersion, '6.4.0');
 
   // Repeating same version -> skipped
   h.state.createdUrls.length = 0;

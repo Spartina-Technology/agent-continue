@@ -1681,9 +1681,7 @@
   const getMinScanGapMs = () => {
     const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const baseGap = isHidden ? 15000 : 2000;
-    const maxGap = lastScanDurationMs > 50
-      ? (isHidden ? 60000 : 30000)
-      : (isHidden ? 30000 : 10000);
+    const maxGap = isHidden ? 60000 : 30000;
     return lastScanDurationMs > 50 ? Math.min(maxGap, Math.max(baseGap, Math.round(lastScanDurationMs * 40))) : baseGap;
   };
   let lastKind = null;
