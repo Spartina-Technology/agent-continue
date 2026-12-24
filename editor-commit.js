@@ -352,19 +352,47 @@ export function editorCommit(args) {
     const resolveProseMirrorView = el => {
       const tiptapOwner = el?.editor;
       const tiptapView = tiptapOwner?.view;
-      if (isValidView(el, tiptapView)) return { kind: 'tiptap', owner: tiptapOwner, view: tiptapView };
+      if (isValidView(el, tiptapView)) return { kind: 'tiptap', owner: tiptapOwner, view: tiptapView, dom: el, isDescendant: false };
       const pmView = el?.pmViewDesc?.view;
-      if (isValidView(el, pmView)) return { kind: 'prosemirror', owner: null, view: pmView };
+      if (isValidView(el, pmView)) return { kind: 'prosemirror', owner: null, view: pmView, dom: el, isDescendant: false };
+      if (el?.editor == null && el?.pmViewDesc == null && typeof el?.focus === 'function') {
+        const seen = new Set();
+        const matches = [];
+        const rawCandidates = [
+          ...(el?.querySelectorAll?.('.ProseMirror') || []),
+          ...(el?.children || []),
+        ];
+        for (const cand of rawCandidates) {
+          if (!cand || seen.has(cand)) continue;
+          seen.add(cand);
+          if (cand === el || !el.contains?.(cand)) continue;
+          if (!cand.isConnected || !cand.isContentEditable || !visible(cand)) continue;
+          if (cand.closest?.('[contenteditable="false"], [inert], [hidden], [aria-disabled="true"]')) continue;
+          if (cand.closest?.(overlaySelector) || cand.closest?.(turnBoundarySelector)) continue;
+          const descView = cand?.pmViewDesc?.view;
+          if (isValidView(cand, descView)) matches.push({ dom: cand, view: descView });
+        }
+        if (matches.length === 1) {
+          return { kind: 'prosemirror', owner: null, view: matches[0].view, dom: matches[0].dom, isDescendant: true };
+        }
+      }
       return null;
     };
-    const matchesResolvedView = (el, resolved) => Boolean(
-      resolved
-      && (resolved.kind === 'tiptap'
-        ? el?.editor === resolved.owner && resolved.owner?.view === resolved.view
-        : el?.pmViewDesc?.view === resolved.view)
-      && resolved.view.dom === el
-      && !resolved.view.isDestroyed
-    );
+    const matchesResolvedView = (el, resolved) => {
+      if (!resolved || resolved.view?.isDestroyed) return false;
+      if (resolved.kind === 'tiptap') {
+        return Boolean(el?.editor === resolved.owner && resolved.owner?.view === resolved.view && resolved.view.dom === el);
+      }
+      if (resolved.isDescendant) {
+        return Boolean(
+          el?.editor == null && el?.pmViewDesc == null
+          && resolved.dom && resolved.dom !== el && el?.contains?.(resolved.dom)
+          && resolved.dom.isConnected && resolved.dom?.pmViewDesc?.view === resolved.view
+          && resolved.view.dom === resolved.dom
+        );
+      }
+      return Boolean(el?.pmViewDesc?.view === resolved.view && resolved.view.dom === el);
+    };
     const resolvedView = resolveProseMirrorView(editor);
     if (!resolvedView) {
       if (createdReceiptState && receiptState && !receiptState.prepared && !receiptState.dispatched && !receiptState.manualSubmission) {
@@ -562,11 +590,12 @@ export function editorCommit(args) {
       failure = guard();
       if (failure) return result(failure);
       if (args.phase !== 'commit') {
-        editor.focus({ preventScroll: true });
+        const targetDom = resolvedView.dom || editor;
+        targetDom.focus({ preventScroll: true });
         failure = guard();
         if (failure) return result(failure);
         for (const type of ['input', 'change']) {
-          editor.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+          targetDom.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
           failure = guard();
           if (failure) return result(failure);
         }
@@ -642,8 +671,9 @@ export function editorCommit(args) {
         Object.assign(receiptState, { dispatched, method }); receiptState.counters.dispatchAttempts++;
         releaseReceiptRefs(receiptState);
       }
-      editor.dispatchEvent(down);
-      editor.dispatchEvent(up);
+      const targetDom = resolvedView.dom || editor;
+      targetDom.dispatchEvent(down);
+      targetDom.dispatchEvent(up);
     }
     return result('dispatched');
   } catch {

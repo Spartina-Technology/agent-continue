@@ -1841,7 +1841,7 @@ export async function pageAction(args) {
           && (last.compareDocumentPosition(lastUser) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY))) {
         return null;
       }
-      const bodyText = stripClosedSignInLines(String(last.textContent ?? ''));
+      const bodyText = stripClosedSignInLines(extractNonCodeText(last, 16384));
       const toolQuestion = /^(?:是否允许我使用工具|可以使用工具吗|(?:may|can) i use (?:the )?tool)[?？]$/i.test(clean(bodyText));
       if (toolQuestion && ((last.closest('article.message-row') || last).querySelector('button, a, input, [role="button"], [role="option"], [role="radio"], [role="menuitem"], pre, code, blockquote')
           || document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]'))) return null;
@@ -1864,7 +1864,8 @@ export async function pageAction(args) {
           if (decisionOtherAccountContextPattern.test(bodyText)) {
             return humanOnlyHold('account-mismatch', 'assistant-turn', 'other-account', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['safety-guard'] });
           }
-          if (dotInlineCardTextPattern.test(bodyText) || /\b(?:oauth|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)\b|登录|绑定账号|关联账号/i.test(bodyText)) {
+          const imperativeAuthPattern = /\b(?:please\s+(?:complete|finish|perform|do|manually)?\s*.{0,24}(?:sign[\s-]?in|log[\s-]?in|oauth|re-?auth(?:orize|enticate)?|account[\s-]?linking)|(?:need|ask(?:ing)?)\s+you\s+to\s+.{0,24}(?:sign[\s-]?in|log[\s-]?in|authorize|authenticate|connect\s+(?:your\s+)?account|link\s+(?:your\s+)?account)|session\s+(?:has\s+)?expired|requires?\s+(?:account[\s-]?linking|sign[\s-]?in|log[\s-]?in|re-?auth(?:orization|entication)?)|manually\s+(?:sign[\s-]?in|log[\s-]?in|authorize|authenticate))\b|(?:请(?:你|您)?(?:先)?(?:完成|进行|手动|点击)?|需要(?:你|您)?(?:先)?(?:手动)?|去).{0,24}(?:登录|重新授权|OAuth|绑定账号|关联账号)|会话已过期|需要(?:重新)?(?:登录|授权)/i;
+          if (dotInlineCardTextPattern.test(bodyText) || imperativeAuthPattern.test(bodyText)) {
             return humanOnlyHold('oauth-or-login', 'assistant-turn', 'oauth-text', { takeoverAssistantToken: assistantToken, fingerprintKey: clean(bodyText).slice(0, 240), evidenceFlags: ['oauth-text'] });
           }
         }
@@ -4240,6 +4241,8 @@ export async function pageAction(args) {
   let batchedPayload = null;
   let batchUnavailable = false;
   let batchUnconfirmed = false;
+  let batchFallbackUsed = false;
+  let lastBatchPreviousPlainText = null;
   const payloadMatches = () => {
     if (batchedPayload !== null) {
       const rendered = plainDraft(editor, true);
@@ -4530,7 +4533,11 @@ export async function pageAction(args) {
       if (batchEditor) {
         metrics.observations.batchMode = batchMode;
         metrics.observations.batchSkipReason = 'none';
+        if (batchMode === 'pre-html' && previousPlainText === '' && args.persistentDelivery === true) {
+          chunkSize = Math.max(chunkSize, 8000);
+        }
       }
+      lastBatchPreviousPlainText = previousPlainText;
       let usedBatch = false;
       const requireBatchTarget = () => {
         if (batchEditor && (document.activeElement !== editor || selection.rangeCount !== 1 ||
@@ -4551,6 +4558,7 @@ export async function pageAction(args) {
         if (draft === null) metrics.counters.chunkUnserializableChecks++;
         return draft;
       };
+      let consecutiveSlowBatchChunks = 0;
       let savedChunkSize = null;
       try {
       while (offset < logicalValue.length) {
@@ -4686,6 +4694,14 @@ export async function pageAction(args) {
           editor.removeEventListener('input', observeInput, { capture: true });
         }
         const chunkElapsed = writeElapsed ?? (performance.now() - chunkStarted);
+        if (usedBatch) {
+          if (chunkElapsed >= 5000) consecutiveSlowBatchChunks++;
+          else consecutiveSlowBatchChunks = 0;
+        }
+        if (document.visibilityState === 'hidden'
+            && (consecutiveSlowBatchChunks >= 2 || (metrics.counters.slowChunks >= 2 && metrics.timings.domWriteMs >= 60_000))) {
+          throw unstableComposer;
+        }
         if (needsAsyncProbeSettle) {
           // Rich editors such as ProseMirror flush DOMObserver mutations asynchronously (~20ms).
           // Settle once on the chunk-0 probe AFTER the synchronous write slice before committing batch mode.
@@ -5037,6 +5053,29 @@ export async function pageAction(args) {
           throw chunkMismatch;
         }
         catch (error) {
+          if ([chunkMismatch, unconfirmedChunk].includes(error)
+              && !batchFallbackUsed
+              && (metrics.counters.batchedChunks > 0 || batchUnconfirmed)
+              && !hasAttachment()) {
+            const currentDraftAfterBatchFail = plainDraft(editor, true);
+            const safeToFallback = currentDraftAfterBatchFail === ''
+              || (lastBatchPreviousPlainText !== null && currentDraftAfterBatchFail === lastBatchPreviousPlainText);
+            if (safeToFallback) {
+              batchFallbackUsed = true;
+              batchUnavailable = true;
+              batchUnconfirmed = false;
+              metrics.observations.batchMode = 'none';
+              metrics.observations.batchSkipReason = 'mismatch-fallback';
+              chunkSize = 1000;
+              batchedPayload = null;
+              const fb = fallbackToPlainText(value);
+              value = fb;
+              preparedText = normalizeLineEndings(fb);
+              await wait(150);
+              if (!await stillAllowed() || !samePage() || !keepComposer() || !editable()) return false;
+              continue;
+            }
+          }
           if (metrics.counters.batchedChunks || batchUnconfirmed) throw error;
           if (![chunkMismatch, unconfirmedChunk].includes(error) || args.persistentDelivery !== true || args.unlimitedReadiness !== true) throw error;
           if (++restartCount > 2) {
@@ -5173,6 +5212,18 @@ export async function pageAction(args) {
   const confirmSubmission = async () => {
     progress('receipt', manualPending ? 'manual-submission' : 'awaiting-receipt');
     const confirmDeadline = Math.min(Date.now() + 6500, args.runDeadline);
+    const clampReceiptTimeout = (raw, fallback) => {
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return fallback;
+      return Math.min(600_000, Math.max(1_000, Math.round(num)));
+    };
+    const receiptHardTimeoutMs = clampReceiptTimeout(args.receiptHardTimeoutMs, 180_000);
+    const receiptIdleTimeoutMs = clampReceiptTimeout(args.receiptIdleTimeoutMs, 90_000);
+    const effectiveIdleMs = Math.min(receiptIdleTimeoutMs, receiptHardTimeoutMs);
+    const receiptIdleGraceMs = Math.min(45_000, effectiveIdleMs);
+    const receiptStartedAt = Date.now();
+    let lastActiveSignalAt = receiptStartedAt;
+    const receiptScope = { styleCache: new WeakMap(), isInOverlay: currentOverlayScope() };
     let mismatchStreak = 0;
     let mismatchCandidate = null;
     while (args.unlimitedReadiness === true || Date.now() < confirmDeadline) {
@@ -5228,6 +5279,29 @@ export async function pageAction(args) {
       } else {
         mismatchStreak = 0;
         mismatchCandidate = null;
+      }
+      const nowAfterCheck = Date.now();
+      const receiptActiveRow = Boolean(newReceipt && !isKeylessRemountOfPriorLast);
+      if (receiptActiveRow) {
+        lastActiveSignalAt = nowAfterCheck;
+      } else if (args.isTakeoverReply !== true
+          && (nowAfterCheck - lastActiveSignalAt) >= receiptIdleGraceMs
+          && hasVisibleMainMatch(stopSelector, document, receiptScope)) {
+        lastActiveSignalAt = nowAfterCheck;
+      }
+      const receiptElapsedMs = nowAfterCheck - receiptStartedAt;
+      const receiptIdleForMs = nowAfterCheck - lastActiveSignalAt;
+      if (receiptElapsedMs >= receiptHardTimeoutMs
+          || (receiptElapsedMs >= effectiveIdleMs && receiptIdleForMs >= receiptIdleGraceMs)) {
+        return result(
+          'unknown',
+          manualPending
+            ? '手动提交结果超时未确认，本周期不重复发送。'
+            : useKeyboardOnly
+              ? '已发送 Ctrl+Enter，但等待新消息回执超时；本周期不追加点击或重复按键。'
+              : '已点击发送，但等待新消息回执超时；本周期不立即重试。',
+          'receipt-timeout'
+        );
       }
       // Follow normal delivery promptly. Once the original turn has been
       // unchanged for 36 waits, use the worker's interruptible one-second
@@ -5738,7 +5812,7 @@ export async function pageAction(args) {
       if (revoked) return result(submitted ? 'unknown' : 'cancelled', '本次执行已取消。');
       return result(submitted ? 'unknown' : 'blocked', '页面状态或执行许可已变化，稍后再次检查。', 'composer-unavailable');
     }
-    if (error === unstableComposer && (metrics.timings.maxDomWriteMs >= 2000 || (metrics.counters.slowChunks >= 4 && metrics.timings.domWriteMs >= 60_000))) return result('blocked', '输入框写入耗时过长；已暂停，请检查页面后再继续。', 'composer-slow-write');
+    if (error === unstableComposer && (metrics.timings.maxDomWriteMs >= 2000 || (metrics.counters.slowChunks >= 2 && metrics.timings.domWriteMs >= 60_000))) return result('blocked', '输入框写入耗时过长；已暂停，请检查页面后再继续。', 'composer-slow-write');
     if (error === unconfirmedChunk) return result('blocked', '分段文字写入未被页面接受；已暂停且未点击发送，请检查输入框。', 'chunk-unconfirmed');
     if (error === chunkAttachment) return result('blocked', '分段输入时页面出现附件；已暂停并保留附件，未点击发送。', 'chunk-attachment');
     if (error === chunkMismatch) return result('blocked', '分段文字与原文不一致；已暂停且未点击发送，请检查输入框。', 'chunk-mismatch');
