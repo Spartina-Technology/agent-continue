@@ -54,6 +54,9 @@ export async function pageAction(args) {
   }
   const startedAt = Date.now();
   let stageStartedAt = startedAt;
+  let telemetryPromptLen = 0;
+  let telemetryChunkCount = 0;
+  let telemetryMaxChunkSize = 0;
   const metrics = {
     stage: 'page', reason: 'starting', method: 'none',
     counters: Object.fromEntries(['pageAdmissions', 'modelWrites', 'domWrites', 'textChunks', 'slowChunks', 'rejectedChunks', 'chunkRestarts', 'prefixRewriteRestarts', 'chunkSettlementRestarts', 'chunkUnserializableChecks', 'chunkUnserializableRestarts', 'chunkUnserializableRecoveries', 'chunkDifferences', 'insertedBlankSeparators', 'fillCalls', 'readinessChecks',
@@ -766,7 +769,7 @@ export async function pageAction(args) {
 
   let beforeAssistant = null;
   const result = (status, message, diagnosticCode, meta = null) => {
-    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(diagnosticCode)
+    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'wait-deadline-expired', 'wait-page-changed', 'wait-reply-invalid'].includes(diagnosticCode)
       ? diagnosticCode : resultReason(status);
     return { status, message,
     ...(args.persistentDelivery === true && !submitted && !manualPending && ['blocked', 'draft', 'busy', 'error'].includes(status)
@@ -830,6 +833,7 @@ export async function pageAction(args) {
   const enabled = button => !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true'
     && !isMdcDisabled(button);
   const waitCancelled = {};
+  let waitCancelReason = '';
   const wait = async (ms, renew = true) => {
     // Hidden-page timers can be clamped beyond the round deadline. New workers
     // own the clock; older workers retain the previous adapter contract.
@@ -837,11 +841,21 @@ export async function pageAction(args) {
       let reply;
       try { reply = await chrome.runtime.sendMessage({ type: 'WAIT_RUN', runId: args.runId, delayMs: ms, ...(!renew ? { renew: false } : {}) }); }
       catch (error) { metrics.counters.transportErrors++; throw error; }
-      if (reply?.allowed === true) grantedDeadline(reply.runDeadline);
       if (reply?.ok === true && reply.allowed === false) revoked = true;
-      if (reply?.ok !== true || reply.allowed !== true || !samePage() || !withinDeadline()) {
+      if (reply?.ok !== true || reply.allowed !== true) {
+        if (!revoked) waitCancelReason = 'wait-reply-invalid';
         throw waitCancelled;
       }
+      grantedDeadline(reply.runDeadline);
+      if (!samePage()) {
+        waitCancelReason = 'wait-page-changed';
+        throw waitCancelled;
+      }
+      if (!withinDeadline()) {
+        waitCancelReason = 'wait-deadline-expired';
+        throw waitCancelled;
+      }
+      waitCancelReason = '';
       return;
     }
     await new Promise(resolve => setTimeout(resolve, ms));
@@ -4472,6 +4486,7 @@ export async function pageAction(args) {
         }
       }
       const logicalValue = normalizeLineEndings(value);
+      telemetryPromptLen = Math.max(telemetryPromptLen, logicalValue.length);
       let offset = 0;
       let actualExpected = '';
       let expectedPrepared = '';
@@ -4744,6 +4759,8 @@ export async function pageAction(args) {
         if (savedChunkSize !== null) { chunkSize = savedChunkSize; savedChunkSize = null; }
         if (!accepted || !inputObserved) { metrics.counters.rejectedChunks++; throw unconfirmedChunk; }
         metrics.counters.textChunks++;
+        telemetryChunkCount++;
+        if (chunk.length > telemetryMaxChunkSize) telemetryMaxChunkSize = chunk.length;
         const priorChunkCoreLen = coreNormalized(stripMarkdown(actualExpected)).length;
         const priorRawStrippedCoreLen = coreNormalized(stripMarkdown(rawExpectedPrepared)).length;
         const chunkStrippedCore = coreNormalized(stripMarkdown(chunk));
@@ -4824,6 +4841,11 @@ export async function pageAction(args) {
         if (usedBatch && !batchUnavailable && !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts
             && chunkElapsed < 350 && chunkSize < 12000) {
           chunkSize = Math.min(12000, chunkSize * 3);
+        } else if (usedBatch && !batchUnavailable && !metrics.counters.slowChunks
+            && !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts
+            && !metrics.counters.chunkDifferences && chunkElapsed < 200
+            && chunkSize >= 12000 && chunkSize < 32000) {
+          chunkSize = Math.min(32000, chunkSize + 12000);
         }
         // Probe once after an isolated stall, never after rejection or a rewrite.
         const isolatedStall = prevSlowRate > 0 && chunkSize === 250 && metrics.counters.slowChunks === 1;
@@ -5104,6 +5126,12 @@ export async function pageAction(args) {
       editor.setSelectionRange(0, editor.value.length);
       return replaceAfter(() => {
         if (!mayWrite()) return false;
+        const normalizedLen = normalizeLineEndings(value).length;
+        if (normalizedLen > 0) {
+          telemetryPromptLen = Math.max(telemetryPromptLen, normalizedLen);
+          telemetryChunkCount = Math.max(telemetryChunkCount, 1);
+          telemetryMaxChunkSize = Math.max(telemetryMaxChunkSize, normalizedLen);
+        }
         write('domWrites', () => setter.call(editor, value));
         editor.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType, data: value || null }));
         return forceReplacement || clean(textOf(editor)) === clean(value);
@@ -5119,6 +5147,7 @@ export async function pageAction(args) {
     };
     selectContents();
     const logicalValue = normalizeLineEndings(value);
+    if (logicalValue.length > 0) telemetryPromptLen = Math.max(telemetryPromptLen, logicalValue.length);
     const manyLines = (logicalValue.match(/\n/g) || []).length >= 100;
     if (value && (editor.classList.contains('ProseMirror') || editor.classList.contains('ql-editor') || isDot || isGemini) && (value.length > 1000 || manyLines)) {
       return insertChunkedText().then(chunked => {
@@ -5144,6 +5173,10 @@ export async function pageAction(args) {
       const observeInput = () => { inputObserved = true; };
       editor.addEventListener('input', observeInput, { capture: true });
       try {
+        if (logicalValue.length > 0) {
+          telemetryChunkCount = Math.max(telemetryChunkCount, 1);
+          telemetryMaxChunkSize = Math.max(telemetryMaxChunkSize, logicalValue.length);
+        }
         write('domWrites', () => { if (!document.execCommand(value ? 'insertText' : 'delete', false, value)) {
           if (!value) {
             editor.innerHTML = '<p><br></p>';
@@ -5813,7 +5846,7 @@ export async function pageAction(args) {
     if (revoked && metrics.timings.maxDomWriteMs >= 2000) return result(submitted ? 'unknown' : 'cancelled', '本次执行已取消。');
     if (error === waitCancelled) {
       if (revoked) return result(submitted ? 'unknown' : 'cancelled', '本次执行已取消。');
-      return result(submitted ? 'unknown' : 'blocked', '页面状态或执行许可已变化，稍后再次检查。', 'composer-unavailable');
+      return result(submitted ? 'unknown' : 'blocked', '页面状态或执行许可已变化，稍后再次检查。', waitCancelReason || 'composer-unavailable');
     }
     if (error === unstableComposer && (metrics.timings.maxDomWriteMs >= 2000 || (metrics.counters.slowChunks >= 2 && metrics.timings.domWriteMs >= 60_000))) return result('blocked', '输入框写入耗时过长；已暂停，请检查页面后再继续。', 'composer-slow-write');
     if (error === unconfirmedChunk) return result('blocked', '分段文字写入未被页面接受；已暂停且未点击发送，请检查输入框。', 'chunk-unconfirmed');
@@ -5833,9 +5866,19 @@ export async function pageAction(args) {
   };
   try {
     const actionResult = await action();
-    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety'].includes(actionResult.diagnosticCode)
+    metrics.reason = ['approval-required', 'approval-unclickable', 'auto-allowed-prompt', 'oauth-required', 'captcha-required', 'takeover-needed', 'hold-human-only', 'agent-paused', 'agent-busy', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'wait-deadline-expired', 'wait-page-changed', 'wait-reply-invalid'].includes(actionResult.diagnosticCode)
       ? actionResult.diagnosticCode : resultReason(actionResult.status);
-    const value = { ...actionResult, diagnosticProgress: diagnosticProgress() };
+    const value = {
+      ...actionResult,
+      diagnosticProgress: diagnosticProgress(),
+      ...(telemetryPromptLen > 0 || telemetryChunkCount > 0 || telemetryMaxChunkSize > 0
+        ? { telemetry: {
+            promptLen: Math.max(0, Math.round(telemetryPromptLen)),
+            chunkCount: Math.max(0, Math.round(telemetryChunkCount)),
+            maxChunkSize: Math.max(0, Math.round(telemetryMaxChunkSize)),
+          } }
+        : {}),
+    };
     if (invocation) {
       invocation.result = value;
       invocation.state = 'settled';
