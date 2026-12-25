@@ -46,7 +46,7 @@ import {
   RELEASE_ID_RE,
   RELEASES_DIRNAME,
 } from './release-manager.mjs';
-import { collectContinuitySnapshot } from './continuity-diagnostics.mjs';
+import { collectContinuitySnapshot, createBrowserResourceGovernor } from './continuity-diagnostics.mjs';
 import {
   checkLatestReleaseMetadata,
   compareSemver as compareStrictSemver,
@@ -184,11 +184,96 @@ function clearLiveBridgePortIfOwned(dataDir) {
   } catch { /* ignore */ }
 }
 
+const BROWSER_POLICY_SUBCOMMANDS = new Set(['status', 'plan', 'apply', 'rollback', 'help']);
+const BROWSER_POLICY_PRESETS_SET = new Set(['balanced', 'strict', 'unattended']);
+const BROWSER_POLICY_SNAPSHOT_RE = /^\d{13}-[a-f0-9]{12}$/;
+const BROWSER_POLICY_USAGE = [
+  'Usage: windows-bridge-cli.mjs browser-policy <status|plan|apply|rollback> [options]',
+  '  status                         Show detected browsers, HKCU summary, conflicts, and backups (read-only).',
+  '  plan [options]                 Preview policy diff without mutating registry or Firefox user.js.',
+  '  apply [options] [--confirm]    Preview diff; mutates only when --confirm is provided.',
+  '  rollback [--snapshot <id>] [--confirm]',
+  '                                 Preview rollback; restores snapshot only when --confirm is provided.',
+  'Options:',
+  '  --preset <balanced|strict|unattended>',
+  '  --limit-mb <1024..32768>       Override Chromium TotalMemoryLimitMb.',
+  '  --disable-hw-accel             Disable browser GPU hardware acceleration.',
+  '  --exclude-ai-sites             Exempt chatgpt.com, gemini.google.com, claude.ai from tab discard.',
+  '  --confirm                      Apply or roll back changes (creates/uses backup snapshot).',
+  '  --snapshot <id>                Select a specific backup snapshot ID for rollback.',
+  '  --json                         Output structured JSON (zero raw OS paths).',
+].join('\n');
+
+function stripBrowserPolicyPaths(value) {
+  if (Array.isArray(value)) return value.map(stripBrowserPolicyPaths);
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (key === 'executablePath') continue;
+    out[key] = stripBrowserPolicyPaths(val);
+  }
+  return out;
+}
+
+function formatBrowserPolicyStatusText(status) {
+  if (!status?.supported) {
+    return `Browser Resource Governor: unsupported (${sanitizeAuditString(status?.reason || 'unavailable', 48)})`;
+  }
+  const lines = [];
+  const browsers = Array.isArray(status.browsers) ? status.browsers : [];
+  const installed = browsers.filter(b => b?.installed).map(b => `${b.family}/${b.channel}`);
+  lines.push(`Browser Resource Governor: supported`);
+  lines.push(`Installed browsers (${installed.length}): ${installed.length ? installed.join(', ') : 'none'}`);
+  const edgeLimit = status.hkcuSummary?.edge?.TotalMemoryLimitMb;
+  const chromeLimit = status.hkcuSummary?.chrome?.TotalMemoryLimitMb;
+  lines.push(`HKCU TotalMemoryLimitMb: edge=${edgeLimit ?? 'unset'}, chrome=${chromeLimit ?? 'unset'}`);
+  const conflicts = status.conflicts || {};
+  const flags = [
+    conflicts.smartTrimAggressive ? 'smartTrimAggressive' : '',
+    conflicts.foregroundBoostRealtime ? 'foregroundBoostRealtime' : '',
+    conflicts.dualOptimizerConflict ? 'dualOptimizerConflict' : '',
+  ].filter(Boolean);
+  lines.push(`Optimizer conflicts: ${flags.length ? flags.join(', ') : 'none'}`);
+  if (status.lastApplied?.snapshotId) {
+    lines.push(`Last applied: ${status.lastApplied.snapshotId} (${status.lastApplied.preset || 'custom'})`);
+  }
+  const snapCount = Array.isArray(status.snapshots) ? status.snapshots.length : 0;
+  lines.push(`Backup snapshots: ${snapCount}`);
+  if (Array.isArray(status.caveats)) {
+    for (const caveat of status.caveats) {
+      if (typeof caveat === 'string' && caveat.trim()) lines.push(`Note: ${caveat.trim()}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function formatBrowserPolicyPlanText(plan, { confirmationRequired = false } = {}) {
+  const lines = [];
+  lines.push(`Preset: ${plan.preset || 'custom'} (limitMb=${plan.limitMb ?? 'default'})`);
+  const changes = Array.isArray(plan.changes) ? plan.changes : [];
+  lines.push(`Planned changes (${changes.length}):`);
+  for (const ch of changes) {
+    lines.push(`  - [${ch.target || ch.scope || 'policy'}] ${ch.key || ch.name || 'entry'}: ${JSON.stringify(ch.before ?? null)} -> ${JSON.stringify(ch.after ?? null)}`);
+  }
+  if (Array.isArray(plan.warnings) && plan.warnings.length) {
+    lines.push(`Warnings: ${plan.warnings.join(', ')}`);
+  }
+  if (Array.isArray(plan.caveats)) {
+    for (const caveat of plan.caveats) {
+      if (typeof caveat === 'string' && caveat.trim()) lines.push(`Note: ${caveat.trim()}`);
+    }
+  }
+  if (confirmationRequired) {
+    lines.push('Confirmation required: no changes were made. Re-run with --confirm to apply.');
+  }
+  return lines.join('\n');
+}
+
 export function parseBridgeCliArgs(argv) {
   const args = [...argv];
   const command = args[0] && !args[0].startsWith('--') ? args.shift() : 'start';
-  const subcommand = command === 'federation'
-    ? (args[0] && !args[0].startsWith('--') ? args.shift() : 'status')
+  const subcommand = (command === 'federation' || command === 'browser-policy')
+    ? (args[0] && !args[0].startsWith('--') && args[0] !== '-h' ? args.shift() : 'status')
     : '';
   const opts = {
     command,
@@ -230,6 +315,12 @@ export function parseBridgeCliArgs(argv) {
     computerUse: '',
     setDir: '',
     clearDir: false,
+    limitMb: null,
+    disableHwAccel: false,
+    excludeAiSites: false,
+    confirm: false,
+    snapshot: '',
+    help: false,
   };
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
@@ -297,7 +388,45 @@ export function parseBridgeCliArgs(argv) {
       opts.upstream = flag === '--upstream' ? String(args[++i] ?? '') : flag.slice('--upstream='.length);
     }
     else if (flag === '--preset' || flag.startsWith('--preset=')) {
-      opts.preset = flag === '--preset' ? String(args[++i] ?? '') : flag.slice('--preset='.length);
+      const rawPreset = flag === '--preset' ? args[++i] : flag.slice('--preset='.length);
+      if (command === 'browser-policy') {
+        if (typeof rawPreset !== 'string' || !BROWSER_POLICY_PRESETS_SET.has(rawPreset)) {
+          throw new Error('invalid_preset');
+        }
+        opts.preset = rawPreset;
+      } else {
+        opts.preset = String(rawPreset ?? '');
+      }
+    }
+    else if (flag === '--limit-mb' || flag.startsWith('--limit-mb=')) {
+      const rawLimit = flag === '--limit-mb' ? args[++i] : flag.slice('--limit-mb='.length);
+      if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)) {
+        throw new Error('invalid_limit_mb');
+      }
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1024 || parsedLimit > 32768) {
+        throw new Error('invalid_limit_mb');
+      }
+      opts.limitMb = parsedLimit;
+    }
+    else if (flag === '--disable-hw-accel') {
+      opts.disableHwAccel = true;
+    }
+    else if (flag === '--exclude-ai-sites') {
+      opts.excludeAiSites = true;
+    }
+    else if (flag === '--confirm') {
+      opts.confirm = true;
+    }
+    else if (flag === '--snapshot' || flag.startsWith('--snapshot=')) {
+      const rawSnapshot = flag === '--snapshot' ? args[++i] : flag.slice('--snapshot='.length);
+      if (typeof rawSnapshot !== 'string' || !BROWSER_POLICY_SNAPSHOT_RE.test(rawSnapshot)) {
+        throw new Error('invalid_snapshot_id');
+      }
+      opts.snapshot = rawSnapshot;
+    }
+    else if (command === 'browser-policy' && (flag === '--help' || flag === '-h')) {
+      opts.help = true;
     }
     else if (flag === '--config' || flag.startsWith('--config=')) {
       opts.configPath = flag === '--config' ? String(args[++i] ?? '') : flag.slice('--config='.length);
@@ -318,6 +447,9 @@ export function parseBridgeCliArgs(argv) {
       opts.summary = args[i+1] === 'zh' ? 'zh' : 'en';
       if (['zh','en'].includes(args[i+1])) i++;
     }
+  }
+  if (command === 'browser-policy' && !opts.help && !BROWSER_POLICY_SUBCOMMANDS.has(subcommand)) {
+    throw new Error('invalid_browser_policy_subcommand');
   }
   return opts;
 }
@@ -1498,6 +1630,90 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     return;
   }
 
+  if (opts.command === 'browser-policy') {
+    const action = opts.help ? 'help' : (opts.subcommand || 'status');
+    if (action === 'help') {
+      console.log(BROWSER_POLICY_USAGE);
+      return;
+    }
+    const governor = runtimeOpts.browserPolicyGovernor ?? createBrowserResourceGovernor({
+      dataDir: opts.dataDir,
+      eventLog: createBridgeEventLog({ dataDir: opts.dataDir }),
+    });
+    const emitResult = (payload, textLine) => {
+      const safe = stripBrowserPolicyPaths(payload);
+      if (opts.json) {
+        console.log(JSON.stringify(safe, null, 2));
+      } else {
+        console.log(textLine(safe));
+      }
+    };
+    const planInput = {};
+    if (opts.preset) planInput.preset = opts.preset;
+    if (opts.limitMb !== null) planInput.limitMb = opts.limitMb;
+    if (opts.disableHwAccel) planInput.disableHardwareAcceleration = true;
+    if (opts.excludeAiSites) planInput.excludeAiSites = true;
+
+    if (action === 'status') {
+      const status = await governor.getStatus();
+      if (status?.ok === false) process.exitCode = 1;
+      emitResult(status, formatBrowserPolicyStatusText);
+      return;
+    }
+
+    if (action === 'plan') {
+      const plan = await governor.plan(planInput, { callerScope: 'cli' });
+      if (!plan?.ok) process.exitCode = 1;
+      emitResult(plan, p => p.ok ? formatBrowserPolicyPlanText(p) : `Browser policy plan failed: ${sanitizeAuditString(p.error || 'plan_failed', 64)}`);
+      return;
+    }
+
+    if (action === 'apply') {
+      const plan = await governor.plan(planInput, { callerScope: 'cli' });
+      if (!plan?.ok) {
+        process.exitCode = 1;
+        emitResult(plan, p => `Browser policy plan failed: ${sanitizeAuditString(p.error || 'plan_failed', 64)}`);
+        return;
+      }
+      if (!opts.confirm) {
+        emitResult(
+          { ...plan, confirmationRequired: true, applied: false },
+          p => formatBrowserPolicyPlanText(p, { confirmationRequired: true }),
+        );
+        return;
+      }
+      const applied = await governor.apply({
+        confirm: true,
+        planToken: plan.planToken,
+        callerScope: 'cli',
+      });
+      if (!applied?.ok) process.exitCode = 1;
+      emitResult(applied, a => a.ok
+        ? `Browser policy applied (${a.preset || plan.preset || 'custom'})${a.snapshotId ? ` — backup snapshot: ${a.snapshotId}` : ''}.`
+        : `Browser policy apply failed: ${sanitizeAuditString(a.error || 'apply_failed', 64)}${a.snapshotId ? ` (backup snapshot: ${a.snapshotId}${a.partialFailure ? ', partial failure' : ''})` : ''}`);
+      return;
+    }
+
+    if (action === 'rollback') {
+      const rollbackArgs = { confirm: Boolean(opts.confirm) };
+      if (opts.snapshot) rollbackArgs.snapshotId = opts.snapshot;
+      const rolled = await governor.rollback(rollbackArgs);
+      if (!rolled?.ok) process.exitCode = 1;
+      emitResult(rolled, r => {
+        if (!r.ok) return `Browser policy rollback failed: ${sanitizeAuditString(r.error || 'rollback_failed', 64)}`;
+        if (r.requiresConfirm || !opts.confirm) {
+          return `Rollback preview: snapshot=${r.snapshotId || 'latest'}, restoreCount=${r.restoreCount ?? 0}. Re-run with --confirm to restore.`;
+        }
+        return `Browser policy rolled back from snapshot ${r.snapshotId || 'latest'}.`;
+      });
+      return;
+    }
+
+    emitResult({ ok: false, error: 'invalid_browser_policy_subcommand' }, () => BROWSER_POLICY_USAGE);
+    process.exitCode = 1;
+    return;
+  }
+
   if (opts.command === 'federation') {
     const action = opts.subcommand || 'status';
     const defaultConfigPath = path.join(opts.dataDir, UPSTREAM_MCPS_FILENAME);
@@ -1655,7 +1871,7 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
   }
 
   if (opts.command !== 'start') {
-    console.error(`Unknown command: ${opts.command}`);
+    console.error(`Unknown command: ${opts.command}. Try 'browser-policy --help' for browser resource policy options.`);
     process.exit(1);
   }
 
@@ -2410,15 +2626,25 @@ function isCliEntry() {
 
 if (isCliEntry()) {
   runBridgeCli(process.argv.slice(2)).catch(err => {
-    if (err?.message === 'workspace_path_required') {
-      console.error(JSON.stringify({ ok: false, error: 'workspace_path_required' }));
+    const knownArgErrors = new Set([
+      'workspace_path_required',
+      'invalid_browser_policy_subcommand',
+      'invalid_preset',
+      'invalid_limit_mb',
+      'invalid_snapshot_id',
+    ]);
+    if (knownArgErrors.has(err?.message)) {
+      console.error(JSON.stringify({ ok: false, error: err.message }));
       process.exit(1);
     }
-    const opts = parseBridgeCliArgs(process.argv.slice(2));
-    const clean = sanitizeAuditString(err?.stack || err?.message || err, 220) || 'fatal_startup_error';
-    appendSanitizedDaemonLog(opts.dataDir, 'ERROR', `Fatal CLI error: ${clean}`);
+    let dataDir = defaultDataDir();
     try {
-      const eventLog = createBridgeEventLog({ dataDir: opts.dataDir });
+      dataDir = parseBridgeCliArgs(process.argv.slice(2)).dataDir;
+    } catch { /* ignore invalid CLI flags during fatal error logging */ }
+    const clean = sanitizeAuditString(err?.stack || err?.message || err, 220) || 'fatal_startup_error';
+    appendSanitizedDaemonLog(dataDir, 'ERROR', `Fatal CLI error: ${clean}`);
+    try {
+      const eventLog = createBridgeEventLog({ dataDir });
       eventLog.record({ level: 'error', category: 'daemon', code: 'daemon.fatal', message: clean });
     } catch { /* ignore */ }
     console.error(JSON.stringify({ ok: false, error: sanitizeAuditString(err?.message || err, 180) }));
