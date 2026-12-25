@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.6.0] - 2026-12-25
+
+### Added
+- **Opt-In Browser Resource Governor (`bridge/continuity-diagnostics.mjs`, `bridge/mcp-security.mjs`, `bridge/streamable-http-server.mjs`, `bridge/windows-bridge-cli.mjs`, `native/desktop-commander/windows-full-mcp.mjs`, `popup.*`, `i18n-*`, `whats-new.js`):**
+  - **Seamless `v6.5.0 → v6.6.0` Auto-Update (Option A):** Implemented directly inside existing `bridge/continuity-diagnostics.mjs` (already listed in `REQUIRED_BRIDGE_FILES`), keeping `requiresInstallerUpgrade: false` and zero new `.mjs` files under `bridge/`.
+  - **Read-Only Multi-Browser & Optimizer Conflict Detection:** Detects installed Chrome/Edge/Firefox channels without exposing `executablePath` or OS username paths, reads `HKCU`/`HKLM` shadow policy states, discovers Firefox profiles via `profiles.ini` (UTF-8 BOM/CRLF, strict `Profiles\` containment, opaque `ff-<12-hex>` IDs), and decodes Process Lasso `C:\ProgramData\ProcessLasso\config\prolasso.ini` (UTF-16LE/UTF-16BE BOM & NUL-interleaving heuristic) plus running `EnergyStarX` vs `ProcessLasso`/`ProcessGovernor` conflicts without modifying third-party configs or processes.
+  - **Dry-Run-First Presets, Numbered `REG_SZ` List Subkeys & Rollback:** Supports `balanced` (4 GB), `strict` (2 GB, without `accessibility.force_disabled`), and `unattended` (3 GB + `WindowOcclusionEnabled=0`), validated `limitMb` (`1024..32768`), opt-in GPU hw-accel disable, and AI-site exemptions (`SleepingTabsBlockedForUrls` / `TabDiscardingExceptions` numbered `REG_SZ` subkeys with dedup and gap-free `1..N` rollback compaction). Uses CSPRNG scoped `planToken` (cap 16, 10m TTL, single-use, TOCTOU `409 plan_stale`), static `-EncodedCommand` PowerShell with UTF-8 `stdin` JSON allowlist re-validation, cross-process `<dataDir>/browser-policy.lock` + HTTP mutex (`409`), Kill Switch `423` on `apply` (rollback allowed while paused), Firefox BOM/CRLF/marker/retry atomic writes with `prefs.js` startup caveat, partial-apply snapshot retention, and up to 10 tamper-guarded backups.
+  - **API, CLI, MCP & Logs UI:** Added authenticated loopback `/api/browser-policy*` and `/ext/browser-policy*` (`GET`-only privileged read, `POST` origin-bound token, `category: 'security'` audit events), `windows-bridge-cli.mjs browser-policy status|plan|apply|rollback`, optional read-only `windows_status({ includeBrowserPolicies: true })` (preserving `TOOLS.length === 26` and single guard import), tamper guards across all 4 `mcp-security.mjs` layers (`browser-policy-state.json`, `browser-policy.lock`, `browser-policy-backups/`), and a compact collapsible Logs UI panel with conflict strip, diff table, org-managed/`prefs.js` caveats, and 2-click inline rollback (`CWS_PURE` clean, zero `innerHTML`). Zero new manifest permissions.
+
 ## [6.5.0] - 2026-12-25
 
 ### Added

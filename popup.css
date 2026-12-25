@@ -2261,6 +2261,18 @@ body.full .parallel-header-title h2 {
 .bp-diff-table tbody tr:last-child td {
   border-bottom: 0;
 }
+.bp-diff-table th:first-child,
+.bp-diff-table td:first-child,
+.bp-diff-table th:last-child,
+.bp-diff-table td:last-child {
+  white-space: nowrap;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+html[data-theme="dark"] .bp-actions button.primary:disabled {
+  color: rgba(15, 23, 42, 0.85);
+  background: rgba(147, 197, 253, 0.45);
+}
 .bp-caveats {
   padding: 7px 9px;
   border: 1px solid var(--warn-line);

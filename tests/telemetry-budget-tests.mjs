@@ -267,7 +267,7 @@ function makeFullTelemetryMeta(baseAt) {
   return meta;
 }
 
-test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.5.0 contract', () => {
+test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.6.0 contract', () => {
   assert.equal(LOG_LIMIT, 500);
   assert.equal(INCIDENT_LOG_LIMIT, 300);
   assert.equal(DELIVERY_LIMIT, 60);
@@ -593,7 +593,7 @@ test('worst-case storage telemetry and full v8 export stay strictly under 1.5 MB
         platform: 'Win32', browser: 'Chromium/136', language: 'en-US',
         browserFlavor: 'chrome', browserMajor: 136, viewportBucket: 'lg', dprBucket: '2',
       },
-      extensionVersion: '6.5.0',
+      extensionVersion: '6.6.0',
       now: baseAt + 80 * 3_600_000,
       includeTimestamps,
     });
@@ -701,7 +701,7 @@ test('privacy fuzzing blocks prompts, URLs, emails, titles, tabIds, and getter t
     memoryEvents: [poisonedMemEvt],
     telemetryMeta: poisonedMeta,
     environment: poisonedEnv,
-    extensionVersion: '6.5.0',
+    extensionVersion: '6.6.0',
     now: baseAt + 60_000,
     includeTimestamps: false,
   });

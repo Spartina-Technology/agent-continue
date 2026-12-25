@@ -53,7 +53,7 @@ import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 import { createBrowserResourceGovernor } from './continuity-diagnostics.mjs';
 
-const BRIDGE_VERSION = '6.5.0';
+const BRIDGE_VERSION = '6.6.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -4996,7 +4996,14 @@ export function createStreamableHttpBridge(options = {}) {
       if (!parsed.ok) return true;
       let result;
       try {
-        result = await browserPolicyGovernor.plan(parsed.body, { callerScope });
+        const b = parsed.body && typeof parsed.body === 'object' ? parsed.body : {};
+        result = await browserPolicyGovernor.plan({
+          ...(Object.hasOwn(b, 'preset') ? { preset: b.preset } : {}),
+          ...(Object.hasOwn(b, 'limitMb') ? { limitMb: b.limitMb } : {}),
+          ...(Object.hasOwn(b, 'disableHardwareAcceleration') ? { disableHardwareAcceleration: b.disableHardwareAcceleration } : {}),
+          ...(Object.hasOwn(b, 'excludeAiSites') ? { excludeAiSites: b.excludeAiSites } : {}),
+          callerScope,
+        }, { callerScope });
       } catch {
         sendJson(res, 503, { ok: false, error: 'browser_policy_unavailable' }, headers);
         return true;

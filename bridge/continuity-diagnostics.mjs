@@ -2511,7 +2511,7 @@ try {
             $vv = $lk.GetValue($vn, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
             $vk = $lk.GetValueKind($vn).ToString()
             if ($vn -eq '' -and ($null -eq $vv -or [string]$vv -eq '')) { continue }
-            if ($vn -notmatch '^[1-9]\\d*$' -or $vk -ne 'String') { Emit @{ ok = $false; error = 'list_subkey_invalid_entry' }; exit 1 }
+            if ($vn -notmatch '^[1-9]\\d*$' -or $vk -ne 'String') { throw 'list_subkey_invalid_entry' }
           }
           foreach ($e in @($op.entries)) {
             $lk.SetValue([string]$e.name, [string]$e.value, [Microsoft.Win32.RegistryValueKind]::String)
@@ -2522,7 +2522,17 @@ try {
       } elseif ($op.kind -eq 'replace_list_subkey') {
         $entries = @($op.entries)
         if ($entries.Count -eq 0 -and [bool]$op.deleteIfEmpty) {
-          $rootKey.DeleteSubKeyTree([string]$op.name, $false)
+          $subCheck = $rootKey.OpenSubKey([string]$op.name, $false)
+          if ($null -ne $subCheck) {
+            try {
+              $hasChildren = $subCheck.SubKeyCount -gt 0
+            } finally {
+              $subCheck.Dispose()
+            }
+            if (-not $hasChildren) {
+              $rootKey.DeleteSubKey([string]$op.name, $false)
+            }
+          }
         } else {
           $lk = $rootKey.CreateSubKey([string]$op.name, $true)
           try {
@@ -2542,7 +2552,9 @@ try {
   Emit @{ ok = $true }
   exit 0
 } catch {
-  Emit @{ ok = $false; error = 'reg_write_failed' }
+  $errMsg = [string]$_.Exception.Message
+  $errOut = if ($errMsg -eq 'list_subkey_invalid_entry') { 'list_subkey_invalid_entry' } elseif ($null -ne $req -and $req.op -eq 'read_all') { 'reg_read_failed' } else { 'reg_write_failed' }
+  Emit @{ ok = $false; error = $errOut }
   exit 1
 }
 `.trim();
@@ -2904,7 +2916,10 @@ export function createBrowserResourceGovernor({
 
   function acquirePolicyLock() {
     const lockPath = getLockPath();
-    if (!lockPath || !ensureSafeDirectory(dataDir, { create: true })) {
+    if (!lockPath) {
+      return { ok: false, error: 'state_write_failed', status: 500 };
+    }
+    if (!ensureSafeDirectory(dataDir, { create: true })) {
       return { ok: false, error: 'browser_policy_in_progress', status: 409 };
     }
     const token = crypto.randomBytes(8).toString('hex');
@@ -2938,12 +2953,14 @@ export function createBrowserResourceGovernor({
           return { ok: false, error: 'browser_policy_in_progress', status: 409 };
         }
         let stale = false;
+        let staleRaw = null;
         try {
           const st = fsImpl.lstatSync(lockPath);
           if (!st.isSymbolicLink() && st.isFile() && st.nlink === 1 && st.size <= 4096) {
             const curNow = now();
+            staleRaw = fsImpl.readFileSync(lockPath, 'utf8');
             try {
-              const parsed = JSON.parse(fsImpl.readFileSync(lockPath, 'utf8'));
+              const parsed = JSON.parse(staleRaw);
               const pid = Number(parsed?.pid);
               const at = Number(parsed?.at);
               const deadPid = Number.isInteger(pid) && pid > 0 && !pidAlive(pid);
@@ -2957,7 +2974,22 @@ export function createBrowserResourceGovernor({
           stale = false;
         }
         if (stale && attempt === 0) {
-          try { fsImpl.unlinkSync(lockPath); continue; } catch { /* fall through */ }
+          const tombPath = `${lockPath}.stale.${crypto.randomBytes(6).toString('hex')}.tmp`;
+          try {
+            // Re-verify bytes match before atomic tombstone rename so concurrent new lockfiles cannot be deleted.
+            const checkBefore = verifyRegularNoSymlinkFile(lockPath, 4096);
+            if (!checkBefore.ok || fsImpl.readFileSync(lockPath, 'utf8') !== staleRaw) continue;
+            fsImpl.renameSync(lockPath, tombPath);
+            try {
+              if (fsImpl.readFileSync(tombPath, 'utf8') !== staleRaw) {
+                // Lost a narrow race against a fresh lockfile; ignore deletion rather than corrupting state.
+              }
+            } catch { /* ignore */ }
+            try { fsImpl.unlinkSync(tombPath); } catch { /* ignore */ }
+            continue;
+          } catch {
+            try { fsImpl.unlinkSync(tombPath); } catch { /* ignore */ }
+          }
         }
         return { ok: false, error: 'browser_policy_in_progress', status: 409 };
       }
@@ -3067,6 +3099,7 @@ export function createBrowserResourceGovernor({
       let hasBom = false;
       let markerInvalid = false;
       let symlinkBlocked = false;
+      let unreadable = false;
       let managedPrefs = {};
 
       const fileCheck = verifyRegularNoSymlinkFile(userJsPath, USER_JS_MAX_BYTES);
@@ -3083,7 +3116,7 @@ export function createBrowserResourceGovernor({
             managedPrefs = extracted.prefs;
           }
         } catch {
-          markerInvalid = false;
+          unreadable = true;
         }
       } else if (!fileCheck.missing) {
         symlinkBlocked = true;
@@ -3098,6 +3131,7 @@ export function createBrowserResourceGovernor({
         hasManagedBlock,
         markerInvalid,
         symlinkBlocked,
+        unreadable,
         managedPrefs,
       });
     }
@@ -3187,27 +3221,32 @@ export function createBrowserResourceGovernor({
     return conflicts;
   }
 
-  function readStateFile() {
+  function readRawStateFile() {
     const statePath = getStatePath();
     if (!statePath) return null;
     const check = verifyRegularNoSymlinkFile(statePath, STATE_MAX_BYTES);
     if (!check.ok) return null;
     try {
       const parsed = JSON.parse(fsImpl.readFileSync(statePath, 'utf8'));
-      if (!isPlainObject(parsed)) return null;
-      if (typeof parsed.lastAppliedSnapshotId === 'string' && SNAPSHOT_ID_RE.test(parsed.lastAppliedSnapshotId)) {
-        return {
-          snapshotId: parsed.lastAppliedSnapshotId,
-          preset: typeof parsed.lastAppliedPreset === 'string' && Object.hasOwn(BROWSER_POLICY_PRESETS, parsed.lastAppliedPreset)
-            ? parsed.lastAppliedPreset
-            : null,
-          at: toIsoOrNull(parsed.lastAppliedAt),
-        };
-      }
-      return null;
+      return isPlainObject(parsed) ? parsed : null;
     } catch {
       return null;
     }
+  }
+
+  function readStateFile() {
+    const parsed = readRawStateFile();
+    if (!parsed) return null;
+    if (typeof parsed.lastAppliedSnapshotId === 'string' && SNAPSHOT_ID_RE.test(parsed.lastAppliedSnapshotId)) {
+      return {
+        snapshotId: parsed.lastAppliedSnapshotId,
+        preset: typeof parsed.lastAppliedPreset === 'string' && Object.hasOwn(BROWSER_POLICY_PRESETS, parsed.lastAppliedPreset)
+          ? parsed.lastAppliedPreset
+          : null,
+        at: toIsoOrNull(parsed.lastAppliedAt),
+      };
+    }
+    return null;
   }
 
   async function writeStateFile(stateObj) {
@@ -3475,6 +3514,9 @@ export function createBrowserResourceGovernor({
       if (profile.symlinkBlocked) {
         return { ok: false, error: 'user_js_symlink_blocked', status: 409 };
       }
+      if (profile.unreadable) {
+        return { ok: false, error: 'user_js_read_failed', status: 500 };
+      }
       if (profile.markerInvalid) {
         return { ok: false, error: 'user_js_marker_invalid', status: 409 };
       }
@@ -3596,13 +3638,15 @@ export function createBrowserResourceGovernor({
     };
   }
 
-  async function plan(options = {}) {
+  async function plan(options = {}, ctx = undefined) {
     if (!isWindows) {
       return { ok: false, error: 'windows_only', status: 501 };
     }
-    const callerScope = typeof options?.callerScope === 'string' && options.callerScope.trim()
-      ? options.callerScope.trim()
-      : 'local-ui';
+    const callerScope = typeof ctx?.callerScope === 'string' && ctx.callerScope.trim()
+      ? ctx.callerScope.trim()
+      : (typeof options?.callerScope === 'string' && options.callerScope.trim()
+        ? options.callerScope.trim()
+        : 'local-ui');
     const desired = resolveDesiredPresetConfig(options);
     if (!desired.ok) return desired;
 
@@ -3851,7 +3895,11 @@ export function createBrowserResourceGovernor({
       return { ok: false, error: 'windows_only', status: 501 };
     }
     const state = readStateFile();
-    const targetId = snapshotId || state?.snapshotId || listSnapshotsSync()[0]?.snapshotId || null;
+    const rawState = readRawStateFile();
+    const newestSnapId = listSnapshotsSync()[0]?.snapshotId || null;
+    const defaultSnapId = state?.snapshotId ||
+      (newestSnapId && rawState?.lastRolledBackSnapshotId !== newestSnapId ? newestSnapId : null);
+    const targetId = snapshotId || defaultSnapId || null;
     if (!targetId) {
       return { ok: false, error: 'snapshot_not_found', status: 404 };
     }
@@ -3957,12 +4005,15 @@ export function createBrowserResourceGovernor({
           } catch {
             return { ok: false, error: 'user_js_write_failed', status: 500, snapshotId: targetId, partialFailure: true };
           }
-          const updated = updateFirefoxUserJsText(curBuf, null);
+          const restorePrefs = (ff.hadManagedBlock === true && isPlainObject(ff.previousManagedPrefs))
+            ? ff.previousManagedPrefs
+            : null;
+          const updated = updateFirefoxUserJsText(curBuf, restorePrefs);
           if (!updated.ok) {
             return { ok: false, error: updated.error || 'user_js_marker_invalid', status: 500, snapshotId: targetId, partialFailure: true };
           }
           try {
-            if (ff.existed === false && updated.isEmptyAfterRemoval) {
+            if (restorePrefs === null && ff.existed === false && updated.isEmptyAfterRemoval) {
               await unlinkWithRetry(mapped.userJsPath);
             } else if (updated.changed) {
               await writeBufferAtomicWithRetry(mapped.userJsPath, updated.buffer, 'user_js_write_failed');

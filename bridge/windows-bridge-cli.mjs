@@ -249,7 +249,7 @@ function formatBrowserPolicyStatusText(status) {
 
 function formatBrowserPolicyPlanText(plan, { confirmationRequired = false } = {}) {
   const lines = [];
-  lines.push(`Preset: ${plan.preset || 'custom'} (limitMb=${plan.limitMb ?? 'default'})`);
+  lines.push(`Preset: ${plan.preset || 'custom'} (limitMb=${plan.overrides?.limitMb ?? plan.limitMb ?? 'default'})`);
   const changes = Array.isArray(plan.changes) ? plan.changes : [];
   lines.push(`Planned changes (${changes.length}):`);
   for (const ch of changes) {
@@ -398,7 +398,7 @@ export function parseBridgeCliArgs(argv) {
         opts.preset = String(rawPreset ?? '');
       }
     }
-    else if (flag === '--limit-mb' || flag.startsWith('--limit-mb=')) {
+    else if (command === 'browser-policy' && (flag === '--limit-mb' || flag.startsWith('--limit-mb='))) {
       const rawLimit = flag === '--limit-mb' ? args[++i] : flag.slice('--limit-mb='.length);
       if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)) {
         throw new Error('invalid_limit_mb');
@@ -409,16 +409,16 @@ export function parseBridgeCliArgs(argv) {
       }
       opts.limitMb = parsedLimit;
     }
-    else if (flag === '--disable-hw-accel') {
+    else if (command === 'browser-policy' && flag === '--disable-hw-accel') {
       opts.disableHwAccel = true;
     }
-    else if (flag === '--exclude-ai-sites') {
+    else if (command === 'browser-policy' && flag === '--exclude-ai-sites') {
       opts.excludeAiSites = true;
     }
-    else if (flag === '--confirm') {
+    else if (command === 'browser-policy' && flag === '--confirm') {
       opts.confirm = true;
     }
-    else if (flag === '--snapshot' || flag.startsWith('--snapshot=')) {
+    else if (command === 'browser-policy' && (flag === '--snapshot' || flag.startsWith('--snapshot='))) {
       const rawSnapshot = flag === '--snapshot' ? args[++i] : flag.slice('--snapshot='.length);
       if (typeof rawSnapshot !== 'string' || !BROWSER_POLICY_SNAPSHOT_RE.test(rawSnapshot)) {
         throw new Error('invalid_snapshot_id');
@@ -1013,25 +1013,25 @@ export function inspectBrowserFleet(options = {}) {
           id: 'firefox-release', family: 'firefox', channel: 'Release',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.5.0-firefox.zip -> manifest.json) or signed .xpi',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json) or signed .xpi',
         },
         {
           id: 'firefox-beta', family: 'firefox', channel: 'Beta',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.5.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.5.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.5.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json)',
         },
       ]
     : [];
@@ -1662,14 +1662,14 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     }
 
     if (action === 'plan') {
-      const plan = await governor.plan(planInput, { callerScope: 'cli' });
+      const plan = await governor.plan({ ...planInput, callerScope: 'cli' }, { callerScope: 'cli' });
       if (!plan?.ok) process.exitCode = 1;
       emitResult(plan, p => p.ok ? formatBrowserPolicyPlanText(p) : `Browser policy plan failed: ${sanitizeAuditString(p.error || 'plan_failed', 64)}`);
       return;
     }
 
     if (action === 'apply') {
-      const plan = await governor.plan(planInput, { callerScope: 'cli' });
+      const plan = await governor.plan({ ...planInput, callerScope: 'cli' }, { callerScope: 'cli' });
       if (!plan?.ok) {
         process.exitCode = 1;
         emitResult(plan, p => `Browser policy plan failed: ${sanitizeAuditString(p.error || 'plan_failed', 64)}`);

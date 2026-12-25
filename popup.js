@@ -2885,11 +2885,11 @@ async function bridgePolicyRequest(endpointPath, { method = 'GET', body, timeout
 function bpErrorMessage(status, data) {
   const code = typeof data?.error === 'string' ? data.error : '';
   if (status === 423 || code === 'bridge_paused') return t('桥接服务已暂停，请在连接向导中恢复后再应用策略。');
+  if (code === 'plan_expired' || code === 'invalid_plan_token' || code === 'plan_scope_mismatch') return t('预览令牌已过期或无效，请重新点击“预览差异”。');
   if (status === 401 || status === 403) return t('连接器需要重新配对。');
   if (code === 'windows_only') return t('仅支持 Windows 系统。');
   if (code === 'plan_stale') return t('策略状态在预览后已变化，请重新点击“预览差异”。');
   if (code === 'browser_policy_in_progress') return t('已有另一项浏览器策略操作正在执行，请稍后再试。');
-  if (code === 'plan_expired' || code === 'invalid_plan_token' || code === 'plan_scope_mismatch') return t('预览令牌已过期或无效，请重新点击“预览差异”。');
   if (code === 'invalid_preset') return t('请选择有效的资源策略预设。');
   if (code === 'invalid_limit_mb') return t('内存上限覆盖值必须是 1024 到 32768 之间的整数。');
   if (code === 'user_js_marker_invalid') return t('检测到 Firefox user.js 受管标记异常，已安全中止写入。');
@@ -2925,6 +2925,9 @@ function formatBpDiffValue(value) {
         ? value.entries.map(item => (typeof item === 'string' ? item : item?.value)).filter(Boolean)
         : [];
       return entries.length ? entries.join(', ') : t('未设置');
+    }
+    if (Array.isArray(value.addedPatterns)) {
+      return value.addedPatterns.length ? value.addedPatterns.join(', ') : t('未设置');
     }
     if (value.present === false) return t('未设置');
     if (Object.hasOwn(value, 'value') && value.value !== undefined) return formatBpDiffValue(value.value);

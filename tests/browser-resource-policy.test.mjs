@@ -885,3 +885,249 @@ test('mcp-security protects browser-policy-state.json, browser-policy.lock, and 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Goldfish regression: two-arg plan(body, { callerScope }) overrides spoofed callerScope', async () => {
+  const root = makeTempDir('ac-brp-scope2-');
+  try {
+    const env = makeFakeEnv(root);
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const reg = createFakeRegistry();
+    const gov = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      runPowerShell: reg.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000000000,
+    });
+    const plan = await gov.plan(
+      { preset: 'balanced', callerScope: 'local-ui' },
+      { callerScope: 'ext:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    );
+    assert.equal(plan.ok, true);
+    const wrongApply = await gov.apply({ confirm: true, planToken: plan.planToken, callerScope: 'local-ui' });
+    assert.equal(wrongApply.ok, false);
+    assert.equal(wrongApply.error, 'plan_scope_mismatch');
+    assert.equal(wrongApply.status, 403);
+
+    const plan2 = await gov.plan(
+      { preset: 'balanced', callerScope: 'local-ui' },
+      { callerScope: 'ext:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    );
+    const okApply = await gov.apply({
+      confirm: true,
+      planToken: plan2.planToken,
+      callerScope: 'ext:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    });
+    assert.equal(okApply.ok, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Goldfish regression: Firefox rollback restores prior managed block and skips already rolled-back default snapshot', async () => {
+  const root = makeTempDir('ac-brp-ffrb-');
+  try {
+    const env = makeFakeEnv(root);
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const ffRoot = path.join(env.APPDATA, 'Mozilla', 'Firefox');
+    const profDir = path.join(ffRoot, 'Profiles', 'abc123.default');
+    fs.mkdirSync(profDir, { recursive: true });
+    fs.writeFileSync(path.join(ffRoot, 'profiles.ini'), '[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/abc123.default\nDefault=1\n');
+    const userJs = path.join(profDir, 'user.js');
+    fs.writeFileSync(userJs, 'user_pref("custom.pref", true);\n', 'utf8');
+
+    const reg = createFakeRegistry();
+    let ts = 1700000000000;
+    const gov = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      runPowerShell: reg.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => (ts += 1000),
+    });
+
+    const p1 = await gov.plan({ preset: 'balanced' }, { callerScope: 'cli' });
+    assert.equal((await gov.apply({ confirm: true, planToken: p1.planToken, callerScope: 'cli' })).ok, true);
+    const afterBalanced = fs.readFileSync(userJs, 'utf8');
+    assert.match(afterBalanced, /browser\.cache\.memory\.capacity", 65536/);
+
+    const p2 = await gov.plan({ preset: 'strict' }, { callerScope: 'cli' });
+    const a2 = await gov.apply({ confirm: true, planToken: p2.planToken, callerScope: 'cli' });
+    assert.equal(a2.ok, true);
+    assert.match(fs.readFileSync(userJs, 'utf8'), /browser\.cache\.memory\.capacity", 32768/);
+
+    const rb = await gov.rollback({ confirm: true });
+    assert.equal(rb.ok, true);
+    assert.equal(rb.snapshotId, a2.snapshotId);
+    const afterRollback = fs.readFileSync(userJs, 'utf8');
+    assert.match(afterRollback, /custom\.pref", true/);
+    assert.match(afterRollback, /browser\.cache\.memory\.capacity", 65536/, 'prior balanced managed block must be restored');
+
+    // Repeated default rollback must not re-target the already rolled-back snapshot.
+    const rbAgain = await gov.rollback({ confirm: true });
+    assert.equal(rbAgain.ok, false);
+    assert.equal(rbAgain.error, 'snapshot_not_found');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Goldfish regression: unreadable Firefox user.js fails closed in plan() and CLI scopes governor flags', async () => {
+  const { parseBridgeCliArgs } = await import('../bridge/windows-bridge-cli.mjs');
+  const root = makeTempDir('ac-brp-fferr-');
+  try {
+    const env = makeFakeEnv(root);
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const ffRoot = path.join(env.APPDATA, 'Mozilla', 'Firefox');
+    const profDir = path.join(ffRoot, 'Profiles', 'def456.default');
+    fs.mkdirSync(profDir, { recursive: true });
+    fs.writeFileSync(path.join(ffRoot, 'profiles.ini'), '[Profile0]\nName=default\nIsRelative=1\nPath=Profiles/def456.default\nDefault=1\n');
+    const userJs = path.join(profDir, 'user.js');
+    fs.writeFileSync(userJs, 'user_pref("custom.pref", true);\n', 'utf8');
+
+    const realRead = fs.readFileSync.bind(fs);
+    const fsWrapper = {
+      ...fs,
+      readFileSync(p, ...rest) {
+        if (path.resolve(String(p)) === path.resolve(userJs)) {
+          throw Object.assign(new Error('EACCES secret'), { code: 'EACCES' });
+        }
+        return realRead(p, ...rest);
+      },
+    };
+    const reg = createFakeRegistry();
+    const gov = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      fsImpl: fsWrapper,
+      dataDir,
+      runPowerShell: reg.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000000000,
+    });
+    const plan = await gov.plan({ preset: 'balanced' }, { callerScope: 'cli' });
+    assert.equal(plan.ok, false);
+    assert.equal(plan.error, 'user_js_read_failed');
+    assert.equal(plan.status, 500);
+
+    // CLI scoping check: flags ignored/unparsed outside browser-policy
+    const otherCmd = parseBridgeCliArgs(['status', '--limit-mb', '999', '--confirm']);
+    assert.equal(otherCmd.limitMb, null);
+    assert.equal(otherCmd.confirm, false);
+    const bpCmd = parseBridgeCliArgs(['browser-policy', 'apply', '--preset', 'strict', '--limit-mb', '3072', '--confirm']);
+    assert.equal(bpCmd.subcommand, 'apply');
+    assert.equal(bpCmd.preset, 'strict');
+    assert.equal(bpCmd.limitMb, 3072);
+    assert.equal(bpCmd.confirm, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Goldfish regression: HTTP /ext/browser-policy/plan -> apply binds callerScope to origin and blocks spoofing', async () => {
+  const { createStreamableHttpBridge } = await import('../bridge/streamable-http-server.mjs');
+  const { DEV_EXTENSION_ID } = await import('../bridge/extension-pairing.mjs');
+  const root = makeTempDir('ac-brp-http-');
+  let bridge;
+  try {
+    const env = makeFakeEnv(root);
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const reg = createFakeRegistry();
+    const gov = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      runPowerShell: reg.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000000000,
+    });
+    bridge = createStreamableHttpBridge({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      browserPolicyGovernor: gov,
+      version: '6.6.0',
+    });
+    const { port, localControlToken: localToken } = await bridge.start();
+    const base = `http://127.0.0.1:${port}`;
+    const extOrigin = `chrome-extension://${DEV_EXTENSION_ID}`;
+    const openPair = await fetch(`${base}/api/open-pairing`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: base,
+        'X-Bridge-Local-Token': localToken,
+      },
+      body: JSON.stringify({ maxUses: 1, ttlSec: 60 }),
+    });
+    const openBody = await openPair.json();
+    assert.equal(openBody.ok, true);
+    const pairRes = await fetch(`${base}/ext/pair`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: extOrigin },
+      body: JSON.stringify({ pairCode: openBody.pairCode }),
+    });
+    const pairBody = await pairRes.json();
+    assert.equal(pairBody.ok, true);
+
+    // Attempt callerScope spoofing in request body; server must bind token strictly to ext:<origin>
+    const planRes = await fetch(`${base}/ext/browser-policy/plan`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: extOrigin,
+        'X-Agent-Continue-Ext-Token': pairBody.token,
+      },
+      body: JSON.stringify({ preset: 'balanced', callerScope: 'local-ui' }),
+    });
+    assert.equal(planRes.status, 200);
+    const planBody = await planRes.json();
+    assert.equal(planBody.ok, true);
+
+    // Local /api apply must fail with 403 plan_scope_mismatch
+    const spoofTry = await fetch(`${base}/api/browser-policy/apply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: base,
+        'X-Bridge-Local-Token': localToken,
+      },
+      body: JSON.stringify({ confirm: true, planToken: planBody.planToken }),
+    });
+    assert.equal(spoofTry.status, 403);
+    assert.equal((await spoofTry.json()).error, 'plan_scope_mismatch');
+
+    // Fresh /ext plan -> /ext apply must succeed (200)
+    const plan2Res = await fetch(`${base}/ext/browser-policy/plan`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: extOrigin,
+        'X-Agent-Continue-Ext-Token': pairBody.token,
+      },
+      body: JSON.stringify({ preset: 'balanced', callerScope: 'local-ui' }),
+    });
+    const plan2Body = await plan2Res.json();
+    const applyRes = await fetch(`${base}/ext/browser-policy/apply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: extOrigin,
+        'X-Agent-Continue-Ext-Token': pairBody.token,
+      },
+      body: JSON.stringify({ confirm: true, planToken: plan2Body.planToken }),
+    });
+    assert.equal(applyRes.status, 200);
+    const applyBody = await applyRes.json();
+    assert.equal(applyBody.ok, true);
+  } finally {
+    await bridge?.stop?.();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
