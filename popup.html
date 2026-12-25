@@ -197,11 +197,98 @@
       </section>
       <section id="panel-logs" class="tab-panel" role="tabpanel" aria-labelledby="tab-logs" hidden>
         <div class="panel-intro"><span class="eyebrow">ACTIVITY</span><h2>Track each step.</h2><p>Records only times, results, and statuses, not prompts, file names, or conversation content.</p></div>
+        <section class="card memory-health-card" id="memoryHealthCard">
+          <div class="section-heading">
+            <h3>Memory &amp; Storage Health</h3>
+            <span id="memoryHealthBadge" class="quiet-tag">Not loaded</span>
+          </div>
+          <div class="memory-storage-block">
+            <div class="memory-storage-row">
+              <span class="memory-label">Extension storage</span>
+              <div class="memory-storage-meta">
+                <span id="memoryStorageText" class="memory-mono">-- / 10 MB</span>
+                <span id="memoryShedBadge" class="quiet-tag memory-shed-badge" hidden>Shed: 0</span>
+              </div>
+            </div>
+            <div class="memory-bar-track" role="progressbar" aria-label="Extension storage usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="memoryStorageBarWrap">
+              <div id="memoryStorageBar" class="memory-bar-fill"></div>
+            </div>
+          </div>
+          <div class="memory-metrics-grid">
+            <div class="memory-metric-chip">
+              <span class="memory-metric-label">SW uptime</span>
+              <strong id="memorySwUptime" class="memory-metric-value">--</strong>
+            </div>
+            <div class="memory-metric-chip">
+              <span class="memory-metric-label">SW boots</span>
+              <strong id="memorySwBoots" class="memory-metric-value">--</strong>
+            </div>
+            <div class="memory-metric-chip">
+              <span class="memory-metric-label">Keep-warm</span>
+              <strong id="memoryKeepWarm" class="memory-metric-value">-- / --</strong>
+            </div>
+            <div class="memory-metric-chip">
+              <span class="memory-metric-label">Bridge / OS free</span>
+              <strong id="memoryBridgeRam" class="memory-metric-value">--</strong>
+            </div>
+          </div>
+          <p id="memoryWarnHint" class="memory-warn-hint" hidden>Reload idle tab to free SPA heap.</p>
+          <div id="memorySlotEmpty" class="helper">No tab telemetry snapshots yet.</div>
+          <div id="memorySlotTableWrap" class="memory-table-wrap" hidden>
+            <table class="memory-slot-table">
+              <thead>
+                <tr>
+                  <th>Slot</th>
+                  <th>Site</th>
+                  <th>Heap MB</th>
+                  <th>DOM</th>
+                  <th>Turns</th>
+                  <th>Vis</th>
+                  <th>KW</th>
+                </tr>
+              </thead>
+              <tbody id="memorySlotTableBody"></tbody>
+            </table>
+          </div>
+          <details class="small-details memory-policy-details" id="memoryPolicyDetails">
+            <summary>Memory Policy</summary>
+            <p class="helper">Controls idle WebLock release, warning thresholds, and opt-in idle tab reload across this browser profile.</p>
+            <label for="memoryKeepWarmMode">Keep-warm mode</label>
+            <select id="memoryKeepWarmMode">
+              <option value="active-only">Active only (recommended)</option>
+              <option value="always">Always hold</option>
+              <option value="off">Off</option>
+            </select>
+            <div class="field-row memory-policy-grid">
+              <div>
+                <label for="memoryMaxHeapWarnMb">Heap warn (MB, 0=off)</label>
+                <input id="memoryMaxHeapWarnMb" type="number" min="0" max="8192" step="1" value="768">
+              </div>
+              <div>
+                <label for="memoryMaxHeapReloadMb">Idle reload (MB, 0=off)</label>
+                <input id="memoryMaxHeapReloadMb" type="number" min="0" max="16384" step="1" value="0">
+              </div>
+              <div>
+                <label for="memoryMaxDomNodesWarn">DOM warn (0=off)</label>
+                <input id="memoryMaxDomNodesWarn" type="number" min="0" max="200000" step="100" value="15000">
+              </div>
+              <div>
+                <label for="memoryIdleReloadCooldownMin">Reload cooldown (min)</label>
+                <input id="memoryIdleReloadCooldownMin" type="number" min="5" max="1440" step="1" value="30">
+              </div>
+            </div>
+            <p class="helper">Idle reload defaults to 0 (off). When enabled, it only reloads a background, idle, non-audible tab with no draft, no busy reply, and no open modal after 2 consecutive breaches and cooldown.</p>
+            <div class="memory-policy-actions">
+              <button id="saveMemoryPolicyBtn" type="button" class="primary small-button">Save policy</button>
+              <span id="memoryPolicyStatus" class="memory-policy-status" role="status" aria-live="polite"></span>
+            </div>
+          </details>
+        </section>
         <section class="card delivery-logs-card">
           <div class="log-toolbar"><span id="logCount" class="quiet-tag">0 entries</span><div><button id="refreshLogs" class="small-button">Refresh</button><button id="exportLogs" class="small-button">Export</button><button id="clearLogs" class="small-button">Clear</button></div></div>
           <button id="diagnoseTiming" class="small-button">Diagnose send timing (no send)</button>
           <p id="timingDiagnostics" role="status" aria-live="polite"></p>
-          <h3>Delivery stage diagnostics</h3><p class="helper">Diagnostics retain the latest 20 rounds with up to 64 stage transitions each. Prompts and chat content are never included.</p>
+          <h3>Delivery stage diagnostics</h3><p class="helper">Diagnostics retain the latest 60 rounds with up to 64 stage transitions each. Prompts and chat content are never included.</p>
           <p id="deliveryDiagnosticHealth" role="status"></p><div id="deliveryDiagnosticList"></div>
           <ol id="logList" class="log-list"></ol><div id="logsEmpty" class="empty-state">Task activity will appear here after starting.</div>
         </section>
