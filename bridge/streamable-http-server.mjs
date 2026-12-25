@@ -51,6 +51,7 @@ import {
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
+import { createBrowserResourceGovernor } from './continuity-diagnostics.mjs';
 
 const BRIDGE_VERSION = '6.5.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
@@ -379,6 +380,14 @@ export function createStreamableHttpBridge(options = {}) {
   });
 
   const eventLog = options.eventLog || createBridgeEventLog({ dataDir, now });
+  const browserPolicyGovernor = options.browserPolicyGovernor ?? createBrowserResourceGovernor({
+    dataDir,
+    eventLog,
+    now,
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.env !== undefined ? { env: options.env } : {}),
+  });
+  let browserPolicyInFlight = false;
   const upstreamFederation = options.upstreamFederation ?? createUpstreamMcpFederation({
     dataDir,
     eventLog,
@@ -398,6 +407,7 @@ export function createStreamableHttpBridge(options = {}) {
     protectSensitivePaths: options.protectSensitivePaths === undefined ? true : options.protectSensitivePaths,
     deferIdempotencyLockRelease: true,
     ...(options.mcpRuntimeOptions || {}),
+    browserPolicyProvider: () => browserPolicyGovernor.getMcpSummary(),
     policyFilePath,
     enforceSecurity: false,
   });
@@ -4942,6 +4952,7 @@ export function createStreamableHttpBridge(options = {}) {
     if (activeHandlers > observer) reasons.push('requests');
     if (selfTestInFlight) reasons.push('self-test');
     if (extensionUpdateInFlight) reasons.push('extension-update');
+    if (browserPolicyInFlight) reasons.push('browser-policy');
     if (clientRead.pending()) reasons.push('client-read');
     if (oneClickInFlight) reasons.push('setup');
     if (security.isPaused() !== false) reasons.push('paused-or-unknown');
@@ -4949,6 +4960,162 @@ export function createStreamableHttpBridge(options = {}) {
     if (sessions.size) reasons.push('sessions');
     return reasons;
   }
+  async function readBrowserPolicyJsonBody(req, res, maxBytes, extraHeaders = {}) {
+    let body = {};
+    try {
+      const raw = await readBody(req, maxBytes, { destroyOnLimit: false });
+      if (raw && raw.trim()) body = JSON.parse(raw);
+    } catch (err) {
+      if (err?.message === 'payload_too_large') {
+        sendJson(res, 413, { ok: false, error: 'payload_too_large' }, { ...extraHeaders, Connection: 'close' });
+        return { ok: false };
+      }
+      sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extraHeaders);
+      return { ok: false };
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, extraHeaders);
+      return { ok: false };
+    }
+    return { ok: true, body };
+  }
+
+  async function handleBrowserPolicyRoute(req, res, pathname, prefix, { principal, callerScope, extraHeaders = {} }) {
+    const headers = { ...extraHeaders, 'Cache-Control': 'no-store' };
+    if (req.method === 'GET' && pathname === prefix) {
+      try {
+        const status = await browserPolicyGovernor.getStatus();
+        sendJson(res, 200, status, headers);
+      } catch {
+        sendJson(res, 503, { ok: false, error: 'browser_policy_unavailable' }, headers);
+      }
+      return true;
+    }
+    if (req.method === 'POST' && pathname === `${prefix}/plan`) {
+      const parsed = await readBrowserPolicyJsonBody(req, res, 8192, headers);
+      if (!parsed.ok) return true;
+      let result;
+      try {
+        result = await browserPolicyGovernor.plan(parsed.body, { callerScope });
+      } catch {
+        sendJson(res, 503, { ok: false, error: 'browser_policy_unavailable' }, headers);
+        return true;
+      }
+      if (!result || typeof result !== 'object') {
+        sendJson(res, 503, { ok: false, error: 'browser_policy_unavailable' }, headers);
+        return true;
+      }
+      sendJson(res, result.ok ? 200 : (result.status || 400), result, headers);
+      return true;
+    }
+    if (req.method === 'POST' && pathname === `${prefix}/apply`) {
+      if (security.isPaused()) {
+        sendJson(res, 423, { ok: false, error: 'bridge_paused' }, headers);
+        return true;
+      }
+      if (browserPolicyInFlight) {
+        sendJson(res, 409, { ok: false, error: 'browser_policy_in_progress' }, headers);
+        return true;
+      }
+      const parsed = await readBrowserPolicyJsonBody(req, res, 8192, headers);
+      if (!parsed.ok) return true;
+      if (security.isPaused()) {
+        sendJson(res, 423, { ok: false, error: 'bridge_paused' }, headers);
+        return true;
+      }
+      if (browserPolicyInFlight) {
+        sendJson(res, 409, { ok: false, error: 'browser_policy_in_progress' }, headers);
+        return true;
+      }
+      const { body } = parsed;
+      if (body.confirm !== true || typeof body.planToken !== 'string' || !body.planToken.trim()) {
+        sendJson(res, 400, { ok: false, error: body.confirm !== true ? 'confirmation_required' : 'invalid_plan_token' }, headers);
+        return true;
+      }
+      browserPolicyInFlight = true;
+      const startedAt = now();
+      try {
+        let result;
+        try {
+          result = await browserPolicyGovernor.apply({
+            confirm: true,
+            planToken: body.planToken,
+            callerScope,
+          });
+        } catch {
+          result = { ok: false, error: 'browser_policy_unavailable', status: 500 };
+        }
+        const safeResult = result && typeof result === 'object'
+          ? result
+          : { ok: false, error: 'browser_policy_unavailable', status: 500 };
+        security.recordAudit({
+          principal,
+          toolName: 'browser_policy_apply',
+          args: { preset: typeof safeResult.preset === 'string' ? safeResult.preset : '' },
+          outcome: safeResult.ok ? 'ok' : 'error',
+          reason: safeResult.ok ? 'applied' : sanitizeAuditString(String(safeResult.error || 'failed'), 64),
+          durationMs: Math.max(0, now() - startedAt),
+        });
+        sendJson(res, safeResult.ok ? 200 : (safeResult.status || 500), safeResult, headers);
+      } finally {
+        browserPolicyInFlight = false;
+      }
+      return true;
+    }
+    if (req.method === 'POST' && pathname === `${prefix}/rollback`) {
+      // Explicitly allowed when security.isPaused() is true (safety escape hatch).
+      if (browserPolicyInFlight) {
+        sendJson(res, 409, { ok: false, error: 'browser_policy_in_progress' }, headers);
+        return true;
+      }
+      const parsed = await readBrowserPolicyJsonBody(req, res, 4096, headers);
+      if (!parsed.ok) return true;
+      if (browserPolicyInFlight) {
+        sendJson(res, 409, { ok: false, error: 'browser_policy_in_progress' }, headers);
+        return true;
+      }
+      const { body } = parsed;
+      const confirm = body.confirm === true;
+      const rollbackArgs = { confirm };
+      if (Object.hasOwn(body, 'snapshotId') && body.snapshotId !== undefined && body.snapshotId !== null) {
+        rollbackArgs.snapshotId = body.snapshotId;
+      }
+      browserPolicyInFlight = true;
+      const startedAt = now();
+      try {
+        let result;
+        try {
+          result = await browserPolicyGovernor.rollback(rollbackArgs);
+        } catch {
+          result = { ok: false, error: 'browser_policy_unavailable', status: 500 };
+        }
+        const safeResult = result && typeof result === 'object'
+          ? result
+          : { ok: false, error: 'browser_policy_unavailable', status: 500 };
+        if (confirm) {
+          const auditSnapshotId = typeof safeResult.snapshotId === 'string' && /^\d{13}-[a-f0-9]{12}$/.test(safeResult.snapshotId)
+            ? safeResult.snapshotId
+            : (typeof rollbackArgs.snapshotId === 'string' && /^\d{13}-[a-f0-9]{12}$/.test(rollbackArgs.snapshotId)
+              ? rollbackArgs.snapshotId
+              : '');
+          security.recordAudit({
+            principal,
+            toolName: 'browser_policy_rollback',
+            args: { snapshotId: auditSnapshotId },
+            outcome: safeResult.ok ? 'ok' : 'error',
+            reason: safeResult.ok ? 'rolled_back' : sanitizeAuditString(String(safeResult.error || 'failed'), 64),
+            durationMs: Math.max(0, now() - startedAt),
+          });
+        }
+        sendJson(res, safeResult.ok ? 200 : (safeResult.status || 400), safeResult, headers);
+      } finally {
+        browserPolicyInFlight = false;
+      }
+      return true;
+    }
+    return false;
+  }
+
   const server = http.createServer(async (req, res) => {
     activeHandlers++;
     try {
@@ -4967,7 +5134,7 @@ export function createStreamableHttpBridge(options = {}) {
         const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
         const isPairingBootstrap = pathname === '/ext/hello' || pathname === '/ext/pair';
         const isPrivilegedReadGet = isPrivilegedExtensionGet(req, reqOrigin)
-          && (pathname === '/ext/hello' || pathname === '/ext/status' || pathname === '/ext/logs' || pathname === '/ext/update-status');
+          && (pathname === '/ext/hello' || pathname === '/ext/status' || pathname === '/ext/logs' || pathname === '/ext/update-status' || pathname === '/ext/browser-policy');
         const originAllowed = isPairingBootstrap
           ? extPairing.isAllowedPairingOrigin(reqOrigin)
           : extPairing.isAllowedOrigin(reqOrigin);
@@ -5015,6 +5182,15 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/status') {
           return sendJson(res, 200, buildStatusPayload({ includePreflight: true }), extCors);
+        }
+        if (pathname === '/ext/browser-policy' || pathname.startsWith('/ext/browser-policy/')) {
+          if (await handleBrowserPolicyRoute(req, res, pathname, '/ext/browser-policy', {
+            principal: 'extension',
+            callerScope: `ext:${reqOrigin}`,
+            extraHeaders: extCors,
+          })) {
+            return;
+          }
         }
         if (req.method === 'GET' && pathname === '/ext/update-status') {
           return sendJson(res, 200, buildUpdateStatusPayload(), extCors);
@@ -5394,6 +5570,14 @@ export function createStreamableHttpBridge(options = {}) {
             ok: true,
             ...upstreamFederation.getStatus(),
           });
+        }
+        if (pathname === '/api/browser-policy' || pathname.startsWith('/api/browser-policy/')) {
+          if (await handleBrowserPolicyRoute(req, res, pathname, '/api/browser-policy', {
+            principal: 'local-ui',
+            callerScope: 'local-ui',
+          })) {
+            return;
+          }
         }
         if (req.method === 'POST' && pathname === '/api/federation/probe') {
           const headers = { 'Cache-Control': 'no-store' };

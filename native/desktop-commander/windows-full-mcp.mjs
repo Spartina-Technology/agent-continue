@@ -213,6 +213,7 @@ const RAW_TOOLS = [
         includeTaskReceipts: { type: 'boolean' },
         receiptLimit: { type: 'integer', minimum: 1, maximum: 50 },
         includeDesktopReadiness: { type: 'boolean' },
+        includeBrowserPolicies: { type: 'boolean' },
       },
     },
   },
@@ -4214,6 +4215,9 @@ export function createWindowsFullMcpRuntime(options = {}) {
     if (args.includeDesktopReadiness !== undefined && typeof args.includeDesktopReadiness !== 'boolean') {
       throw new Error('includeDesktopReadiness must be a boolean.');
     }
+    if (args.includeBrowserPolicies !== undefined && typeof args.includeBrowserPolicies !== 'boolean') {
+      throw new Error('includeBrowserPolicies must be a boolean.');
+    }
     let username = null;
     try { username = os.userInfo().username; } catch { username = baseEnv?.USERNAME || baseEnv?.USER || null; }
     let sshHosts = [];
@@ -4320,6 +4324,21 @@ export function createWindowsFullMcpRuntime(options = {}) {
         };
       } catch { }
     }
+    let browserPolicies = null;
+    if (args.includeBrowserPolicies === true) {
+      if (typeof options.browserPolicyProvider === 'function') {
+        try {
+          const summary = await options.browserPolicyProvider();
+          browserPolicies = summary && typeof summary === 'object' && !Array.isArray(summary)
+            ? summary
+            : { supported: false, reason: 'provider_error' };
+        } catch {
+          browserPolicies = { supported: false, reason: 'provider_error' };
+        }
+      } else {
+        browserPolicies = { supported: false, reason: 'bridge_only' };
+      }
+    }
     return {
       server: SERVER_NAME,
       version: SERVER_VERSION,
@@ -4338,6 +4357,7 @@ export function createWindowsFullMcpRuntime(options = {}) {
       vpnAdapters,
       sshHostAliases: sshHosts,
       ...(desktopReadiness ? { desktopReadiness } : {}),
+      ...(browserPolicies ? { browserPolicies } : {}),
       ...(federationSummary ? { federation: federationSummary } : {}),
       ...(receiptPayload || {}),
     };
