@@ -283,6 +283,82 @@
               <span id="memoryPolicyStatus" class="memory-policy-status" role="status" aria-live="polite"></span>
             </div>
           </details>
+          <details class="small-details browser-policy-details" id="browserPolicyDetails">
+            <summary>Browser Resource Governor (Windows)</summary>
+            <div id="browserPolicyConflicts" class="bp-conflicts" role="alert" hidden></div>
+            <p id="browserPolicyStatusLine" class="bp-status-line" role="status" aria-live="polite">Open to load current Windows browser policy status from your paired local Bridge.</p>
+            <div id="browserPolicySummary" class="bp-summary-grid" hidden>
+              <div class="bp-summary-chip">
+                <span class="bp-summary-label">Detected browsers</span>
+                <strong id="bpBrowsersCount" class="bp-summary-value">--</strong>
+              </div>
+              <div class="bp-summary-chip">
+                <span class="bp-summary-label">Edge limit</span>
+                <strong id="bpEdgeLimit" class="bp-summary-value">--</strong>
+              </div>
+              <div class="bp-summary-chip">
+                <span class="bp-summary-label">Chrome limit</span>
+                <strong id="bpChromeLimit" class="bp-summary-value">--</strong>
+              </div>
+              <div class="bp-summary-chip">
+                <span class="bp-summary-label">Firefox profiles</span>
+                <strong id="bpFirefoxProfiles" class="bp-summary-value">--</strong>
+              </div>
+              <div class="bp-summary-chip">
+                <span class="bp-summary-label">Backup snapshots</span>
+                <strong id="bpSnapshotCount" class="bp-summary-value">--</strong>
+              </div>
+            </div>
+            <div id="browserPolicyControls" class="bp-controls">
+              <div class="field-row memory-policy-grid bp-policy-grid">
+                <div>
+                  <label for="bpPreset">Preset</label>
+                  <select id="bpPreset">
+                    <option value="balanced">Balanced 4 GB</option>
+                    <option value="strict">Strict 2 GB</option>
+                    <option value="unattended">Unattended 3 GB</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="bpLimitMb">Limit override (MB)</label>
+                  <input id="bpLimitMb" type="number" min="1024" max="32768" step="256" placeholder="Preset default">
+                </div>
+              </div>
+              <label class="check-line"><input id="bpDisableHwAccel" type="checkbox"><span>Disable GPU hardware acceleration</span></label>
+              <label class="check-line"><input id="bpExcludeAiSites" type="checkbox"><span>Exempt AI sites (ChatGPT, Gemini, Claude) from tab discard</span></label>
+              <div class="bp-actions">
+                <button id="bpPreviewBtn" type="button" class="small-button">Preview diff</button>
+                <button id="bpApplyBtn" type="button" class="primary small-button" disabled>Apply limits</button>
+                <button id="bpRollbackBtn" type="button" class="small-button" disabled>Rollback</button>
+                <button id="bpCancelRollbackBtn" type="button" class="small-button" hidden>Cancel</button>
+              </div>
+            </div>
+            <div id="bpDiffWrap" class="bp-diff-wrap" hidden>
+              <div id="bpPlanWarnings" class="bp-plan-warnings" role="status" hidden></div>
+              <div class="bp-table-wrap">
+                <table class="bp-diff-table">
+                  <thead>
+                    <tr>
+                      <th>Target</th>
+                      <th>Key</th>
+                      <th>Before</th>
+                      <th>After</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bpDiffTableBody"></tbody>
+                </table>
+              </div>
+              <div class="bp-caveats" role="note">
+                <strong>Before applying:</strong>
+                <ul>
+                  <li>Chrome and Edge share one HKCU policy key per vendor and will display "Managed by your organization".</li>
+                  <li>Restart browsers or click Reload policies for changes to take effect.</li>
+                  <li>Firefox copies user.js into prefs.js on startup; rollback stops re-applying on future launches but does not auto-reset prefs already copied to prefs.js.</li>
+                </ul>
+              </div>
+            </div>
+          </details>
         </section>
         <section class="card delivery-logs-card">
           <div class="log-toolbar"><span id="logCount" class="quiet-tag">0 entries</span><div><button id="refreshLogs" class="small-button">Refresh</button><button id="exportLogs" class="small-button">Export</button><button id="clearLogs" class="small-button">Clear</button></div></div>
