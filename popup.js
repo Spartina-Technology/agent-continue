@@ -1692,7 +1692,7 @@ function buildCoarseEnvironment(platform, language) {
   if (hasValidMajor) env.browserMajor = browserMajor;
   const w = Number(globalThis.innerWidth);
   if (Number.isFinite(w) && w > 0) {
-    env.viewportBucket = w < 520 ? 'xs' : w < 800 ? 'sm' : w < 1100 ? 'md' : w < 1440 ? 'lg' : 'xl';
+    env.viewportBucket = w < 640 ? 'xs' : w < 960 ? 'sm' : w < 1280 ? 'md' : w < 1680 ? 'lg' : 'xl';
   }
   const dpr = Number(globalThis.devicePixelRatio);
   if (Number.isFinite(dpr) && dpr > 0) {
@@ -1887,10 +1887,15 @@ async function refreshTelemetrySummary() {
 async function saveMemoryPolicy() {
   if (memoryPolicySaving) return;
   const mode = $('memoryKeepWarmMode')?.value || 'active-only';
-  const maxTabHeapWarnMb = Number($('memoryMaxHeapWarnMb')?.value);
-  const maxTabHeapReloadMb = Number($('memoryMaxHeapReloadMb')?.value);
-  const maxDomNodesWarn = Number($('memoryMaxDomNodesWarn')?.value);
-  const idleReloadCooldownMin = Number($('memoryIdleReloadCooldownMin')?.value);
+  const readNum = (id) => {
+    const raw = $(id)?.value;
+    if (typeof raw !== 'string' || raw.trim() === '') return NaN;
+    return Number(raw.trim());
+  };
+  const maxTabHeapWarnMb = readNum('memoryMaxHeapWarnMb');
+  const maxTabHeapReloadMb = readNum('memoryMaxHeapReloadMb');
+  const maxDomNodesWarn = readNum('memoryMaxDomNodesWarn');
+  const idleReloadCooldownMin = readNum('memoryIdleReloadCooldownMin');
   if (![maxTabHeapWarnMb, maxTabHeapReloadMb, maxDomNodesWarn, idleReloadCooldownMin].every(n => Number.isFinite(n))) {
     setMemoryPolicyStatus(t('请填写有效的内存策略数值。'), true);
     return;

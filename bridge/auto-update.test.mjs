@@ -1037,7 +1037,7 @@ try {
   }
 });
 
-function makeExtensionRelease(version = '6.4.0', overrides = {}) {
+function makeExtensionRelease(version = '6.5.0', overrides = {}) {
   const base = makeRelease(version);
   base.assets.push(
     {
@@ -1091,19 +1091,19 @@ function createFakeUnpackedExtDir(dir, {
 
 test('extractExtensionReleaseMetadata handles formal extension releases and returns null for Bridge-only releases', () => {
   assert.equal(extractExtensionReleaseMetadata(makeRelease('6.1.0'), NOW.toISOString()), null);
-  const meta = extractExtensionReleaseMetadata(makeExtensionRelease('6.4.0'), NOW.toISOString());
-  assert.equal(meta.latestVersion, '6.4.0');
-  assert.equal(meta.tagName, 'v6.4.0');
-  assert.equal(meta.releaseUrl, 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.4.0');
-  assert.equal(meta.assets.chromium.name, 'agent-continue-6.4.0.zip');
-  assert.equal(meta.assets.firefox.name, 'agent-continue-6.4.0-firefox.zip');
+  const meta = extractExtensionReleaseMetadata(makeExtensionRelease('6.5.0'), NOW.toISOString());
+  assert.equal(meta.latestVersion, '6.5.0');
+  assert.equal(meta.tagName, 'v6.5.0');
+  assert.equal(meta.releaseUrl, 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.5.0');
+  assert.equal(meta.assets.chromium.name, 'agent-continue-6.5.0.zip');
+  assert.equal(meta.assets.firefox.name, 'agent-continue-6.5.0-firefox.zip');
   assert.equal(meta.assets.sums.name, 'SHA256SUMS');
 
-  assert.equal(extractExtensionReleaseMetadata(makeExtensionRelease('6.4.0', { draft: true })), null);
-  assert.equal(extractExtensionReleaseMetadata(makeExtensionRelease('6.4.0', { prerelease: true })), null);
-  const badRepo = makeExtensionRelease('6.4.0');
-  badRepo.assets[2].browser_download_url = 'https://github.com/evil/repo/releases/download/v6.4.0/agent-continue-6.4.0.zip';
-  badRepo.assets[3].browser_download_url = 'https://github.com/evil/repo/releases/download/v6.4.0/agent-continue-6.4.0-firefox.zip';
+  assert.equal(extractExtensionReleaseMetadata(makeExtensionRelease('6.5.0', { draft: true })), null);
+  assert.equal(extractExtensionReleaseMetadata(makeExtensionRelease('6.5.0', { prerelease: true })), null);
+  const badRepo = makeExtensionRelease('6.5.0');
+  badRepo.assets[2].browser_download_url = 'https://github.com/evil/repo/releases/download/v6.5.0/agent-continue-6.5.0.zip';
+  badRepo.assets[3].browser_download_url = 'https://github.com/evil/repo/releases/download/v6.5.0/agent-continue-6.5.0-firefox.zip';
   assert.equal(extractExtensionReleaseMetadata(badRepo), null);
 });
 
@@ -1258,10 +1258,10 @@ test('applyExtensionUpdateToDir enforces strict guards, real ZIP extraction, key
   });
 
   // Reject caller-supplied version & invalid browser immediately
-  assert.equal((await applyExtensionUpdateToDir({ dataDir, targetDir: extDir, version: '6.4.0' })).error, 'caller_version_not_allowed');
+  assert.equal((await applyExtensionUpdateToDir({ dataDir, targetDir: extDir, version: '6.5.0' })).error, 'caller_version_not_allowed');
   assert.equal((await applyExtensionUpdateToDir({ dataDir, targetDir: extDir, browser: 'safari' })).error, 'invalid_browser_flavor');
 
-  // Build a real v6.4.0 extension ZIP using .NET ZipFile
+  // Build a real v6.5.0 extension ZIP using .NET ZipFile
   const buildZip = (srcDir, outZip) => {
     const payload = Buffer.from(JSON.stringify({ srcDir, outZip }), 'utf8').toString('base64');
     const ps = `
@@ -1281,8 +1281,8 @@ try {
   };
 
   // 1. Key mismatch must reject before swap
-  const badKeySrc = createFakeUnpackedExtDir(path.join(root, 'src-badkey'), { version: '6.4.0', key: 'DIFFERENT_KEY' });
-  const badKeyZip = path.join(root, 'agent-continue-6.4.0-badkey.zip');
+  const badKeySrc = createFakeUnpackedExtDir(path.join(root, 'src-badkey'), { version: '6.5.0', key: 'DIFFERENT_KEY' });
+  const badKeyZip = path.join(root, 'agent-continue-6.5.0-badkey.zip');
   buildZip(badKeySrc, badKeyZip);
   const badKeyBytes = fs.readFileSync(badKeyZip);
   const badKeySha = crypto.createHash('sha256').update(badKeyBytes).digest('hex');
@@ -1294,10 +1294,10 @@ try {
     now: () => new Date('2026-12-24T01:00:00.000Z'),
     fetchImpl: async url => {
       if (String(url).includes('/releases/latest')) {
-        return new Response(JSON.stringify(makeExtensionRelease('6.4.0')), { status: 200 });
+        return new Response(JSON.stringify(makeExtensionRelease('6.5.0')), { status: 200 });
       }
       if (String(url).endsWith('/SHA256SUMS')) {
-        return new Response(`${badKeySha}  agent-continue-6.4.0.zip\n`, { status: 200 });
+        return new Response(`${badKeySha}  agent-continue-6.5.0.zip\n`, { status: 200 });
       }
       return new Response(badKeyBytes, { status: 200 });
     },
@@ -1316,16 +1316,16 @@ try {
   assert.equal(sameVerRes.ok, false);
   assert.equal(sameVerRes.error, 'not_newer');
 
-  // 3. Valid v6.4.0 ZIP applies cleanly, prunes stale files & old backups (keep latest 2), updates state, leaks zero OS paths
+  // 3. Valid v6.5.0 ZIP applies cleanly, prunes stale files & old backups (keep latest 2), updates state, leaks zero OS paths
   // Seed 2 pre-existing backups to verify pruning keeps latest 2
   fs.mkdirSync(path.join(root, '.ac-ext-backup-5.9.0-20260101T000000Z-11111111'));
   fs.mkdirSync(path.join(root, '.ac-ext-backup-6.0.0-20260601T000000Z-22222222'));
 
   const goodSrc = createFakeUnpackedExtDir(path.join(root, 'src-good-620'), {
-    version: '6.4.0',
-    extraFiles: { 'new-feature.js': '// v6.4.0\n' },
+    version: '6.5.0',
+    extraFiles: { 'new-feature.js': '// v6.5.0\n' },
   });
-  const goodZip = path.join(root, 'agent-continue-6.4.0.zip');
+  const goodZip = path.join(root, 'agent-continue-6.5.0.zip');
   buildZip(goodSrc, goodZip);
   const goodBytes = fs.readFileSync(goodZip);
   const goodSha = crypto.createHash('sha256').update(goodBytes).digest('hex');
@@ -1337,20 +1337,20 @@ try {
     now: () => new Date('2026-12-24T02:00:00.000Z'),
     fetchImpl: async url => {
       if (String(url).includes('/releases/latest')) {
-        return new Response(JSON.stringify(makeExtensionRelease('6.4.0')), { status: 200 });
+        return new Response(JSON.stringify(makeExtensionRelease('6.5.0')), { status: 200 });
       }
       if (String(url).endsWith('/SHA256SUMS')) {
-        return new Response(`${goodSha}  agent-continue-6.4.0.zip\n`, { status: 200 });
+        return new Response(`${goodSha}  agent-continue-6.5.0.zip\n`, { status: 200 });
       }
       return new Response(goodBytes, { status: 200 });
     },
   });
   assert.equal(applied.ok, true);
-  assert.equal(applied.appliedVersion, '6.4.0');
+  assert.equal(applied.appliedVersion, '6.5.0');
   assert.equal(applied.previousVersion, '6.1.0');
   assert.equal(applied.reloadRequired, true);
   assert.equal(JSON.stringify(applied).includes(root), false, 'apply result must never leak raw OS path');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8')).version, '6.4.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8')).version, '6.5.0');
   assert.equal(fs.existsSync(path.join(extDir, 'new-feature.js')), true);
   assert.equal(fs.existsSync(path.join(extDir, 'obsolete-file.js')), false, 'stale files removed in newer release must be pruned');
 
@@ -1358,7 +1358,7 @@ try {
   assert.equal(remainingBackups.length, 2, `expected 2 retained backups, got ${remainingBackups.join(', ')}`);
 
   const persisted = readExtensionUpdateState(dataDir);
-  assert.equal(persisted.lastAppliedVersion, '6.4.0');
+  assert.equal(persisted.lastAppliedVersion, '6.5.0');
   assert.equal(persisted.reloadRequired, true);
 
   // 4. checkLatestReleaseMetadata persists metadata cleanly
@@ -1366,11 +1366,11 @@ try {
     dataDir,
     currentExtensionVersion: '6.1.0',
     now: () => new Date('2026-12-24T03:00:00.000Z'),
-    fetchImpl: async () => new Response(JSON.stringify(makeExtensionRelease('6.4.0')), { status: 200 }),
+    fetchImpl: async () => new Response(JSON.stringify(makeExtensionRelease('6.5.0')), { status: 200 }),
   });
   assert.equal(checkRes.ok, true);
   assert.equal(checkRes.updateAvailable, true);
-  assert.equal(checkRes.extension.latestVersion, '6.4.0');
-  assert.equal(checkRes.extension.lastAppliedVersion, '6.4.0');
+  assert.equal(checkRes.extension.latestVersion, '6.5.0');
+  assert.equal(checkRes.extension.lastAppliedVersion, '6.5.0');
   assert.equal(checkRes.extension.reloadRequired, true);
 });

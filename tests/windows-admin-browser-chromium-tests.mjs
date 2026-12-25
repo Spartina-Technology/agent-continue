@@ -15,7 +15,7 @@ const pauseOperation = 'a'.repeat(32);
 const target = generation + ':' + pauseOperation;
 const idleTarget = generation + ':idle';
 const workerDependencies = ['background.js', 'task-pool.js', 'bridge-origin.mjs', 'official-browser-recovery.js', 'device-control.js', 'i18n.js', 'i18n-runtime.js', 'config.js', 'adapter.js',
-  'editor-commit.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js', 'current-account-setup.js', 'setup-handoff.js',
+  'editor-commit.js', 'telemetry-store.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js', 'current-account-setup.js', 'setup-handoff.js',
   'admin-control.js', 'admin-installation-pause.js', 'setup-controller.js'];
 function remapSetupHandoff(source, device, admin) {
   for (const [original, replacement, pattern] of [

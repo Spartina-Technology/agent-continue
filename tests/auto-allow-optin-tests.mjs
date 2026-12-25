@@ -3233,8 +3233,10 @@ test('fullAutoApproval defaults false, never pauses on holds/caps/unknown/startu
   assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15, extra: 'DROP_ME' }, otherSender)).ok, false);
   assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: -1, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15 }, pageSender)).ok, false);
   assert.equal((await msg({ type: 'PAGE_PERF_SAMPLE', longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15, extra: 'DROP_ME' }, pageSender)).ok, true);
-  assert.deepEqual(state.session.job.pagePerf, { longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15 });
-  assert.equal(Object.hasOwn(state.session.job.pagePerf, 'extra'), false);
+  assert.equal(Object.hasOwn(state.session.job, 'pagePerf'), false, 'PAGE_PERF_SAMPLE must not rewrite session job');
+  const perfSummary = (await msg({ type: 'GET_TELEMETRY_SUMMARY' })).summary;
+  assert.deepEqual(perfSummary.pagePerf, { longTasks: 4, maxLongTaskMs: 95, scanCount: 12, scanMsMax: 18, scanMsP95: 15 });
+  assert.equal(Object.hasOwn(perfSummary.pagePerf, 'extra'), false);
 
   // Real pauses still pause: stop marker ('done'), maxSends, user PAUSE.
   sendHandler = async () => ({ status: 'done', diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } } });

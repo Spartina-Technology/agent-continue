@@ -441,8 +441,13 @@ let lastPerfPullAt = 0;
 let lastTelemetryFlushAt = 0;
 let telemetryDirty = false;
 let perfLatestSummaryDirty = false;
+let telemetryDirtySeq = 0;
+let perfSummaryDirtySeq = 0;
 let telemetryEpoch = 0;
 let telemetryFlushInFlight = null;
+const TELEMETRY_RUNTIME_STATE_KEY = 'acTelemetryState';
+function markTelemetryDirty() { telemetryDirty = true; telemetryDirtySeq += 1; }
+function markPerfSummaryDirty() { perfLatestSummaryDirty = true; perfSummaryDirtySeq += 1; }
 let telemetryPerfTimeline = [];
 let telemetrySwTimeline = [];
 let telemetryPerfHourly = [];
@@ -744,11 +749,12 @@ function sanitizePerfPingSample(raw) {
     scanErrors: intOrNull(raw.scanErrors) ?? 0,
     mutRecTotal: intOrNull(raw.mutRecTotal) ?? 0,
     mutIgnTotal: intOrNull(raw.mutIgnTotal) ?? 0,
-    visibilityState: typeof raw.visibilityState === 'string' ? raw.visibilityState : 'unknown',
+    visibilityState: ['visible', 'hidden', 'prerender', 'unknown'].includes(raw.visibilityState) ? raw.visibilityState : 'unknown',
     keepWarmHeld: raw.keepWarmHeld === true,
     extListeners: intOrNull(raw.extListeners, 100_000) ?? 0,
-    viewportBucket: typeof raw.viewportBucket === 'string' ? raw.viewportBucket : null,
-    dprBucket: Number.isFinite(raw.dprBucket) ? raw.dprBucket : null,
+    viewportBucket: ['xs', 'sm', 'md', 'lg', 'xl'].includes(raw.viewportBucket) ? raw.viewportBucket : null,
+    dprBucket: [1, 1.5, 2, 3].includes(raw.dprBucket) ? raw.dprBucket : null,
+    heapPeakMb: numOrNull(raw.heapPeakMb, 1_000_000),
     composerHasDraft: boolStrict(raw.composerHasDraft),
     assistantBusy: boolStrict(raw.assistantBusy),
     modalOpen: boolStrict(raw.modalOpen),
@@ -792,8 +798,15 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
     return;
   }
   const flushEpoch = telemetryEpoch;
+  const flushDirtySeq = telemetryDirtySeq;
+  const flushSummarySeq = perfSummaryDirtySeq;
   telemetryFlushInFlight = (async () => {
     try {
+      await Promise.all([
+        activityStorageWrite.catch(() => undefined),
+        diagnosticStorageWrite.catch(() => undefined),
+      ]);
+      if (flushEpoch !== telemetryEpoch) return;
       const meta = ensureTelemetryMetaBuckets();
       const mapSizes = collectInMemoryMapSizes();
       meta.inMemoryMapSizes = mapSizes.out;
@@ -826,25 +839,32 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
         || usage.telemetryBytes > STORAGE_SHED_TELEMETRY_BYTES
       );
       const patch = {};
+      let shedOccurred = false;
       if (shouldShed) {
         const dropLogs = Number.isSafeInteger(shedPlan?.dropLogs) && shedPlan.dropLogs >= 0
           ? shedPlan.dropLogs : Math.ceil(storedLogs.length * 0.25);
         const dropDeliveries = Number.isSafeInteger(shedPlan?.dropDeliveries) && shedPlan.dropDeliveries >= 0
           ? shedPlan.dropDeliveries : Math.ceil(storedDeliveries.length * 0.25);
-        const nextLogs = dropLogs > 0 ? storedLogs.slice(dropLogs) : storedLogs;
-        const nextDeliveries = dropDeliveries > 0 ? storedDeliveries.slice(dropDeliveries) : storedDeliveries;
-        if (dropLogs > 0) patch.logs = nextLogs;
-        if (dropDeliveries > 0) patch.deliveryDiagnostics = nextDeliveries;
-        if (usage.telemetryBytes > STORAGE_SHED_TELEMETRY_BYTES || (Number.isSafeInteger(shedPlan?.dropPerfTimeline) && shedPlan.dropPerfTimeline > 0)) {
-          const dropPerf = Number.isSafeInteger(shedPlan?.dropPerfTimeline) && shedPlan.dropPerfTimeline > 0
-            ? shedPlan.dropPerfTimeline : Math.ceil(telemetryPerfTimeline.length * 0.25);
-          if (dropPerf > 0) telemetryPerfTimeline = telemetryPerfTimeline.slice(dropPerf);
+        const dropPerf = Number.isSafeInteger(shedPlan?.dropPerfTimeline) && shedPlan.dropPerfTimeline > 0
+          ? shedPlan.dropPerfTimeline : 0;
+        if (!activityDraining && dropLogs > 0) {
+          patch.logs = storedLogs.slice(dropLogs);
+        }
+        if (!diagnosticDraining && dropDeliveries > 0) {
+          patch.deliveryDiagnostics = storedDeliveries.slice(dropDeliveries);
+          let toPrune = Math.min(dropDeliveries, diagnosticSnapshots.size);
+          for (const seqKey of diagnosticSnapshots.keys()) {
+            if (toPrune <= 0) break;
+            diagnosticSnapshots.delete(seqKey);
+            toPrune -= 1;
+          }
+        }
+        if (dropPerf > 0) {
+          telemetryPerfTimeline = telemetryPerfTimeline.slice(dropPerf);
         }
         meta.shedCount = (meta.shedCount || 0) + 1;
         recordMemoryEvent('telemetry-shed', null, 'shed', {}, Date.now());
-        if (flushEpoch === telemetryEpoch) {
-          void recordActivityEvent('telemetry-shed', t('本地遥测存储接近上限，已自动裁剪最旧记录。'), { code: 'telemetry-shed', trigger: 'alarm' }).catch(() => undefined);
-        }
+        shedOccurred = true;
       }
       if (flushEpoch !== telemetryEpoch) return;
       bumpPerfHourly({ storageKbMax: Math.round(usage.totalBytes / 1024) }, now);
@@ -853,15 +873,23 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
       patch.perfHourly = telemetryPerfHourly.slice(-PERF_HOURLY_LIMIT);
       patch.memoryEvents = telemetryMemoryEvents.slice(-MEMORY_EVENTS_LIMIT);
       patch.telemetryMeta = meta;
+      patch[TELEMETRY_RUNTIME_STATE_KEY] = {
+        lastPerfPullAt,
+        lastIdleReloadAt: [...lastIdleReloadAt.entries()].slice(-64),
+        tabHeapBreachStreaks: [...tabHeapBreachStreaks.entries()].slice(-64),
+      };
       if (perfLatestSummaryDirty && cachedPerfLatestSummary) {
         const cleanSummary = sanitizePerfLatestSummary(cachedPerfLatestSummary);
         if (cleanSummary) patch.perfLatestSummary = cleanSummary;
       }
       await chrome.storage.local.set(patch);
       if (flushEpoch === telemetryEpoch) {
-        telemetryDirty = false;
-        if (patch.perfLatestSummary) perfLatestSummaryDirty = false;
+        if (telemetryDirtySeq === flushDirtySeq) telemetryDirty = false;
+        if (patch.perfLatestSummary && perfSummaryDirtySeq === flushSummarySeq) perfLatestSummaryDirty = false;
         lastTelemetryFlushAt = Date.now();
+        if (shedOccurred) {
+          void recordActivityEvent('telemetry-shed', t('本地遥测存储接近上限，已自动裁剪最旧记录。'), { code: 'telemetry-shed', trigger: 'alarm' }).catch(() => undefined);
+        }
       }
     } catch {
       /* Telemetry flush never blocks task state or user controls. */
@@ -873,6 +901,7 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
 }
 function clearTelemetryData({ clearPolicy = false } = {}) {
   telemetryEpoch += 1;
+  const inflight = telemetryFlushInFlight;
   telemetryPerfTimeline = [];
   telemetrySwTimeline = [];
   telemetryPerfHourly = [];
@@ -885,6 +914,8 @@ function clearTelemetryData({ clearPolicy = false } = {}) {
   nextSlotIdx = 0;
   telemetryDirty = false;
   perfLatestSummaryDirty = false;
+  telemetryDirtySeq += 1;
+  perfSummaryDirtySeq += 1;
   lastMeasuredStorageBytesTotal = 0;
   lastExecScriptTotalCalls = 0;
   lastExecScriptTotalErrs = 0;
@@ -902,21 +933,44 @@ function clearTelemetryData({ clearPolicy = false } = {}) {
     lastIdleReloadAt.clear();
     lastMemWarnAt.clear();
     lastReloadSkippedAt.clear();
+    lastPerfPullAt = 0;
     bumpTaskStateEpoch({ clearCache: true });
     void chrome.alarms?.clear?.(TELEMETRY_ALARM)?.catch?.(() => undefined);
   }
-  const removeKeys = clearPolicy ? [...PERF_STORAGE_KEYS, MEMORY_POLICY_KEY] : [...PERF_STORAGE_KEYS];
-  return Promise.resolve(chrome.storage?.local?.remove?.(removeKeys)).catch(() => undefined);
+  const removeKeys = clearPolicy
+    ? [...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY, MEMORY_POLICY_KEY]
+    : [...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY];
+  return Promise.resolve(inflight).catch(() => undefined)
+    .then(() => chrome.storage?.local?.remove?.(removeKeys))
+    .catch(() => undefined);
 }
 async function hydrateTelemetryAndPolicy(bootReason = 'wake') {
   swBootReason = bootReason;
   try {
-    const stored = await chrome.storage.local.get([...PERF_STORAGE_KEYS, MEMORY_POLICY_KEY]).catch(() => ({}));
+    const stored = await chrome.storage.local.get([...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY, MEMORY_POLICY_KEY]).catch(() => ({}));
     if (Object.hasOwn(stored, MEMORY_POLICY_KEY) && stored[MEMORY_POLICY_KEY] != null) {
       try { cachedMemoryPolicy = readMemoryPolicy(stored[MEMORY_POLICY_KEY]); }
       catch { cachedMemoryPolicy = { ...DEFAULT_MEMORY_POLICY }; }
     } else {
       cachedMemoryPolicy = { ...DEFAULT_MEMORY_POLICY };
+    }
+    const rt = stored?.[TELEMETRY_RUNTIME_STATE_KEY];
+    if (rt && typeof rt === 'object' && !Array.isArray(rt)) {
+      if (Number.isSafeInteger(rt.lastPerfPullAt) && rt.lastPerfPullAt >= 0) lastPerfPullAt = rt.lastPerfPullAt;
+      if (Array.isArray(rt.lastIdleReloadAt)) {
+        for (const pair of rt.lastIdleReloadAt.slice(-64)) {
+          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] >= 0) {
+            lastIdleReloadAt.set(pair[0], pair[1]);
+          }
+        }
+      }
+      if (Array.isArray(rt.tabHeapBreachStreaks)) {
+        for (const pair of rt.tabHeapBreachStreaks.slice(-64)) {
+          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] >= 0) {
+            tabHeapBreachStreaks.set(pair[0], pair[1]);
+          }
+        }
+      }
     }
     const cleanMeta = sanitizeTelemetryMeta(stored?.telemetryMeta);
     telemetryMeta = cleanMeta || createEmptyTelemetryMeta(swStartedAt, 0, swBootReason);
@@ -1203,18 +1257,18 @@ function recordPerfTimelineSample(job, sample, now = Date.now()) {
     scanMsMax: sample.scanMsMax,
     scanMsP95: sample.scanMsP95,
     ...(Number.isFinite(sample.heapUsedMb) ? { heapUsedMb: Math.round(sample.heapUsedMb) } : {}),
-    ...(Number.isFinite(sample.heapTotalMb) ? { heapPeakMb: Math.round(sample.heapTotalMb) } : {}),
+    ...(Number.isFinite(sample.heapPeakMb) ? { heapPeakMb: Math.round(sample.heapPeakMb) } : {}),
   };
   setBoundedMap(tabPerfLatest, tabId, { at: now, targetKind, sample: latest5, fullSample: sample }, TAB_PERF_LATEST_CAP);
   cachedPerfLatestSummary = { updatedAt: now, sample: latest5 };
-  perfLatestSummaryDirty = true;
+  markPerfSummaryDirty();
   bumpPerfHourly({
     samples: 1,
     heapUsedMb: sample.heapUsedMb,
     domNodes: sample.domNodes,
     ltSum: longTasksD,
   }, now);
-  telemetryDirty = true;
+  markTelemetryDirty();
 }
 function recordSwTimelineSample(tasks, now = Date.now()) {
   const meta = ensureTelemetryMetaBuckets();
@@ -3984,7 +4038,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               // delayed renderer/result transport is not a send time limit.
               const nowWait = Date.now();
               const renewed = { ...current, runDeadline: nowWait + EXECUTION_MS };
-              if (!waitingReported && ((nowWait - (current.lastRunAt || 0)) >= 60_000 || pending.leaseRenewals >= 2)) {
+              if (!waitingReported && (rejectedResult || missingResult || (nowWait - (current.lastRunAt || 0)) >= 60_000 || pending.leaseRenewals >= 2)) {
                 renewed.statusText = t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。');
                 await recordActivityEvent('busy', t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。'),
                   { code: rejectedResult ? 'execution-exception' : missingResult ? 'no-valid-result' : 'lease-waiting',
@@ -4692,9 +4746,8 @@ async function tryRunPermitCacheHit(runId, sender) {
     return null;
   }
   const pending = [...pendingPageResults.values()].find(item => item.runId === runId);
-  if (pending?.retiredForReplacement === true || !pendingRunAllowed(pending) || pending?.approvalProbe) return null;
-  if (!sender || sender.id !== chrome.runtime.id || sender.frameId !== 0 || sender.tab?.id !== entry.tabId) return null;
-  if (typeof sender.tab?.url === 'string' && sender.tab.url && normalizeUrl(sender.tab.url) !== entry.url) return null;
+  if (!pending || pending.retiredForReplacement === true || !pendingRunAllowed(pending) || pending.approvalProbe) return null;
+  if (!senderMatchesTarget(sender, entry.tabId, entry.url, entry.documentId || undefined)) return null;
   // Strict documentId check: miss if entry lacks documentId while sender has one, or mismatch.
   if ((!entry.documentId && sender.documentId) || (entry.documentId && entry.documentId !== sender.documentId)) return null;
   if (entry.runDeadline - Date.now() <= EXECUTION_MS / 2) return null;
@@ -4727,6 +4780,7 @@ function waitForRunSignal(runId, delayMs) {
   });
 }
 async function waitRun(message, sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return { ok: false, allowed: false };
   if (![30, 50, 60, 120, 150, 180, 1_000, 10_000].includes(message.delayMs)) return { ok: false, allowed: false };
   const renew = message.renew !== false;
   const meta = ensureTelemetryMetaBuckets();
@@ -4937,12 +4991,15 @@ async function commitRun(message, sender) {
       }
       return value;
     };
-    const finishUnsupportedView = async () => {
+    const finishUnsupportedView = async ({ fromCache = false } = {}) => {
       if (!pendingRunAllowed(pending)) return { ok: false, code: 'cancelled' };
       if (pending) {
         pending.stage = 'prepare';
         pending.ownsModelStages = false;
-        deliveryProgress(pending, { reason: 'unsupported-view', observations: { modelCommitKind: 'unsupported' } });
+        deliveryProgress(pending, {
+          reason: 'unsupported-view',
+          ...(fromCache ? { observations: { modelCommitKind: 'unsupported' } } : {}),
+        });
         if (pending.delivery?.retired.length) pending.delivery.successorDispatchPossible = true;
         // Only a single, pinned ISOLATED invocation can outlive the worker.
         // MAIN never submitted, and no replaced document can own an earlier receipt.
@@ -4964,7 +5021,7 @@ async function commitRun(message, sender) {
       const meta = ensureTelemetryMetaBuckets();
       meta.contention.editorCommitSkips = (meta.contention.editorCommitSkips || 0) + 1;
       telemetryDirty = true;
-      return await finishUnsupportedView();
+      return await finishUnsupportedView({ fromCache: true });
     }
     const prepared = await prepareStable();
     if (!await allowed()) return { ok: false, code: 'cancelled' };
@@ -6023,7 +6080,10 @@ async function dispatchInteractiveRun(taskId, force, cap, hintUrl = null) {
   }
   const targetJob = await getJob(targetId);
   const jobUrl = hintUrl ?? targetJob?.url ?? '';
-  if (Number.isInteger(targetJob?.tabId)) touchTabActivity(targetJob.tabId);
+  if (Number.isInteger(targetJob?.tabId)) {
+    intentionallyUnprotectedTabs.delete(targetJob.tabId);
+    touchTabActivity(targetJob.tabId);
+  }
   if (jobUrl) lastOriginDispatchAt.set(originFromUrlPure(jobUrl), Date.now());
   inFlightTaskIds.add(targetId);
   if (inFlightTaskIds.size > concurrentDispatchPeak) concurrentDispatchPeak = inFlightTaskIds.size;
@@ -6057,6 +6117,7 @@ async function drainDueTasks(expectedGlobalEpoch = globalEpoch) {
   for (const id of readyIds) {
     const task = tasks[id];
     if (!task) continue;
+    if (Number.isInteger(task.tabId)) intentionallyUnprotectedTabs.delete(task.tabId);
     lastOriginDispatchAt.set(originFromUrlPure(task.url), now);
     inFlightTaskIds.add(id);
     if (inFlightTaskIds.size > concurrentDispatchPeak) concurrentDispatchPeak = inFlightTaskIds.size;
@@ -8088,9 +8149,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (isAutoDiscardReset) {
       await transact(async () => {
         if (version !== globalEpoch || pendingStopIntents > 0) return;
-        if (intentionallyUnprotectedTabs.has(tabId)) return;
         const tasks = await getTasks();
         const tid = findTaskIdForTab(tasks, tabId);
+        if (intentionallyUnprotectedTabs.has(tabId) && !(tid && inFlightTaskIds.has(tid))) return;
         const job = tid ? tasks[tid] : null;
         if (!job?.enabled || job.tabId !== tabId || job.preventDiscard === false) return;
         const now = Date.now();

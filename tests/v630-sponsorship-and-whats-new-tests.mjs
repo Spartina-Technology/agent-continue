@@ -154,7 +154,7 @@ test('Google Gemini MCP approval honesty notes exist in docs/ASSISTANTS.md, conn
 });
 
 function startFixtureServer(initialPrefs = {}) {
-  const assets = new Set(['whats-new.html', 'whats-new.css', 'whats-new.js', 'sponsorship.js', 'i18n.js', 'i18n-runtime.js', 'config.js', 'support.html', 'support.css', 'support.js', 'support-info.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js']);
+  const assets = new Set(['whats-new.html', 'whats-new.css', 'whats-new.js', 'sponsorship.js', 'i18n.js', 'i18n-runtime.js', 'config.js', 'telemetry-store.js', 'support.html', 'support.css', 'support.js', 'support-info.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js']);
   const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
   const fixtureScript = `
     (() => {

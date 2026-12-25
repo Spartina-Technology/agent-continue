@@ -50,7 +50,7 @@ function createFakeExtDir(dir, { version = '6.1.0', flavor = 'chromium', key = '
   return dir;
 }
 
-function makeExtensionReleaseJson(version = '6.4.0') {
+function makeExtensionReleaseJson(version = '6.5.0') {
   return {
     id: 620,
     tag_name: `v${version}`,
@@ -166,7 +166,7 @@ test('WS2 #2: cached tunnelClient probe avoids repeated spawnSync, fails closed 
     dataDir,
     host: '127.0.0.1',
     port: 0,
-    version: '6.4.0',
+    version: '6.5.0',
     tunnelMode: 'local',
     detectTransports: () => ({
       openai: { available: true, path: fakeBin },
@@ -184,7 +184,7 @@ test('WS2 #2: cached tunnelClient probe avoids repeated spawnSync, fails closed 
   });
   assert.equal(statusRes.status, 200);
   const status = await statusRes.json();
-  assert.equal(status.version, '6.4.0');
+  assert.equal(status.version, '6.5.0');
   assert.equal(typeof status.detectedTransports.openai, 'boolean');
   assert.equal(status.detectedTransports.openai, true);
   assert.deepEqual(status.officialProfile.tunnelClient, {
@@ -199,10 +199,10 @@ test('WS2 #2: cached tunnelClient probe avoids repeated spawnSync, fails closed 
   assert.match(status.dotPromptZh, /batch/);
 
   const uiHtml = await (await fetch(`http://127.0.0.1:${port}/ui`)).text();
-  assert.ok(uiHtml.includes('LOCAL CONSOLE · V6.4.0'));
-  assert.ok(uiHtml.includes('WINDOWS · V6.4.0'));
-  assert.ok(uiHtml.includes('"6.4.0"'));
-  assert.equal(uiHtml.includes('V6.1.0'), false, 'parameterized /ui must not retain hardcoded V6.1.0 when options.version is 6.4.0');
+  assert.ok(uiHtml.includes('LOCAL CONSOLE · V6.5.0'));
+  assert.ok(uiHtml.includes('WINDOWS · V6.5.0'));
+  assert.ok(uiHtml.includes('"6.5.0"'));
+  assert.equal(uiHtml.includes('V6.1.0'), false, 'parameterized /ui must not retain hardcoded V6.1.0 when options.version is 6.5.0');
 });
 
 test('WS2 #3: /ext/update-status (GET read-only vs POST mutex/cooldown/423/control), /ext/extension-update/apply, /api/extension-dir, /api/update-check, and upgradeBlockers', async t => {
@@ -230,7 +230,7 @@ test('WS2 #3: /ext/update-status (GET read-only vs POST mutex/cooldown/423/contr
     getTunnelClientStatus: () => ({ installed: true, version: '0.0.22', pinnedVersion: '0.0.22', outdated: false }),
     updateFetchImpl: async () => {
       fetchCount += 1;
-      return new Response(JSON.stringify(makeExtensionReleaseJson('6.4.0')), { status: 200 });
+      return new Response(JSON.stringify(makeExtensionReleaseJson('6.5.0')), { status: 200 });
     },
     applyExtensionUpdateToDir: async opts => {
       applyCallArgs = opts;
@@ -238,10 +238,10 @@ test('WS2 #3: /ext/update-status (GET read-only vs POST mutex/cooldown/423/contr
       if (releaseApplyGate) await releaseApplyGate;
       return {
         ok: true,
-        appliedVersion: '6.4.0',
+        appliedVersion: '6.5.0',
         previousVersion: '6.1.0',
         reloadRequired: true,
-        releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.4.0',
+        releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.5.0',
       };
     },
   });
@@ -302,7 +302,7 @@ test('WS2 #3: /ext/update-status (GET read-only vs POST mutex/cooldown/423/contr
   });
   assert.equal(forced1.status, 200);
   const forced1Body = await forced1.json();
-  assert.equal(forced1Body.extension.latestVersion, '6.4.0');
+  assert.equal(forced1Body.extension.latestVersion, '6.5.0');
   assert.equal(fetchCount, 1);
 
   const forced2 = await fetch(`${base}/ext/update-status`, {
@@ -394,7 +394,7 @@ test('WS2 #3: /ext/update-status (GET read-only vs POST mutex/cooldown/423/contr
   assert.equal(firstApplyRes.status, 200);
   const firstApplyBody = await firstApplyRes.json();
   assert.equal(firstApplyBody.ok, true);
-  assert.equal(firstApplyBody.appliedVersion, '6.4.0');
+  assert.equal(firstApplyBody.appliedVersion, '6.5.0');
   assert.equal(JSON.stringify(firstApplyBody).includes(rootDir), false);
   assert.equal(applyCallArgs.version, undefined, 'caller version must never be forwarded');
   assert.equal(applyCallArgs.targetDir, goodRegBody.targetDir, 'must use registered targetDir, ignoring caller targetDir');
@@ -445,7 +445,7 @@ test('WS2 #4: background.js 24h update alarm, host-permission/token gating, nume
   const state = { session: {}, local: {}, alarms: new Map() };
   let hostPermGranted = false;
   let manifestObj = {
-    version: '6.4.0',
+    version: '6.5.0',
     background: { service_worker: 'background.js', type: 'module' },
     optional_host_permissions: ['http://127.0.0.1:39140/*'],
   };
@@ -453,7 +453,7 @@ test('WS2 #4: background.js 24h update alarm, host-permission/token gating, nume
   let reloadCalled = 0;
   let mockUpdatePayload = {
     ok: true,
-    bridge: { currentVersion: '6.4.0', latestVersion: '6.10.0', lastResult: 'up-to-date' },
+    bridge: { currentVersion: '6.5.0', latestVersion: '6.10.0', lastResult: 'up-to-date' },
     extension: {
       latestVersion: '6.10.0',
       tagName: 'v6.10.0',
@@ -508,7 +508,7 @@ test('WS2 #4: background.js 24h update alarm, host-permission/token gating, nume
         return new Response(JSON.stringify({
           ok: true,
           appliedVersion: '6.10.0',
-          previousVersion: '6.4.0',
+          previousVersion: '6.5.0',
           reloadRequired: true,
           releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.10.0',
         }), { status: 200 });
@@ -575,7 +575,7 @@ test('WS2 #4: background.js 24h update alarm, host-permission/token gating, nume
     assert.equal(fetchCalls.length, 0, 'unpaired install must make zero fetches');
     assert.equal(state.alarms.has('ac-ext-update-check'), false);
 
-    // 3. Paired + permitted creates 1440-min alarm and checks via POST /ext/update-status with numeric semver (6.10.0 > 6.4.0!)
+    // 3. Paired + permitted creates 1440-min alarm and checks via POST /ext/update-status with numeric semver (6.10.0 > 6.5.0!)
     hostPermGranted = true;
     await chrome.storage.local.set({ acExtToken: 'tok_paired_1' });
     await new Promise(r => setTimeout(r, 30));
@@ -583,7 +583,7 @@ test('WS2 #4: background.js 24h update alarm, host-permission/token gating, nume
 
     const checkRes = await sendMsg({ type: 'CHECK_EXTENSION_UPDATE', force: true }, extSender);
     assert.equal(checkRes.ok, true);
-    assert.equal(checkRes.state.updateAvailable, true, 'numeric semver must recognize 6.10.0 > 6.4.0');
+    assert.equal(checkRes.state.updateAvailable, true, 'numeric semver must recognize 6.10.0 > 6.5.0');
     assert.equal(checkRes.state.canAutoApply, true);
     assert.equal(fetchCalls.some(c => c.url.endsWith('/ext/update-status') && c.method === 'POST'), true);
 
@@ -616,7 +616,7 @@ test('WS2 #4: background.js 24h update alarm, host-permission/token gating, nume
     assert.equal(state.local.acExtUpdateState.updateAvailable, false);
 
     // 7. CWS Store build (manifest.update_url present) suppresses unpacked apply & reload
-    manifestObj = { ...manifestObj, version: '6.4.0', update_url: 'https://clients2.google.com/service/update2/crx' };
+    manifestObj = { ...manifestObj, version: '6.5.0', update_url: 'https://clients2.google.com/service/update2/crx' };
     const storeCheck = await sendMsg({ type: 'CHECK_EXTENSION_UPDATE', force: true }, extSender);
     assert.equal(storeCheck.ok, true);
     assert.equal(storeCheck.state.storeManaged, true);
@@ -661,7 +661,7 @@ test('WS2 #5: Playwright UI E2E verifies popup #extUpdateBanner, connect pre-ins
     if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
     const extId = new URL(sw.url()).host;
 
-    // 1. Popup full view + narrow view: hidden-by-default banner, V6.4.0 tag, reactive acExtUpdateState, 0 CJK in EN, 0px overflow
+    // 1. Popup full view + narrow view: hidden-by-default banner, V6.5.0 tag, reactive acExtUpdateState, 0 CJK in EN, 0px overflow
     const popupPage = await context.newPage();
     const popupErrors = [];
     popupPage.on('pageerror', e => popupErrors.push(e.message));
@@ -670,7 +670,7 @@ test('WS2 #5: Playwright UI E2E verifies popup #extUpdateBanner, connect pre-ins
     await popupPage.goto(`chrome-extension://${extId}/popup.html?view=full`, { waitUntil: 'networkidle' });
     await popupPage.waitForSelector('#start', { timeout: 10000 });
 
-    assert.equal(await popupPage.locator('.hero-art-tag').textContent(), 'V6.4.0');
+    assert.equal(await popupPage.locator('.hero-art-tag').textContent(), 'V6.5.0');
     assert.equal(await popupPage.locator('#extUpdateBanner').isHidden(), true, '#extUpdateBanner must be hidden by default');
 
     // Inject update state into chrome.storage.local -> banner appears with Apply & reload
@@ -679,18 +679,18 @@ test('WS2 #5: Playwright UI E2E verifies popup #extUpdateBanner, connect pre-ins
         acExtUpdateState: {
           checkedAt: Date.now(),
           currentVersion: '6.1.0',
-          latestVersion: '6.4.0',
+          latestVersion: '6.5.0',
           updateAvailable: true,
           canAutoApply: true,
           storeManaged: false,
           reloadRequired: false,
-          releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.4.0',
+          releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.5.0',
         },
       });
     });
     await popupPage.waitForSelector('#extUpdateBanner:not([hidden])', { timeout: 5000 });
     assert.equal(await popupPage.locator('#extUpdateApplyBtn').isVisible(), true);
-    assert.equal(await popupPage.locator('#extUpdateVersion').textContent(), 'v6.4.0');
+    assert.equal(await popupPage.locator('#extUpdateVersion').textContent(), 'v6.5.0');
 
     for (const vp of [{ width: 1280, height: 820 }, { width: 380, height: 700 }]) {
       await popupPage.setViewportSize(vp);
@@ -735,13 +735,13 @@ test('WS2 #5: Playwright UI E2E verifies popup #extUpdateBanner, connect pre-ins
         acExtUpdateState: {
           checkedAt: Date.now(),
           currentVersion: '6.1.0',
-          latestVersion: '6.4.0',
-          appliedVersion: '6.4.0',
+          latestVersion: '6.5.0',
+          appliedVersion: '6.5.0',
           updateAvailable: true,
           canAutoApply: false,
           storeManaged: false,
           reloadRequired: true,
-          releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.4.0',
+          releaseUrl: 'https://github.com/Spartina-Technology/agent-continue/releases/tag/v6.5.0',
         },
       });
     });

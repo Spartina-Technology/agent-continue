@@ -33,9 +33,9 @@ test('the Store review source and both readmes point to the same current listing
 });
 
 for (const name of disclosureFiles) {
-  test(`${name} describes schema 7 without rewriting historical schema 3`, () => {
+  test(`${name} describes schema 8 without rewriting historical schema 3`, () => {
     const text = read(name);
-    assert.ok(/schema 7/i.test(text), `${name} must describe the current schema 7`);
+    assert.ok(/schema 8/i.test(text), `${name} must describe the current schema 8`);
     for (const line of text.split(/\r?\n/)) {
       if (/schema 3|version: 3/i.test(line)) {
         assert.match(line, /v2\.2\.[01]|historical/i, 'Schema 3 must be explicitly historical');
@@ -49,7 +49,7 @@ test('privacy disclosure names the actual default and opt-in report fields', () 
   for (const includeTimestamps of [false, true]) {
     const report = buildActivityExport({ logs: [{ at: 100, event: 'sent' }],
       extensionVersion: '3.0.0', now: 200, includeTimestamps });
-    assert.equal(report.version, 7);
+    assert.equal(report.version, 8);
     for (const key of [...Object.keys(report), ...Object.keys(report.logs[0])]) {
       assert.ok(policy.includes('`' + key + '`') || policy.includes('`logs[].' + key + '`'),
         `Undisclosed report field: ${key}`);

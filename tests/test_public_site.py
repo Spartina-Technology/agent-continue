@@ -123,7 +123,7 @@ class PublicSiteTests(unittest.TestCase):
         for heading in expected_headings:
             self.assertIn(heading, policy_text)
         for compliance_phrase in (
-            "Schema 7 fixed-field snapshots",
+            "Schema 8 fixed-field snapshots",
             "home/.claude-server-commander/claude_tool_call.log",
             "home/.claude-server-commander/tool-history.jsonl",
             "GitHub issues and their attachments are public.",

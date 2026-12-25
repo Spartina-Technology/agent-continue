@@ -103,7 +103,7 @@ function buildCoarseEnvironment(platform, language) {
   if (hasValidMajor) env.browserMajor = browserMajor;
   const w = Number(globalThis.innerWidth);
   if (Number.isFinite(w) && w > 0) {
-    env.viewportBucket = w < 520 ? 'xs' : w < 800 ? 'sm' : w < 1100 ? 'md' : w < 1440 ? 'lg' : 'xl';
+    env.viewportBucket = w < 640 ? 'xs' : w < 960 ? 'sm' : w < 1280 ? 'md' : w < 1680 ? 'lg' : 'xl';
   }
   const dpr = Number(globalThis.devicePixelRatio);
   if (Number.isFinite(dpr) && dpr > 0) {

@@ -20,7 +20,7 @@ const hostModule = new URL('../native/desktop-commander/device-native-host.mjs',
 const project = new URL('../', import.meta.url);
 const encode = value => JSON.stringify(value) + '\n';
 const exec = promisify(execFile);
-const workerDependencies = ['background.js', 'task-pool.js', 'bridge-origin.mjs', 'official-browser-recovery.js', 'config.js', 'adapter.js', 'editor-commit.js', 'delivery-diagnostics.js',
+const workerDependencies = ['background.js', 'task-pool.js', 'bridge-origin.mjs', 'official-browser-recovery.js', 'config.js', 'adapter.js', 'editor-commit.js', 'telemetry-store.js', 'delivery-diagnostics.js',
   'preset.js', 'i18n-runtime.js', 'current-account-setup.js', 'setup-handoff.js', 'admin-installation-pause.js', 'setup-controller.js'];
 const devicePageAssets = ['browser-wake.js', 'admin-browser.js', 'admin-control.js', 'devices.html', 'devices.css', 'devices.js', 'device-control.js', 'native-bridge-diagnostics.js', 'i18n.js',
   'setup-payload-audit.js'];

@@ -712,9 +712,11 @@ test('privacy fuzzing blocks prompts, URLs, emails, titles, tabIds, and getter t
   }
   assert.equal(trapHits, 0, 'Getter trap was executed!');
   assert.equal(exportedRel.timestampMode, 'relative-ms');
-  assert.equal(exportedRel.perfTimeline[0][0], 5); // dtSec = (baseAt + 5000 - baseAt) / 1000
-  assert.equal(exportedRel.swTimeline[0][0], 10);
-  assert.equal(exportedRel.memoryEvents[0][0], 15);
+  const expectedHourOrigin = Math.floor(baseAt / 3_600_000) * 3_600_000;
+  const hourLeadSec = Math.round((baseAt - expectedHourOrigin) / 1000);
+  assert.equal(exportedRel.perfTimeline[0][0], hourLeadSec + 5); // dtSec from earliest origin (perfHourly bucket)
+  assert.equal(exportedRel.swTimeline[0][0], hourLeadSec + 10);
+  assert.equal(exportedRel.memoryEvents[0][0], hourLeadSec + 15);
   assert.equal(exportedRel.perfHourly[0][0], 0);
   assert.equal(Object.hasOwn(exportedRel.telemetryMeta, 'swStartedAt'), false);
   assert.equal(exportedRel.telemetryMeta.swUptimeMs, 60_000);

@@ -98,7 +98,7 @@ test('Real Chromium MV3 extension with host_permissions succeeds on POST /ext/* 
     assert.equal(pageResult.logsPost, 200);
     assert.equal(pageResult.helloGet, 200);
     assert.equal(pageResult.statusGet, 200);
-    assert.equal(pageResult.statusVersion, '6.4.0');
+    assert.equal(pageResult.statusVersion, '6.5.0');
 
     // Service Worker context with host_permissions must also work cleanly on POST and legacy GET
     const swResult = await sw.evaluate(async ({ baseUrl, code }) => {

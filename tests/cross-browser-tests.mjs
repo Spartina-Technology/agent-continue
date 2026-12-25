@@ -20,7 +20,7 @@ const playwright = process.env.PLAYWRIGHT_MODULE_PATH
 const resources = new Set([
   'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
   'static-locale.js', 'i18n.js', 'i18n-html.js', 'i18n-popup.js', 'i18n-runtime.js',
-  'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js',
+  'telemetry-store.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js',
   'popup-device-status.js',
 ]);
 

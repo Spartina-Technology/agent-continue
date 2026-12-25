@@ -2506,7 +2506,7 @@ describe('AC-7: Decoupled incidentLogs queue, coalesced logs writes, and hidden-
     }
   });
 
-  test('AC-7.2: Burst of 10 queued events coalesces into <= 200 entries with fewer logs writes, and failing logs write counts per-entry writeFailures', async () => {
+  test('AC-7.2: Burst of 10 queued events coalesces into <= 500 entries with fewer logs writes, and failing logs write counts per-entry writeFailures', async () => {
     const distinctActions = [
       'status', 'disconnect-and-pause', 'reconnect', 'repair-saved-connection', 'runtime-status',
       'official-tunnel-status', 'official-tunnel-doctor', 'official-runtime-adopt', 'official-runtime-repair', 'official-runtime-revoke',
@@ -2523,9 +2523,9 @@ describe('AC-7: Decoupled incidentLogs queue, coalesced logs writes, and hidden-
       },
     });
 
-    // Part A: Coalescing into <= 200 entries with fewer storage.local.set({ logs }) writes
+    // Part A: Coalescing into <= 500 entries with fewer storage.local.set({ logs }) writes
     {
-      const seededLogs = Array.from({ length: 196 }, (_, i) => ({
+      const seededLogs = Array.from({ length: 496 }, (_, i) => ({
         at: 1000 + i,
         event: 'paused',
         message: `seed-${i}`,
@@ -2552,10 +2552,10 @@ describe('AC-7: Decoupled incidentLogs queue, coalesced logs writes, and hidden-
         await startPromise;
         const replies = await Promise.all(queued);
         assert.ok(replies.every(r => r.ok === true && !r.deduped), `all 10 events should be accepted: ${JSON.stringify(replies)}`);
-        await until(() => h.state.local.logs?.length === 200 && logSetCalls >= 2, 'coalesced batch written');
+        await until(() => h.state.local.logs?.length === 500 && logSetCalls >= 2, 'coalesced batch written');
         await delay(20);
 
-        assert.equal(h.state.local.logs.length, 200, 'logs must remain bounded at <= 200 entries');
+        assert.equal(h.state.local.logs.length, 500, 'logs must remain bounded at <= 500 entries');
         assert.ok(logSetCalls <= 3, `expected coalesced writes (<= 3 for 1 + 10 events), got ${logSetCalls}`);
       } finally {
         firstWriteGate.resolve();

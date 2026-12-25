@@ -50,7 +50,7 @@ const mkTask = (overrides = {}) => ({
   ...overrides,
 });
 
-test('constants match v6.4.0 spec and module is pure (no chrome global dependency)', () => {
+test('constants match v6.5.0 spec and module is pure (no chrome global dependency)', () => {
   assert.equal(MAX_PARALLEL_TASKS, 8);
   assert.equal(MAX_CONCURRENT_DISPATCH, 3);
   assert.equal(ORIGIN_STAGGER_MS, 1200);

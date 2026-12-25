@@ -37,7 +37,7 @@ const priorityNotices = {
 const original = { ...structuredClone(DEFAULT_CONFIG), prompt: 'SYNTHETIC-PRIVATE-PROMPT\n  Preserve these spaces.\n', intervalMinutes: 20,
   queue: [{ name: '合成队列 A', text: 'SYNTHETIC-QUEUE-A' }, { name: '合成队列 B', text: 'SYNTHETIC-QUEUE-B' }] };
 const resources = new Set(['popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
-  'static-locale.js', 'i18n.js', 'i18n-html.js', 'i18n-popup.js', 'i18n-runtime.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js',
+  'static-locale.js', 'i18n.js', 'i18n-html.js', 'i18n-popup.js', 'i18n-runtime.js', 'telemetry-store.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js',
   'popup-device-status.js', 'connect.html', 'connect.js', 'connect.css']);
 
 async function createPage({ full = false, enabled = false, uiLanguage, fixture = original, title = 'Your dot', statusText = '合成测试任务。', initialTarget = 41, initialTargetUrl = 'https://chatgpt.com/dots/home', availableTargets = null, localHealth = null, sessionHealth = null, healthReadMode = null, configUnavailable = false, grantBridge = false } = {}) {
@@ -1539,7 +1539,7 @@ try {
     assert.doesNotMatch(updatedSummary, /Recorded dispatch attempts: 0/);
     const download = page.waitForEvent('download'); await page.locator('#exportLogs').click(); await download;
     const report = await page.evaluate(async () => JSON.parse(await __uiMock.exports.at(-1).text()));
-    assert.equal(report.version, 7); assert.equal(report.deliveries[0].counters.modelWrites, 1);
+    assert.equal(report.version, 8); assert.equal(report.deliveries[0].counters.modelWrites, 1);
     assert.equal(report.deliveries[0].counters.preSubmitTransportBackoffs, 3);
     assert.equal(report.deliveries[0].timings.maxPreSubmitTransportBackoffMs, 600);
     assert.equal(report.deliveries[0].startedAt, undefined);

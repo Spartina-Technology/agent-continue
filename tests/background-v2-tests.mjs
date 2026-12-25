@@ -706,7 +706,7 @@ await scenario('A stale, closed, or navigating pinned target cannot be probed or
       config: { prompt: 'SYNTHETIC_REPLACEMENT', startImmediately: true } })).ok, false);
     assert.equal(h.state.session.job.id, old.id);
     assert.equal(h.state.session.job.enabled, true);
-    assert.equal(h.state.alarms.size, 1);
+    assert.equal(h.state.alarms.size, 2);
     assert.equal(h.state.injections.length, before);
   }
   await h.message({ type: 'PAUSE' });
@@ -750,7 +750,7 @@ await scenario('A pinned target that navigates during its probe leaves the exist
   assert.equal(response.ok, false);
   assert.equal(h.state.session.job.id, old.id);
   assert.equal(h.state.session.job.enabled, true);
-  assert.equal(h.state.alarms.size, 1);
+  assert.equal(h.state.alarms.size, 2);
   assert.equal(h.sends().length, 0);
   await h.message({ type: 'PAUSE' });
 });
@@ -893,7 +893,7 @@ await scenario('A sender without extension identity cannot control Start or Paus
   await h.start({ prompt: 'SYNTHETIC_AUTHORIZED_JOB' });
   assert.equal((await h.message({ type: 'PAUSE' }, foreign)).ok, false);
   assert.equal(h.state.session.job.enabled, true);
-  assert.equal(h.state.alarms.size, 1);
+  assert.equal(h.state.alarms.size, 2);
   await h.message({ type: 'PAUSE' });
 });
 
@@ -978,7 +978,7 @@ for (const operation of ['START', 'RESUME']) await scenario(`${operation} restar
   const restored = await harness(committed);
   assert.equal(restored.state.session.job?.enabled, true, 'a matching durable write committed the activation');
   assert.equal(restored.state.session.job?.runId, committed.local.resumeJob.runId);
-  assert.equal(restored.state.alarms.size, 1);
+  assert.equal(restored.state.alarms.size, 2);
   assert.equal(restored.sends().length, 0);
   await restored.message({ type: 'PAUSE' });
 });
@@ -3677,19 +3677,19 @@ await scenario('Twenty seconds without page evidence does not report send-not-re
     const before = copy(h.state.session.job);
     assert.equal(before.phase, 'sending');
     assert.equal(before.sentCount, 0);
-    Date.now = () => before.lastRunAt + 20_001;
+    Date.now = () => before.lastRunAt + 60_001;
     clearTimeout(watchdogTimer);
     watchdog();
     await until(() => h.state.local.logs?.some(entry => entry.event === 'busy'), 'waiting activity');
     await until(() => h.state.session.job.runDeadline > before.runDeadline, 'renewed waiting lease');
     waiting = copy(h.state.local.logs.findLast(entry => entry.event === 'busy'));
     observedJob = copy(h.state.session.job);
-    assert.equal(waiting.diagnostic.durationMs, 20_001);
+    assert.equal(waiting.diagnostic.durationMs, 60_001);
     assert.equal(observedJob.enabled, true);
     assert.equal(observedJob.phase, 'sending');
     assert.equal(observedJob.sentCount, 0);
     assert.equal(h.sends().length, 1);
-    assert.equal(waiting.diagnostic.code, 'adapter-result', 'Waiting alone does not establish that the send control is not ready');
+    assert.equal(waiting.diagnostic.code, 'lease-waiting', 'Waiting alone reports lease-waiting, not send-not-ready');
     assert.ok(Number.isSafeInteger(waiting.diagnostic.sequence));
     pending.resolve({ status: 'sent' });
     await sending;
@@ -4777,12 +4777,12 @@ await scenario('Clear during diagnostic allocation fences the old delivery witho
 });
 await scenario('Rolling diagnostics count evictions once and clear the aggregate', async () => {
   const h = await harness(); await h.start();
-  for (let n = 1; n <= 21; n++) {
+  for (let n = 1; n <= 61; n++) {
     assert.equal((await h.message({ type: 'SEND_NOW' })).job.sentCount, n);
     await until(() => h.state.local.deliveryDiagnostics?.at(-1)?.sequence === n &&
       h.state.local.deliveryDiagnostics.at(-1).state === 'sent');
   }
-  assert.equal(h.state.local.deliveryDiagnostics.length, 20);
+  assert.equal(h.state.local.deliveryDiagnostics.length, 60);
   assert.equal(h.state.local.deliveryEvictions.sent, 1);
   assert.equal((await h.message({type:'CLEAR_LOGS'})).ok, true);
   await until(() => !Object.hasOwn(h.state.local, 'deliveryEvictions'));
@@ -6125,7 +6125,10 @@ await scenario('revokedRuns and exceptionDedupMap stay bounded', async () => {
   const source = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
   const revokedSnippet = source.match(/const revokedRuns = new Set\(\);[\s\S]*?\r?\n\}/)?.[0];
   assert.ok(revokedSnippet, 'addRevokedRun helper must exist in background.js');
-  const revokedCtx = vm.runInNewContext(`${revokedSnippet}\n({ revokedRuns, addRevokedRun })`, {});
+  const revokedCtx = vm.runInNewContext(`${revokedSnippet}\n({ revokedRuns, addRevokedRun })`, {
+    bumpTaskStateEpoch() {},
+    runPermitCache: new Map(),
+  });
   for (let i = 0; i < 256; i++) revokedCtx.addRevokedRun(`run-${i}`);
   assert.equal(revokedCtx.revokedRuns.size, 256);
   revokedCtx.addRevokedRun('run-256');
@@ -6151,24 +6154,30 @@ await scenario('revokedRuns and exceptionDedupMap stay bounded', async () => {
   assert.equal(dedupCtx.exceptionDedupMap.has('k-159'), true);
 });
 
-await scenario('PAGE_PERF_SAMPLE retains optional heapUsedMb and heapPeakMb and omits absent or invalid values', async () => {
+await scenario('PAGE_PERF_SAMPLE retains optional heapUsedMb and heapPeakMb without rewriting session job', async () => {
   const h = await harness();
   await h.start();
   const base = { type: 'PAGE_PERF_SAMPLE', longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 };
   assert.equal((await h.message(base, h.sender())).ok, true);
-  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 });
-  assert.equal(Object.hasOwn(h.state.session.job.pagePerf, 'heapUsedMb'), false);
-  assert.equal(Object.hasOwn(h.state.session.job.pagePerf, 'heapPeakMb'), false);
+  assert.equal(Object.hasOwn(h.state.session.job, 'pagePerf'), false, 'PAGE_PERF_SAMPLE must not call setJob()');
+  let summary = (await h.message({ type: 'GET_TELEMETRY_SUMMARY' })).summary;
+  assert.deepEqual(summary.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 });
+  assert.equal(Object.hasOwn(summary.pagePerf, 'heapUsedMb'), false);
+  assert.equal(Object.hasOwn(summary.pagePerf, 'heapPeakMb'), false);
+  assert.deepEqual(h.state.local.perfLatestSummary?.sample, summary.pagePerf);
 
   assert.equal((await h.message({ ...base, heapUsedMb: 128, heapPeakMb: 256, extra: 'DROP' }, h.sender())).ok, true);
-  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 128, heapPeakMb: 256 });
-  assert.equal(Object.hasOwn(h.state.session.job.pagePerf, 'extra'), false);
+  summary = (await h.message({ type: 'GET_TELEMETRY_SUMMARY' })).summary;
+  assert.deepEqual(summary.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 128, heapPeakMb: 256 });
+  assert.equal(Object.hasOwn(summary.pagePerf, 'extra'), false);
 
   assert.equal((await h.message({ ...base, heapUsedMb: -5, heapPeakMb: 12.5 }, h.sender())).ok, true);
-  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 });
+  summary = (await h.message({ type: 'GET_TELEMETRY_SUMMARY' })).summary;
+  assert.deepEqual(summary.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12 });
 
   assert.equal((await h.message({ ...base, heapUsedMb: 9_999_999, heapPeakMb: 0 }, h.sender())).ok, true);
-  assert.deepEqual(h.state.session.job.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 1_000_000, heapPeakMb: 0 });
+  summary = (await h.message({ type: 'GET_TELEMETRY_SUMMARY' })).summary;
+  assert.deepEqual(summary.pagePerf, { longTasks: 2, maxLongTaskMs: 80, scanCount: 10, scanMsMax: 15, scanMsP95: 12, heapUsedMb: 1_000_000, heapPeakMb: 0 });
   await h.message({ type: 'PAUSE' });
 });
 

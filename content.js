@@ -225,6 +225,7 @@
       heapUsedMb,
       heapTotalMb,
       heapLimitMb,
+      heapPeakMb: perfHeapPeakMb > 0 ? Math.round(perfHeapPeakMb) : null,
       domNodes: countByTag('*'),
       turns: safeDomCount(() => typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
         ? document.querySelectorAll(getTurnBoundarySelector()).length

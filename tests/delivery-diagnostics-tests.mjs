@@ -456,16 +456,16 @@ test('invalid update patches cannot inject identity, history, enums or nested te
   assert.equal(updateDeliveryTrace(null, patch, now), null);
 });
 
-test('v7 export retains the latest 20 valid snapshots with coverage and default health', () => {
-  const deliveries = Array.from({ length: 25 }, (_, n) => createDeliveryTrace(n + 1, now + n));
+test('v8 export retains the latest 60 valid snapshots with coverage and default health', () => {
+  const deliveries = Array.from({ length: 65 }, (_, n) => createDeliveryTrace(n + 1, now + n));
   deliveries.push({ sequence: secret }, null);
   const before = structuredClone(deliveries);
   const output = exportActivity({ deliveries });
-  assert.equal(output.version, 7);
-  assert.equal(output.deliveries.length, 20);
+  assert.equal(output.version, 8);
+  assert.equal(output.deliveries.length, 60);
   assert.equal(output.deliveries[0].sequence, 6);
-  assert.equal(output.deliveries.at(-1).sequence, 25);
-  assert.deepEqual(output.coverage, { logs: { retained: 0, omitted: 0 }, deliveries: { retained: 20, omitted: 7, activeSnapshots: 20 },
+  assert.equal(output.deliveries.at(-1).sequence, 65);
+  assert.deepEqual(output.coverage, { logs: { retained: 0, omitted: 0 }, deliveries: { retained: 60, omitted: 7, activeSnapshots: 60 },
     deliveryWindow: { omittedScope: 'export-input-only', atRetentionLimit: true, summarySentEvents: null,
       retainedSentSnapshots: 0, retainedConfirmedSnapshots: 0, historyCoverage: 'unverified' } });
   assert.deepEqual(output.diagnosticsHealth, { writeFailures: 0, persistence: 'unknown' });
@@ -486,14 +486,14 @@ test('snapshot rotation preserves manual and automatic receipt semantics', () =>
 });
 
 test('zero export omissions cannot imply complete history after trace rotation', () => {
-  const deliveries = Array.from({ length: 20 }, (_, n) => updateDeliveryTrace(
+  const deliveries = Array.from({ length: 60 }, (_, n) => updateDeliveryTrace(
     createDeliveryTrace(n + 1, now - 1), {state:'sent', stage:'receipt', reason:'receipt-confirmed'}, now));
   const activityStats = { totalLogged: 148, countsByEvent: { sent: 130 }, firstEventAt: now - 1, lastEventAt: now };
   const {coverage} = exportActivity({deliveries, activityStats});
   assert.equal(coverage.deliveries.omitted, 0);
   assert.deepEqual(coverage.deliveryWindow, { omittedScope:'export-input-only', atRetentionLimit:true,
-    summarySentEvents:130, retainedSentSnapshots:20, retainedConfirmedSnapshots:20, historyCoverage:'insufficient-snapshots' });
-  activityStats.countsByEvent.sent = 20;
+    summarySentEvents:130, retainedSentSnapshots:60, retainedConfirmedSnapshots:60, historyCoverage:'insufficient-snapshots' });
+  activityStats.countsByEvent.sent = 60;
   assert.equal(exportActivity({deliveries, activityStats}).coverage.deliveryWindow.historyCoverage, 'unverified');
 });
 

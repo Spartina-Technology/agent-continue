@@ -33,9 +33,9 @@ test('support export contains version and bounded typed event metadata, not raw 
   const value = await build([{ at: now - 1000, event: 'unconfirmed', message: secret,
     diagnostic: { code: 'execution-exception', durationMs: 123, stack: secret }, prompt: secret, url: secret }]);
   assert.deepEqual(value, {
-    format: 'agent-continue-activity', version: 7, extensionVersion: '2.1.0',
+    format: 'agent-continue-activity', version: 8, extensionVersion: '2.1.0',
     timestampMode: 'relative-ms', excludedEntries: 0,
-    retention: { logs: 200, deliveries: 20, incidentLogs: 200, incidentDeliveries: 20 },
+    retention: { logs: 500, deliveries: 60, incidentLogs: 300, incidentDeliveries: 60 },
     logs: [{ elapsedMs: 0, event: 'unconfirmed', diagnostic: { code: 'execution-exception', durationMs: 123 } }],
     deliveries: [], coverage: { logs: { retained: 1, omitted: 0 }, deliveries: { retained: 0, omitted: 0, activeSnapshots: 0 },
       deliveryWindow: { omittedScope: 'export-input-only', atRetentionLimit: false, summarySentEvents: null,
@@ -67,7 +67,7 @@ test('native bridge operation diagnostics survive schema 7 export without privat
       outcome: 'observed', reason: 'observed', durationMs: 23, requestId: 'adopt-1', operationId: 'adopt-1',
       operationAction: 'adopt', operationStatus: 'not-executed', officialState: state,
       path: secret, apiKey: secret } }]);
-  assert.equal(value.version, 7);
+  assert.equal(value.version, 8);
   assert.deepEqual(value.logs[0].diagnostic, { code: 'native-bridge', action: 'official-runtime-adopt',
     host: 'device-control', outcome: 'observed', reason: 'observed', durationMs: 23,
     requestId: 'adopt-1', operationId: 'adopt-1', operationAction: 'adopt',
@@ -200,13 +200,13 @@ test('execution progress export keeps only fixed stages, channels and bounded in
   assert.equal(JSON.stringify(value).includes(secret), false);
 });
 
-test('exports cap processing at the latest 200 local entries and do not mutate storage inputs', async () => {
-  const input = Array.from({ length: 250 }, (_, n) => ({ at: now + n, event: 'sent', message: secret }));
+test('exports cap processing at the latest 500 local entries and do not mutate storage inputs', async () => {
+  const input = Array.from({ length: 550 }, (_, n) => ({ at: now + n, event: 'sent', message: secret }));
   const before = structuredClone(input);
   const value = await build(input);
-  assert.equal(value.logs.length, 200);
+  assert.equal(value.logs.length, 500);
   assert.equal(value.logs[0].elapsedMs, 0);
-  assert.equal(value.logs[199].elapsedMs, 199);
+  assert.equal(value.logs[499].elapsedMs, 499);
   assert.equal(value.excludedEntries, 50);
   assert.deepEqual(input, before);
 });
@@ -381,7 +381,7 @@ test('Support shows the packaged preview identity without changing diagnostic ve
 test('developer log panel loads a bounded summary and filters fixed diagnostic fields', async () => {
   const page = await supportPage();
   assert.match(page.node('developer-log-summary').textContent, /"retention"/);
-  assert.match(page.node('developer-log-summary').textContent, /"logs": 200/);
+  assert.match(page.node('developer-log-summary').textContent, /"logs": 500/);
   assert.match(page.node('developer-log-preview').textContent, /"event": "sent"/);
   page.state.logs = [
     { at: now, event: 'sent' },
@@ -537,7 +537,7 @@ test('bridge-heal event and all 6 bridge-* diagnostic codes export cleanly via b
     diagnostic: { code, trigger: 'alarm' },
   }));
   const report = buildActivityExport({ logs, extensionVersion: '5.0.2', now: 2000 });
-  assert.equal(report.version, 7);
+  assert.equal(report.version, 8);
   assert.equal(report.logs.length, bridgeCodes.length);
   for (let i = 0; i < bridgeCodes.length; i++) {
     assert.equal(report.logs[i].event, 'bridge-heal');

@@ -21,7 +21,7 @@ function writerHarness(logs=[]) {
     async set(value){state.logs=copy(value.logs);},
   }}};
   return {state,write:runInNewContext(`${readSource}\n${writerSource}\nlogEvent`,{
-    chrome,activityEpoch:0,activityDiscardPrevious:false,activityStorageWrite:Promise.resolve(),
+    chrome,activityEpoch:0,activityDiscardPrevious:false,activityStorageWrite:Promise.resolve(),LOG_LIMIT:500,LOG_MESSAGE_MAX_CHARS:240,
   })};
 }
 let importId=0;
@@ -137,7 +137,7 @@ if (process.env.PREVIOUS_EXTENSION_ROOT) {
       assert.equal(next.enabled, job.enabled);
       assert.equal(next.unknownCount, mode === 'unknown' ? 1 : 0);
       assert.deepEqual(next.promptDelivery, job.promptDelivery);
-      assert.equal(h.state.alarms.size, mode === 'idle' ? 1 : 0);
+      assert.equal(h.state.alarms.size, mode === 'idle' ? 2 : 0);
       if (mode === 'unknown') assert.equal((await h.message({type:'SEND_NOW'})).ok, false);
       assert.equal(h.state.injections.length, 0);
     });
@@ -150,7 +150,7 @@ await scenario('Starting schedules the first send after the interval',async()=>{
   assert.ok(job.nextAt>=now+30*60_000);
   assert.equal(h.state.injections.filter(x=>x.args[0].mode==='send').length,0);
   assert.equal(h.state.tab.autoDiscardable,false);
-  assert.ok(h.state.alarms.size===1);
+  assert.ok(h.state.alarms.has('agent-continue-heartbeat') && h.state.alarms.has('ac-telemetry-keepwarm'));
   await h.message({type:'PAUSE'});
   assert.equal(h.state.tab.autoDiscardable,true);
   assert.equal(h.state.alarms.size,0);
@@ -840,7 +840,7 @@ await scenario('Read-only busy reply checks may be scheduled again without any s
     await until(()=>checks===1 && h.state.session.job.phase==='idle');
     assert.equal(h.state.session.job.enabled,true);
     assert.ok(h.state.session.job.nextAt>Date.now());
-    assert.equal(h.state.alarms.size,1);
+    assert.equal(h.state.alarms.size,2);
     h.state.session.job.nextAt=Date.now()-1;
     h.chrome.alarms.onAlarm.emit({name:'agent-continue-heartbeat'});
     await until(()=>checks===2 && h.state.session.job.phase==='idle');
@@ -1012,7 +1012,7 @@ await scenario('An idle worker restart restores the alarm and preserves the next
   const h=await harness({session:snapshot,tab:{autoDiscardable:false}});
   assert.equal(h.state.session.job.enabled,true);
   assert.equal(h.state.session.job.nextAt,snapshot.job.nextAt);
-  assert.equal(h.state.alarms.size,1);
+  assert.equal(h.state.alarms.size,2);
   assert.equal(h.state.injections.length,0);
   await h.message({type:'PAUSE'});
 });
@@ -1124,9 +1124,9 @@ await scenario('Log writer replaces non-array persisted logs with a valid record
     assert.ok(Number.isFinite(h.state.logs[0].at));
   }
 });
-await scenario('Log writer filters malformed rows before keeping the newest 199 valid records',async()=>{
+await scenario('Log writer filters malformed rows before keeping the newest 499 valid records',async()=>{
   const at=1700000000000;
-  const valid=Array.from({length:205},(_,index)=>({at:at+index,event:'busy',message:`Synthetic row ${index}`}));
+  const valid=Array.from({length:505},(_,index)=>({at:at+index,event:'busy',message:`Synthetic row ${index}`}));
   const malformed=[null,undefined,true,42,'bad row',[],{},
     {at:NaN,event:'busy',message:'Invalid time'},
     {at:Infinity,event:'busy',message:'Invalid time'},
@@ -1139,8 +1139,8 @@ await scenario('Log writer filters malformed rows before keeping the newest 199 
     {at,event:'busy',message:{nested:'SYNTHETIC_PRIVATE_SENTINEL'}}];
   const h=writerHarness([...valid,...malformed]);
   await h.write('sent','Synthetic send confirmed.');
-  assert.equal(h.state.logs.length,200);
-  assert.deepEqual(h.state.logs.slice(0,-1),valid.slice(-199));
+  assert.equal(h.state.logs.length,500);
+  assert.deepEqual(h.state.logs.slice(0,-1),valid.slice(-499));
   assert.equal(h.state.logs.at(-1).event,'sent');
   assert.equal(h.state.logs.at(-1).message,'Synthetic send confirmed.');
   assert.doesNotMatch(JSON.stringify(h.state.logs),/SYNTHETIC_PRIVATE_SENTINEL/);
@@ -1638,22 +1638,22 @@ await scenario('syncAlarm realigns early and overdue 1-minute retries to job.nex
 });
 
 await scenario('slow successful deliveries cannot evict all blocked evidence across startup and new writes', async () => {
-  const incidentDeliveries = Array.from({ length: 36 }, (_, i) => ({
+  const incidentDeliveries = Array.from({ length: 76 }, (_, i) => ({
     sequence: i + 1, startedAt: 100 + i, updatedAt: 101 + i,
-    state: i < 12 ? 'blocked' : 'sent', reason: i < 12 ? 'composer-unavailable' : 'receipt-confirmed',
+    state: i < 32 ? 'blocked' : 'sent', reason: i < 32 ? 'composer-unavailable' : 'receipt-confirmed',
     stage: 'dispatch', resultChannel: 'execute-script', counters: { slowChunks: 1 }, timings: {}, history: [],
   }));
   const h = await harness({ local: { incidentDeliveries } });
-  await until(() => h.state.local.incidentDeliveries.length === 20);
+  await until(() => h.state.local.incidentDeliveries.length === 60);
   assert.deepEqual(Array.from(h.state.local.incidentDeliveries, x => x.sequence),
-    [3,4,5,6,7,8,9,10,11,12,27,28,29,30,31,32,33,34,35,36]);
+    [...Array.from({ length: 30 }, (_, i) => i + 3), ...Array.from({ length: 30 }, (_, i) => i + 47)]);
   await h.start({ intervalMinutes: 10 });
   h.pageResult = async () => ({ status: 'sent', assistantToken: 'a-1', assistantCount: 1,
     diagnosticProgress: { counters: { slowChunks: 1 } } });
   await h.message({ type: 'SEND_NOW' });
-  await until(() => h.state.local.incidentDeliveries.at(-1).startedAt > 135);
-  assert.equal(h.state.local.incidentDeliveries.length, 20);
-  assert.equal(h.state.local.incidentDeliveries.filter(x => x.state === 'blocked').length, 10);
+  await until(() => h.state.local.incidentDeliveries.at(-1).startedAt > 175);
+  assert.equal(h.state.local.incidentDeliveries.length, 60);
+  assert.equal(h.state.local.incidentDeliveries.filter(x => x.state === 'blocked').length, 30);
   await h.message({ type: 'PAUSE' });
 });
 
@@ -1780,7 +1780,7 @@ await scenario('persistDeliveryTrace preserves historical incidents across reset
   const h = await harness({
     local: { deliveryDiagnostics: [], incidentDeliveries: [historical] },
     beforeStorageRemove: async (key, _st, areaName) => {
-      if (areaName === 'local' && failRemoveOnce) {
+      if (areaName === 'local' && failRemoveOnce && (key === 'incidentDeliveries' || (Array.isArray(key) && key.includes('incidentDeliveries')))) {
         failRemoveOnce = false;
         throw new Error('mock remove error');
       }

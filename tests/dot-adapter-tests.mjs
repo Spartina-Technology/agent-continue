@@ -2765,7 +2765,7 @@ try {
         assert.equal(outcome.status, 'cancelled', JSON.stringify(outcome));
       } else {
         assert.equal(outcome.status, 'blocked', JSON.stringify(outcome));
-        assert.equal(outcome.diagnosticCode, 'composer-unavailable');
+        assert.equal(outcome.diagnosticCode, 'wait-deadline-expired');
       }
       assert.notEqual(outcome.status, 'error');
       assert.notEqual(outcome.diagnosticCode, 'commit-error');

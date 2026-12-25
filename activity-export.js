@@ -321,6 +321,7 @@ export function buildActivityExport(options = {}) {
     ...(incDelResult ? incDelResult.retained.map(entry => entry.startedAt) : []),
     ...perfTimeline.map(row => row[0]),
     ...swTimeline.map(row => row[0]),
+    ...perfHourly.map(row => row[0]),
     ...memoryEvents.map(row => row[0]),
   ];
   for (const at of allTimes) {

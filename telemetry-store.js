@@ -615,9 +615,10 @@ export function updatePerfHourly(buckets, now = Date.now(), patch = {}) {
       if (bucket[3] === null) {
         bucket[3] = heapUsedMb;
       } else {
+        // Bounded incremental running mean (not exact median) to keep hourly buckets O(1) memory.
         const denom = Math.max(2, bucket[1]);
-        const nextP50 = Math.round(bucket[3] + (heapUsedMb - bucket[3]) / denom);
-        bucket[3] = Math.min(bucket[4], Math.max(bucket[2], nextP50));
+        const nextMean = Math.round(bucket[3] + (heapUsedMb - bucket[3]) / denom);
+        bucket[3] = Math.min(bucket[4], Math.max(bucket[2], nextMean));
       }
     }
     if (domNodes !== null) {
