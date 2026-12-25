@@ -170,6 +170,7 @@ export function editorCommit(args) {
           timings: { modelWriteMs: 0, maxModelWriteMs: 0 } };
         states.set(args.receiptBoundaryToken, receiptState);
         createdReceiptState = true;
+        scheduleExpiryCleanup(states, args.receiptBoundaryToken, receiptState);
       }
       const prevDeadline = receiptState.deadline;
       receiptState.deadline = Math.max(receiptState.deadline, args.deadline);
@@ -403,7 +404,7 @@ export function editorCommit(args) {
         receiptStates?.delete(args.receiptBoundaryToken);
       }
       observations.modelCommitKind = 'unsupported';
-      return result('unsupported-view', { modelCommitKind: 'unsupported' });
+      return result('unsupported-view', { modelCommitKind: 'unsupported', reasonDetail: 'no-prosemirror-view' });
     }
     const { view } = resolvedView;
     observations.modelCommitKind = resolvedView.kind;

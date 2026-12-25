@@ -1307,7 +1307,13 @@ function initConnectPage() {
     });
   }
 
+  const bannerResizeObservers = [];
+
   function mountAssistantBanners() {
+    while (bannerResizeObservers.length) {
+      const entry = bannerResizeObservers.pop();
+      try { entry.observer.disconnect(); } catch {}
+    }
     const GLYPHS = ' .·:-=+*#';
     const reduceMotion = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
     document.querySelectorAll('.tab-btn.banner').forEach((banner, idx) => {
@@ -1413,7 +1419,9 @@ function initConnectPage() {
       banner.addEventListener('focus', () => activate(true));
       banner.addEventListener('blur', () => activate(false));
       if (typeof ResizeObserver !== 'undefined') {
-        new ResizeObserver(() => { measure(); draw(); }).observe(art);
+        const observer = new ResizeObserver(() => { measure(); draw(); });
+        observer.observe(art);
+        bannerResizeObservers.push({ observer, art, measure, draw });
       }
       measure();
       draw();
@@ -3480,10 +3488,20 @@ function initConnectPage() {
     diagFlight = null;
     clearPollingTimer();
     syncDiagnosticPolling();
+    for (const entry of bannerResizeObservers) {
+      try { entry.observer.disconnect(); } catch {}
+    }
   });
   window.addEventListener('pageshow', event => {
     if (!event.persisted || !pageSuspended) return;
     pageSuspended = false;
+    for (const entry of bannerResizeObservers) {
+      try {
+        entry.observer.observe(entry.art);
+        entry.measure();
+        entry.draw();
+      } catch {}
+    }
     if (lastStatus) renderState();
     if (pollingRequested) startPolling();
     syncDiagnosticPolling();
