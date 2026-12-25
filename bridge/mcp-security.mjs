@@ -76,15 +76,19 @@ const SENSITIVE_PATH_PATTERNS = [
   /(?:^|[\\/])\.git-credentials$/i,
   /(?:^|[\\/])google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
   /(?:^|[\\/])microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies|local state)$/i,
-  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
+  /(?:^|[\\/])agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|browser-policy-state\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|browser-policy\.lock(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|browser-policy-backups(?:[\\/].*)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock|\.idem-[a-f0-9]{24}\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/].*)?)$/i,
   /(?:^|[\\/])upstream-mcps\.json$/i,
   /(?:^|[\\/])bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
   /(?:^|[\\/])extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
   /(?:^|[\\/])auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
+  /(?:^|[\\/])browser-policy-state\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
+  /(?:^|[\\/])browser-policy\.lock(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?$/i,
+  /(?:^|[\\/])browser-policy-backups(?:[\\/].*)?$/i,
 ];
 
 const SENSITIVE_CONTAINER_DIR_PATTERNS = [
   /(?:^|[\\/])agentcontinuebridge(?:[\\/]secrets)?$/i,
+  /(?:^|[\\/])browser-policy-backups$/i,
   /(?:^|[\\/])\.ssh$/i,
   /(?:^|[\\/])\.aws$/i,
   /(?:^|[\\/])\.azure$/i,
@@ -92,11 +96,14 @@ const SENSITIVE_CONTAINER_DIR_PATTERNS = [
 ];
 
 const SENSITIVE_SHELL_PATTERNS = [
-  /agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
+  /agentcontinuebridge[\\/](?:oauth-state\.json|upstream-mcps\.json|bridge-(?:policy|config)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|extension-update-(?:target|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|auto-update-(?:control|state)\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|browser-policy-state\.json(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|browser-policy\.lock(?:\.tmp(?:\.[^\\/]+)?|\.[^\\/]+\.tmp)?|browser-policy-backups(?:[\\/]|$)|operator-pin\.txt|bearer-token\.txt|cloudflared-token\.txt|worker-relay-secret\.txt|local-control-token\.txt|extension-tokens\.json|extension-pairing\.json|bridge-events\.jsonl|audit\.jsonl(?:\.lock)?|audit\.previous\.jsonl|daemon\.log|tray\.log|secrets(?:[\\/]|$))/i,
   /upstream-mcps\.json/i,
   /bridge-(?:policy|config)\.json/i,
   /extension-update-(?:target|state)\.json/i,
   /auto-update-(?:control|state)\.json/i,
+  /browser-policy-state\.json/i,
+  /browser-policy\.lock/i,
+  /browser-policy-backups/i,
   /audit(?:[.*_?]+)?\.(?:previous\.)?jsonl(?:\.lock)?/i,
   /google[\\/]chrome[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
   /microsoft[\\/]edge[\\/]user data[\\/].*[\\/](?:login data|cookies)/i,
@@ -128,7 +135,7 @@ export function isSensitivePath(targetPath, {
     const policyDir = path.dirname(policyFilePath.trim());
     const protectedSiblings = [
       normalizeForComparison(policyFilePath, platform),
-      ...['bridge-config.json', 'extension-update-target.json', 'extension-update-state.json', 'auto-update-control.json', 'auto-update-state.json']
+      ...['bridge-config.json', 'extension-update-target.json', 'extension-update-state.json', 'auto-update-control.json', 'auto-update-state.json', 'browser-policy-state.json', 'browser-policy.lock']
         .map(filename => normalizeForComparison(path.join(policyDir, filename), platform)),
     ];
     for (const candidate of protectedSiblings) {
@@ -138,6 +145,12 @@ export function isSensitivePath(targetPath, {
           (normalized.startsWith(`${candidate}.`) && normalized.endsWith('.tmp'))) {
         return true;
       }
+    }
+    const backupsDir = normalizeForComparison(path.join(policyDir, 'browser-policy-backups'), platform);
+    const sep = platform === 'win32' ? '\\' : '/';
+    const backupsPrefix = backupsDir.endsWith(sep) ? backupsDir : `${backupsDir}${sep}`;
+    if (normalized === backupsDir || normalized.startsWith(backupsPrefix)) {
+      return true;
     }
   }
   return false;
