@@ -83,22 +83,79 @@ try {
     ? manifest.version_name : 'v' + extensionVersion;
 } catch { /* Preview contexts have no extension manifest. */ }
 $('version').textContent = versionLabel;
-async function readReport() {
-  const { logs, deliveryDiagnostics, incidentLogs, incidentDeliveries, activityStats, diagnosticsHealth } =
-    await chrome.storage.local.get(['logs', 'deliveryDiagnostics', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth']);
-  const sessionHealth = await readExportHealth(chrome.storage.session, diagnosticsHealth);
+function buildCoarseEnvironment(platform, language) {
+  const ua = typeof globalThis.navigator?.userAgent === 'string' ? globalThis.navigator.userAgent : '';
+  let browserFlavor = 'other';
+  let browserMajor = null;
+  const edgeMatch = /\bEdg(?:A|iOS)?\/(\d{1,3})\b/.exec(ua);
+  const firefoxMatch = /\bFirefox\/(\d{1,3})\b/.exec(ua);
+  const chromeMatch = /\b(Chrome|Chromium|CriOS)\/(\d{1,3})\b/.exec(ua);
+  if (edgeMatch) { browserFlavor = 'edge'; browserMajor = Number(edgeMatch[1]); }
+  else if (firefoxMatch) { browserFlavor = 'firefox'; browserMajor = Number(firefoxMatch[1]); }
+  else if (chromeMatch) {
+    browserFlavor = chromeMatch[1] === 'Chromium' ? 'chromium' : 'chrome';
+    browserMajor = Number(chromeMatch[2]);
+  }
+  const hasValidMajor = Number.isSafeInteger(browserMajor) && browserMajor >= 1 && browserMajor <= 999;
+  const browserLabel = { edge: 'Edge', firefox: 'Firefox', chrome: 'Chrome', chromium: 'Chromium' }[browserFlavor] || '';
+  const browser = browserLabel && hasValidMajor ? `${browserLabel} ${browserMajor}` : 'unknown';
+  const env = { platform, browser, browserFlavor, language };
+  if (hasValidMajor) env.browserMajor = browserMajor;
+  const w = Number(globalThis.innerWidth);
+  if (Number.isFinite(w) && w > 0) {
+    env.viewportBucket = w < 520 ? 'xs' : w < 800 ? 'sm' : w < 1100 ? 'md' : w < 1440 ? 'lg' : 'xl';
+  }
+  const dpr = Number(globalThis.devicePixelRatio);
+  if (Number.isFinite(dpr) && dpr > 0) {
+    env.dprBucket = dpr < 1.25 ? '1' : dpr < 1.75 ? '1.5' : dpr < 2.5 ? '2' : '3';
+  }
+  return env;
+}
+async function readReport({ refreshSummary = false } = {}) {
+  let telemetrySummary = null;
+  if (refreshSummary) {
+    try {
+      const response = await chrome.runtime.sendMessage?.({ type: 'GET_TELEMETRY_SUMMARY' });
+      if (response?.ok === true && response.summary && typeof response.summary === 'object') {
+        telemetrySummary = response.summary;
+      }
+    } catch { /* Summary refresh is optional during export. */ }
+  }
+  const stored = await chrome.storage.local.get([
+    'logs', 'deliveryDiagnostics', 'deliveryEvictions', 'incidentLogs', 'incidentDeliveries',
+    'activityStats', 'diagnosticsHealth', 'resumeJob',
+    'perfTimeline', 'swTimeline', 'perfHourly', 'memoryEvents', 'telemetryMeta', 'perfLatestSummary',
+  ]);
+  const sessionJobRaw = await chrome.storage.session?.get?.('job').catch(() => ({}));
+  const sessionJob = sessionJobRaw?.job && typeof sessionJobRaw.job === 'object' ? sessionJobRaw.job : null;
+  const sessionHealth = await readExportHealth(chrome.storage.session, stored.diagnosticsHealth);
   let platform = 'unknown';
   try {
     const info = await chrome.runtime.getPlatformInfo?.();
     if (['win32', 'mac', 'linux', 'openbsd', 'android', 'cros'].includes(info?.os)) platform = info.os;
   } catch { /* Environment metadata is optional. */ }
-  const browserMatch = /Chrome\/([0-9.]+)/.exec(globalThis.navigator?.userAgent || '');
-  const browser = browserMatch ? 'Chrome ' + browserMatch[1] : 'unknown';
-  return buildActivityExport({ logs, deliveries: deliveryDiagnostics,
-    incidentLogs, incidentDeliveries, activityStats,
-    diagnosticsHealth: sessionHealth || diagnosticsHealth,
-    extensionVersion, includeTimestamps: $('include-timestamps').checked,
-    environment: { platform, browser, language: getLanguage() } });
+  const pagePerf = telemetrySummary?.pagePerf
+    ?? stored.perfLatestSummary?.sample
+    ?? sessionJob?.pagePerf
+    ?? stored.resumeJob?.pagePerf;
+  return buildActivityExport({
+    logs: stored.logs,
+    deliveries: stored.deliveryDiagnostics,
+    deliveryEvictions: stored.deliveryEvictions,
+    incidentLogs: stored.incidentLogs,
+    incidentDeliveries: stored.incidentDeliveries,
+    activityStats: stored.activityStats,
+    perfTimeline: stored.perfTimeline,
+    swTimeline: stored.swTimeline,
+    perfHourly: stored.perfHourly,
+    memoryEvents: stored.memoryEvents,
+    telemetryMeta: stored.telemetryMeta,
+    pagePerf,
+    diagnosticsHealth: sessionHealth || stored.diagnosticsHealth,
+    extensionVersion,
+    includeTimestamps: $('include-timestamps').checked,
+    environment: buildCoarseEnvironment(platform, getLanguage()),
+  });
 }
 function renderDeveloperLogs() {
   if (!lastReport) return;
@@ -162,7 +219,7 @@ chrome.storage?.onChanged?.addListener((changes, area) => {
     const curAccent = Object.hasOwn(changes, 'uiAccent') ? changes.uiAccent.newValue : root?.dataset?.accent;
     applySupportAppearance(curTheme, curAccent);
   }
-  if (['logs', 'deliveryDiagnostics', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth']
+  if (['logs', 'deliveryDiagnostics', 'deliveryEvictions', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth', 'perfTimeline', 'swTimeline', 'perfHourly', 'memoryEvents', 'telemetryMeta', 'perfLatestSummary']
     .some(key => Object.hasOwn(changes, key))) void refreshDeveloperLogs();
 });
 $('language').addEventListener('change', async event => {
@@ -179,7 +236,7 @@ $('export-diagnostics').addEventListener('click', async () => {
   $('export-diagnostics').disabled = true;
   clearPreview();
   try {
-    const report = await readReport();
+    const report = await readReport({ refreshSummary: true });
     lastReport = report;
     renderDeveloperLogs();
     const text = JSON.stringify(report, null, 2);

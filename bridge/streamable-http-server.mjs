@@ -404,6 +404,27 @@ export function createStreamableHttpBridge(options = {}) {
   const sessions = new Map();
   const activeSseStreams = new Set();
   const selfTestTokens = new Map();
+  const EVENT_LOOP_LAG_INTERVAL_MS = 10_000;
+  let lastEventLoopLagMs = 0;
+  let lagTimer = null;
+  let lagExpectedAt = 0;
+  function startEventLoopLagTracker() {
+    if (lagTimer) return;
+    lagExpectedAt = performance.now() + EVENT_LOOP_LAG_INTERVAL_MS;
+    lagTimer = setInterval(() => {
+      const actual = performance.now();
+      const drift = Math.max(0, actual - lagExpectedAt);
+      lastEventLoopLagMs = Math.round(drift * 10) / 10;
+      lagExpectedAt = actual + EVENT_LOOP_LAG_INTERVAL_MS;
+    }, EVENT_LOOP_LAG_INTERVAL_MS);
+    lagTimer.unref?.();
+  }
+  function stopEventLoopLagTracker() {
+    if (lagTimer) {
+      clearInterval(lagTimer);
+      lagTimer = null;
+    }
+  }
   let selfTestInFlight = false;
   let extensionUpdateInFlight = false;
   let updateCheckInFlight = null;
@@ -1266,6 +1287,16 @@ export function createStreamableHttpBridge(options = {}) {
     const installTail = readSanitizedLogTail(installLogPath, { maxLines: 60 });
     const installLog = [...acTail, ...installTail].slice(-60);
     const daemonLog = readSanitizedLogTail(daemonLogPath, { maxLines: 60 });
+    const mem = process.memoryUsage();
+    const toMb1 = bytes => {
+      const val = Number(bytes);
+      if (!Number.isFinite(val) || val < 0) return 0;
+      return Math.round((val / (1024 * 1024)) * 10) / 10;
+    };
+    const osTotalBytes = Number(os.totalmem());
+    const osFreeBytes = Number(os.freemem());
+    const osTotalMb = Number.isFinite(osTotalBytes) && osTotalBytes >= 0 ? Math.round(osTotalBytes / (1024 * 1024)) : 0;
+    const osFreeMb = Number.isFinite(osFreeBytes) && osFreeBytes >= 0 ? Math.round(osFreeBytes / (1024 * 1024)) : 0;
 
     return {
       ok: true,
@@ -1295,6 +1326,21 @@ export function createStreamableHttpBridge(options = {}) {
         pid: process.pid,
         uptimeSec: Math.max(0, Math.floor(process.uptime())),
         port: boundPort,
+        memory: {
+          rssMb: toMb1(mem.rss),
+          heapUsedMb: toMb1(mem.heapUsed),
+          heapTotalMb: toMb1(mem.heapTotal),
+          externalMb: toMb1(mem.external),
+          arrayBuffersMb: toMb1(mem.arrayBuffers),
+          osTotalMb,
+          osFreeMb,
+        },
+        sessions: {
+          mcpSessions: sessions.size,
+          sseStreams: activeSseStreams.size,
+          selfTestTokens: selfTestTokens.size,
+        },
+        eventLoopLagMs: Number.isFinite(lastEventLoopLagMs) && lastEventLoopLagMs >= 0 ? lastEventLoopLagMs : 0,
         logFiles: {
           events: getLogFileMeta(eventLog.logPath),
           audit: getLogFileMeta(path.join(dataDir, 'audit.jsonl')),
@@ -6117,6 +6163,7 @@ export function createStreamableHttpBridge(options = {}) {
           server.listen(candidatePort, host);
         });
         if (bound) {
+          startEventLoopLagTracker();
           if (deferLocalTokenWrite) {
             writeLocalControlTokenAtomic();
           }
@@ -6134,9 +6181,11 @@ export function createStreamableHttpBridge(options = {}) {
       expireIdleSessions();
       if (sessions.size) return false;
       await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      stopEventLoopLagTracker();
       return true;
     },
     async stop() {
+      stopEventLoopLagTracker();
       clientRead.cancel();
       closeAllSseStreams();
       mcpRuntime.cleanupAllChildren();

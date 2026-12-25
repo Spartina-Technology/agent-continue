@@ -153,6 +153,19 @@ let templates = [];
 let templateRevision = 0;
 let logs = [];
 let deliveryDiagnostics = [];
+let telemetrySummary = null;
+let currentMemoryPolicy = null;
+let memoryPolicyDirty = false;
+let memoryPolicySaving = false;
+let telemetrySummaryRequest = 0;
+const DEFAULT_MEMORY_POLICY_UI = Object.freeze({
+  keepWarmMode: 'active-only',
+  autoReleaseKeepWarmOnIdleMs: 120_000,
+  maxTabHeapWarnMb: 768,
+  maxTabHeapReloadMb: 0,
+  maxDomNodesWarn: 15_000,
+  idleReloadCooldownMin: 30,
+});
 let diagnosticHealth = null;
 let localDiagnosticHealth = null;
 let sessionDiagnosticHealth = null;
@@ -217,6 +230,14 @@ const eventLabels = () => ({
   'progress-observed': t('观测到新进展'),
   'action-executed-but-still-blocked': t('执行后仍处于阻塞'),
   'held-human-only': t('仅人工操作已保留'),
+  'memory-threshold-warn': t('内存阈值告警'),
+  'memory-idle-reload': t('空闲标签页重载'),
+  'memory-reload-skipped': t('跳过空闲重载'),
+  'keepwarm-acquired': t('已获取保活锁'),
+  'keepwarm-released': t('已释放保活锁'),
+  'tab-discarded': t('标签页已被丢弃'),
+  'tab-frozen': t('标签页已冻结'),
+  'telemetry-shed': t('遥测已裁剪'),
 });
 
 if (fullView) {
@@ -277,7 +298,10 @@ function showPanel(name, focus = false) {
   if (name === 'task') heroArt?.renderNow?.();
   document.querySelector('main').scrollTop = 0;
   if (focus) $(`tab-${name}`).focus();
-  if (name === 'logs') refresh();
+  if (name === 'logs') {
+    refresh();
+    void refreshTelemetrySummary();
+  }
 }
 function gatherConfig() {
   return {
@@ -481,7 +505,7 @@ function renderTemplates() {
 }
 function renderLogs() {
   renderDeliveryDiagnostics();
-  const entries = (Array.isArray(logs) ? logs : []).filter(log => log !== null && typeof log === 'object' && !Array.isArray(log)).slice(-200);
+  const entries = (Array.isArray(logs) ? logs : []).filter(log => log !== null && typeof log === 'object' && !Array.isArray(log)).slice(-500);
   const labels = eventLabels();
   $('logCount').textContent = t`${entries.length} 条记录`;
   $('logsEmpty').hidden = entries.length > 0;
@@ -542,7 +566,7 @@ function renderDeliveryDiagnostics() {
     ? t('记录保存失败；导出可能不完整。') : diagnosticsReadUnconfirmed
       ? t('诊断记录暂时无法读取；显示可能不完整。') : '';
   list.replaceChildren();
-  const traces = deliveryDiagnostics.map(sanitizeDeliveryDiagnostics).filter(Boolean).slice(-20).reverse();
+  const traces = deliveryDiagnostics.map(sanitizeDeliveryDiagnostics).filter(Boolean).slice(-60).reverse();
   if (!traces.length) { list.textContent = t('尚无新版发送诊断。'); return; }
   for (const trace of traces) {
     const details = document.createElement('details');
@@ -1253,6 +1277,10 @@ function buildBridgeSummaryMarkdown(data) {
   if (d.summary) {
     lines.push(`Alerts: warn=${d.summary.warnCount || 0}, error=${d.summary.errorCount || 0}, events=${d.summary.eventTotal || 0}`);
   }
+  const mem = d.runtime?.memory;
+  if (mem && typeof mem === 'object') {
+    lines.push(`Memory: rss=${mem.rssMb ?? '--'} MB, heap=${mem.heapUsedMb ?? '--'}/${mem.heapTotalMb ?? '--'} MB, osFree=${mem.osFreeMb ?? '--'}/${mem.osTotalMb ?? '--'} MB`);
+  }
   for (const ev of (Array.isArray(d.events) ? d.events.slice(-8) : [])) {
     lines.push(`- [${ev.level || 'info'}][${ev.category || 'heal'}] ${ev.code || ''}: ${ev.message || ''}`);
   }
@@ -1277,6 +1305,7 @@ async function refreshBridgeSummaryAndLogs() {
   setBridgeSetupAction(false);
   setConnectStatusDot(null);
   lastBridgeLogsData = null;
+  renderMemoryHealth();
   if ($('bridgeLogsBody')) $('bridgeLogsBody').hidden = true;
   if ($('bridgeLogsUnpaired')) $('bridgeLogsUnpaired').hidden = true;
   if ($('bridgeSummaryState')) $('bridgeSummaryState').textContent = t('连接状态未确认');
@@ -1406,6 +1435,7 @@ async function refreshBridgeSummaryAndLogs() {
     if ($('bridgeLogsUnpaired')) $('bridgeLogsUnpaired').hidden = true;
     if ($('bridgeLogsBody')) $('bridgeLogsBody').hidden = false;
     renderBridgeLogPanels();
+    renderMemoryHealth();
   } catch {
     /* Non-fatal read-only popup summary refresh */
   }
@@ -1642,6 +1672,266 @@ async function refresh() {
     paint(currentJobRevision === jobRevision ? state.job || null : latestJob);
   } catch (error) { if (requestId === stateRequest) tell(safeFailure(error), true); }
 }
+function buildCoarseEnvironment(platform, language) {
+  const ua = typeof globalThis.navigator?.userAgent === 'string' ? globalThis.navigator.userAgent : '';
+  let browserFlavor = 'other';
+  let browserMajor = null;
+  const edgeMatch = /\bEdg(?:A|iOS)?\/(\d{1,3})\b/.exec(ua);
+  const firefoxMatch = /\bFirefox\/(\d{1,3})\b/.exec(ua);
+  const chromeMatch = /\b(Chrome|Chromium|CriOS)\/(\d{1,3})\b/.exec(ua);
+  if (edgeMatch) { browserFlavor = 'edge'; browserMajor = Number(edgeMatch[1]); }
+  else if (firefoxMatch) { browserFlavor = 'firefox'; browserMajor = Number(firefoxMatch[1]); }
+  else if (chromeMatch) {
+    browserFlavor = chromeMatch[1] === 'Chromium' ? 'chromium' : 'chrome';
+    browserMajor = Number(chromeMatch[2]);
+  }
+  const hasValidMajor = Number.isSafeInteger(browserMajor) && browserMajor >= 1 && browserMajor <= 999;
+  const browserLabel = { edge: 'Edge', firefox: 'Firefox', chrome: 'Chrome', chromium: 'Chromium' }[browserFlavor] || '';
+  const browser = browserLabel && hasValidMajor ? `${browserLabel} ${browserMajor}` : 'unknown';
+  const env = { platform, browser, browserFlavor, language };
+  if (hasValidMajor) env.browserMajor = browserMajor;
+  const w = Number(globalThis.innerWidth);
+  if (Number.isFinite(w) && w > 0) {
+    env.viewportBucket = w < 520 ? 'xs' : w < 800 ? 'sm' : w < 1100 ? 'md' : w < 1440 ? 'lg' : 'xl';
+  }
+  const dpr = Number(globalThis.devicePixelRatio);
+  if (Number.isFinite(dpr) && dpr > 0) {
+    env.dprBucket = dpr < 1.25 ? '1' : dpr < 1.75 ? '1.5' : dpr < 2.5 ? '2' : '3';
+  }
+  return env;
+}
+function formatUptimeShort(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '--';
+  const totalSec = Math.floor(ms / 1000);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+function formatMemoryNum(val) {
+  return Number.isFinite(val) && val >= 0 ? String(Math.round(val)) : '--';
+}
+function setMemoryPolicyStatus(text, isError = false) {
+  const el = $('memoryPolicyStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('error', isError);
+}
+function syncMemoryPolicyForm(policy) {
+  if (!policy || typeof policy !== 'object') return;
+  const modeEl = $('memoryKeepWarmMode');
+  const warnEl = $('memoryMaxHeapWarnMb');
+  const reloadEl = $('memoryMaxHeapReloadMb');
+  const domEl = $('memoryMaxDomNodesWarn');
+  const coolEl = $('memoryIdleReloadCooldownMin');
+  if (modeEl && ['active-only', 'always', 'off'].includes(policy.keepWarmMode)) modeEl.value = policy.keepWarmMode;
+  if (warnEl && Number.isFinite(policy.maxTabHeapWarnMb)) warnEl.value = String(policy.maxTabHeapWarnMb);
+  if (reloadEl && Number.isFinite(policy.maxTabHeapReloadMb)) reloadEl.value = String(policy.maxTabHeapReloadMb);
+  if (domEl && Number.isFinite(policy.maxDomNodesWarn)) domEl.value = String(policy.maxDomNodesWarn);
+  if (coolEl && Number.isFinite(policy.idleReloadCooldownMin)) coolEl.value = String(policy.idleReloadCooldownMin);
+}
+function renderMemoryHealth() {
+  if (!$('memoryHealthCard')) return;
+  const sum = telemetrySummary;
+  const badge = $('memoryHealthBadge');
+  const storageText = $('memoryStorageText');
+  const shedBadge = $('memoryShedBadge');
+  const barWrap = $('memoryStorageBarWrap');
+  const barFill = $('memoryStorageBar');
+  const uptimeEl = $('memorySwUptime');
+  const bootsEl = $('memorySwBoots');
+  const kwEl = $('memoryKeepWarm');
+  const bridgeEl = $('memoryBridgeRam');
+  const warnHint = $('memoryWarnHint');
+  const emptyEl = $('memorySlotEmpty');
+  const tableWrap = $('memorySlotTableWrap');
+  const tbody = $('memorySlotTableBody');
+
+  const bridgeMem = lastBridgeLogsData?.runtime?.memory;
+  if (bridgeEl) {
+    if (bridgeMem && Number.isFinite(bridgeMem.rssMb) && Number.isFinite(bridgeMem.osFreeMb)) {
+      bridgeEl.textContent = `${Math.round(bridgeMem.rssMb)} / ${Math.round(bridgeMem.osFreeMb)} MB`;
+      bridgeEl.title = Number.isFinite(bridgeMem.osTotalMb)
+        ? `Bridge RSS ${bridgeMem.rssMb} MB · OS free ${bridgeMem.osFreeMb} / ${bridgeMem.osTotalMb} MB`
+        : `Bridge RSS ${bridgeMem.rssMb} MB · OS free ${bridgeMem.osFreeMb} MB`;
+    } else {
+      bridgeEl.textContent = '--';
+      bridgeEl.title = '';
+    }
+  }
+
+  if (!sum) {
+    if (badge) { badge.textContent = t('未加载'); badge.dataset.tone = ''; }
+    if (storageText) storageText.textContent = '-- / 10 MB';
+    if (shedBadge) shedBadge.hidden = true;
+    if (barFill) { barFill.style.width = '0%'; barFill.dataset.tone = ''; }
+    if (barWrap) barWrap.setAttribute('aria-valuenow', '0');
+    if (uptimeEl) uptimeEl.textContent = '--';
+    if (bootsEl) bootsEl.textContent = '--';
+    if (kwEl) kwEl.textContent = '-- / --';
+    if (warnHint) warnHint.hidden = true;
+    if (emptyEl) emptyEl.hidden = false;
+    if (tableWrap) tableWrap.hidden = true;
+    return;
+  }
+
+  const totalBytes = Number.isFinite(sum.storageBytesTotal) && sum.storageBytesTotal >= 0 ? sum.storageBytesTotal : 0;
+  const quotaBytes = Number.isFinite(sum.storageQuotaBytes) && sum.storageQuotaBytes > 0 ? sum.storageQuotaBytes : 10 * 1024 * 1024;
+  const usedMb = totalBytes / (1024 * 1024);
+  const quotaMb = Math.max(1, Math.round(quotaBytes / (1024 * 1024)));
+  const pct = Math.min(100, Math.max(0, Math.round((totalBytes / quotaBytes) * 100)));
+  if (storageText) storageText.textContent = `${usedMb.toFixed(2)} / ${quotaMb} MB`;
+  if (barFill) {
+    barFill.style.width = `${pct}%`;
+    barFill.dataset.tone = pct >= 85 ? 'danger' : (pct >= 70 ? 'warn' : '');
+  }
+  if (barWrap) barWrap.setAttribute('aria-valuenow', String(pct));
+
+  const shedCount = Number.isSafeInteger(sum.shedCount) && sum.shedCount > 0 ? sum.shedCount : 0;
+  if (shedBadge) {
+    shedBadge.hidden = shedCount === 0;
+    if (shedCount > 0) shedBadge.textContent = t`已裁剪：${shedCount}`;
+  }
+  if (uptimeEl) uptimeEl.textContent = formatUptimeShort(sum.swUptimeMs);
+  if (bootsEl) {
+    bootsEl.textContent = Number.isSafeInteger(sum.swBootCount) && sum.swBootCount >= 0 ? String(sum.swBootCount) : '--';
+    bootsEl.title = typeof sum.swBootReason === 'string' && sum.swBootReason ? sum.swBootReason : '';
+  }
+  if (kwEl) {
+    const active = Number.isSafeInteger(sum.keepWarmActive) && sum.keepWarmActive >= 0 ? sum.keepWarmActive : '--';
+    const desired = Number.isSafeInteger(sum.keepWarmDesired) && sum.keepWarmDesired >= 0 ? sum.keepWarmDesired : '--';
+    kwEl.textContent = `${active} / ${desired}`;
+  }
+
+  const slots = Array.isArray(sum.slots) ? sum.slots.filter(slot => slot && typeof slot === 'object') : [];
+  let anyWarn = false;
+  if (tbody) {
+    tbody.replaceChildren();
+    for (const slot of slots) {
+      const tr = document.createElement('tr');
+      if (slot.overWarn === true) {
+        tr.classList.add('is-warn');
+        anyWarn = true;
+      }
+      const visText = slot.visibilityState === 'visible' ? t('可见')
+        : (slot.visibilityState === 'hidden' ? t('隐藏') : '--');
+      const kwText = slot.keepWarmHeld === true ? t('是')
+        : (slot.keepWarmHeld === false ? t('否') : '--');
+      const heapText = Number.isFinite(slot.heapUsedMb)
+        ? `${formatMemoryNum(slot.heapUsedMb)}/${formatMemoryNum(slot.heapLimitMb)}`
+        : '--';
+      const cells = [
+        Number.isSafeInteger(slot.slotIdx) ? `#${slot.slotIdx}` : '--',
+        typeof slot.targetKind === 'string' && slot.targetKind ? slot.targetKind : '--',
+        heapText,
+        formatMemoryNum(slot.domNodes),
+        formatMemoryNum(slot.turns),
+        visText,
+        kwText,
+      ];
+      for (const value of cells) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+  }
+  if (emptyEl) emptyEl.hidden = slots.length > 0;
+  if (tableWrap) tableWrap.hidden = slots.length === 0;
+  if (warnHint) warnHint.hidden = !anyWarn;
+  if (badge) {
+    if (anyWarn || pct >= 85 || shedCount > 0) {
+      badge.textContent = t('高占用');
+      badge.dataset.tone = 'warn';
+    } else if (pct >= 70) {
+      badge.textContent = t('偏高');
+      badge.dataset.tone = 'warn';
+    } else {
+      badge.textContent = t('正常');
+      badge.dataset.tone = 'ok';
+    }
+  }
+}
+async function refreshTelemetrySummary() {
+  if (!$('memoryHealthCard')) return;
+  const reqId = ++telemetrySummaryRequest;
+  try {
+    const response = await request({ type: 'GET_TELEMETRY_SUMMARY' });
+    if (reqId !== telemetrySummaryRequest) return;
+    if (response?.ok === true && response.summary && typeof response.summary === 'object') {
+      telemetrySummary = response.summary;
+      if (response.summary.policy && typeof response.summary.policy === 'object') {
+        currentMemoryPolicy = response.summary.policy;
+        if (!memoryPolicyDirty) syncMemoryPolicyForm(currentMemoryPolicy);
+      }
+      renderMemoryHealth();
+      if (response.summary.policy) return;
+    }
+    if (!currentMemoryPolicy) {
+      const policyRes = await request({ type: 'GET_MEMORY_POLICY' }).catch(() => null);
+      if (reqId !== telemetrySummaryRequest) return;
+      if (policyRes?.ok === true && policyRes.policy && typeof policyRes.policy === 'object') {
+        currentMemoryPolicy = policyRes.policy;
+        if (!memoryPolicyDirty) syncMemoryPolicyForm(currentMemoryPolicy);
+      }
+    }
+  } catch {
+    /* Non-fatal when SW does not expose telemetry summary yet. */
+  }
+}
+async function saveMemoryPolicy() {
+  if (memoryPolicySaving) return;
+  const mode = $('memoryKeepWarmMode')?.value || 'active-only';
+  const maxTabHeapWarnMb = Number($('memoryMaxHeapWarnMb')?.value);
+  const maxTabHeapReloadMb = Number($('memoryMaxHeapReloadMb')?.value);
+  const maxDomNodesWarn = Number($('memoryMaxDomNodesWarn')?.value);
+  const idleReloadCooldownMin = Number($('memoryIdleReloadCooldownMin')?.value);
+  if (![maxTabHeapWarnMb, maxTabHeapReloadMb, maxDomNodesWarn, idleReloadCooldownMin].every(n => Number.isFinite(n))) {
+    setMemoryPolicyStatus(t('请填写有效的内存策略数值。'), true);
+    return;
+  }
+  if (maxTabHeapReloadMb > 0 && maxTabHeapWarnMb > 0 && maxTabHeapReloadMb < maxTabHeapWarnMb) {
+    setMemoryPolicyStatus(t('空闲重载阈值需为 0，或不低于堆告警阈值。'), true);
+    return;
+  }
+  const policy = {
+    keepWarmMode: mode,
+    autoReleaseKeepWarmOnIdleMs: Number.isFinite(currentMemoryPolicy?.autoReleaseKeepWarmOnIdleMs)
+      ? currentMemoryPolicy.autoReleaseKeepWarmOnIdleMs
+      : DEFAULT_MEMORY_POLICY_UI.autoReleaseKeepWarmOnIdleMs,
+    maxTabHeapWarnMb,
+    maxTabHeapReloadMb,
+    maxDomNodesWarn,
+    idleReloadCooldownMin,
+  };
+  memoryPolicySaving = true;
+  if ($('saveMemoryPolicyBtn')) $('saveMemoryPolicyBtn').disabled = true;
+  setMemoryPolicyStatus(t('保存中…'));
+  try {
+    const response = await request({ type: 'SET_MEMORY_POLICY', policy });
+    if (response?.ok === true && response.policy && typeof response.policy === 'object') {
+      currentMemoryPolicy = response.policy;
+      memoryPolicyDirty = false;
+      syncMemoryPolicyForm(currentMemoryPolicy);
+      setMemoryPolicyStatus(t('内存策略已保存。'));
+      void refreshTelemetrySummary();
+    } else if (response?.ok === false && typeof response.error === 'string' && response.error) {
+      setMemoryPolicyStatus(response.error, true);
+    } else {
+      setMemoryPolicyStatus(t('当前版本暂不支持内存策略设置。'), true);
+    }
+  } catch (error) {
+    setMemoryPolicyStatus(safeFailure(error, t('保存内存策略失败。')), true);
+  } finally {
+    memoryPolicySaving = false;
+    if ($('saveMemoryPolicyBtn')) $('saveMemoryPolicyBtn').disabled = false;
+  }
+}
 async function refreshDiagnosticHealth() {
   const requestId = ++diagnosticHealthRequest;
   const localRevision = localDiagnosticHealthRevision;
@@ -1749,14 +2039,16 @@ async function act(type, extras = {}, { powerUnavailable = false } = {}) {
         diagnosticsReadUnconfirmed = false;
       }
       diagnosticHealth = degradedDiagnosticHealth || sessionDiagnosticHealth || localDiagnosticHealth;
-      renderLogs(); tell(t('本机运行日志已清空。'));
+      renderLogs(); void refreshTelemetrySummary(); tell(t('本机运行日志已清空。'));
     }
     else if (type === 'CLEAR_DATA') {
       messageRecipes.clear(); lastTranslation = null;
       clearTimeout(saveTimer); draftConfig = normalized(); templates = []; logs = []; loaded = false;
+      telemetrySummary = null; currentMemoryPolicy = null; memoryPolicyDirty = false;
+      setMemoryPolicyStatus('');
       parallelTasks = []; activeTaskId = null; hasServerTasks = false; parallelAddOpen = false;
       parallelTargetSignature = ''; parallelListSignature = ''; setParallelFeedback('');
-      hidePrompt(); closeQueueEditor(); renderTemplates(); renderLogs();
+      hidePrompt(); closeQueueEditor(); renderTemplates(); renderLogs(); renderMemoryHealth();
       $('includeSecrets').checked = false; $('theme').value = 'light'; applyTheme('light');
       tell(t('任务已暂停，本机配置、模板和日志已清空。'));
     } else { lastTranslation = null; tell(response.job?.statusText || t('本轮检查已结束。')); }
@@ -2493,7 +2785,13 @@ $('configFile').addEventListener('change', async event => {
 $('refreshLogs').addEventListener('click', () => {
   void refresh();
   void refreshBridgeSummaryAndLogs();
+  void refreshTelemetrySummary();
 });
+for (const policyInputId of ['memoryKeepWarmMode', 'memoryMaxHeapWarnMb', 'memoryMaxHeapReloadMb', 'memoryMaxDomNodesWarn', 'memoryIdleReloadCooldownMin']) {
+  $(policyInputId)?.addEventListener('change', () => { memoryPolicyDirty = true; });
+  $(policyInputId)?.addEventListener('input', () => { memoryPolicyDirty = true; });
+}
+$('saveMemoryPolicyBtn')?.addEventListener('click', () => { void saveMemoryPolicy(); });
 $('bridgeFilterAll')?.addEventListener('click', () => {
   bridgeFilterMode = 'all';
   renderBridgeLogPanels();
@@ -2562,14 +2860,50 @@ $('clearLogs').addEventListener('click', () => act('CLEAR_LOGS'));
 $('exportLogs').addEventListener('click', async () => {
   try {
     const extensionVersion = chrome.runtime.getManifest?.()?.version;
-    const stored = await chrome.storage.local.get(['logs', 'deliveryDiagnostics', 'deliveryEvictions', 'incidentLogs', 'incidentDeliveries', 'activityStats', 'diagnosticsHealth', 'resumeJob']);
+    try {
+      const freshSummary = await request({ type: 'GET_TELEMETRY_SUMMARY' });
+      if (freshSummary?.ok === true && freshSummary.summary && typeof freshSummary.summary === 'object') {
+        telemetrySummary = freshSummary.summary;
+        if (freshSummary.summary.policy && typeof freshSummary.summary.policy === 'object') {
+          currentMemoryPolicy = freshSummary.summary.policy;
+          if (!memoryPolicyDirty) syncMemoryPolicyForm(currentMemoryPolicy);
+        }
+        renderMemoryHealth();
+      }
+    } catch { /* Summary refresh is optional during export. */ }
+    const stored = await chrome.storage.local.get([
+      'logs', 'deliveryDiagnostics', 'deliveryEvictions', 'incidentLogs', 'incidentDeliveries',
+      'activityStats', 'diagnosticsHealth', 'resumeJob',
+      'perfTimeline', 'swTimeline', 'perfHourly', 'memoryEvents', 'telemetryMeta', 'perfLatestSummary',
+    ]);
     const sessionJob = (await chrome.storage.session.get('job').catch(() => ({})))?.job;
     const health = await readExportHealth(chrome.storage.session, stored.diagnosticsHealth);
-    const report = buildActivityExport({ logs: stored.logs, deliveries: stored.deliveryDiagnostics,
+    let platform = 'unknown';
+    try {
+      const info = await chrome.runtime.getPlatformInfo?.();
+      if (['win32', 'mac', 'linux', 'openbsd', 'android', 'cros'].includes(info?.os)) platform = info.os;
+    } catch { /* Environment metadata is optional. */ }
+    const pagePerf = telemetrySummary?.pagePerf
+      ?? stored.perfLatestSummary?.sample
+      ?? sessionJob?.pagePerf
+      ?? stored.resumeJob?.pagePerf;
+    const report = buildActivityExport({
+      logs: stored.logs,
+      deliveries: stored.deliveryDiagnostics,
       deliveryEvictions: stored.deliveryEvictions,
-      incidentLogs: stored.incidentLogs, incidentDeliveries: stored.incidentDeliveries, activityStats: stored.activityStats,
-      pagePerf: sessionJob?.pagePerf ?? stored.resumeJob?.pagePerf,
-      diagnosticsHealth: health, extensionVersion });
+      incidentLogs: stored.incidentLogs,
+      incidentDeliveries: stored.incidentDeliveries,
+      activityStats: stored.activityStats,
+      perfTimeline: stored.perfTimeline,
+      swTimeline: stored.swTimeline,
+      perfHourly: stored.perfHourly,
+      memoryEvents: stored.memoryEvents,
+      telemetryMeta: stored.telemetryMeta,
+      pagePerf,
+      diagnosticsHealth: health,
+      extensionVersion,
+      environment: buildCoarseEnvironment(platform, getLanguage()),
+    });
     downloadJson('agent-continue-activity.json', report);
     const windowStats = report.coverage.deliveryWindow;
     tell(windowStats.historyCoverage === 'insufficient-snapshots'
@@ -2688,6 +3022,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
       : null;
     renderExtUpdateBanner();
   }
+  if (area === 'local' && Object.hasOwn(changes, 'memoryPolicy')) {
+    if (changes.memoryPolicy.newValue && typeof changes.memoryPolicy.newValue === 'object') {
+      currentMemoryPolicy = changes.memoryPolicy.newValue;
+      if (!memoryPolicyDirty) syncMemoryPolicyForm(currentMemoryPolicy);
+    } else if (changes.memoryPolicy.newValue === undefined) {
+      currentMemoryPolicy = null;
+      memoryPolicyDirty = false;
+      syncMemoryPolicyForm(DEFAULT_MEMORY_POLICY_UI);
+    }
+  }
+  if (area === 'local' && activePanel === 'logs' && (Object.hasOwn(changes, 'telemetryMeta') || Object.hasOwn(changes, 'perfLatestSummary'))) {
+    void refreshTelemetrySummary();
+  }
   if (area === 'local' && changes.deliveryDiagnostics) {
     diagnosticListRevision++;
     deliveryDiagnostics = Array.isArray(changes.deliveryDiagnostics.newValue) ? changes.deliveryDiagnostics.newValue : [];
@@ -2740,7 +3087,7 @@ subscribeLanguage(() => {
   if ($('language')) $('language').value = getLanguage();
   hidePrompt();
   queueSignature = ''; targetSignature = ''; parallelTargetSignature = ''; parallelListSignature = '';
-  paint(latestJob); renderTemplates(); renderLogs(); renderMaintenancePromptCard(); renderBridgeLogPanels(); renderExtUpdateBanner(); void refreshBridgeSummaryAndLogs();
+  paint(latestJob); renderTemplates(); renderLogs(); renderMemoryHealth(); renderMaintenancePromptCard(); renderBridgeLogPanels(); renderExtUpdateBanner(); void refreshBridgeSummaryAndLogs();
   for (const [id, render] of messageRecipes) $(id).textContent = render();
   lastTranslation = null;
 });
