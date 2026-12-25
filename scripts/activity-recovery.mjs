@@ -74,7 +74,8 @@ function sanitizePagePerf(raw) {
 export function recovery(report) {
   const {sentEvents, confirmed} = latency(report);
   const {logs, deliveries} = report;
-  if (!Array.isArray(logs) || logs.length > 200) throw Error('Invalid logs');
+  const maxLogs = report.version === 7 ? 200 : 500;
+  if (!Array.isArray(logs) || logs.length > maxLogs) throw Error('Invalid logs');
   const restored = logs.findLastIndex(x => x.event === 'browser-restored');
   const after = restored < 0 ? null : logs.slice(restored + 1);
   const bridge = logs.findLast(x => x.event === 'bridge-heal');
@@ -112,7 +113,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw Error();
       console.log(JSON.stringify({index,...recovery(JSON.parse(readFileSync(file,'utf8')))}));
     } catch {
-      console.error('Invalid activity v7 export at index ' + index);
+      console.error('Invalid activity v7 or v8 export at index ' + index);
       process.exitCode = 1;
     }
   }

@@ -9,8 +9,9 @@ function distribution(values) {
 
 // Visibility is a snapshot, not evidence that the entire send ran in the background.
 export function latency(report) {
-  if (report?.format !== 'agent-continue-activity' || report.version !== 7 ||
-      !Array.isArray(report.deliveries) || report.deliveries.length > 20) throw Error('Invalid activity v7');
+  const maxDeliveries = report?.version === 7 ? 20 : report?.version === 8 ? 60 : null;
+  if (report?.format !== 'agent-continue-activity' || maxDeliveries === null ||
+      !Array.isArray(report.deliveries) || report.deliveries.length > maxDeliveries) throw Error('Invalid activity v7 or v8');
   const rows = report.deliveries.filter(d => d?.state === 'sent' && d.reason === 'receipt-confirmed');
   const sent = report.summary?.countsByEvent?.sent;
   const result = { sentEvents:Number.isSafeInteger(sent) && sent >= 0 ? sent : null,
@@ -39,7 +40,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw Error();
     console.log(JSON.stringify(latency(JSON.parse(readFileSync(file,'utf8'))), null, 2));
   } catch {
-    console.error('Expected a local activity v7 JSON file up to 8 MiB.');
+    console.error('Expected a local activity v7 or v8 JSON file up to 8 MiB.');
     process.exitCode = 1;
   }
 }
