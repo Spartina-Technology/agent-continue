@@ -62,6 +62,75 @@ export function readDecisionPolicy(raw) {
   };
 }
 
+export const DEFAULT_MEMORY_POLICY = Object.freeze({
+  keepWarmMode: 'active-only',
+  autoReleaseKeepWarmOnIdleMs: 120_000,
+  maxTabHeapWarnMb: 768,
+  maxTabHeapReloadMb: 0,
+  maxDomNodesWarn: 15_000,
+  idleReloadCooldownMin: 30,
+});
+
+const KEEP_WARM_MODES = new Set(['always', 'active-only', 'off']);
+
+function readOwnPolicyField(raw, key) {
+  let desc;
+  try { desc = Object.getOwnPropertyDescriptor(raw, key); }
+  catch { throw new Error(t('内存策略设置无效。')); }
+  if (!desc) return undefined;
+  if (!Object.hasOwn(desc, 'value')) throw new Error(t('内存策略设置无效。'));
+  return desc.value;
+}
+
+export function readMemoryPolicy(raw) {
+  if (raw === undefined || raw === null) return { ...DEFAULT_MEMORY_POLICY };
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error(t('内存策略设置无效。'));
+  const rawKeepWarmMode = readOwnPolicyField(raw, 'keepWarmMode');
+  const keepWarmMode = rawKeepWarmMode === undefined ? DEFAULT_MEMORY_POLICY.keepWarmMode : rawKeepWarmMode;
+  if (typeof keepWarmMode !== 'string' || !KEEP_WARM_MODES.has(keepWarmMode)) {
+    throw new Error(t('请选择有效的保活模式。'));
+  }
+  const readBoundedInt = (key, min, max, allowZero, message) => {
+    const rawValue = readOwnPolicyField(raw, key);
+    const value = rawValue === undefined ? DEFAULT_MEMORY_POLICY[key] : rawValue;
+    if (!Number.isSafeInteger(value) || ((!(allowZero && value === 0)) && (value < min || value > max))) {
+      throw new Error(t(message));
+    }
+    return value;
+  };
+  const autoReleaseKeepWarmOnIdleMs = readBoundedInt(
+    'autoReleaseKeepWarmOnIdleMs', 10_000, 3_600_000, true,
+    '空闲释放保活延迟必须为 0 或 10000 至 3600000 毫秒的整数。',
+  );
+  const maxTabHeapWarnMb = readBoundedInt(
+    'maxTabHeapWarnMb', 128, 8192, true,
+    '标签页内存警告阈值必须为 0 或 128 至 8192 MB 的整数。',
+  );
+  const maxTabHeapReloadMb = readBoundedInt(
+    'maxTabHeapReloadMb', 256, 16384, true,
+    '标签页空闲重载阈值必须为 0 或 256 至 16384 MB 的整数。',
+  );
+  if (maxTabHeapReloadMb > 0 && maxTabHeapWarnMb > 0 && maxTabHeapReloadMb < maxTabHeapWarnMb) {
+    throw new Error(t('空闲重载阈值启用时不能低于警告阈值。'));
+  }
+  const maxDomNodesWarn = readBoundedInt(
+    'maxDomNodesWarn', 1000, 200_000, true,
+    'DOM 节点警告阈值必须为 0 或 1000 至 200000 的整数。',
+  );
+  const idleReloadCooldownMin = readBoundedInt(
+    'idleReloadCooldownMin', 5, 1440, false,
+    '空闲重载冷却时间必须为 5 至 1440 分钟的整数。',
+  );
+  return {
+    keepWarmMode,
+    autoReleaseKeepWarmOnIdleMs,
+    maxTabHeapWarnMb,
+    maxTabHeapReloadMb,
+    maxDomNodesWarn,
+    idleReloadCooldownMin,
+  };
+}
+
 export const DEFAULT_CONFIG = Object.freeze({
   deliveryBehaviorVersion: DELIVERY_BEHAVIOR_VERSION,
   intervalMinutes: 20,

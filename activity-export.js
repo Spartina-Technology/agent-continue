@@ -1,5 +1,17 @@
-import { sanitizeDeliveryDiagnostics, evictionCounts } from './delivery-diagnostics.js';
+import { sanitizeDeliveryDiagnostics, evictionCounts, DELIVERY_LIMIT } from './delivery-diagnostics.js';
 import { DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES } from './config.js';
+import {
+  LOG_LIMIT,
+  INCIDENT_LOG_LIMIT,
+  INCIDENT_DELIVERY_LIMIT,
+  sanitizePerfTimeline,
+  sanitizeSwTimeline,
+  sanitizePerfHourly,
+  sanitizeMemoryEvents,
+  sanitizeTelemetryMeta,
+  formatTimelineForExport,
+  formatHourlyForExport,
+} from './telemetry-store.js';
 /* @cws-device-start */
 import { sanitizeNativeBridgeDiagnostic } from './native-bridge-diagnostics.js';
 /* @cws-device-end */
@@ -11,6 +23,7 @@ const EVENTS = new Set([
   'target-closed', 'quiet', 'skipped', 'done', 'stopped', 'browser-restored',
   'interrupted', 'cancelled', 'ready', 'replaced', 'scheduler-error', 'timing-diagnostics', 'auto-allowed', 'takeover-replied', 'exception-detected', 'bridge-heal',
   'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'held-human-only',
+  'memory-threshold-warn', 'memory-idle-reload', 'memory-reload-skipped', 'keepwarm-acquired', 'keepwarm-released', 'tab-discarded', 'tab-frozen', 'telemetry-shed',
 ]);
 const DIAGNOSTICS = new Set([
   'adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft',
@@ -26,6 +39,8 @@ const DIAGNOSTICS = new Set([
   'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused',
   'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety',
   'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only',
+  'lease-waiting', 'wait-deadline-expired', 'wait-page-changed', 'wait-reply-invalid',
+  'memory-threshold-warn', 'memory-idle-reload', 'memory-reload-skipped', 'tab-discarded', 'telemetry-shed',
 ]);
 const TARGET_KINDS = new Set(['dot', 'chatgpt', 'gemini', 'claude']);
 const RUN_KINDS = new Set(['send', 'takeover-reply', 'reply-check', 'approval-check', 'check']);
@@ -47,11 +62,12 @@ function own(value, key) {
   catch { return undefined; }
 }
 
-function sanitizeLogCollection(source) {
+function sanitizeLogCollection(source, limit = LOG_LIMIT) {
+  const cap = Number.isSafeInteger(limit) && limit > 0 ? limit : LOG_LIMIT;
   const list = Array.isArray(source) ? source : [];
   const sourceCount = own(list, 'length') ?? 0;
   const output = [];
-  for (let index = Math.max(0, sourceCount - 200); index < sourceCount; index++) {
+  for (let index = Math.max(0, sourceCount - cap); index < sourceCount; index++) {
     const item = own(list, index);
     if (!record(item)) continue;
     const at = own(item, 'at');
@@ -134,12 +150,12 @@ function sanitizeLogCollection(source) {
   return { sourceCount, entries: output };
 }
 
-const DELIVERY_LIMIT = 20;
-function sanitizeDeliveryCollection(source) {
+function sanitizeDeliveryCollection(source, limit = DELIVERY_LIMIT) {
+  const cap = Number.isSafeInteger(limit) && limit > 0 ? limit : DELIVERY_LIMIT;
   const list = Array.isArray(source) ? source : [];
   const count = own(list, 'length') ?? 0;
   const retained = [];
-  for (let index = count - 1; index >= 0 && retained.length < DELIVERY_LIMIT; index--) {
+  for (let index = count - 1; index >= 0 && retained.length < cap; index--) {
     const value = sanitizeDeliveryDiagnostics(own(list, index));
     if (value) retained.push(value);
   }
@@ -201,6 +217,10 @@ function sanitizePagePerf(raw) {
   return output;
 }
 
+const BROWSER_FLAVORS = new Set(['chromium', 'chrome', 'edge', 'brave', 'firefox', 'other']);
+const VIEWPORT_BUCKETS = new Set(['xs', 'sm', 'md', 'lg', 'xl']);
+const DPR_BUCKETS = new Set(['1', '1.5', '2', '3']);
+
 function sanitizeEnvironment(raw) {
   if (!record(raw)) return null;
   const output = {};
@@ -209,6 +229,14 @@ function sanitizeEnvironment(raw) {
     if (typeof value === 'string' && value.length > 0 && value.length <= 128 &&
         !/[\x00-\x1f\x7f]/.test(value) && /^[\x20-\x7e]+$/.test(value)) output[key] = value;
   }
+  const browserFlavor = own(raw, 'browserFlavor');
+  if (typeof browserFlavor === 'string' && BROWSER_FLAVORS.has(browserFlavor)) output.browserFlavor = browserFlavor;
+  const browserMajor = own(raw, 'browserMajor');
+  if (Number.isSafeInteger(browserMajor) && browserMajor >= 1 && browserMajor <= 999) output.browserMajor = browserMajor;
+  const viewportBucket = own(raw, 'viewportBucket');
+  if (typeof viewportBucket === 'string' && VIEWPORT_BUCKETS.has(viewportBucket)) output.viewportBucket = viewportBucket;
+  const dprBucket = own(raw, 'dprBucket');
+  if (typeof dprBucket === 'string' && DPR_BUCKETS.has(dprBucket)) output.dprBucket = dprBucket;
   return Object.keys(output).length ? output : null;
 }
 
@@ -261,17 +289,39 @@ export function buildActivityExport(options = {}) {
   if (typeof includeTimestamps !== 'boolean') throw new TypeError('Invalid timestamp option.');
   const versionMatch = typeof extensionVersion === 'string'
     ? extensionVersion.match(/^\d{1,5}(?:\.\d{1,5}){2,3}$/u) : null;
-  const { sourceCount, entries: output } = sanitizeLogCollection(logs);
-  const { count: deliveryCount, retained } = sanitizeDeliveryCollection(deliveries);
+  const { sourceCount, entries: output } = sanitizeLogCollection(logs, LOG_LIMIT);
+  const { count: deliveryCount, retained } = sanitizeDeliveryCollection(deliveries, DELIVERY_LIMIT);
   const hasIncidentInputs = incidentLogs !== undefined || incidentDeliveries !== undefined;
-  const incLogResult = hasIncidentInputs ? sanitizeLogCollection(incidentLogs) : null;
-  const incDelResult = hasIncidentInputs ? sanitizeDeliveryCollection(incidentDeliveries) : null;
+  const incLogResult = hasIncidentInputs ? sanitizeLogCollection(incidentLogs, INCIDENT_LOG_LIMIT) : null;
+  const incDelResult = hasIncidentInputs ? sanitizeDeliveryCollection(incidentDeliveries, INCIDENT_DELIVERY_LIMIT) : null;
+  const rawPerfTimeline = own(input, 'perfTimeline');
+  const rawSwTimeline = own(input, 'swTimeline');
+  const rawPerfHourly = own(input, 'perfHourly');
+  const rawMemoryEvents = own(input, 'memoryEvents');
+  const rawTelemetryMeta = own(input, 'telemetryMeta');
+  const perfTimeline = sanitizePerfTimeline(rawPerfTimeline);
+  const swTimeline = sanitizeSwTimeline(rawSwTimeline);
+  const perfHourly = sanitizePerfHourly(rawPerfHourly);
+  const memoryEvents = sanitizeMemoryEvents(rawMemoryEvents);
+  const telemetryMetaBase = sanitizeTelemetryMeta(rawTelemetryMeta);
+  const telemetryMeta = telemetryMetaBase && !includeTimestamps
+    ? (() => {
+        const { swStartedAt, ...rest } = telemetryMetaBase;
+        if (swStartedAt > 0 && now >= swStartedAt && rest.swUptimeMs === undefined) {
+          rest.swUptimeMs = Math.max(0, now - swStartedAt);
+        }
+        return rest;
+      })()
+    : telemetryMetaBase;
   let origin;
   const allTimes = [
     ...output.map(entry => entry.at),
     ...retained.map(entry => entry.startedAt),
     ...(incLogResult ? incLogResult.entries.map(entry => entry.at) : []),
     ...(incDelResult ? incDelResult.retained.map(entry => entry.startedAt) : []),
+    ...perfTimeline.map(row => row[0]),
+    ...swTimeline.map(row => row[0]),
+    ...memoryEvents.map(row => row[0]),
   ];
   for (const at of allTimes) {
     origin = origin === undefined ? at : Math.min(origin, at);
@@ -288,6 +338,12 @@ export function buildActivityExport(options = {}) {
     deliveries: { retained: retained.length, omitted: deliveryCount - retained.length,
       activeSnapshots: retained.filter(entry => entry.state === 'running').length },
   };
+  const rawTelemetryShed = own(input, 'telemetryShed');
+  const shedCount = Math.max(
+    Number.isSafeInteger(rawTelemetryShed) && rawTelemetryShed >= 0 ? rawTelemetryShed : 0,
+    telemetryMeta?.shedCount ?? 0,
+  );
+  if (shedCount > 0) coverage.telemetryShed = shedCount;
   const summary = activityStats !== undefined ? sanitizeSummary(activityStats, includeTimestamps, origin) : null;
   // Event counters and the rolling trace buffer have no shared per-send key.
   const sentEvents = summary?.countsByEvent?.sent;
@@ -306,14 +362,18 @@ export function buildActivityExport(options = {}) {
     coverage.evictedSnapshots = evictionCounts(evicted);
     coverage.retainedSnapshots = evictionCounts(null, retained);
   }
+  const exportedPerfTimeline = formatTimelineForExport(perfTimeline, includeTimestamps, origin);
+  const exportedSwTimeline = formatTimelineForExport(swTimeline, includeTimestamps, origin);
+  const exportedPerfHourly = formatHourlyForExport(perfHourly, includeTimestamps, origin);
+  const exportedMemoryEvents = formatTimelineForExport(memoryEvents, includeTimestamps, origin);
   return {
-    format: 'agent-continue-activity', version: 7,
+    format: 'agent-continue-activity', version: 8,
     extensionVersion: versionMatch?.[0] === extensionVersion ? extensionVersion : 'unknown',
     timestampMode: includeTimestamps ? 'unix-ms' : 'relative-ms',
     ...(includeTimestamps ? { exportedAt: new Date(now).toISOString() } : {}),
     ...(environment ? { environment } : {}),
     excludedEntries: sourceCount - output.length,
-    retention: { logs: 200, deliveries: DELIVERY_LIMIT, incidentLogs: 200, incidentDeliveries: DELIVERY_LIMIT },
+    retention: { logs: LOG_LIMIT, deliveries: DELIVERY_LIMIT, incidentLogs: INCIDENT_LOG_LIMIT, incidentDeliveries: INCIDENT_DELIVERY_LIMIT },
     logs: formatLogs(output),
     deliveries: formatDeliveries(retained),
     ...(hasIncidentInputs ? {
@@ -327,6 +387,11 @@ export function buildActivityExport(options = {}) {
     ...(summary ? { summary } : {}),
     ...(nativeBridge ? { nativeBridge } : {}),
     ...(pagePerf ? { pagePerf } : {}),
+    ...(exportedPerfTimeline.length ? { perfTimeline: exportedPerfTimeline } : {}),
+    ...(exportedSwTimeline.length ? { swTimeline: exportedSwTimeline } : {}),
+    ...(exportedPerfHourly.length ? { perfHourly: exportedPerfHourly } : {}),
+    ...(exportedMemoryEvents.length ? { memoryEvents: exportedMemoryEvents } : {}),
+    ...(telemetryMeta ? { telemetryMeta } : {}),
     coverage,
     diagnosticsHealth: {
       writeFailures: Number.isSafeInteger(writeFailures) && writeFailures >= 0 ? writeFailures : 0,
