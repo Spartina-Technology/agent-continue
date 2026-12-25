@@ -301,6 +301,7 @@ function showPanel(name, focus = false) {
   if (name === 'logs') {
     refresh();
     void refreshTelemetrySummary();
+    if ($('browserPolicyDetails')?.open) void refreshBrowserPolicyStatus();
   }
 }
 function gatherConfig() {
@@ -2051,6 +2052,7 @@ async function act(type, extras = {}, { powerUnavailable = false } = {}) {
       clearTimeout(saveTimer); draftConfig = normalized(); templates = []; logs = []; loaded = false;
       telemetrySummary = null; currentMemoryPolicy = null; memoryPolicyDirty = false;
       setMemoryPolicyStatus('');
+      resetBrowserPolicyUi();
       parallelTasks = []; activeTaskId = null; hasServerTasks = false; parallelAddOpen = false;
       parallelTargetSignature = ''; parallelListSignature = ''; setParallelFeedback('');
       hidePrompt(); closeQueueEditor(); renderTemplates(); renderLogs(); renderMemoryHealth();
@@ -2791,12 +2793,482 @@ $('refreshLogs').addEventListener('click', () => {
   void refresh();
   void refreshBridgeSummaryAndLogs();
   void refreshTelemetrySummary();
+  if ($('browserPolicyDetails')?.open) void refreshBrowserPolicyStatus();
 });
 for (const policyInputId of ['memoryKeepWarmMode', 'memoryMaxHeapWarnMb', 'memoryMaxHeapReloadMb', 'memoryMaxDomNodesWarn', 'memoryIdleReloadCooldownMin']) {
   $(policyInputId)?.addEventListener('change', () => { memoryPolicyDirty = true; });
   $(policyInputId)?.addEventListener('input', () => { memoryPolicyDirty = true; });
 }
 $('saveMemoryPolicyBtn')?.addEventListener('click', () => { void saveMemoryPolicy(); });
+
+// ---------- Browser Resource Governor (Windows, opt-in via paired Bridge) ----------
+let bpLastStatus = null;
+let bpLastPlan = null;
+let bpPlanToken = null;
+let bpPendingRollbackSnapshotId = null;
+let bpBusy = false;
+let bpStatusReqId = 0;
+
+function setBpStatusLine(message, tone = '') {
+  const el = $('browserPolicyStatusLine');
+  if (!el) return;
+  setMessage('browserPolicyStatusLine', message);
+  el.classList.toggle('error', tone === 'error');
+  el.classList.toggle('ok', tone === 'ok');
+}
+function bpTransportErrorMessage(reason) {
+  if (reason === 'permission') return t('尚未授权访问本机连接器，请在连接向导中完成授权。');
+  if (reason === 'unpaired') return t('尚未配对本机连接器，请先在连接向导中完成配对。');
+  return t('无法连接本机连接器浏览器策略接口，请确认桥接服务已运行。');
+}
+function clearBrowserPolicyPlan() {
+  bpPlanToken = null;
+  bpLastPlan = null;
+  bpPendingRollbackSnapshotId = null;
+  if ($('bpDiffWrap')) $('bpDiffWrap').hidden = true;
+  if ($('bpDiffTableBody')) $('bpDiffTableBody').replaceChildren();
+  if ($('bpPlanWarnings')) { $('bpPlanWarnings').replaceChildren(); $('bpPlanWarnings').hidden = true; }
+  renderBrowserPolicyControls();
+}
+function resetBrowserPolicyUi() {
+  bpStatusReqId++;
+  bpLastStatus = null;
+  bpBusy = false;
+  if ($('bpPreset')) $('bpPreset').value = 'balanced';
+  if ($('bpLimitMb')) $('bpLimitMb').value = '';
+  if ($('bpDisableHwAccel')) $('bpDisableHwAccel').checked = false;
+  if ($('bpExcludeAiSites')) $('bpExcludeAiSites').checked = false;
+  clearBrowserPolicyPlan();
+  if ($('browserPolicyConflicts')) { $('browserPolicyConflicts').replaceChildren(); $('browserPolicyConflicts').hidden = true; }
+  if ($('browserPolicySummary')) $('browserPolicySummary').hidden = true;
+  setBpStatusLine(t('展开后从已配对的本机连接器读取当前 Windows 浏览器策略状态。'));
+}
+async function resolvePairedBridgeClient() {
+  const stored = await chrome.storage?.local?.get?.(['acExtToken']).catch(() => null);
+  const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
+  let permitted = false;
+  try {
+    const patterns = getDeclaredBridgeHostPatterns();
+    permitted = (await chrome.permissions?.contains?.({ origins: patterns })) === true
+      || (await chrome.permissions?.contains?.({ origins: [BRIDGE_HOST_PATTERN_POPUP] })) === true;
+  } catch {
+    permitted = false;
+  }
+  if (!permitted) return { ok: false, reason: 'permission' };
+  if (!token) return { ok: false, reason: 'unpaired' };
+  let activeOrigin = BRIDGE_ORIGIN_POPUP;
+  if (getSupportedBridgePorts().length > 1) {
+    const discovery = await discoverBridgeOrigin();
+    activeOrigin = discovery.origin || BRIDGE_ORIGIN_POPUP;
+  }
+  return { ok: true, origin: activeOrigin, token };
+}
+async function bridgePolicyRequest(endpointPath, { method = 'GET', body, timeoutMs = 8000 } = {}) {
+  const client = await resolvePairedBridgeClient();
+  if (!client.ok) return { ok: false, reason: client.reason, status: 0, httpOk: false, data: null };
+  const headers = { 'X-Agent-Continue-Ext-Token': client.token };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let res = null;
+  try {
+    res = await fetch(`${client.origin}${endpointPath}`, {
+      method,
+      headers,
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    return { ok: false, reason: 'network', status: 0, httpOk: false, data: null };
+  }
+  const data = await res.json().catch(() => null);
+  return { ok: true, reason: null, status: res.status, httpOk: res.ok, data };
+}
+function bpErrorMessage(status, data) {
+  const code = typeof data?.error === 'string' ? data.error : '';
+  if (status === 423 || code === 'bridge_paused') return t('桥接服务已暂停，请在连接向导中恢复后再应用策略。');
+  if (status === 401 || status === 403) return t('连接器需要重新配对。');
+  if (code === 'windows_only') return t('仅支持 Windows 系统。');
+  if (code === 'plan_stale') return t('策略状态在预览后已变化，请重新点击“预览差异”。');
+  if (code === 'browser_policy_in_progress') return t('已有另一项浏览器策略操作正在执行，请稍后再试。');
+  if (code === 'plan_expired' || code === 'invalid_plan_token' || code === 'plan_scope_mismatch') return t('预览令牌已过期或无效，请重新点击“预览差异”。');
+  if (code === 'invalid_preset') return t('请选择有效的资源策略预设。');
+  if (code === 'invalid_limit_mb') return t('内存上限覆盖值必须是 1024 到 32768 之间的整数。');
+  if (code === 'user_js_marker_invalid') return t('检测到 Firefox user.js 受管标记异常，已安全中止写入。');
+  if (code === 'user_js_symlink_blocked') return t('检测到 Firefox user.js 符号链接或异常文件，已安全中止写入。');
+  if (code === 'list_subkey_invalid_entry') return t('检测到现有浏览器策略列表项格式异常，已安全中止写入。');
+  if (code === 'snapshot_not_found' || code === 'snapshot_invalid') return t('未找到有效备份快照，无法回滚。');
+  if (code === 'confirmation_required') return t('需要显式确认后才能执行此操作。');
+  if (data?.partialFailure === true && typeof data?.snapshotId === 'string' && data.snapshotId) {
+    return t`部分应用失败，已保留备份快照（${data.snapshotId}），可点击回滚恢复。`;
+  }
+  if (code && /^[a-z0-9_:-]{1,64}$/i.test(code)) return t`操作失败（${code}）。`;
+  return t('浏览器策略操作未完成，请稍后重试。');
+}
+function readBpLimitFromSummary(section) {
+  if (!section || typeof section !== 'object') return null;
+  if (typeof section.TotalMemoryLimitMb === 'number' && Number.isFinite(section.TotalMemoryLimitMb)) {
+    return section.TotalMemoryLimitMb;
+  }
+  if (typeof section.TotalMemoryLimitMb?.value === 'number' && Number.isFinite(section.TotalMemoryLimitMb.value)) {
+    return section.TotalMemoryLimitMb.value;
+  }
+  return null;
+}
+function formatBpDiffValue(value) {
+  if (value === undefined || value === null) return t('未设置');
+  if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    return value === '' ? t('空') : String(value);
+  }
+  if (Array.isArray(value)) return value.length ? value.join(', ') : t('空');
+  if (typeof value === 'object') {
+    if (value.kind === 'numbered_list_subkey') {
+      const entries = Array.isArray(value.entries)
+        ? value.entries.map(item => (typeof item === 'string' ? item : item?.value)).filter(Boolean)
+        : [];
+      return entries.length ? entries.join(', ') : t('未设置');
+    }
+    if (value.present === false) return t('未设置');
+    if (Object.hasOwn(value, 'value') && value.value !== undefined) return formatBpDiffValue(value.value);
+    try { return JSON.stringify(value); } catch { return '--'; }
+  }
+  return String(value);
+}
+function renderBrowserPolicyConflicts(conflicts) {
+  const el = $('browserPolicyConflicts');
+  if (!el) return;
+  el.replaceChildren();
+  const c = conflicts && typeof conflicts === 'object' && !Array.isArray(conflicts) ? conflicts : null;
+  const messages = [];
+  if (c?.smartTrimAggressive === true) messages.push(t('Process Lasso SmartTrim 策略过于激进（可能造成页面文件/SSD 频繁抖动）。'));
+  if (c?.foregroundBoostRealtime === true) messages.push(t('Process Lasso 前台加速设为 RealTime (0x100)，可能导致后台窗口卡顿。'));
+  if (c?.dualOptimizerConflict === true) messages.push(t('检测到 Energy Star X 与 Process Lasso / ProcessGovernor 同时运行（双重优化器冲突）。'));
+  if (c?.efficiencyModeEnabled === true) messages.push(t('检测到与 Energy Star X 并存的 Efficiency Mode 配置。'));
+  if (!messages.length) {
+    el.hidden = true;
+    return;
+  }
+  const heading = document.createElement('strong');
+  heading.textContent = t('已检测第三方优化冲突（只读提醒，不会自动修改）：');
+  const list = document.createElement('ul');
+  for (const msg of messages) {
+    const li = document.createElement('li');
+    li.textContent = msg;
+    list.append(li);
+  }
+  el.append(heading, list);
+  el.hidden = false;
+}
+function renderBrowserPolicyControls() {
+  const supported = bpLastStatus ? bpLastStatus.supported !== false : true;
+  const snapshots = Array.isArray(bpLastStatus?.snapshots) ? bpLastStatus.snapshots : [];
+  const controlsDisabled = bpBusy || !supported;
+  for (const id of ['bpPreset', 'bpLimitMb', 'bpDisableHwAccel', 'bpExcludeAiSites', 'bpPreviewBtn']) {
+    if ($(id)) $(id).disabled = controlsDisabled;
+  }
+  if ($('bpApplyBtn')) $('bpApplyBtn').disabled = controlsDisabled || !bpPlanToken;
+  const rollbackBtn = $('bpRollbackBtn');
+  if (rollbackBtn) {
+    rollbackBtn.disabled = controlsDisabled || snapshots.length === 0;
+    rollbackBtn.textContent = bpPendingRollbackSnapshotId ? t('确认回滚') : t('回滚');
+  }
+  if ($('bpCancelRollbackBtn')) {
+    $('bpCancelRollbackBtn').hidden = !bpPendingRollbackSnapshotId;
+    $('bpCancelRollbackBtn').disabled = bpBusy;
+  }
+}
+function renderBrowserPolicyDiff() {
+  const wrap = $('bpDiffWrap');
+  const tbody = $('bpDiffTableBody');
+  const warnBox = $('bpPlanWarnings');
+  if (!wrap || !tbody || !warnBox) return;
+  if (!bpLastPlan || !Array.isArray(bpLastPlan.changes)) {
+    wrap.hidden = true;
+    tbody.replaceChildren();
+    warnBox.replaceChildren();
+    warnBox.hidden = true;
+    return;
+  }
+  const warnings = Array.isArray(bpLastPlan.warnings) ? bpLastPlan.warnings : [];
+  warnBox.replaceChildren();
+  if (warnings.length) {
+    const ul = document.createElement('ul');
+    for (const rawWarn of warnings) {
+      const text = typeof rawWarn === 'string' ? rawWarn : String(rawWarn?.code || rawWarn?.message || '');
+      const shadow = /^hklm_policy_shadow:([^:]+):(.+)$/.exec(text);
+      const li = document.createElement('li');
+      li.textContent = shadow ? t`HKLM 策略将覆盖 HKCU（只读提示）：${shadow[1]} · ${shadow[2]}` : text;
+      ul.append(li);
+    }
+    warnBox.append(ul);
+    warnBox.hidden = false;
+  } else {
+    warnBox.hidden = true;
+  }
+  tbody.replaceChildren();
+  if (bpLastPlan.changes.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5;
+    td.textContent = t('当前策略已与所选预设一致，无需修改。');
+    tr.append(td);
+    tbody.append(tr);
+  } else {
+    for (const change of bpLastPlan.changes) {
+      if (!change || typeof change !== 'object') continue;
+      const tr = document.createElement('tr');
+      const cells = [
+        typeof (change.target ?? change.family ?? change.scope) === 'string' ? (change.target ?? change.family ?? change.scope) : '--',
+        typeof (change.key ?? change.name) === 'string' ? (change.key ?? change.name) : '--',
+        formatBpDiffValue(change.before),
+        formatBpDiffValue(change.after),
+        typeof change.action === 'string' ? change.action : '--',
+      ];
+      for (const value of cells) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+  }
+  wrap.hidden = false;
+}
+function renderBrowserPolicyView() {
+  if (!$('browserPolicyDetails')) return;
+  const data = bpLastStatus;
+  const summary = $('browserPolicySummary');
+  if (!data || data.ok !== true) {
+    if (summary) summary.hidden = true;
+    renderBrowserPolicyConflicts(null);
+    renderBrowserPolicyControls();
+    renderBrowserPolicyDiff();
+    return;
+  }
+  renderBrowserPolicyConflicts(data.conflicts);
+  if (data.supported === false) {
+    if (summary) summary.hidden = true;
+    renderBrowserPolicyControls();
+    renderBrowserPolicyDiff();
+    return;
+  }
+  const browsers = Array.isArray(data.browsers) ? data.browsers.filter(b => b && b.installed !== false) : [];
+  const edgeLimit = readBpLimitFromSummary(data.hkcuSummary?.edge);
+  const chromeLimit = readBpLimitFromSummary(data.hkcuSummary?.chrome);
+  const ffProfiles = Array.isArray(data.firefoxProfiles) ? data.firefoxProfiles.length : 0;
+  const snapshots = Array.isArray(data.snapshots) ? data.snapshots.length : 0;
+  if ($('bpBrowsersCount')) $('bpBrowsersCount').textContent = String(browsers.length);
+  if ($('bpEdgeLimit')) $('bpEdgeLimit').textContent = edgeLimit !== null ? `${edgeLimit} MB` : t('未设置');
+  if ($('bpChromeLimit')) $('bpChromeLimit').textContent = chromeLimit !== null ? `${chromeLimit} MB` : t('未设置');
+  if ($('bpFirefoxProfiles')) $('bpFirefoxProfiles').textContent = String(ffProfiles);
+  if ($('bpSnapshotCount')) $('bpSnapshotCount').textContent = String(snapshots);
+  if (summary) summary.hidden = false;
+  renderBrowserPolicyControls();
+  renderBrowserPolicyDiff();
+}
+async function refreshBrowserPolicyStatus({ preserveMessage = false } = {}) {
+  if (!$('browserPolicyDetails')) return;
+  const reqId = ++bpStatusReqId;
+  if (!preserveMessage) setBpStatusLine(t('正在读取浏览器策略状态…'));
+  const res = await bridgePolicyRequest('/ext/browser-policy', { method: 'GET', timeoutMs: 5000 });
+  if (reqId !== bpStatusReqId) return;
+  if (!res.ok) {
+    bpLastStatus = null;
+    if (!preserveMessage) setBpStatusLine(bpTransportErrorMessage(res.reason), 'error');
+    renderBrowserPolicyView();
+    return;
+  }
+  if (!res.httpOk || res.data?.ok !== true) {
+    bpLastStatus = null;
+    if (!preserveMessage) setBpStatusLine(bpErrorMessage(res.status, res.data), 'error');
+    renderBrowserPolicyView();
+    return;
+  }
+  bpLastStatus = res.data;
+  if (!preserveMessage) {
+    if (res.data.supported === false) {
+      setBpStatusLine(t('当前平台不是 Windows，浏览器资源调控仅支持 Windows。'));
+    } else {
+      const browsersCount = Array.isArray(res.data.browsers) ? res.data.browsers.filter(b => b && b.installed !== false).length : 0;
+      const snapCount = Array.isArray(res.data.snapshots) ? res.data.snapshots.length : 0;
+      setBpStatusLine(t`已加载状态（${browsersCount} 个浏览器，${snapCount} 份快照）。`);
+    }
+  }
+  renderBrowserPolicyView();
+}
+async function previewBrowserPolicyPlan() {
+  if (bpBusy) return;
+  clearBrowserPolicyPlan();
+  const preset = $('bpPreset')?.value || 'balanced';
+  const rawLimit = String($('bpLimitMb')?.value ?? '').trim();
+  let limitMb = null;
+  if (rawLimit !== '') {
+    const parsed = Number(rawLimit);
+    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 32768) {
+      setBpStatusLine(t('内存上限覆盖值必须是 1024 到 32768 之间的整数。'), 'error');
+      return;
+    }
+    limitMb = parsed;
+  }
+  const payload = {
+    preset,
+    ...(limitMb !== null ? { limitMb } : {}),
+    disableHardwareAcceleration: $('bpDisableHwAccel')?.checked === true,
+    excludeAiSites: $('bpExcludeAiSites')?.checked === true,
+  };
+  bpBusy = true;
+  renderBrowserPolicyControls();
+  setBpStatusLine(t('正在生成变更预览…'));
+  try {
+    const res = await bridgePolicyRequest('/ext/browser-policy/plan', { method: 'POST', body: payload, timeoutMs: 8000 });
+    if (!res.ok) {
+      setBpStatusLine(bpTransportErrorMessage(res.reason), 'error');
+      return;
+    }
+    if (!res.httpOk || res.data?.ok !== true || !Array.isArray(res.data.changes)) {
+      setBpStatusLine(bpErrorMessage(res.status, res.data), 'error');
+      return;
+    }
+    bpLastPlan = res.data;
+    bpPlanToken = typeof res.data.planToken === 'string' && res.data.planToken ? res.data.planToken : null;
+    if (res.data.changes.length === 0) {
+      bpPlanToken = null;
+      setBpStatusLine(t('当前已无待写入变更，可查看下方差异确认。'), 'ok');
+    } else if (bpPlanToken) {
+      setBpStatusLine(t`预览已就绪：${res.data.changes.length} 项变更。核对后点击“应用限制”。`, 'ok');
+    } else {
+      setBpStatusLine(bpErrorMessage(res.status, res.data), 'error');
+    }
+    renderBrowserPolicyDiff();
+  } finally {
+    bpBusy = false;
+    renderBrowserPolicyControls();
+  }
+}
+async function applyBrowserPolicyPlan() {
+  if (bpBusy || !bpPlanToken) return;
+  const tokenToApply = bpPlanToken;
+  // Clear in-memory planToken immediately before network mutation regardless of outcome.
+  bpPlanToken = null;
+  bpPendingRollbackSnapshotId = null;
+  bpBusy = true;
+  if ($('bpApplyBtn')) $('bpApplyBtn').disabled = true;
+  renderBrowserPolicyControls();
+  setBpStatusLine(t('正在应用浏览器策略…'));
+  try {
+    const res = await bridgePolicyRequest('/ext/browser-policy/apply', {
+      method: 'POST',
+      body: { confirm: true, planToken: tokenToApply },
+      timeoutMs: 15000,
+    });
+    if (!res.ok) {
+      setBpStatusLine(bpTransportErrorMessage(res.reason), 'error');
+      return;
+    }
+    if (!res.httpOk || res.data?.ok !== true) {
+      setBpStatusLine(bpErrorMessage(res.status, res.data), 'error');
+      await refreshBrowserPolicyStatus({ preserveMessage: true });
+      return;
+    }
+    bpLastPlan = null;
+    if ($('bpDiffWrap')) $('bpDiffWrap').hidden = true;
+    const presetName = typeof res.data.preset === 'string' && res.data.preset ? res.data.preset : ($('bpPreset')?.value || 'balanced');
+    const snapId = typeof res.data.snapshotId === 'string' ? res.data.snapshotId : '';
+    setBpStatusLine(
+      snapId
+        ? t`已应用浏览器策略（预设：${presetName}，快照：${snapId}）。请重启浏览器或重新加载策略。`
+        : t`已应用浏览器策略（预设：${presetName}）。请重启浏览器或重新加载策略。`,
+      'ok',
+    );
+    await refreshBrowserPolicyStatus({ preserveMessage: true });
+  } finally {
+    bpPlanToken = null;
+    bpBusy = false;
+    renderBrowserPolicyControls();
+  }
+}
+async function rollbackBrowserPolicy() {
+  if (bpBusy) return;
+  bpPlanToken = null;
+  if (!bpPendingRollbackSnapshotId) {
+    bpBusy = true;
+    renderBrowserPolicyControls();
+    setBpStatusLine(t('正在准备回滚预览…'));
+    try {
+      const res = await bridgePolicyRequest('/ext/browser-policy/rollback', {
+        method: 'POST',
+        body: { confirm: false },
+        timeoutMs: 8000,
+      });
+      if (!res.ok) {
+        setBpStatusLine(bpTransportErrorMessage(res.reason), 'error');
+        return;
+      }
+      if (!res.httpOk || res.data?.ok !== true || typeof res.data.snapshotId !== 'string' || !res.data.snapshotId) {
+        setBpStatusLine(bpErrorMessage(res.status, res.data), 'error');
+        return;
+      }
+      bpPendingRollbackSnapshotId = res.data.snapshotId;
+      const restoreCount = Number.isFinite(res.data.restoreCount) ? res.data.restoreCount : 0;
+      setBpStatusLine(t`即将回滚快照 ${bpPendingRollbackSnapshotId}（${restoreCount} 项）。请再次点击“确认回滚”以执行，或点击取消。`);
+    } finally {
+      bpBusy = false;
+      renderBrowserPolicyControls();
+    }
+    return;
+  }
+  const snapshotId = bpPendingRollbackSnapshotId;
+  bpPendingRollbackSnapshotId = null;
+  bpBusy = true;
+  renderBrowserPolicyControls();
+  setBpStatusLine(t('正在回滚浏览器策略…'));
+  try {
+    const res = await bridgePolicyRequest('/ext/browser-policy/rollback', {
+      method: 'POST',
+      body: { confirm: true, snapshotId },
+      timeoutMs: 15000,
+    });
+    if (!res.ok) {
+      setBpStatusLine(bpTransportErrorMessage(res.reason), 'error');
+      return;
+    }
+    if (!res.httpOk || res.data?.ok !== true) {
+      setBpStatusLine(bpErrorMessage(res.status, res.data), 'error');
+      await refreshBrowserPolicyStatus({ preserveMessage: true });
+      return;
+    }
+    bpLastPlan = null;
+    if ($('bpDiffWrap')) $('bpDiffWrap').hidden = true;
+    const restoredId = typeof res.data.snapshotId === 'string' && res.data.snapshotId ? res.data.snapshotId : snapshotId;
+    setBpStatusLine(
+      restoredId
+        ? t`已回滚快照 ${restoredId}。Firefox 已写入 prefs.js 的项需按需手动重置。`
+        : t('已回滚浏览器策略。Firefox 已写入 prefs.js 的项需按需手动重置。'),
+      'ok',
+    );
+    await refreshBrowserPolicyStatus({ preserveMessage: true });
+  } finally {
+    bpBusy = false;
+    renderBrowserPolicyControls();
+  }
+}
+$('browserPolicyDetails')?.addEventListener('toggle', () => {
+  if ($('browserPolicyDetails').open) {
+    void refreshBrowserPolicyStatus();
+  } else {
+    clearBrowserPolicyPlan();
+  }
+});
+for (const bpInputId of ['bpPreset', 'bpLimitMb', 'bpDisableHwAccel', 'bpExcludeAiSites']) {
+  $(bpInputId)?.addEventListener('change', clearBrowserPolicyPlan);
+  $(bpInputId)?.addEventListener('input', clearBrowserPolicyPlan);
+}
+$('bpPreviewBtn')?.addEventListener('click', () => { void previewBrowserPolicyPlan(); });
+$('bpApplyBtn')?.addEventListener('click', () => { void applyBrowserPolicyPlan(); });
+$('bpRollbackBtn')?.addEventListener('click', () => { void rollbackBrowserPolicy(); });
+$('bpCancelRollbackBtn')?.addEventListener('click', () => {
+  bpPendingRollbackSnapshotId = null;
+  setBpStatusLine(t('已取消回滚。'));
+  renderBrowserPolicyControls();
+});
 $('bridgeFilterAll')?.addEventListener('click', () => {
   bridgeFilterMode = 'all';
   renderBridgeLogPanels();
@@ -3092,7 +3564,7 @@ subscribeLanguage(() => {
   if ($('language')) $('language').value = getLanguage();
   hidePrompt();
   queueSignature = ''; targetSignature = ''; parallelTargetSignature = ''; parallelListSignature = '';
-  paint(latestJob); renderTemplates(); renderLogs(); renderMemoryHealth(); renderMaintenancePromptCard(); renderBridgeLogPanels(); renderExtUpdateBanner(); void refreshBridgeSummaryAndLogs();
+  paint(latestJob); renderTemplates(); renderLogs(); renderMemoryHealth(); renderBrowserPolicyView(); renderMaintenancePromptCard(); renderBridgeLogPanels(); renderExtUpdateBanner(); void refreshBridgeSummaryAndLogs();
   for (const [id, render] of messageRecipes) $(id).textContent = render();
   lastTranslation = null;
 });
