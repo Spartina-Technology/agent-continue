@@ -445,6 +445,9 @@ let telemetryDirtySeq = 0;
 let perfSummaryDirtySeq = 0;
 let telemetryEpoch = 0;
 let telemetryFlushInFlight = null;
+let telemetryInFlightDirtySeq = -1;
+let telemetryFlushFollowUp = null;
+let telemetryFlushFollowUpEpoch = -1;
 const TELEMETRY_RUNTIME_STATE_KEY = 'acTelemetryState';
 function markTelemetryDirty() { telemetryDirty = true; telemetryDirtySeq += 1; }
 function markPerfSummaryDirty() { perfLatestSummaryDirty = true; perfSummaryDirtySeq += 1; }
@@ -581,7 +584,7 @@ function recordMemoryEvent(kind, jobOrTab, action, extra = {}, now = Date.now())
     }
   }
   meta.swUptimeMs = Math.max(0, now - swStartedAt);
-  telemetryDirty = true;
+  markTelemetryDirty();
 }
 function bumpPerfHourly(patch, now = Date.now()) {
   try {
@@ -792,7 +795,32 @@ async function measureStorageUsage() {
   return { totalBytes, telemetryBytes, byKey, snapshot };
 }
 async function flushTelemetryIfDirty({ force = false } = {}) {
-  if (telemetryFlushInFlight) return telemetryFlushInFlight;
+  if (telemetryFlushInFlight) {
+    if (force && telemetryDirty && telemetryDirtySeq !== telemetryInFlightDirtySeq) {
+      if (!telemetryFlushFollowUp || telemetryFlushFollowUpEpoch !== telemetryEpoch) {
+        const prevInFlight = telemetryFlushInFlight;
+        const prevDirtySeq = telemetryInFlightDirtySeq;
+        const queuedEpoch = telemetryEpoch;
+        telemetryFlushFollowUpEpoch = queuedEpoch;
+        const followUp = prevInFlight
+          .catch(() => undefined)
+          .then(() => {
+            if (telemetryFlushFollowUp === followUp) {
+              telemetryFlushFollowUp = null;
+              telemetryFlushFollowUpEpoch = -1;
+            }
+            if (telemetryDirty && telemetryEpoch === queuedEpoch && telemetryDirtySeq !== prevDirtySeq) {
+              return flushTelemetryIfDirty({ force: true });
+            }
+            return undefined;
+          })
+          .catch(() => undefined);
+        telemetryFlushFollowUp = followUp;
+      }
+      return telemetryFlushFollowUp;
+    }
+    return telemetryFlushInFlight;
+  }
   const now = Date.now();
   if (!force && (!telemetryDirty || now - lastTelemetryFlushAt < TELEMETRY_FLUSH_INTERVAL_MS)) {
     return;
@@ -800,6 +828,7 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
   const flushEpoch = telemetryEpoch;
   const flushDirtySeq = telemetryDirtySeq;
   const flushSummarySeq = perfSummaryDirtySeq;
+  telemetryInFlightDirtySeq = flushDirtySeq;
   telemetryFlushInFlight = (async () => {
     try {
       await Promise.all([
@@ -895,6 +924,7 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
       /* Telemetry flush never blocks task state or user controls. */
     } finally {
       telemetryFlushInFlight = null;
+      telemetryInFlightDirtySeq = -1;
     }
   })();
   return telemetryFlushInFlight;
@@ -902,6 +932,8 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
 function clearTelemetryData({ clearPolicy = false } = {}) {
   telemetryEpoch += 1;
   const inflight = telemetryFlushInFlight;
+  telemetryFlushFollowUp = null;
+  telemetryFlushFollowUpEpoch = -1;
   telemetryPerfTimeline = [];
   telemetrySwTimeline = [];
   telemetryPerfHourly = [];
@@ -5705,8 +5737,14 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
                 Promise.resolve(chrome.tabs?.sendMessage?.(wakePingTabId, { type: 'AC_KEEP_WARM', active: false })).catch(() => undefined);
               } catch {}
             } else {
+              const newlyAcquired = !activeKeepWarmTabs.has(wakePingTabId);
               activeKeepWarmTabs.add(wakePingTabId);
               while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
+              if (newlyAcquired) {
+                ensureTelemetryMetaBuckets();
+                telemetryMeta.tabLifecycle.keepWarmAcquired = (telemetryMeta.tabLifecycle.keepWarmAcquired || 0) + 1;
+                recordMemoryEvent('keepwarm-acquired', wakePingTabId, 'acquire');
+              }
             }
           }, () => undefined);
         }
@@ -5729,8 +5767,14 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
           } else {
             desiredKeepWarmTabs.add(resolved.tab.id);
             while (desiredKeepWarmTabs.size > 64) desiredKeepWarmTabs.delete(desiredKeepWarmTabs.values().next().value);
+            const newlyAcquired = !activeKeepWarmTabs.has(resolved.tab.id);
             activeKeepWarmTabs.add(resolved.tab.id);
             while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
+            if (newlyAcquired) {
+              ensureTelemetryMetaBuckets();
+              telemetryMeta.tabLifecycle.keepWarmAcquired = (telemetryMeta.tabLifecycle.keepWarmAcquired || 0) + 1;
+              recordMemoryEvent('keepwarm-acquired', resolved.tab.id, 'acquire');
+            }
           }
         }
         if (thawedTab) {
@@ -8061,40 +8105,55 @@ chrome.alarms.onAlarm.addListener(alarm => {
 chrome.tabs.onRemoved.addListener(tabId => {
   clearVerifiedTopDocument(tabId);
   lastDialogPingAt.delete(tabId);
-  activeKeepWarmTabs.delete(tabId);
+  const wasActive = activeKeepWarmTabs.delete(tabId);
   desiredKeepWarmTabs.delete(tabId);
+  if (wasActive) {
+    ensureTelemetryMetaBuckets();
+    telemetryMeta.tabLifecycle.keepWarmReleased = (telemetryMeta.tabLifecycle.keepWarmReleased || 0) + 1;
+    recordMemoryEvent('keepwarm-released', tabId, 'release');
+  }
   autoDiscardProtectAt.delete(tabId);
   pendingDiscardWakeTabIds.delete(tabId);
   orphanWakeAttempts.delete(tabId);
   clearSpaRebindTimer(tabId);
   clearTabMemoryTracking(tabId);
-  ensureInitialized().then(() => transact(async () => {
-    const tasks = await getTasks();
-    const matched = Object.values(tasks).filter(item => item?.tabId === tabId);
-    if (!matched.length) return;
-    for (const job of matched) {
-      const interrupted = hasInterruptedSubmission(job);
-      if (interrupted) {
-        if (job.fullAutoApproval === true) {
-          await holdUnknownLocked(job, t('本周期结果未知；未立即重试，将在下一正常周期继续。'),
-            jobLogContext(job, null, { code: 'target-closed', trigger: 'tab-removed' }), Date.now(),
-            { tabId: null, autoDiscardableChanged: false, discardProtection: 'pending' });
+  ensureInitialized().then(async () => {
+    let shouldForceFlush = wasActive && activeKeepWarmTabs.size === 0;
+    await transact(async () => {
+      const tasks = await getTasks();
+      const matched = Object.values(tasks).filter(item => item?.tabId === tabId);
+      for (const job of matched) {
+        const interrupted = hasInterruptedSubmission(job);
+        if (interrupted) {
+          if (job.fullAutoApproval === true) {
+            await holdUnknownLocked(job, t('本周期结果未知；未立即重试，将在下一正常周期继续。'),
+              jobLogContext(job, null, { code: 'target-closed', trigger: 'tab-removed' }), Date.now(),
+              { tabId: null, autoDiscardableChanged: false, discardProtection: 'pending' });
+            continue;
+          }
+          const paused = await pauseLocked(job, t('发送期间目标关闭，结果未确认；已暂停，请检查会话后再继续。'), 'unconfirmed',
+            jobLogContext(job, null, { code: 'target-closed', trigger: 'tab-removed' }), true);
+          await setJob({ ...paused, tabId: null, runKind: null, preDispatch: undefined, autoDiscardableChanged: false, discardProtection: 'pending' }, job.id);
           continue;
         }
-        const paused = await pauseLocked(job, t('发送期间目标关闭，结果未确认；已暂停，请检查会话后再继续。'), 'unconfirmed',
-          jobLogContext(job, null, { code: 'target-closed', trigger: 'tab-removed' }), true);
-        await setJob({ ...paused, tabId: null, runKind: null, preDispatch: undefined, autoDiscardableChanged: false, discardProtection: 'pending' }, job.id);
-        continue;
+        const waiting = { ...job, tabId: null, runId: token(), runDeadline: null, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, nextAt: job.enabled ? Math.max(job.nextAt || 0, Date.now() + RETRY_MS) : null, autoDiscardableChanged: false, discardProtection: 'pending', statusText: t('目标标签已关闭；任务保持原启用状态，等待原页面重新打开。') };
+        await setJob(waiting, waiting.id);
+        if (job.enabled) {
+          await recordActivityEvent('target-closed', waiting.statusText,
+            jobLogContext(waiting, null, { code: 'target-closed', trigger: 'tab-removed' }));
+        }
+        await updateBadge(waiting);
       }
-      const waiting = { ...job, tabId: null, runId: token(), runDeadline: null, phase: 'idle', runKind: null, preDispatch: undefined, pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, nextAt: job.enabled ? Math.max(job.nextAt || 0, Date.now() + RETRY_MS) : null, autoDiscardableChanged: false, discardProtection: 'pending', statusText: t('目标标签已关闭；任务保持原启用状态，等待原页面重新打开。') };
-      await setJob(waiting, waiting.id);
-      if (job.enabled) {
-        await recordActivityEvent('target-closed', waiting.statusText,
-          jobLogContext(waiting, null, { code: 'target-closed', trigger: 'tab-removed' }));
+      if (wasActive && !shouldForceFlush) {
+        const freshTasks = matched.length ? await getTasks() : tasks;
+        const enabledTasks = Object.values(freshTasks).filter(item => item?.enabled === true);
+        if (enabledTasks.length === 0) shouldForceFlush = true;
       }
-      await updateBadge(waiting);
+    });
+    if (shouldForceFlush) {
+      await flushTelemetryIfDirty({ force: true }).catch(() => undefined);
     }
-  })).catch(() => undefined);
+  }).catch(() => undefined);
 });
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const wasVerifiedTopDocument = verifiedTopDocuments.has(tabId);

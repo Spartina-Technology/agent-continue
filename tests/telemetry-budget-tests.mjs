@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
 import {
   DEFAULT_CONFIG,
@@ -267,7 +269,7 @@ function makeFullTelemetryMeta(baseAt) {
   return meta;
 }
 
-test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.6.0 contract', () => {
+test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.6.1 contract', () => {
   assert.equal(LOG_LIMIT, 500);
   assert.equal(INCIDENT_LOG_LIMIT, 300);
   assert.equal(DELIVERY_LIMIT, 60);
@@ -593,7 +595,7 @@ test('worst-case storage telemetry and full v8 export stay strictly under 1.5 MB
         platform: 'Win32', browser: 'Chromium/136', language: 'en-US',
         browserFlavor: 'chrome', browserMajor: 136, viewportBucket: 'lg', dprBucket: '2',
       },
-      extensionVersion: '6.6.0',
+      extensionVersion: '6.6.1',
       now: baseAt + 80 * 3_600_000,
       includeTimestamps,
     });
@@ -701,7 +703,7 @@ test('privacy fuzzing blocks prompts, URLs, emails, titles, tabIds, and getter t
     memoryEvents: [poisonedMemEvt],
     telemetryMeta: poisonedMeta,
     environment: poisonedEnv,
-    extensionVersion: '6.6.0',
+    extensionVersion: '6.6.1',
     now: baseAt + 60_000,
     includeTimestamps: false,
   });
@@ -873,4 +875,591 @@ test('telemetry-store.js is pure, in both package.py tuples, and clean of CWS_PU
   }
   const loopbackRe = /https?:\/\/(?:127(?:\.\d{1,3}){3}(?!:391(?:4\d|50)(?:[^\d]|$))|localhost|\[::1\])/i;
   assert.equal(loopbackRe.test(storeSource), false, 'telemetry-store.js contains forbidden loopback URL');
+});
+
+const tbRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const tbBgUrl = pathToFileURL(path.join(tbRoot, 'background.js')).href;
+let tbBgSeq = 0;
+
+const tbCopy = value => (value === undefined ? undefined : structuredClone(value));
+const tbDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function tbUntil(fn, label = 'condition', timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fn()) return;
+    await tbDelay(10);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+function tbDeferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function createBgHarness(seed = {}) {
+  const listeners = {
+    onMessage: [],
+    onAlarm: [],
+    onRemoved: [],
+    onUpdated: [],
+    onStartup: [],
+    onInstalled: [],
+    onCommand: [],
+    onPermAdded: [],
+    onPermRemoved: [],
+    onChanged: [],
+  };
+  const state = {
+    session: tbCopy(seed.session || {}),
+    local: tbCopy(seed.local || { uiLanguage: 'en', config: { prompt: 'BASE_DRAFT', intervalMinutes: 5 } }),
+    tabs: tbCopy(seed.tabs || [
+      { id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha Chat', windowId: 10, autoDiscardable: true },
+      { id: 2, url: 'https://gemini.google.com/app/beta', title: 'Beta Gemini', windowId: 10, autoDiscardable: true },
+    ]),
+    alarms: new Map(),
+    tabMessages: [],
+    telemetryWrites: [],
+    badge: { text: '', color: '', title: '' },
+  };
+  const grantedOrigins = new Set(seed.grantedOrigins || ['https://gemini.google.com/*', 'https://claude.ai/*']);
+  const grantedPermissions = new Set(seed.grantedPermissions || ['power']);
+  const h = {
+    state,
+    listeners,
+    beforeStorageSet: seed.beforeStorageSet || null,
+    onTabMessage: seed.onTabMessage || (() => ({ ok: true, keepWarm: true })),
+    chrome: null,
+    extSender: (page = 'popup.html') => ({ id: 'ext-tb-test', url: `chrome-extension://ext-tb-test/${page}` }),
+  };
+
+  const makeArea = name => ({
+    async get(key) {
+      if (key === null || key === undefined) return tbCopy(state[name]);
+      const keys = Array.isArray(key) ? key : (typeof key === 'string' ? [key] : Object.keys(key));
+      return Object.fromEntries(keys.map(k => [k, tbCopy(state[name][k])]));
+    },
+    async set(value) {
+      if (name === 'local' && Object.hasOwn(value, 'telemetryMeta')) {
+        state.telemetryWrites.push(tbCopy({ telemetryMeta: value.telemetryMeta, memoryEvents: value.memoryEvents }));
+      }
+      await h.beforeStorageSet?.(name, value, state);
+      Object.assign(state[name], tbCopy(value));
+      if (name === 'local') {
+        const changes = Object.fromEntries(Object.entries(value).map(([k, v]) => [k, { newValue: tbCopy(v) }]));
+        for (const fn of listeners.onChanged) fn(changes, 'local');
+      }
+    },
+    async remove(key) {
+      for (const k of Array.isArray(key) ? key : [key]) delete state[name][k];
+    },
+    async setAccessLevel() {},
+  });
+
+  h.chrome = {
+    storage: {
+      session: makeArea('session'),
+      local: makeArea('local'),
+      onChanged: { addListener: fn => listeners.onChanged.push(fn) },
+    },
+    action: {
+      async setBadgeText({ text }) { state.badge.text = text; },
+      async setBadgeBackgroundColor({ color }) { state.badge.color = color; },
+      async setTitle({ title }) { state.badge.title = title; },
+    },
+    alarms: {
+      async get(name) { return tbCopy(state.alarms.get(name) || null); },
+      async clear(name) { return state.alarms.delete(name); },
+      async create(name, info) {
+        const when = Number.isFinite(info.when) ? info.when : Date.now() + (info.delayInMinutes || info.periodInMinutes || 1) * 60_000;
+        state.alarms.set(name, { name, scheduledTime: when, periodInMinutes: info.periodInMinutes, delayInMinutes: info.delayInMinutes });
+      },
+      onAlarm: { addListener: fn => listeners.onAlarm.push(fn) },
+    },
+    permissions: {
+      async contains({ origins, permissions } = {}) {
+        if (Array.isArray(origins)) return origins.every(o => grantedOrigins.has(o));
+        if (Array.isArray(permissions)) return permissions.every(p => grantedPermissions.has(p));
+        return true;
+      },
+      onAdded: { addListener: fn => listeners.onPermAdded.push(fn) },
+      onRemoved: { addListener: fn => listeners.onPermRemoved.push(fn) },
+    },
+    power: {
+      requestKeepAwake() {},
+      releaseKeepAwake() {},
+    },
+    windows: {
+      async update(id) { return { id }; },
+    },
+    tabs: {
+      async query() { return state.tabs.map(tbCopy); },
+      async get(id) {
+        const found = state.tabs.find(tab => tab.id === id);
+        if (!found) throw new Error('No tab with id ' + id);
+        return tbCopy(found);
+      },
+      async create(opts) {
+        const tab = { id: state.tabs.length + 100, url: opts.url, title: opts.url, active: opts.active !== false, windowId: 10 };
+        state.tabs.push(tab);
+        return tbCopy(tab);
+      },
+      async update(id, upd) {
+        const tab = state.tabs.find(t => t.id === id);
+        if (tab) Object.assign(tab, upd);
+        return tbCopy(tab);
+      },
+      async reload() {},
+      async sendMessage(tabId, msg) {
+        state.tabMessages.push({ tabId, msg: tbCopy(msg) });
+        return h.onTabMessage(tabId, msg);
+      },
+      onRemoved: { addListener: fn => listeners.onRemoved.push(fn) },
+      onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
+    },
+    scripting: {
+      async getRegisteredContentScripts() { return []; },
+      async registerContentScripts() {},
+      async unregisterContentScripts() {},
+      async executeScript(details) {
+        if (Array.isArray(details.files)) {
+          return [{ frameId: 0, documentId: 'doc-' + details.target.tabId }];
+        }
+        const args = details.args?.[0];
+        if (details.func?.name === 'pageInvocationState') {
+          return [{ frameId: 0, documentId: 'doc-' + details.target.tabId, result: { state: 'absent' } }];
+        }
+        return [{ frameId: 0, documentId: 'doc-' + details.target.tabId, result: { status: args?.mode === 'send' ? 'sent' : 'ready', identity: 'id-' + details.target.tabId } }];
+      },
+    },
+    runtime: {
+      id: 'ext-tb-test',
+      getManifest: () => ({ version: '6.6.1', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getPlatformInfo: async () => ({ os: 'win' }),
+      getURL: p => 'chrome-extension://ext-tb-test/' + p,
+      reload() {},
+      onMessage: { addListener: fn => listeners.onMessage.push(fn) },
+      onStartup: { addListener: fn => listeners.onStartup.push(fn) },
+      onInstalled: { addListener: fn => listeners.onInstalled.push(fn) },
+      async sendMessage() {},
+    },
+    commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
+  };
+
+  globalThis.chrome = h.chrome;
+  await import(`${tbBgUrl}?tb-test=${++tbBgSeq}`);
+  await tbDelay(20);
+
+  h.message = (message, sender = h.extSender()) => new Promise(resolve => {
+    listeners.onMessage[0](message, sender, resolve);
+  });
+  h.removeTab = tabId => {
+    state.tabs = state.tabs.filter(tab => tab.id !== tabId);
+    for (const fn of listeners.onRemoved) fn(tabId);
+  };
+  return h;
+}
+
+test('recordMemoryEvent uses markTelemetryDirty() so concurrent flush preserves dirty bit', async () => {
+  const bgSource = read('background.js');
+  const fnMatch = bgSource.match(/function recordMemoryEvent\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'Missing recordMemoryEvent in background.js');
+  assert.ok(fnMatch[0].includes('markTelemetryDirty();'), 'recordMemoryEvent must call markTelemetryDirty()');
+  assert.equal(/\btelemetryDirty\s*=\s*true\b/.test(fnMatch[0]), false, 'recordMemoryEvent must not use bare telemetryDirty = true');
+
+  const firstFlushEntered = tbDeferred();
+  const releaseFirstFlush = tbDeferred();
+  let gateArmed = false;
+  let gateTriggered = false;
+  const h = await createBgHarness({
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: true } : null),
+    beforeStorageSet: async (name, value) => {
+      if (gateArmed && !gateTriggered && name === 'local' && Object.hasOwn(value, 'telemetryMeta')) {
+        gateTriggered = true;
+        firstFlushEntered.resolve();
+        await releaseFirstFlush.promise;
+      }
+    },
+  });
+
+  const start = await h.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Test dirty seq', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(start.ok, true);
+  await tbUntil(
+    () => h.state.tabMessages.some(m => m.tabId === 1 && m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === true),
+    'keepWarm acquire message',
+  );
+  await tbDelay(20);
+
+  const writesBefore = h.state.telemetryWrites.length;
+  gateArmed = true;
+  const summaryPromise = h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  await firstFlushEntered.promise;
+
+  // Trigger recordMemoryEvent('keepwarm-released', 1, 'release') while Flush 1 is mid-write.
+  h.removeTab(1);
+  await tbDelay(20);
+  releaseFirstFlush.resolve();
+  await summaryPromise;
+
+  await tbUntil(() => h.state.telemetryWrites.length >= writesBefore + 2, 'follow-up flush persisted');
+  const firstWrite = h.state.telemetryWrites[writesBefore];
+  const followUpWrite = h.state.telemetryWrites[h.state.telemetryWrites.length - 1];
+  assert.equal(firstWrite.telemetryMeta.tabLifecycle.keepWarmReleased, 0);
+  assert.equal(followUpWrite.telemetryMeta.tabLifecycle.keepWarmReleased, 1);
+  assert.ok(
+    followUpWrite.memoryEvents.some(t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-released'] && t[7] === MEMORY_ACTION_CODE_MAP.release),
+    'Expected keepwarm-released tuple with actionCode 5',
+  );
+});
+
+test('onRemoved increments keepWarmReleased with release actionCode 5, flushes last active tab, and bounds retry on write failure', async () => {
+  const flushEntered = tbDeferred();
+  const releaseFlush = tbDeferred();
+  let gateArmed = false;
+  let gateTriggered = false;
+  const h = await createBgHarness({
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: true } : null),
+    beforeStorageSet: async (name, value) => {
+      if (gateArmed && !gateTriggered && name === 'local' && Object.hasOwn(value, 'telemetryMeta')) {
+        gateTriggered = true;
+        flushEntered.resolve();
+        await releaseFlush.promise;
+      }
+    },
+  });
+
+  const r1 = await h.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Tab 1', intervalMinutes: 10, keepAwake: false },
+  });
+  const r2 = await h.message({
+    type: 'START',
+    parallel: true,
+    tabId: 2,
+    targetUrl: 'https://gemini.google.com/app/beta',
+    config: { prompt: 'Tab 2', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  await tbUntil(
+    () => h.state.tabMessages.filter(m => m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === true).length >= 2,
+    'both tabs keepWarm acquired',
+  );
+  await tbDelay(20);
+
+  // Closing non-last active tab increments keepWarmReleased without forcing an immediate flush.
+  const writesBeforeFirstRemove = h.state.telemetryWrites.length;
+  h.removeTab(1);
+  await tbDelay(40);
+  assert.equal(h.state.telemetryWrites.length, writesBeforeFirstRemove);
+
+  // Closing an untracked tab must not increment keepWarmReleased.
+  h.removeTab(999);
+  await tbDelay(20);
+
+  // Closing last active keep-warm tab while a flush is already in flight must chain a follow-up flush.
+  gateArmed = true;
+  const summaryPromise = h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  await flushEntered.promise;
+  h.removeTab(2);
+  await tbDelay(20);
+  releaseFlush.resolve();
+  await summaryPromise;
+
+  await tbUntil(() => h.state.telemetryWrites.length >= writesBeforeFirstRemove + 2, 'last-tab follow-up flush');
+  const latest = h.state.local.telemetryMeta;
+  assert.equal(latest.tabLifecycle.keepWarmAcquired, 2);
+  assert.equal(latest.tabLifecycle.keepWarmReleased, 2);
+  const releasedEvents = h.state.local.memoryEvents.filter(
+    t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-released'] && t[7] === MEMORY_ACTION_CODE_MAP.release,
+  );
+  assert.equal(releasedEvents.length, 2);
+  assert.equal(MEMORY_ACTION_CODE_MAP.release, 5);
+
+  // Persistent storage write failure must not spin infinitely when a forced follow-up flush is queued.
+  const failFirstEntered = tbDeferred();
+  const failFirstRelease = tbDeferred();
+  let failMode = false;
+  let failAttempts = 0;
+  const hFail = await createBgHarness({
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: true } : null),
+    beforeStorageSet: async (name, value) => {
+      if (failMode && name === 'local' && Object.hasOwn(value, 'telemetryMeta')) {
+        failAttempts += 1;
+        if (failAttempts === 1) {
+          failFirstEntered.resolve();
+          await failFirstRelease.promise;
+        }
+        throw new Error('persistent quota failure');
+      }
+    },
+  });
+  const rf = await hFail.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Fail guard', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(rf.ok, true);
+  await tbUntil(
+    () => hFail.state.tabMessages.some(m => m.tabId === 1 && m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === true),
+    'fail-guard tab keepWarm acquired',
+  );
+  await tbDelay(20);
+
+  failMode = true;
+  const failingSummary = hFail.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  await failFirstEntered.promise;
+  hFail.removeTab(1);
+  await tbDelay(20);
+  failFirstRelease.resolve();
+  await failingSummary;
+  await tbDelay(80);
+  assert.equal(failAttempts, 2, `Expected bounded retry (initial + 1 follow-up), got ${failAttempts}`);
+});
+
+test('AC_WAKE_PING acquiring paths increment keepWarmAcquired once per newly acquired tab with actionCode 4', async () => {
+  // Path 1: in-time AC_WAKE_PING response (resolved.tab.id).
+  let wakeCalls = 0;
+  const h1 = await createBgHarness({
+    tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha Frozen', windowId: 10, autoDiscardable: true, frozen: true }],
+    onTabMessage: (_tabId, msg) => {
+      if (msg?.type === 'AC_WAKE_PING') {
+        wakeCalls += 1;
+        return { ok: true, keepWarm: true };
+      }
+      return null;
+    },
+  });
+  const s1 = await h1.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Wake path 1', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(s1.ok, true);
+  await h1.message({ type: 'SEND_NOW' });
+  await tbUntil(() => wakeCalls >= 1, 'first AC_WAKE_PING');
+  await tbDelay(30);
+  await h1.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h1.state.local.telemetryMeta.tabLifecycle.keepWarmAcquired, 1);
+  assert.equal(MEMORY_ACTION_CODE_MAP.acquire, 4);
+  assert.equal(
+    h1.state.local.memoryEvents.filter(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-acquired'] && t[7] === MEMORY_ACTION_CODE_MAP.acquire,
+    ).length,
+    1,
+  );
+
+  // Second AC_WAKE_PING on already-active tab must not double-count.
+  await h1.message({ type: 'SEND_NOW' });
+  await tbUntil(() => wakeCalls >= 2, 'second AC_WAKE_PING');
+  await tbDelay(30);
+  await h1.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h1.state.local.telemetryMeta.tabLifecycle.keepWarmAcquired, 1);
+  assert.equal(
+    h1.state.local.memoryEvents.filter(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-acquired'] && t[7] === MEMORY_ACTION_CODE_MAP.acquire,
+    ).length,
+    1,
+  );
+
+  // Path 2: timed-out AC_WAKE_PING late response (wakePingTabId).
+  const lateWakeGates = [];
+  const h2 = await createBgHarness({
+    tabs: [{ id: 2, url: 'https://gemini.google.com/app/beta', title: 'Beta Frozen', windowId: 10, autoDiscardable: true, frozen: true }],
+    onTabMessage: (_tabId, msg) => {
+      if (msg?.type === 'AC_WAKE_PING') {
+        const d = tbDeferred();
+        lateWakeGates.push(d);
+        return d.promise;
+      }
+      return null;
+    },
+  });
+  const s2 = await h2.message({
+    type: 'START',
+    tabId: 2,
+    targetUrl: 'https://gemini.google.com/app/beta',
+    config: { prompt: 'Wake path 2', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(s2.ok, true);
+  const send2a = h2.message({ type: 'SEND_NOW' });
+  await tbUntil(() => lateWakeGates.length >= 1, 'first delayed AC_WAKE_PING');
+  // Wait past the 800ms raceWithTimeout so the late-response handler owns acquisition.
+  await tbDelay(900);
+  lateWakeGates[0].resolve({ ok: true, keepWarm: true });
+  await send2a;
+  await tbDelay(40);
+  await h2.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h2.state.local.telemetryMeta.tabLifecycle.keepWarmAcquired, 1);
+  assert.equal(
+    h2.state.local.memoryEvents.filter(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-acquired'] && t[7] === MEMORY_ACTION_CODE_MAP.acquire,
+    ).length,
+    1,
+  );
+
+  // Repeat delayed wake on already-active tab 2 must not double-count.
+  const send2b = h2.message({ type: 'SEND_NOW' });
+  await tbUntil(() => lateWakeGates.length >= 2, 'second delayed AC_WAKE_PING');
+  await tbDelay(900);
+  lateWakeGates[1].resolve({ ok: true, keepWarm: true });
+  await send2b;
+  await tbDelay(40);
+  await h2.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h2.state.local.telemetryMeta.tabLifecycle.keepWarmAcquired, 1);
+  assert.equal(
+    h2.state.local.memoryEvents.filter(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-acquired'] && t[7] === MEMORY_ACTION_CODE_MAP.acquire,
+    ).length,
+    1,
+  );
+});
+
+test('clearTelemetryData resets stale follow-up so an epoch-2 forced flush persists after Flush 1 settles', async () => {
+  const flush1Entered = tbDeferred();
+  const releaseFlush1 = tbDeferred();
+  let gateArmed = false;
+  let gateTriggered = false;
+  const h = await createBgHarness({
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: true } : null),
+    beforeStorageSet: async (name, value) => {
+      if (gateArmed && !gateTriggered && name === 'local' && Object.hasOwn(value, 'telemetryMeta')) {
+        gateTriggered = true;
+        flush1Entered.resolve();
+        await releaseFlush1.promise;
+      }
+    },
+  });
+
+  const s1 = await h.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Epoch 1 tab', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(s1.ok, true);
+  await tbUntil(
+    () => h.state.tabMessages.some(m => m.tabId === 1 && m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === true),
+    'epoch-1 tab keepWarm acquired',
+  );
+  await tbDelay(20);
+
+  const writesBefore = h.state.telemetryWrites.length;
+  gateArmed = true;
+  const summaryPromise = h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  await flush1Entered.promise;
+
+  // Epoch 1: closing tab 1 queues an epoch-1 telemetryFlushFollowUp while Flush 1 is in flight.
+  h.removeTab(1);
+  await tbDelay(30);
+
+  // Clear telemetry while Flush 1 is still in flight (bumps telemetryEpoch to 2 and clears stale follow-up).
+  const clearPromise = h.message({ type: 'CLEAR_LOGS' });
+  await tbDelay(30);
+
+  // Epoch 2: start and close tab 2 while Flush 1 is still in flight so a new epoch-2 follow-up is chained.
+  const s2 = await h.message({
+    type: 'START',
+    parallel: true,
+    tabId: 2,
+    targetUrl: 'https://gemini.google.com/app/beta',
+    config: { prompt: 'Epoch 2 tab', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(s2.ok, true);
+  await tbUntil(
+    () => h.state.tabMessages.some(m => m.tabId === 2 && m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === true),
+    'epoch-2 tab keepWarm acquired',
+  );
+  await tbDelay(20);
+
+  h.removeTab(2);
+  await tbDelay(30);
+
+  // Release Flush 1: CLEAR_LOGS removes Flush 1's stale write, stale epoch-1 follow-up is a no-op,
+  // and the epoch-2 follow-up flushes and persists epoch-2 telemetry.
+  releaseFlush1.resolve();
+  await Promise.all([summaryPromise, clearPromise]);
+  await tbUntil(() => h.state.telemetryWrites.length >= writesBefore + 2, 'epoch-2 follow-up flush persisted');
+  await tbDelay(40);
+
+  assert.equal(h.state.telemetryWrites.length, writesBefore + 2);
+  const latest = h.state.local.telemetryMeta;
+  assert.ok(latest, 'Expected epoch-2 telemetryMeta to persist after CLEAR_LOGS');
+  assert.equal(latest.tabLifecycle.keepWarmAcquired, 1);
+  assert.equal(latest.tabLifecycle.keepWarmReleased, 1);
+  assert.equal(
+    h.state.local.memoryEvents.filter(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-acquired'] && t[7] === MEMORY_ACTION_CODE_MAP.acquire,
+    ).length,
+    1,
+  );
+  assert.equal(
+    h.state.local.memoryEvents.filter(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-released'] && t[7] === MEMORY_ACTION_CODE_MAP.release,
+    ).length,
+    1,
+  );
+});
+
+test('onRemoved forces telemetry flush when pauseLocked disables the last enabled task despite stale activeKeepWarmTabs entry', async () => {
+  const h = await createBgHarness({
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: true } : null),
+  });
+
+  const s1 = await h.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/c/alpha',
+    config: { prompt: 'Task 1', intervalMinutes: 10, keepAwake: false },
+  });
+  const s2 = await h.message({
+    type: 'START',
+    parallel: true,
+    tabId: 2,
+    targetUrl: 'https://gemini.google.com/app/beta',
+    config: { prompt: 'Task 2', intervalMinutes: 10, keepAwake: false },
+  });
+  assert.equal(s1.ok, true);
+  assert.equal(s2.ok, true);
+  await tbUntil(
+    () => h.state.tabMessages.filter(m => m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === true).length >= 2,
+    'both tabs keepWarm acquired',
+  );
+  await tbDelay(20);
+
+  // Leave tab 2 as a stale entry in activeKeepWarmTabs while disabling its task,
+  // and put tab 1's task in an interrupted sending state so onRemoved triggers pauseLocked().
+  const tasks = h.state.session.tasks;
+  const task1Entry = Object.entries(tasks).find(([, task]) => task?.tabId === 1);
+  const task2Entry = Object.entries(tasks).find(([, task]) => task?.tabId === 2);
+  assert.ok(task1Entry && task2Entry, 'Expected both tasks in session storage');
+  const [task1Id, task1] = task1Entry;
+  const [task2Id, task2] = task2Entry;
+  tasks[task1Id] = { ...task1, enabled: true, phase: 'sending', runKind: 'send', preDispatch: false, fullAutoApproval: false };
+  tasks[task2Id] = { ...task2, enabled: false };
+  if (h.state.session.activeTaskId === task1Id) {
+    h.state.session.job = tbCopy(tasks[task1Id]);
+  }
+
+  const writesBefore = h.state.telemetryWrites.length;
+  h.removeTab(1);
+
+  await tbUntil(() => h.state.telemetryWrites.length >= writesBefore + 1, 'forced flush after pauseLocked disabled last task');
+  assert.equal(h.state.session.tasks[task1Id].enabled, false);
+  assert.equal(h.state.local.telemetryMeta.tabLifecycle.keepWarmReleased, 1);
+  assert.ok(
+    h.state.local.memoryEvents.some(
+      t => t[1] === MEMORY_EVENT_KIND_MAP['keepwarm-released'] && t[7] === MEMORY_ACTION_CODE_MAP.release,
+    ),
+    'Expected keepwarm-released event persisted by forced flush',
+  );
 });

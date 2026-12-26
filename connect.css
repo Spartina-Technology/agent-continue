@@ -1591,3 +1591,197 @@ h1, h2, h3 { text-wrap: balance; }
   .diag-search { max-width: none; width: 100%; }
   .filter-pill { padding: 6px 8px; font-size: 11px; }
 }
+
+/* ---------- Unattended Browser Limits (Shared Step 2 + Connect Opt-In) ---------- */
+.read-limits-row {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0;
+}
+#readLimitsLink {
+  margin-top: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.bp-optin-row {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bp-checkbox-label {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+.bp-checkbox-label input[type="checkbox"] {
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+.bp-checkbox-label input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+}
+
+.bp-connect-box {
+  margin-top: 4px;
+  padding: 14px 16px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--paper-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.bp-connect-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bp-connect-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bp-connect-copy h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.bp-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+}
+.bp-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  min-width: 0;
+}
+.bp-stat-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-helper);
+}
+.bp-stat strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.bp-list-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.bp-list-note strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.bp-list-note ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bp-status-line {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.bp-status-line.ok {
+  color: var(--ok);
+}
+.bp-status-line.error {
+  color: var(--danger);
+}
+
+.bp-diff-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+}
+.bp-diff-table {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  text-align: left;
+}
+.bp-diff-table th,
+.bp-diff-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-subtle);
+  vertical-align: top;
+}
+.bp-diff-table th,
+.bp-diff-table td:first-child:not([colspan]),
+.bp-diff-table td:last-child:not([colspan]) {
+  white-space: nowrap;
+}
+.bp-diff-table td:nth-child(3) {
+  min-width: 72px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bp-diff-table td:nth-child(2),
+.bp-diff-table td:nth-child(4) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bp-diff-table td[colspan] {
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.bp-diff-table thead th {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-helper);
+  background: var(--paper-2);
+  border-bottom: 1px solid var(--line);
+}
+.bp-diff-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.bp-diff-table td:nth-child(3),
+.bp-diff-table td:nth-child(4),
+.bp-diff-table td:nth-child(5) {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}

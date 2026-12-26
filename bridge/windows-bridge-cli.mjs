@@ -202,6 +202,8 @@ const BROWSER_POLICY_USAGE = [
   '  --confirm                      Apply or roll back changes (creates/uses backup snapshot).',
   '  --snapshot <id>                Select a specific backup snapshot ID for rollback.',
   '  --json                         Output structured JSON (zero raw OS paths).',
+  'Note: CLI browser-policy apply runs in-process, ignores --port, and readBridgePausedFailClosed',
+  '      inspects bridge-policy.json on disk (cannot observe a running daemon\'s transient in-memory probeHolds > 0).',
 ].join('\n');
 
 function stripBrowserPolicyPaths(value) {
@@ -1013,25 +1015,25 @@ export function inspectBrowserFleet(options = {}) {
           id: 'firefox-release', family: 'firefox', channel: 'Release',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json) or signed .xpi',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.1-firefox.zip -> manifest.json) or signed .xpi',
         },
         {
           id: 'firefox-beta', family: 'firefox', channel: 'Beta',
           exeCandidates: [path.win32.join(programFiles, 'Mozilla Firefox Beta', 'firefox.exe'), path.win32.join(programFilesX86, 'Mozilla Firefox Beta', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.1-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-devedition', family: 'firefox', channel: 'DevEdition',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Developer Edition', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Developer Edition', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.1-firefox.zip -> manifest.json)',
         },
         {
           id: 'firefox-nightly', family: 'firefox', channel: 'Nightly',
           exeCandidates: [path.win32.join(programFiles, 'Firefox Nightly', 'firefox.exe'), path.win32.join(programFilesX86, 'Firefox Nightly', 'firefox.exe')],
           userDataDir: appData ? path.win32.join(appData, 'Mozilla', 'Firefox', 'Profiles') : '',
-          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.0-firefox.zip -> manifest.json)',
+          installGuide: 'about:debugging#/runtime/this-firefox -> Load Temporary Add-on (agent-continue-6.6.1-firefox.zip -> manifest.json)',
         },
       ]
     : [];
@@ -1669,6 +1671,17 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
     }
 
     if (action === 'apply') {
+      const emitPaused = () => {
+        process.exitCode = 1;
+        emitResult(
+          { ok: false, error: 'bridge_paused', status: 423 },
+          () => 'Browser policy apply failed: bridge_paused (note: CLI browser-policy apply runs in-process, ignores --port, and readBridgePausedFailClosed inspects bridge-policy.json on disk; it cannot observe a running daemon\'s transient in-memory probeHolds > 0)',
+        );
+      };
+      if (opts.confirm && readBridgePausedFailClosed(opts.dataDir)) {
+        emitPaused();
+        return;
+      }
       const plan = await governor.plan({ ...planInput, callerScope: 'cli' }, { callerScope: 'cli' });
       if (!plan?.ok) {
         process.exitCode = 1;
@@ -1680,6 +1693,10 @@ export async function runBridgeCli(argv = process.argv.slice(2), runtimeOpts = {
           { ...plan, confirmationRequired: true, applied: false },
           p => formatBrowserPolicyPlanText(p, { confirmationRequired: true }),
         );
+        return;
+      }
+      if (readBridgePausedFailClosed(opts.dataDir)) {
+        emitPaused();
         return;
       }
       const applied = await governor.apply({

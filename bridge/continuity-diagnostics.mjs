@@ -2001,6 +2001,7 @@ export function parseProlassoIni(buf) {
     'smarttrim',
     'memorymanagement',
     'foregroundboosting',
+    'outofcontrolprocessrestraint',
     'processdefaults',
     'options',
     'general',
@@ -2017,12 +2018,24 @@ export function parseProlassoIni(buf) {
     }
     return undefined;
   };
+  const lookupAliased = (primaryKey, aliasKey) => {
+    const p = primaryKey.toLowerCase();
+    const a = aliasKey.toLowerCase();
+    for (const secName of orderedSectionNames) {
+      const sec = sections[secName];
+      if (!sec) continue;
+      if (Object.hasOwn(sec, p)) return sec[p];
+      if (Object.hasOwn(sec, a)) return sec[a];
+    }
+    return undefined;
+  };
 
   const smartTrimIsEnabled = parseIniBool(lookup('smarttrimisenabled')) === true;
-  const clearStandbyList = parseIniBool(lookup('clearstandbylist')) === true;
-  const clearFileCache = parseIniBool(lookup('clearfilecache')) === true;
-  const smartTrimIntervalMins = parseIniInt(lookup('smarttrimintervalmins')) ?? parseIniInt(lookup('intervalmins'));
-  const autoMinimumRamLoad = parseIniInt(lookup('autominimumramload'));
+  const clearStandbyList = parseIniBool(lookupAliased('clearstandbylist', 'smarttrimclearstandbylist')) === true;
+  const clearFileCache = parseIniBool(lookupAliased('clearfilecache', 'smarttrimclearfilecache')) === true;
+  const smartTrimIntervalMins = parseIniInt(lookupAliased('smarttrimintervalmins', 'intervalmins'));
+  const autoMinimumRamLoad = parseIniInt(lookupAliased('autominimumramload', 'smarttrimautominimumramload'));
+  const boostForegroundEnabled = parseIniBool(lookup('boostforegroundprocess'));
   const foregroundBoostPriorityClass = parseIniInt(lookup('foregroundboostpriorityclass'));
   const useEfficiencyMode = parseIniBool(lookup('useefficiencymode')) === true;
 
@@ -2032,7 +2045,7 @@ export function parseProlassoIni(buf) {
     (smartTrimIntervalMins !== null && smartTrimIntervalMins >= 0 && smartTrimIntervalMins <= 5) ||
     (autoMinimumRamLoad !== null && autoMinimumRamLoad >= 0 && autoMinimumRamLoad <= 85)
   );
-  const foregroundBoostRealtime = foregroundBoostPriorityClass === 256;
+  const foregroundBoostRealtime = boostForegroundEnabled !== false && foregroundBoostPriorityClass === 256;
 
   return {
     encoding,

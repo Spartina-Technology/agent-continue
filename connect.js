@@ -188,6 +188,7 @@ export function sanitizeConnectDiagString(value, maxLen = 180) {
     .replace(/((?:AC_PAIR|x-bridge-local-token|x-agent-continue-ext-token|apiKey|pairCode|pin|operatorPin|relaySecret|cloudflareToken)\s*[:=]\s*["']?)([^\s"',;}{]+)(["']?)/gi, '$1[REDACTED]$3')
     .replace(/\b([A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4})\b/g, '[REDACTED]')
     .replace(/\b[a-f0-9]{48,64}\b/gi, '[REDACTED]')
+    .replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\s"'<>|]+/gi, '$1<user>')
     .replace(/[\r\n\t]+/g, ' ')
     .trim();
   return redacted.length > maxLen ? `${redacted.slice(0, maxLen)}...` : redacted;
@@ -261,6 +262,78 @@ const I18N = {
     connectUpdateFailedToast: err => `扩展更新未完成（${err}），可打开 Release 手动更新。`,
     firstInstallTitle: '首次安装',
     firstInstallDesc: `引导安装使用 Bridge ${BRIDGE_RELEASE_LABEL} 正式版。请选择一个空的本机测试目录，客户端仅可读取。`,
+    applyLimitsOnConnectLabel: '连接成功后同时应用无人值守浏览器限制（3,072 MB 软上限）',
+    applyLimitsOnConnectHint: '按 Chromium 厂商写入 HKCU 3,072 MB 软内存上限（Stable/Beta/Dev/Canary 共享）、设置 WindowOcclusionEnabled=0、将 chatgpt.com / gemini.google.com / claude.ai 排除在休眠或丢弃之外，并更新 Firefox user.js 受管块（prefs.js 需重启生效）。Chrome/Edge 将显示“由贵组织管理”。不会修改 HKLM 或 Process Lasso（仅只读提醒），支持一键回滚。',
+    readLimitsLink: '浏览器限制',
+    bpConnectTitle: '无人值守浏览器限制（可选 · Windows）',
+    bpConnectDesc: '应用 unattended 预设：按 Chromium 厂商写入 HKCU 3,072 MB 软内存上限（Stable/Beta/Dev/Canary 共享）、设置 WindowOcclusionEnabled=0、将 chatgpt.com / gemini.google.com / claude.ai 排除在休眠或丢弃之外，并更新 Firefox user.js 受管块（prefs.js 需重启生效）。Chrome/Edge 将显示“由贵组织管理”。不会修改 HKLM 或 Process Lasso（仅只读提醒），支持一键回滚。',
+    bpConnectUnsupportedNote: '浏览器资源限制仅支持 Windows 系统。',
+    bpStatBrowsersLabel: '浏览器',
+    bpStatEdgeLabel: 'Edge 上限',
+    bpStatChromeLabel: 'Chrome 上限',
+    bpStatFirefoxLabel: 'Firefox 配置',
+    bpStatSnapshotsLabel: '备份快照',
+    bpConnectPreviewBtn: '预览限制变更',
+    bpConnectApplyBtn: '确认并应用',
+    bpConnectRollbackBtn: '回滚',
+    bpConnectRetryBtn: '重试状态',
+    bpConnectConfirmRollbackBtn: '确认回滚',
+    bpConnectCancelRollbackBtn: '取消',
+    bpDiffColTarget: '目标',
+    bpDiffColKey: '配置项',
+    bpDiffColBefore: '当前值',
+    bpDiffColAfter: '拟写入值',
+    bpDiffColAction: '操作',
+    bpStateUnchecked: '未检查',
+    bpStateReady: '就绪',
+    bpStateActive: preset => `已应用：${preset}`,
+    bpStateWorking: '处理中…',
+    bpStateUnsupported: '仅限 Windows',
+    bpStateUnavailable: '不可用',
+    bpUnsetValue: '未设置',
+    bpEmptyValue: '空',
+    bpNoChanges: '当前策略已与无人值守预设一致，无需修改。',
+    bpPreviewLoading: '正在生成无人值守限制预览…',
+    bpPreviewReady: count => `预览已就绪：${count} 项变更。核对后点击“确认并应用”。`,
+    bpApplying: '正在应用无人值守浏览器限制…',
+    bpAppliedOk: (preset, snapId) => snapId ? `已应用浏览器限制（预设：${preset}，快照：${snapId}）。Firefox prefs.js 需重启浏览器生效。` : `已应用浏览器限制（预设：${preset}）。Firefox prefs.js 需重启浏览器生效。`,
+    bpRollbackPreparing: '正在准备回滚预览…',
+    bpRollbackConfirmPrompt: (snapId, count) => `即将回滚快照 ${snapId}（${count} 项）。请再次点击“确认回滚”执行，或点击取消。`,
+    bpRollingBack: '正在回滚浏览器限制…',
+    bpRolledBackOk: snapId => snapId ? `已回滚快照 ${snapId}。Firefox prefs.js 需重启浏览器生效。` : '已回滚浏览器限制。Firefox prefs.js 需重启浏览器生效。',
+    bpUnavailableOldBridge: '当前运行的 Bridge 版本暂未提供浏览器限制接口。',
+    bpStatusLoaded: (browsers, snaps) => `已读取浏览器限制状态（${browsers} 个浏览器，${snaps} 份快照）。`,
+    bpStatusLoading: '正在读取浏览器限制状态…',
+    bpConflictHeading: '已检测第三方优化冲突（只读提醒，不会自动修改）：',
+    bpConflictSmartTrim: 'Process Lasso SmartTrim 策略过于激进（可能造成页面文件/SSD 频繁抖动）。',
+    bpConflictForegroundBoost: 'Process Lasso 前台加速设为 RealTime (0x100)，可能导致后台窗口卡顿。',
+    bpConflictDualOptimizer: '检测到 Energy Star X 与 Process Lasso / ProcessGovernor 同时运行（双重优化器冲突）。',
+    bpConflictEfficiencyMode: '检测到与 Energy Star X 并存的 Efficiency Mode 配置。',
+    bpWarningHklmShadow: (vendor, name) => `HKLM 策略将覆盖 HKCU（只读提醒）：${vendor} · ${name}`,
+    bpAutoConnectApplied: snapId => snapId ? `OpenAI 隧道已连接，并已应用无人值守浏览器限制（快照：${snapId}）。Firefox 需重启生效。` : 'OpenAI 隧道已连接，并已应用无人值守浏览器限制。Firefox 需重启生效。',
+    bpAutoConnectNoChanges: 'OpenAI 隧道已连接；无人值守浏览器限制已处于目标状态。',
+    bpAutoConnectUnsupported: 'OpenAI 隧道已连接；当前平台不支持 Windows 浏览器限制，已跳过。',
+    bpAutoConnectSkipped: reason => `OpenAI 隧道已连接，但浏览器限制未应用：${reason}`,
+    bpAutoConnectPartial: snapId => `OpenAI 隧道已连接，但浏览器限制部分失败；已保留快照 ${snapId}，可点击回滚恢复。`,
+    bpErrPaused: '桥接服务已暂停，请先恢复连接后再应用浏览器限制（回滚在暂停时仍可执行）。',
+    bpErrPlanInvalid: '预览令牌已过期或无效，请重新点击“预览限制变更”。',
+    bpErrScopeMismatch: '预览令牌与当前扩展来源不匹配，请重新点击“预览限制变更”。',
+    bpErrRePair: '连接器需要重新配对。',
+    bpErrWindowsOnly: '浏览器资源限制仅支持 Windows 系统。',
+    bpErrPlanStale: '策略状态在预览后已变化，请重新点击“预览限制变更”。',
+    bpErrInProgress: '已有另一项浏览器策略操作正在执行，请稍后再试。',
+    bpErrInvalidPreset: '策略预设无效。',
+    bpErrInvalidLimit: '内存上限覆盖值必须是 1024 到 32768 之间的整数。',
+    bpErrMarkerInvalid: '检测到 Firefox user.js 受管标记异常，已安全中止写入。',
+    bpErrSymlinkBlocked: '检测到 Firefox user.js 符号链接或异常文件，已安全中止写入。',
+    bpErrListInvalid: '检测到现有浏览器策略列表项格式异常，已安全中止写入。',
+    bpErrSnapshotMissing: '未找到有效备份快照，无法回滚。',
+    bpErrConfirmRequired: '需要显式确认后才能执行此操作。',
+    bpErrPartialFailure: snapId => `部分应用失败，已保留备份快照（${snapId}），可点击回滚恢复。`,
+    bpErrGenericCode: code => `操作失败（${code}）。`,
+    bpErrGeneric: '浏览器限制操作未完成，请稍后重试。',
+    bpErrNetwork: '无法连接本机 Bridge 或请求超时。',
+    bpErrMissingPlanToken: '未收到有效预览令牌，请重新预览。',
     copyInstallBtn: '一键复制安装命令',
     cmdFallbackLink: '下载 .cmd 安装脚本',
     cmdDownloadRequested: '已请求下载。请在浏览器中确认下载结果。',
@@ -606,7 +679,79 @@ const I18N = {
     connectUpdateSendInProgress: 'A send is currently in progress. Wait for it to finish, then click Reload Extension.',
     connectUpdateFailedToast: err => `Extension update did not complete (${err}). Open Release to update manually.`,
     firstInstallTitle: 'First installation',
-    firstInstallDesc: `Guided setup uses Bridge v${BRIDGE_RELEASE}. Choose an empty local test folder. The client can only read it.`,
+    firstInstallDesc: `Guided setup uses Bridge ${BRIDGE_RELEASE_LABEL} formal release. Choose an empty local test folder. The client can only read it.`,
+    applyLimitsOnConnectLabel: 'Also apply unattended browser limits on connect (3,072 MB soft cap)',
+    applyLimitsOnConnectHint: 'Sets a 3,072 MB soft memory cap per Chromium vendor (HKCU, shared across Stable/Beta/Dev/Canary), sets WindowOcclusionEnabled=0, excludes chatgpt.com, gemini.google.com, and claude.ai from sleeping/discarding, and updates Firefox user.js managed blocks (prefs.js needs restart). Chrome/Edge will show "Managed by your organization". Leaves HKLM and Process Lasso untouched (read-only warnings only). Supports 1-click rollback.',
+    readLimitsLink: 'Browser limits',
+    bpConnectTitle: 'Unattended browser limits (optional · Windows)',
+    bpConnectDesc: 'Applies the unattended preset: 3,072 MB soft memory cap per Chromium vendor (HKCU, shared across Stable/Beta/Dev/Canary), WindowOcclusionEnabled=0, excludes chatgpt.com, gemini.google.com, and claude.ai from sleeping/discarding, and updates Firefox user.js managed blocks (prefs.js needs restart). Chrome/Edge will show "Managed by your organization". Leaves HKLM and Process Lasso untouched (read-only warnings only). Supports 1-click rollback.',
+    bpConnectUnsupportedNote: 'Browser resource limits are supported on Windows only.',
+    bpStatBrowsersLabel: 'Browsers',
+    bpStatEdgeLabel: 'Edge Cap',
+    bpStatChromeLabel: 'Chrome Cap',
+    bpStatFirefoxLabel: 'Firefox Profiles',
+    bpStatSnapshotsLabel: 'Snapshots',
+    bpConnectPreviewBtn: 'Preview Limits',
+    bpConnectApplyBtn: 'Confirm & Apply',
+    bpConnectRollbackBtn: 'Rollback',
+    bpConnectRetryBtn: 'Retry Status',
+    bpConnectConfirmRollbackBtn: 'Confirm Rollback',
+    bpConnectCancelRollbackBtn: 'Cancel',
+    bpDiffColTarget: 'Target',
+    bpDiffColKey: 'Setting',
+    bpDiffColBefore: 'Current',
+    bpDiffColAfter: 'Proposed',
+    bpDiffColAction: 'Action',
+    bpStateUnchecked: 'Unchecked',
+    bpStateReady: 'Ready',
+    bpStateActive: preset => `Applied: ${preset}`,
+    bpStateWorking: 'Working...',
+    bpStateUnsupported: 'Windows only',
+    bpStateUnavailable: 'Unavailable',
+    bpUnsetValue: 'Not set',
+    bpEmptyValue: 'Empty',
+    bpNoChanges: 'Current policy already matches the unattended preset; no changes needed.',
+    bpPreviewLoading: 'Generating unattended limits preview...',
+    bpPreviewReady: count => `Preview ready: ${count} change${count === 1 ? '' : 's'}. Review and click Confirm & Apply.`,
+    bpApplying: 'Applying unattended browser limits...',
+    bpAppliedOk: (preset, snapId) => snapId ? `Applied browser limits (preset: ${preset}, snapshot: ${snapId}). Restart Firefox to load prefs.js.` : `Applied browser limits (preset: ${preset}). Restart Firefox to load prefs.js.`,
+    bpRollbackPreparing: 'Preparing rollback preview...',
+    bpRollbackConfirmPrompt: (snapId, count) => `Ready to roll back snapshot ${snapId} (${count} item${count === 1 ? '' : 's'}). Click Confirm Rollback again to proceed, or Cancel.`,
+    bpRollingBack: 'Rolling back browser limits...',
+    bpRolledBackOk: snapId => snapId ? `Rolled back snapshot ${snapId}. Restart Firefox to reload prefs.js.` : 'Rolled back browser limits. Restart Firefox to reload prefs.js.',
+    bpUnavailableOldBridge: 'This running Bridge version does not expose browser policy controls yet.',
+    bpStatusLoaded: (browsers, snaps) => `Loaded status (${browsers} browser${browsers === 1 ? '' : 's'}, ${snaps} snapshot${snaps === 1 ? '' : 's'}).`,
+    bpStatusLoading: 'Loading browser limits status...',
+    bpConflictHeading: 'Detected third-party optimizer conflicts (read-only warning, never modified):',
+    bpConflictSmartTrim: 'Process Lasso SmartTrim is configured aggressively (may cause pagefile/SSD thrashing).',
+    bpConflictForegroundBoost: 'Process Lasso foreground boost is set to RealTime (0x100), which can stall background tabs.',
+    bpConflictDualOptimizer: 'Energy Star X and Process Lasso / ProcessGovernor appear to be running together (dual-optimizer conflict).',
+    bpConflictEfficiencyMode: 'Efficiency Mode setting detected alongside Energy Star X.',
+    bpWarningHklmShadow: (vendor, name) => `HKLM policy shadows HKCU (read-only warning): ${vendor} · ${name}`,
+    bpAutoConnectApplied: snapId => snapId ? `OpenAI tunnel connected and unattended browser limits applied (snapshot: ${snapId}). Restart Firefox to load prefs.js.` : 'OpenAI tunnel connected and unattended browser limits applied. Restart Firefox to load prefs.js.',
+    bpAutoConnectNoChanges: 'OpenAI tunnel connected; unattended browser limits are already active.',
+    bpAutoConnectUnsupported: 'OpenAI tunnel connected; Windows browser limits are unsupported on this platform and were skipped.',
+    bpAutoConnectSkipped: reason => `OpenAI tunnel connected, but browser limits were not applied: ${reason}`,
+    bpAutoConnectPartial: snapId => `OpenAI tunnel connected, but browser limits partially failed; snapshot ${snapId} was kept for rollback.`,
+    bpErrPaused: 'Bridge is paused. Resume access before applying browser limits (rollback remains available while paused).',
+    bpErrPlanInvalid: 'Preview token expired or invalid. Click Preview Limits again.',
+    bpErrScopeMismatch: 'Preview token does not match this extension origin. Click Preview Limits again.',
+    bpErrRePair: 'Connector needs to be re-paired.',
+    bpErrWindowsOnly: 'Browser resource limits are supported on Windows only.',
+    bpErrPlanStale: 'Policy state changed after preview. Click Preview Limits again.',
+    bpErrInProgress: 'Another browser policy operation is already in progress. Try again shortly.',
+    bpErrInvalidPreset: 'Invalid browser policy preset.',
+    bpErrInvalidLimit: 'Memory cap override must be an integer between 1024 and 32768 MB.',
+    bpErrMarkerInvalid: 'Firefox user.js managed block markers look invalid; write safely aborted.',
+    bpErrSymlinkBlocked: 'Firefox user.js symlink or unsafe file detected; write safely aborted.',
+    bpErrListInvalid: 'Existing browser policy list entry is invalid; write safely aborted.',
+    bpErrSnapshotMissing: 'No valid backup snapshot found for rollback.',
+    bpErrConfirmRequired: 'Explicit confirmation is required.',
+    bpErrPartialFailure: snapId => `Partial failure; backup snapshot (${snapId}) was kept for rollback.`,
+    bpErrGenericCode: code => `Operation failed (${code}).`,
+    bpErrGeneric: 'Browser limits operation did not complete. Try again later.',
+    bpErrNetwork: 'Could not reach the local Bridge or the request timed out.',
+    bpErrMissingPlanToken: 'No valid preview token received. Click Preview Limits again.',
     copyInstallBtn: 'Copy Install Command',
     cmdFallbackLink: 'Download .cmd Installer',
     cmdDownloadRequested: 'Download requested. Check your browser for the result.',
@@ -1122,6 +1267,19 @@ function initConnectPage() {
   let userSelectedBackup = false;
   let extUpdateState = null;
   let extUpdateBusy = false;
+  let bpConnectStatus = null;
+  let bpConnectLastPlan = null;
+  let bpConnectPlanToken = null;
+  let bpPendingRollbackSnapshotId = null;
+  let bpConnectBusy = false;
+  let bpConnectUnavailable = false;
+  let bpConnectMessageState = null;
+  let bpStatusContextKey = '';
+  let bpStatusBackoffKey = '';
+  let bpStatusRetryAfter = 0;
+  let bpStatusReqId = 0;
+  let bpStatusInFlight = false;
+  let bpLastPausedState = false;
   const EXT_RELEASE_URL_RE_CONNECT = /^https:\/\/github\.com\/Spartina-Technology\/agent-continue\/releases(?:\/tag\/v\d+\.\d+\.\d+|\/latest)?\/?$/i;
 
   function sanitizeConnectReleaseUrl(raw) {
@@ -1233,6 +1391,11 @@ function initConnectPage() {
       'repairBtn', 'reviewProfileLink', 'clientReadLink', 'ladderStep1', 'ladderStep2', 'ladderStep3',
       'ladderRePairBtn', 'ladderHealTunnelBtn', 'ladderProbeBtn', 'ladderOpenLogsBtn', 'repairCopyCmdBtn',
       'step1Title', 'step1Desc', 'preInstallConsentTitle', 'preInstallConsentItem1', 'preInstallConsentItem2', 'firstInstallTitle', 'firstInstallDesc',
+      'applyLimitsOnConnectLabel', 'applyLimitsOnConnectHint', 'readLimitsLink',
+      'bpConnectTitle', 'bpConnectDesc', 'bpConnectUnsupportedNote',
+      'bpStatBrowsersLabel', 'bpStatEdgeLabel', 'bpStatChromeLabel', 'bpStatFirefoxLabel', 'bpStatSnapshotsLabel',
+      'bpConnectPreviewBtn', 'bpConnectApplyBtn', 'bpConnectRollbackBtn', 'bpConnectRetryBtn', 'bpConnectCancelRollbackBtn',
+      'bpDiffColTarget', 'bpDiffColKey', 'bpDiffColBefore', 'bpDiffColAfter', 'bpDiffColAction',
       'copyInstallBtn', 'detectBridgeBtn', 'cmdFallbackLink', 'zipFallbackLink', 'kbd1Label', 'kbd2Label', 'kbd3Label',
       'existingBridgeDesc', 'submitManualPairBtn', 'openLocalUiLink',
       'step2Title', 'step2Desc', 'openaiSetupTitle', 'chanOpenaiBtn', 'chanRelayBtn', 'chanCliBtn',
@@ -1490,22 +1653,750 @@ function initConnectPage() {
     }
   }
 
-  async function fetchBridge(pathname, { method = 'GET', token = '', body } = {}) {
+  async function fetchBridge(pathname, { method = 'GET', token = '', body, timeoutMs } = {}) {
     const headers = {};
     if (token) headers['X-Agent-Continue-Ext-Token'] = token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-      const res = await fetch(`${activeBridgeOrigin}${pathname}`, {
+    const effectiveTimeoutMs = timeoutMs ?? (
+      pathname.includes('one-click') || pathname.includes('repair') || pathname.includes('public-endpoint')
+        ? 90000
+        : 6000
+    );
+    const res = await fetch(`${activeBridgeOrigin}${pathname}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(
-        pathname.includes('one-click') || pathname.includes('repair') || pathname.includes('public-endpoint')
-          ? 90000
-          : 6000
-      ),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
     });
     const data = await res.json().catch(() => ({}));
     return { status: res.status, ok: res.ok, data };
+  }
+
+  function sanitizeBpSnapshotId(raw) {
+    const val = typeof raw === 'string' ? raw.trim() : '';
+    return /^[A-Za-z0-9_-]{1,64}$/.test(val) ? val : '';
+  }
+
+  function readBpLimitMb(section) {
+    if (!section || typeof section !== 'object') return null;
+    if (typeof section.TotalMemoryLimitMb === 'number' && Number.isFinite(section.TotalMemoryLimitMb)) {
+      return section.TotalMemoryLimitMb;
+    }
+    if (typeof section.TotalMemoryLimitMb?.value === 'number' && Number.isFinite(section.TotalMemoryLimitMb.value)) {
+      return section.TotalMemoryLimitMb.value;
+    }
+    return null;
+  }
+
+  function currentBpStatusContextKey() {
+    return `${activeBridgeOrigin}|${extToken}|${reportedBridgeVersion(lastStatus) || ''}`;
+  }
+
+  function cancelInFlightBpStatus() {
+    if (bpStatusInFlight && !bpConnectStatus) {
+      bpStatusContextKey = '';
+    }
+    bpStatusReqId++;
+    bpStatusInFlight = false;
+  }
+
+  function isBpAuthError(status, data) {
+    return status === 401 || (status === 403 && data?.error !== 'plan_scope_mismatch');
+  }
+
+  function formatBpConnectValue(value, kind = '') {
+    if (value === undefined || value === null) return t('bpUnsetValue');
+    if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+      return value === '' ? t('bpEmptyValue') : sanitizeConnectDiagString(String(value), 120);
+    }
+    if (Array.isArray(value)) {
+      return value.length ? sanitizeConnectDiagString(value.join(', '), 120) : t('bpEmptyValue');
+    }
+    if (typeof value === 'object') {
+      const isNumberedList = kind === 'numbered_list_subkey'
+        || value.kind === 'numbered_list_subkey'
+        || (Object.hasOwn(value, 'subkeyExisted') && Array.isArray(value.entries));
+      if (isNumberedList) {
+        if (Array.isArray(value.addedPatterns)) {
+          return value.addedPatterns.length ? sanitizeConnectDiagString(value.addedPatterns.join(', '), 120) : t('bpEmptyValue');
+        }
+        if (value.subkeyExisted === false) return t('bpUnsetValue');
+        if (Array.isArray(value.entries)) {
+          const entries = value.entries
+            .map(item => (typeof item === 'string' ? item : item?.value))
+            .filter(item => typeof item === 'string' && item.length > 0);
+          return entries.length ? sanitizeConnectDiagString(entries.join(', '), 120) : t('bpEmptyValue');
+        }
+        if (Array.isArray(value.additions)) {
+          const additions = value.additions
+            .map(item => (typeof item === 'string' ? item : item?.value))
+            .filter(item => typeof item === 'string' && item.length > 0);
+          return additions.length ? sanitizeConnectDiagString(additions.join(', '), 120) : t('bpEmptyValue');
+        }
+        return t('bpEmptyValue');
+      }
+      if (Array.isArray(value.addedPatterns)) {
+        return value.addedPatterns.length ? sanitizeConnectDiagString(value.addedPatterns.join(', '), 120) : t('bpUnsetValue');
+      }
+      if (value.present === false) return t('bpUnsetValue');
+      if (Object.hasOwn(value, 'value') && value.value !== undefined) return formatBpConnectValue(value.value);
+      try { return sanitizeConnectDiagString(JSON.stringify(value), 120); } catch { return '--'; }
+    }
+    return sanitizeConnectDiagString(String(value), 120);
+  }
+
+  function bpConnectErrorDescriptor(status, data) {
+    const code = typeof data?.error === 'string' ? data.error : '';
+    const snapId = data?.partialFailure === true ? sanitizeBpSnapshotId(data?.snapshotId) : '';
+    let desc;
+    if (status === 423 || code === 'bridge_paused') desc = { key: 'bpErrPaused', args: [] };
+    else if (code === 'plan_scope_mismatch') desc = { key: 'bpErrScopeMismatch', args: [] };
+    else if (code === 'plan_expired' || code === 'invalid_plan_token') desc = { key: 'bpErrPlanInvalid', args: [] };
+    else if (isBpAuthError(status, data)) desc = { key: 'bpErrRePair', args: [] };
+    else if (status === 501 || code === 'windows_only') desc = { key: 'bpErrWindowsOnly', args: [] };
+    else if (code === 'plan_stale') desc = { key: 'bpErrPlanStale', args: [] };
+    else if (code === 'browser_policy_in_progress') desc = { key: 'bpErrInProgress', args: [] };
+    else if (code === 'invalid_preset') desc = { key: 'bpErrInvalidPreset', args: [] };
+    else if (code === 'invalid_limit_mb') desc = { key: 'bpErrInvalidLimit', args: [] };
+    else if (code === 'user_js_marker_invalid') desc = { key: 'bpErrMarkerInvalid', args: [] };
+    else if (code === 'user_js_symlink_blocked') desc = { key: 'bpErrSymlinkBlocked', args: [] };
+    else if (code === 'list_subkey_invalid_entry') desc = { key: 'bpErrListInvalid', args: [] };
+    else if (code === 'snapshot_not_found' || code === 'snapshot_invalid') desc = { key: 'bpErrSnapshotMissing', args: [] };
+    else if (code === 'confirmation_required') desc = { key: 'bpErrConfirmRequired', args: [] };
+    else if (snapId) desc = { key: 'bpErrPartialFailure', args: [snapId] };
+    else if (code && /^[a-z0-9_:-]{1,64}$/i.test(code)) desc = { key: 'bpErrGenericCode', args: [code] };
+    else desc = { key: 'bpErrGeneric', args: [] };
+    if (snapId && desc.key !== 'bpErrPartialFailure') {
+      return { ...desc, suffixKey: 'bpErrPartialFailure', suffixArgs: [snapId] };
+    }
+    return desc;
+  }
+
+  function formatBpConnectMessage(state) {
+    if (!state || typeof state !== 'object') return '';
+    const primary = state.key
+      ? t(state.key, ...(Array.isArray(state.args) ? state.args : []))
+      : String(state.fallbackText || '');
+    if (!state.suffixKey) return primary;
+    const suffix = t(state.suffixKey, ...(Array.isArray(state.suffixArgs) ? state.suffixArgs : []));
+    if (!primary) return suffix;
+    if (!suffix) return primary;
+    return `${primary}${lang === 'zh_CN' ? '' : ' '}${suffix}`;
+  }
+
+  function bpConnectErrorMessage(status, data) {
+    return formatBpConnectMessage(bpConnectErrorDescriptor(status, data));
+  }
+
+  function clearBpConnectState({ resetStatus = false } = {}) {
+    bpConnectPlanToken = null;
+    bpConnectLastPlan = null;
+    bpPendingRollbackSnapshotId = null;
+    const chk = $('applyLimitsOnConnectChk');
+    if (chk) chk.checked = false;
+    if (resetStatus) {
+      bpConnectStatus = null;
+      bpConnectUnavailable = false;
+      bpConnectMessageState = null;
+      bpStatusContextKey = '';
+      bpStatusBackoffKey = '';
+      bpStatusRetryAfter = 0;
+      cancelInFlightBpStatus();
+    } else if (bpConnectMessageState?.key === 'bpRollbackConfirmPrompt' || bpConnectMessageState?.key === 'bpRollbackPreparing') {
+      bpConnectMessageState = null;
+    }
+  }
+
+  function setBpConnectStatusLine(msgOrState, tone = '') {
+    if (!msgOrState) {
+      bpConnectMessageState = null;
+    } else if (typeof msgOrState === 'object') {
+      bpConnectMessageState = {
+        key: msgOrState.key || '',
+        args: Array.isArray(msgOrState.args) ? msgOrState.args : [],
+        tone: msgOrState.tone ?? tone,
+        fallbackText: msgOrState.fallbackText || '',
+        suffixKey: msgOrState.suffixKey || '',
+        suffixArgs: Array.isArray(msgOrState.suffixArgs) ? msgOrState.suffixArgs : [],
+      };
+    } else {
+      bpConnectMessageState = {
+        key: '',
+        args: [],
+        tone,
+        fallbackText: String(msgOrState),
+        suffixKey: '',
+        suffixArgs: [],
+      };
+    }
+    const el = $('bpConnectStatusLine');
+    if (!el) return;
+    const text = formatBpConnectMessage(bpConnectMessageState);
+    const activeTone = bpConnectMessageState?.tone || '';
+    el.textContent = text;
+    el.className = `muted-hint bp-status-line${activeTone === 'ok' ? ' ok' : activeTone === 'error' ? ' error' : ''}`;
+    el.hidden = !text;
+  }
+
+  function setBpConnectStatusKey(key, args = [], tone = '', suffixKey = '', suffixArgs = []) {
+    setBpConnectStatusLine({ key, args, tone, suffixKey, suffixArgs }, tone);
+  }
+
+  function renderBpConnectListNote(el, headingText, items) {
+    if (!el) return;
+    el.replaceChildren();
+    if (!Array.isArray(items) || !items.length) {
+      el.hidden = true;
+      return;
+    }
+    if (headingText) {
+      const strong = document.createElement('strong');
+      strong.textContent = headingText;
+      el.append(strong);
+    }
+    const ul = document.createElement('ul');
+    for (const item of items) {
+      const li = document.createElement('li');
+      li.textContent = sanitizeConnectDiagString(item, 220);
+      ul.append(li);
+    }
+    el.append(ul);
+    el.hidden = false;
+  }
+
+  function collectBpConnectConflictMessages(conflicts) {
+    const c = conflicts && typeof conflicts === 'object' && !Array.isArray(conflicts) ? conflicts : null;
+    const messages = [];
+    if (c?.smartTrimAggressive === true) messages.push(t('bpConflictSmartTrim'));
+    if (c?.foregroundBoostRealtime === true) messages.push(t('bpConflictForegroundBoost'));
+    if (c?.dualOptimizerConflict === true) messages.push(t('bpConflictDualOptimizer'));
+    if (c?.efficiencyModeEnabled === true) messages.push(t('bpConflictEfficiencyMode'));
+    return messages;
+  }
+
+  function collectBpConnectWarningMessages(warnings) {
+    if (!Array.isArray(warnings)) return [];
+    return warnings.map(rawWarn => {
+      const text = typeof rawWarn === 'string' ? rawWarn : String(rawWarn?.code || rawWarn?.message || '');
+      const shadow = /^hklm_policy_shadow:([^:]+):(.+)$/.exec(text);
+      return shadow
+        ? t('bpWarningHklmShadow', shadow[1], shadow[2])
+        : sanitizeConnectDiagString(text, 200);
+    }).filter(Boolean);
+  }
+
+  function renderBrowserLimitsBox() {
+    const box = $('browserLimitsBox');
+    if (!box) return;
+    const connected = Boolean(extToken && lastStatus?.ok);
+    const isPaused = isBridgePaused(lastStatus);
+    const readOnly = lastStatus?.security?.workspaceReadOnly === true;
+    const hideBox = !connected || readOnly;
+    box.hidden = hideBox;
+
+    const optInRow = $('applyLimitsOnConnectRow');
+    const optInChk = $('applyLimitsOnConnectChk');
+    const supported = bpConnectStatus ? bpConnectStatus.supported !== false : true;
+    const optInBlocked = !connected || activeStep2Channel !== 'openai' || isPaused || officialHold(lastStatus) || readOnly || !supported;
+    if (optInRow) optInRow.hidden = optInBlocked;
+    if (optInChk) {
+      optInChk.disabled = optInBlocked || busy || bpConnectBusy;
+      if (optInBlocked) optInChk.checked = false;
+    }
+
+    if (hideBox) return;
+
+    const isUnsupported = bpConnectStatus?.supported === false;
+    const actionsEl = $('bpConnectActions');
+    if (actionsEl) actionsEl.hidden = isUnsupported;
+    if ($('bpConnectUnsupportedNote')) $('bpConnectUnsupportedNote').hidden = !isUnsupported;
+
+    const pill = $('bpConnectStatePill');
+    if (pill) {
+      if (bpConnectBusy) {
+        pill.textContent = t('bpStateWorking');
+        pill.className = 'scope-pill paused';
+      } else if (isUnsupported) {
+        pill.textContent = t('bpStateUnsupported');
+        pill.className = 'scope-pill off';
+      } else if (bpConnectUnavailable) {
+        pill.textContent = t('bpStateUnavailable');
+        pill.className = 'scope-pill off';
+      } else if (isPaused) {
+        pill.textContent = t('statusPaused');
+        pill.className = 'scope-pill paused';
+      } else if (bpConnectStatus?.lastApplied?.preset) {
+        pill.textContent = t('bpStateActive', sanitizeConnectDiagString(bpConnectStatus.lastApplied.preset, 32));
+        pill.className = 'scope-pill active';
+      } else if (bpConnectStatus?.ok === true) {
+        pill.textContent = t('bpStateReady');
+        pill.className = 'scope-pill active';
+      } else {
+        pill.textContent = t('bpStateUnchecked');
+        pill.className = 'scope-pill off';
+      }
+    }
+
+    const summaryRow = $('bpConnectSummaryRow');
+    if (bpConnectStatus?.ok === true && !isUnsupported) {
+      const browsers = Array.isArray(bpConnectStatus.browsers)
+        ? bpConnectStatus.browsers.filter(b => b && b.installed !== false)
+        : [];
+      const edgeLimit = readBpLimitMb(bpConnectStatus.hkcuSummary?.edge);
+      const chromeLimit = readBpLimitMb(bpConnectStatus.hkcuSummary?.chrome);
+      const ffProfiles = Array.isArray(bpConnectStatus.firefoxProfiles) ? bpConnectStatus.firefoxProfiles.length : 0;
+      const snapshots = Array.isArray(bpConnectStatus.snapshots) ? bpConnectStatus.snapshots.length : 0;
+      if ($('bpStatBrowsersVal')) $('bpStatBrowsersVal').textContent = String(browsers.length);
+      if ($('bpStatEdgeVal')) $('bpStatEdgeVal').textContent = edgeLimit !== null ? `${edgeLimit} MB` : t('bpUnsetValue');
+      if ($('bpStatChromeVal')) $('bpStatChromeVal').textContent = chromeLimit !== null ? `${chromeLimit} MB` : t('bpUnsetValue');
+      if ($('bpStatFirefoxVal')) $('bpStatFirefoxVal').textContent = String(ffProfiles);
+      if ($('bpStatSnapshotsVal')) $('bpStatSnapshotsVal').textContent = String(snapshots);
+      if (summaryRow) summaryRow.hidden = false;
+    } else if (summaryRow) {
+      summaryRow.hidden = true;
+    }
+
+    const conflictsSource = bpConnectLastPlan?.conflicts || bpConnectStatus?.conflicts;
+    renderBpConnectListNote(
+      $('bpConnectConflicts'),
+      t('bpConflictHeading'),
+      isUnsupported ? [] : collectBpConnectConflictMessages(conflictsSource),
+    );
+
+    const statusLine = $('bpConnectStatusLine');
+    if (statusLine) {
+      const statusText = formatBpConnectMessage(bpConnectMessageState);
+      const statusTone = bpConnectMessageState?.tone || '';
+      statusLine.textContent = statusText;
+      statusLine.className = `muted-hint bp-status-line${statusTone === 'ok' ? ' ok' : statusTone === 'error' ? ' error' : ''}`;
+      statusLine.hidden = !statusText;
+    }
+
+    const warnings = isUnsupported ? [] : collectBpConnectWarningMessages(bpConnectLastPlan?.warnings);
+    renderBpConnectListNote($('bpConnectWarnings'), '', warnings);
+
+    const diffWrap = $('bpConnectDiffWrap');
+    const diffBody = $('bpConnectDiffBody');
+    if (diffWrap && diffBody) {
+      diffBody.replaceChildren();
+      if (!isUnsupported && bpConnectLastPlan && Array.isArray(bpConnectLastPlan.changes)) {
+        if (bpConnectLastPlan.changes.length === 0) {
+          const tr = document.createElement('tr');
+          const td = document.createElement('td');
+          td.colSpan = 5;
+          td.textContent = t('bpNoChanges');
+          tr.append(td);
+          diffBody.append(tr);
+        } else {
+          for (const change of bpConnectLastPlan.changes) {
+            if (!change || typeof change !== 'object') continue;
+            const tr = document.createElement('tr');
+            const targetVal = change.target ?? change.family ?? change.scope;
+            const keyVal = change.key ?? change.name;
+            const cells = [
+              typeof targetVal === 'string' ? targetVal : '--',
+              typeof keyVal === 'string' ? keyVal : '--',
+              formatBpConnectValue(change.before, change.kind),
+              formatBpConnectValue(change.after, change.kind),
+              typeof change.action === 'string' ? change.action : '--',
+            ];
+            for (const cellText of cells) {
+              const td = document.createElement('td');
+              td.textContent = cellText;
+              tr.append(td);
+            }
+            diffBody.append(tr);
+          }
+        }
+        diffWrap.hidden = false;
+      } else {
+        diffWrap.hidden = true;
+      }
+    }
+
+    const snapshots = Array.isArray(bpConnectStatus?.snapshots) ? bpConnectStatus.snapshots : [];
+    const previewBtn = $('bpConnectPreviewBtn');
+    const applyBtn = $('bpConnectApplyBtn');
+    const rollbackBtn = $('bpConnectRollbackBtn');
+    const retryBtn = $('bpConnectRetryBtn');
+    const cancelBtn = $('bpConnectCancelRollbackBtn');
+    const mutateDisabled = bpConnectBusy || isUnsupported || bpConnectUnavailable || isPaused;
+    const statusUnknown = bpConnectStatus === null && !bpConnectUnavailable;
+    if (previewBtn) previewBtn.disabled = mutateDisabled;
+    if (applyBtn) {
+      const hasChanges = Boolean(bpConnectLastPlan?.supported !== false && Array.isArray(bpConnectLastPlan?.changes) && bpConnectLastPlan.changes.length > 0);
+      applyBtn.disabled = mutateDisabled || !hasChanges || !bpConnectPlanToken;
+    }
+    if (rollbackBtn) {
+      rollbackBtn.disabled = bpConnectBusy || isUnsupported || bpConnectUnavailable || (!statusUnknown && snapshots.length === 0 && !bpPendingRollbackSnapshotId);
+      rollbackBtn.textContent = bpPendingRollbackSnapshotId ? t('bpConnectConfirmRollbackBtn') : t('bpConnectRollbackBtn');
+    }
+    if (retryBtn) {
+      retryBtn.hidden = isUnsupported || (!bpConnectUnavailable && bpConnectStatus !== null);
+      retryBtn.disabled = bpConnectBusy || bpStatusInFlight;
+    }
+    if (cancelBtn) {
+      cancelBtn.hidden = !bpPendingRollbackSnapshotId;
+      cancelBtn.disabled = bpConnectBusy;
+    }
+  }
+
+  async function refreshBpConnectStatus({ preserveMessage = false } = {}) {
+    const connected = Boolean(extToken && lastStatus?.ok);
+    if (!connected || lastStatus?.security?.workspaceReadOnly === true) return null;
+    const contextKey = currentBpStatusContextKey();
+    const reqId = ++bpStatusReqId;
+    bpStatusInFlight = true;
+    bpStatusContextKey = contextKey;
+    if (!preserveMessage) setBpConnectStatusKey('bpStatusLoading');
+    renderBrowserLimitsBox();
+    try {
+      const res = await fetchBridge('/ext/browser-policy', {
+        method: 'GET',
+        token: extToken,
+        timeoutMs: 20000,
+      });
+      if (reqId !== bpStatusReqId || contextKey !== currentBpStatusContextKey()) return null;
+      if (res.status === 404) {
+        bpStatusBackoffKey = '';
+        bpStatusRetryAfter = 0;
+        bpConnectStatus = null;
+        bpConnectUnavailable = true;
+        if (!preserveMessage) setBpConnectStatusKey('bpUnavailableOldBridge');
+        return null;
+      }
+      if (!res.ok || res.data?.ok !== true) {
+        const authErr = isBpAuthError(res.status, res.data);
+        const transientStatus = res.status >= 500 || res.status === 408 || res.status === 409 || res.status === 423 || res.status === 429;
+        if (transientStatus || authErr) {
+          bpStatusContextKey = '';
+          bpStatusBackoffKey = contextKey;
+          bpStatusRetryAfter = Date.now() + 5000;
+        }
+        bpConnectStatus = null;
+        bpConnectUnavailable = false;
+        if (!preserveMessage) setBpConnectStatusLine(bpConnectErrorDescriptor(res.status, res.data), 'error');
+        if (authErr) void refreshBridgeState();
+        return null;
+      }
+      bpStatusBackoffKey = '';
+      bpStatusRetryAfter = 0;
+      bpConnectUnavailable = false;
+      bpConnectStatus = res.data;
+      if (!preserveMessage) {
+        if (res.data.supported === false) {
+          setBpConnectStatusKey('bpConnectUnsupportedNote');
+        } else {
+          const browsersCount = Array.isArray(res.data.browsers) ? res.data.browsers.filter(b => b && b.installed !== false).length : 0;
+          const snapCount = Array.isArray(res.data.snapshots) ? res.data.snapshots.length : 0;
+          setBpConnectStatusKey('bpStatusLoaded', [browsersCount, snapCount]);
+        }
+      }
+      return res.data;
+    } catch {
+      if (reqId !== bpStatusReqId || contextKey !== currentBpStatusContextKey()) return null;
+      bpStatusContextKey = '';
+      bpStatusBackoffKey = contextKey;
+      bpStatusRetryAfter = Date.now() + 5000;
+      if (!preserveMessage) setBpConnectStatusKey('bpErrNetwork', [], 'error');
+      return null;
+    } finally {
+      if (reqId === bpStatusReqId) {
+        bpStatusInFlight = false;
+        renderBrowserLimitsBox();
+        renderReadGuide(Boolean(extToken && lastStatus?.ok), Boolean(extToken && lastStatus?.ok) ? clientReadDecision(lastStatus, activeBridgeOrigin) : null);
+      }
+    }
+  }
+
+  function ensureBpConnectStatusLoaded() {
+    if (!extToken || lastStatus?.ok !== true || lastStatus?.security?.workspaceReadOnly === true) return;
+    const contextKey = currentBpStatusContextKey();
+    if (bpConnectBusy || bpStatusInFlight || bpStatusContextKey === contextKey) return;
+    if (bpStatusBackoffKey === contextKey && Date.now() < bpStatusRetryAfter) return;
+    void refreshBpConnectStatus();
+  }
+
+  async function applyUnattendedLimitsAfterConnect() {
+    // Intentionally does NOT early-return on busy === true (called from runConfigure).
+    if (!extToken || lastStatus?.ok !== true || isBridgePaused(lastStatus) || lastStatus?.security?.workspaceReadOnly === true) {
+      return;
+    }
+    cancelInFlightBpStatus();
+    bpConnectBusy = true;
+    bpPendingRollbackSnapshotId = null;
+    bpConnectPlanToken = null;
+    renderBrowserLimitsBox();
+    try {
+      const planRes = await fetchBridge('/ext/browser-policy/plan', {
+        method: 'POST',
+        token: extToken,
+        body: { preset: 'unattended', excludeAiSites: true },
+        timeoutMs: 35000,
+      });
+      cancelInFlightBpStatus();
+      if (planRes.status === 501 || planRes.data?.error === 'windows_only' || planRes.data?.supported === false) {
+        bpConnectStatus = { ...(bpConnectStatus || {}), ok: true, supported: false };
+        setBpConnectStatusKey('bpConnectUnsupportedNote');
+        showToast(t('bpAutoConnectUnsupported'));
+        void recordProbeEvent('info', 'browser_policy.unsupported', 'Browser policy skipped (Windows only).');
+        return;
+      }
+      if (!planRes.ok || planRes.data?.ok !== true || !Array.isArray(planRes.data.changes)) {
+        const errDesc = bpConnectErrorDescriptor(planRes.status, planRes.data);
+        const errMsg = formatBpConnectMessage(errDesc);
+        setBpConnectStatusLine(errDesc, 'error');
+        showToast(t('bpAutoConnectSkipped', errMsg), true);
+        void recordProbeEvent('warn', 'browser_policy.auto_plan_failed', sanitizeConnectDiagString(errMsg, 160));
+        if (isBpAuthError(planRes.status, planRes.data)) void refreshBridgeState();
+        return;
+      }
+      bpConnectUnavailable = false;
+      bpConnectLastPlan = planRes.data;
+      if (planRes.data.conflicts && bpConnectStatus) {
+        bpConnectStatus = { ...bpConnectStatus, conflicts: planRes.data.conflicts };
+      }
+      if (planRes.data.changes.length === 0) {
+        setBpConnectStatusKey('bpNoChanges', [], 'ok');
+        showToast(t('bpAutoConnectNoChanges'));
+        void recordProbeEvent('info', 'browser_policy.already_applied', 'Unattended browser limits already match target preset.');
+        return;
+      }
+      const tokenToApply = typeof planRes.data.planToken === 'string' ? planRes.data.planToken.trim() : '';
+      if (!tokenToApply) {
+        const msg = t('bpErrMissingPlanToken');
+        setBpConnectStatusKey('bpErrMissingPlanToken', [], 'error');
+        showToast(t('bpAutoConnectSkipped', msg), true);
+        void recordProbeEvent('warn', 'browser_policy.auto_plan_no_token', 'Plan response missing planToken.');
+        return;
+      }
+      const applyRes = await fetchBridge('/ext/browser-policy/apply', {
+        method: 'POST',
+        token: extToken,
+        body: { preset: 'unattended', excludeAiSites: true, confirm: true, planToken: tokenToApply },
+        timeoutMs: 35000,
+      });
+      cancelInFlightBpStatus();
+      if (!applyRes.ok || applyRes.data?.ok !== true) {
+        const partialSnap = applyRes.data?.partialFailure === true ? sanitizeBpSnapshotId(applyRes.data?.snapshotId) : '';
+        const errDesc = bpConnectErrorDescriptor(applyRes.status, applyRes.data);
+        const errMsg = formatBpConnectMessage(errDesc);
+        setBpConnectStatusLine(errDesc, 'error');
+        showToast(partialSnap ? t('bpAutoConnectPartial', partialSnap) : t('bpAutoConnectSkipped', errMsg), true);
+        void recordProbeEvent(
+          'warn',
+          'browser_policy.auto_apply_failed',
+          sanitizeConnectDiagString(partialSnap ? `partialFailure snapshot=${partialSnap} ${errMsg}` : errMsg, 160),
+        );
+        if (isBpAuthError(applyRes.status, applyRes.data)) {
+          void refreshBridgeState();
+          return;
+        }
+        await refreshBpConnectStatus({ preserveMessage: true });
+        return;
+      }
+      bpConnectLastPlan = null;
+      const snapId = sanitizeBpSnapshotId(applyRes.data?.snapshotId);
+      const presetName = typeof applyRes.data?.preset === 'string' && applyRes.data.preset ? applyRes.data.preset : 'unattended';
+      setBpConnectStatusKey('bpAppliedOk', [presetName, snapId], 'ok');
+      showToast(t('bpAutoConnectApplied', snapId));
+      void recordProbeEvent(
+        'info',
+        'browser_policy.auto_apply_ok',
+        sanitizeConnectDiagString(snapId ? `Applied unattended preset (snapshot=${snapId}).` : 'Applied unattended preset.', 160),
+      );
+      await refreshBpConnectStatus({ preserveMessage: true });
+    } catch {
+      cancelInFlightBpStatus();
+      const msg = t('bpErrNetwork');
+      setBpConnectStatusKey('bpErrNetwork', [], 'error');
+      showToast(t('bpAutoConnectSkipped', msg), true);
+      void recordProbeEvent('warn', 'browser_policy.auto_error', 'Network error or timeout while applying unattended browser limits.');
+    } finally {
+      bpConnectPlanToken = null;
+      bpConnectBusy = false;
+      renderBrowserLimitsBox();
+    }
+  }
+
+  async function previewConnectBrowserLimits() {
+    if (bpConnectBusy || !extToken || lastStatus?.ok !== true || isBridgePaused(lastStatus) || lastStatus?.security?.workspaceReadOnly === true) return;
+    cancelInFlightBpStatus();
+    bpConnectPlanToken = null;
+    bpConnectLastPlan = null;
+    bpPendingRollbackSnapshotId = null;
+    bpConnectBusy = true;
+    setBpConnectStatusKey('bpPreviewLoading');
+    renderBrowserLimitsBox();
+    try {
+      const res = await fetchBridge('/ext/browser-policy/plan', {
+        method: 'POST',
+        token: extToken,
+        body: { preset: 'unattended', excludeAiSites: true },
+        timeoutMs: 35000,
+      });
+      cancelInFlightBpStatus();
+      if (res.status === 501 || res.data?.error === 'windows_only' || res.data?.supported === false) {
+        bpConnectStatus = { ...(bpConnectStatus || {}), ok: true, supported: false };
+        setBpConnectStatusKey('bpConnectUnsupportedNote');
+        return;
+      }
+      if (!res.ok || res.data?.ok !== true || !Array.isArray(res.data.changes)) {
+        setBpConnectStatusLine(bpConnectErrorDescriptor(res.status, res.data), 'error');
+        if (isBpAuthError(res.status, res.data)) void refreshBridgeState();
+        return;
+      }
+      bpConnectUnavailable = false;
+      bpConnectLastPlan = res.data;
+      if (res.data.conflicts && bpConnectStatus) {
+        bpConnectStatus = { ...bpConnectStatus, conflicts: res.data.conflicts };
+      }
+      if (res.data.changes.length === 0) {
+        bpConnectPlanToken = null;
+        setBpConnectStatusKey('bpNoChanges', [], 'ok');
+      } else {
+        const tok = typeof res.data.planToken === 'string' ? res.data.planToken.trim() : '';
+        if (tok) {
+          bpConnectPlanToken = tok;
+          setBpConnectStatusKey('bpPreviewReady', [res.data.changes.length], 'ok');
+        } else {
+          bpConnectPlanToken = null;
+          setBpConnectStatusKey('bpErrMissingPlanToken', [], 'error');
+        }
+      }
+    } catch {
+      cancelInFlightBpStatus();
+      setBpConnectStatusKey('bpErrNetwork', [], 'error');
+    } finally {
+      bpConnectBusy = false;
+      renderBrowserLimitsBox();
+    }
+  }
+
+  async function applyConnectBrowserLimits() {
+    if (bpConnectBusy || !bpConnectPlanToken || !extToken || lastStatus?.ok !== true || isBridgePaused(lastStatus) || lastStatus?.security?.workspaceReadOnly === true) return;
+    cancelInFlightBpStatus();
+    const tokenToApply = bpConnectPlanToken;
+    // Clear single-use planToken, pending rollback confirmation, and opt-in checkbox immediately before /apply.
+    bpConnectPlanToken = null;
+    bpPendingRollbackSnapshotId = null;
+    if ($('applyLimitsOnConnectChk')) $('applyLimitsOnConnectChk').checked = false;
+    bpConnectBusy = true;
+    setBpConnectStatusKey('bpApplying');
+    renderBrowserLimitsBox();
+    try {
+      const res = await fetchBridge('/ext/browser-policy/apply', {
+        method: 'POST',
+        token: extToken,
+        body: { preset: 'unattended', excludeAiSites: true, confirm: true, planToken: tokenToApply },
+        timeoutMs: 35000,
+      });
+      cancelInFlightBpStatus();
+      if (!res.ok || res.data?.ok !== true) {
+        setBpConnectStatusLine(bpConnectErrorDescriptor(res.status, res.data), 'error');
+        if (isBpAuthError(res.status, res.data)) {
+          void refreshBridgeState();
+          return;
+        }
+        await refreshBpConnectStatus({ preserveMessage: true });
+        return;
+      }
+      bpConnectLastPlan = null;
+      const presetName = typeof res.data?.preset === 'string' && res.data.preset ? res.data.preset : 'unattended';
+      const snapId = sanitizeBpSnapshotId(res.data?.snapshotId);
+      setBpConnectStatusKey('bpAppliedOk', [presetName, snapId], 'ok');
+      void recordProbeEvent(
+        'info',
+        'browser_policy.apply_ok',
+        sanitizeConnectDiagString(snapId ? `Applied unattended preset (snapshot=${snapId}).` : 'Applied unattended preset.', 160),
+      );
+      await refreshBpConnectStatus({ preserveMessage: true });
+    } catch {
+      cancelInFlightBpStatus();
+      setBpConnectStatusKey('bpErrNetwork', [], 'error');
+    } finally {
+      bpConnectPlanToken = null;
+      bpConnectBusy = false;
+      renderBrowserLimitsBox();
+    }
+  }
+
+  async function rollbackConnectBrowserLimits() {
+    if (bpConnectBusy || !extToken || lastStatus?.ok !== true || lastStatus?.security?.workspaceReadOnly === true) return;
+    cancelInFlightBpStatus();
+    bpConnectPlanToken = null;
+    if (!bpPendingRollbackSnapshotId) {
+      bpConnectBusy = true;
+      setBpConnectStatusKey('bpRollbackPreparing');
+      renderBrowserLimitsBox();
+      try {
+        const res = await fetchBridge('/ext/browser-policy/rollback', {
+          method: 'POST',
+          token: extToken,
+          body: { confirm: false },
+          timeoutMs: 35000,
+        });
+        cancelInFlightBpStatus();
+        if (!res.ok || res.data?.ok !== true) {
+          setBpConnectStatusLine(bpConnectErrorDescriptor(res.status, res.data), 'error');
+          if (isBpAuthError(res.status, res.data)) void refreshBridgeState();
+          return;
+        }
+        const snapId = sanitizeBpSnapshotId(res.data?.snapshotId);
+        if (!snapId) {
+          setBpConnectStatusKey('bpErrSnapshotMissing', [], 'error');
+          return;
+        }
+        bpPendingRollbackSnapshotId = snapId;
+        const restoreCount = Number.isFinite(res.data?.restoreCount) ? res.data.restoreCount : 0;
+        setBpConnectStatusKey('bpRollbackConfirmPrompt', [snapId, restoreCount]);
+      } catch {
+        cancelInFlightBpStatus();
+        setBpConnectStatusKey('bpErrNetwork', [], 'error');
+      } finally {
+        bpConnectBusy = false;
+        renderBrowserLimitsBox();
+      }
+      return;
+    }
+    const snapshotId = bpPendingRollbackSnapshotId;
+    bpPendingRollbackSnapshotId = null;
+    bpConnectBusy = true;
+    setBpConnectStatusKey('bpRollingBack');
+    renderBrowserLimitsBox();
+    try {
+      const res = await fetchBridge('/ext/browser-policy/rollback', {
+        method: 'POST',
+        token: extToken,
+        body: { confirm: true, snapshotId },
+        timeoutMs: 35000,
+      });
+      cancelInFlightBpStatus();
+      if (!res.ok || res.data?.ok !== true) {
+        setBpConnectStatusLine(bpConnectErrorDescriptor(res.status, res.data), 'error');
+        if (isBpAuthError(res.status, res.data)) {
+          void refreshBridgeState();
+          return;
+        }
+        await refreshBpConnectStatus({ preserveMessage: true });
+        return;
+      }
+      bpConnectLastPlan = null;
+      const restoredId = sanitizeBpSnapshotId(res.data?.snapshotId) || snapshotId;
+      setBpConnectStatusKey('bpRolledBackOk', [restoredId], 'ok');
+      void recordProbeEvent(
+        'info',
+        'browser_policy.rollback_ok',
+        sanitizeConnectDiagString(restoredId ? `Rolled back snapshot=${restoredId}.` : 'Rolled back browser limits.', 160),
+      );
+      await refreshBpConnectStatus({ preserveMessage: true });
+    } catch {
+      cancelInFlightBpStatus();
+      setBpConnectStatusKey('bpErrNetwork', [], 'error');
+    } finally {
+      bpConnectBusy = false;
+      renderBrowserLimitsBox();
+    }
   }
 
   function setDot(id, color) {
@@ -1577,7 +2468,16 @@ function initConnectPage() {
     if (details.hidden && $('diagDrawer').open) $('diagDrawer').open = false;
     const review = $('readReview');
     review.removeAttribute('href');
-    if (!show) return;
+    const limitsLink = $('readLimitsLink');
+    const limitsRow = limitsLink?.closest?.('.read-limits-row') || $('readLimitsRow');
+    if (!show) {
+      if (limitsLink) limitsLink.hidden = true;
+      if (limitsRow) limitsRow.hidden = true;
+      return;
+    }
+    const hideLimitsLink = bpConnectStatus?.supported === false || lastStatus?.security?.workspaceReadOnly === true;
+    if (limitsLink) limitsLink.hidden = hideLimitsLink;
+    if (limitsRow) limitsRow.hidden = hideLimitsLink;
     const status = lastStatus;
     const zh = lang === 'zh_CN';
     const [title,detail] = READ_COPY[code][zh ? 'zh_CN' : 'en'];
@@ -1630,8 +2530,16 @@ function initConnectPage() {
 
   $('readMore').addEventListener('click', () => {
     detailsExpanded = !detailsExpanded;
-    if (!detailsExpanded) revealedSecrets = null;
+    if (!detailsExpanded) {
+      revealedSecrets = null;
+      clearBpConnectState({ resetStatus: false });
+    }
     renderState();
+  });
+  $('readLimitsLink')?.addEventListener('click', () => {
+    detailsExpanded = true;
+    renderState();
+    $('browserLimitsBox')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   });
   $('readAction').addEventListener('click', async () => {
     if (busy) return;
@@ -1662,8 +2570,21 @@ function initConnectPage() {
     const effectiveHello = unreachable ? null : (hello !== null ? hello : lastHello);
     const connected = Boolean(extToken && lastStatus?.ok);
     const statusUnverified = !connected && !permissionMissing && effectiveHello?.bridge && recoveryLadder.mode === 'status-unverified';
-    if (!connected || isBridgePaused(lastStatus)) {
+    const isPausedNow = isBridgePaused(lastStatus);
+    if (!connected) {
       revealedSecrets = null;
+      clearBpConnectState({ resetStatus: true });
+      bpLastPausedState = false;
+    } else if (isPausedNow) {
+      revealedSecrets = null;
+      if (!bpLastPausedState) clearBpConnectState({ resetStatus: false });
+      else {
+        bpConnectPlanToken = null;
+        if ($('applyLimitsOnConnectChk')) $('applyLimitsOnConnectChk').checked = false;
+      }
+      bpLastPausedState = true;
+    } else {
+      bpLastPausedState = false;
     }
     if (!connected && lastLogsData) {
       lastLogsData = null;
@@ -2180,6 +3101,10 @@ function initConnectPage() {
 
     renderOneClick(connected && !isPaused ? oc : null);
     renderReadGuide(connected, checkCode);
+    renderBrowserLimitsBox();
+    if (connected && lastStatus?.security?.workspaceReadOnly !== true) {
+      ensureBpConnectStatusLoaded();
+    }
   }
 
   async function persistBridgeHealthFromStatus(statusData) {
@@ -2334,6 +3259,7 @@ function initConnectPage() {
     activeBridgeOrigin = origin;
     diagFlight = null;
     lastLogsData = null;
+    if (typeof clearBpConnectState === 'function') clearBpConnectState({ resetStatus: true });
     renderDiagLogs(null);
   }
 
@@ -2595,6 +3521,7 @@ function initConnectPage() {
       extToken = '';
       lastStatus = null;
       lastHello = helloData || { bridge: true, port: readyPort, paired: false };
+      if (typeof clearBpConnectState === 'function') clearBpConnectState({ resetStatus: true });
       await chrome.storage.local.remove(['acExtToken', 'acBridgeHealth', 'acPairCode', 'acPairCreatedAt']).catch(() => undefined);
     } else {
       lastStatus = mode !== 'status-unverified' && statusData?.ok === true ? statusData : null;
@@ -2685,6 +3612,7 @@ function initConnectPage() {
           lastStatus = null;
           revealedSecrets = null;
           lastLogsData = null;
+          if (typeof clearBpConnectState === 'function') clearBpConnectState({ resetStatus: true });
           recoveryLadder = { mode: 'l4-re-pair', port: activeBridgePort || 39140, origin: activeBridgeOrigin };
           await chrome.storage.local.remove(['acExtToken', 'acBridgeHealth', 'acPairCode', 'acPairCreatedAt']).catch(() => undefined);
           if (revision !== statusRevision) return;
@@ -2821,6 +3749,10 @@ function initConnectPage() {
       && !officialHold(lastStatus)
       && activeStep2Channel === 'openai' && !isBridgePaused(lastStatus));
     if (busy || !canConfigure()) return;
+    const applyLimitsChecked = !useEmptyRepair && Boolean($('applyLimitsOnConnectChk')?.checked);
+    if (useEmptyRepair && $('applyLimitsOnConnectChk')) {
+      $('applyLimitsOnConnectChk').checked = false;
+    }
     const apiKey = useEmptyRepair ? '' : $('apiKeyInput').value.trim();
     const tunnelId = useEmptyRepair ? '' : $('tunnelIdInput').value.trim();
     const profileAlias = useEmptyRepair ? '' : ($('profileAliasInput')?.value?.trim() || '');
@@ -2878,10 +3810,15 @@ function initConnectPage() {
         showToast((lang === 'zh_CN' && res.data?.summaryZh) ? res.data.summaryZh : (res.data?.summary || res.data?.error || 'Action needed'), true);
       }
       await refreshBridgeState();
+      if (!useEmptyRepair && res.ok && res.data?.ok === true && applyLimitsChecked && typeof applyUnattendedLimitsAfterConnect === 'function') {
+        await applyUnattendedLimitsAfterConnect();
+      }
       await fetchDiagLogs();
     } catch (err) {
       showToast(String(err?.message || err), true);
     } finally {
+      const chk = $('applyLimitsOnConnectChk');
+      if (chk) chk.checked = false;
       busy = false;
       renderState();
     }
@@ -2906,6 +3843,7 @@ function initConnectPage() {
         lastPublicError = '';
         userSelectedProvider = false;
         userSelectedBackup = false;
+        clearBpConnectState({ resetStatus: true });
         if ($('publicWorkerSecretInput')) $('publicWorkerSecretInput').value = '';
         if ($('publicTokenInput')) $('publicTokenInput').value = '';
         if ($('backupTokenInput')) $('backupTokenInput').value = '';
@@ -3444,6 +4382,21 @@ function initConnectPage() {
   });
   $('configureBtn').addEventListener('click', () => { void runConfigure(false); });
   $('repairBtn').addEventListener('click', () => { void runConfigure(true); });
+  $('bpConnectPreviewBtn')?.addEventListener('click', () => { void previewConnectBrowserLimits(); });
+  $('bpConnectApplyBtn')?.addEventListener('click', () => { void applyConnectBrowserLimits(); });
+  $('bpConnectRollbackBtn')?.addEventListener('click', () => { void rollbackConnectBrowserLimits(); });
+  $('bpConnectRetryBtn')?.addEventListener('click', () => {
+    bpConnectUnavailable = false;
+    bpStatusContextKey = '';
+    bpStatusBackoffKey = '';
+    bpStatusRetryAfter = 0;
+    void refreshBpConnectStatus();
+  });
+  $('bpConnectCancelRollbackBtn')?.addEventListener('click', () => {
+    bpPendingRollbackSnapshotId = null;
+    setBpConnectStatusLine('');
+    renderBrowserLimitsBox();
+  });
   function syncDiagnosticPolling() {
     const isOpen = !pageSuspended && !document.hidden && $('diagDrawer')?.open;
     if (isOpen) {
@@ -3486,6 +4439,7 @@ function initConnectPage() {
     readDeadline = null;
     ++statusRevision;
     diagFlight = null;
+    if (typeof clearBpConnectState === 'function') clearBpConnectState({ resetStatus: false });
     clearPollingTimer();
     syncDiagnosticPolling();
     for (const entry of bannerResizeObservers) {

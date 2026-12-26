@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.6.1] - 2026-12-25
+
+### Added
+- **Connect Wizard Opt-In Unattended Browser Limits (`connect.html`, `connect.css`, `connect.js`):** Added an unchecked-by-default `#applyLimitsOnConnectChk` checkbox beside `#configureBtn` and a compact `#browserLimitsBox` (shared across OpenAI, Relay, and Local CLI channels, plus `#readLimitsLink` when details are collapsed) for applying the `unattended` 3 GB soft cap with AI-site tab-discard exemptions (`chatgpt.com`, `gemini.google.com`, `claude.ai`). Standalone controls enforce Preview (`POST /ext/browser-policy/plan`) → single-use Confirm & Apply → 2-click inline Rollback (allowed while paused), preserve retryable status/rollback recovery on transient `5xx` errors (`#bpConnectRetryBtn`), serialize in-flight status GETs, format `numbered_list_subkey` diffs cleanly, keep live EN/ZH language toggle parity, redact Windows user paths, and show `partialFailure` `snapshotId` recovery hints across all error codes. Zero `@cws-device-*` markers in HTML/CSS; `CWS_PURE` clean.
+- **Optional Installer Switch (`bridge/install-bridge.ps1`, `bridge/Install-WindowsBridge.ps1`):** Added `[switch]$ApplyBrowserLimits` (default `$false`) to invoke `browser-policy apply --preset unattended --exclude-ai-sites --confirm` only when explicitly requested and strictly skipped in `-WorkspaceReadOnly`, `-NoStart`, `-PreflightOnly`, `-Uninstall`, recovery, and guided read-only setups; verified against `Test-BridgeImmutableRelease` before spawning (`try/catch`, exit-code warning only). `bridge/install-bridge.ps1` remains pure 7-bit ASCII with no BOM.
+
+### Fixed
+- **Process Lasso `SmartTrim*` Key Aliases & Boost Gate (`bridge/continuity-diagnostics.mjs`):** Added per-section primary-wins `lookupAliased()` support for `SmartTrimClearStandbyList`, `SmartTrimClearFileCache`, `SmartTrimAutoMinimumRAMLoad`, and strict `SmartTrimIntervalMins` (empty primary returns `null`), inserted `outofcontrolprocessrestraint` right after `foregroundboosting` in `preferredOrder`, and gated `foregroundBoostRealtime` on `BoostForegroundProcess !== false`.
+- **CLI Browser-Policy Pause Guard (`bridge/windows-bridge-cli.mjs`):** Enforced fail-closed `readBridgePausedFailClosed(opts.dataDir)` returning HTTP `423` (`bridge_paused`) on `browser-policy apply --confirm` (while keeping dry-run plan and `rollback` available while paused) and disclosed in-process / on-disk inspection limits.
+- **Connect Wizard `vnull` Label (`connect.js`):** Replaced unpinned `Bridge v${BRIDGE_RELEASE}` in English guided setup copy with `Bridge ${BRIDGE_RELEASE_LABEL} formal release`.
+- **Symmetric `keepWarm` Counters & Dirty-Seq Flush Race (`background.js`):** Counted `keepWarmAcquired` on acquiring `AC_WAKE_PING` handlers and `keepWarmReleased` on `chrome.tabs.onRemoved` when removing active protected tabs, changed `recordMemoryEvent()` to call `markTelemetryDirty()` (incrementing `telemetryDirtySeq`), tracked `telemetryFlushFollowUpEpoch` so `clearTelemetryData()` cannot swallow newer epoch-2 forced flushes, and evaluated `enabledTasks` after `pauseLocked()` runs on `onRemoved`. Seamless `v6.6.0 → v6.6.1` auto-update (`requiresInstallerUpgrade: false`, zero new `bridge/*.mjs` files, `TOOLS.length === 26`).
+
 ## [6.6.0] - 2026-12-25
 
 ### Added

@@ -69,6 +69,9 @@
       <span id="readMoreLabel">Settings, diagnostics and pause</span>
       <span id="readRegistration"></span>
     </button>
+    <div id="readLimitsRow" class="read-limits-row" hidden>
+      <button type="button" id="readLimitsLink" class="ghost-btn small" hidden>Browser limits</button>
+    </div>
   </section>
 
   <div id="connectionDetails" class="needs-pair">
@@ -264,6 +267,13 @@
             <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-admin-... or sk-proj-...">
             <button id="configureBtn" type="button" class="primary-btn">One-Click Setup &amp; Connect</button>
           </div>
+          <div id="applyLimitsOnConnectRow" class="bp-optin-row" hidden>
+            <label class="bp-checkbox-label" for="applyLimitsOnConnectChk">
+              <input id="applyLimitsOnConnectChk" type="checkbox">
+              <span id="applyLimitsOnConnectLabel">Also apply unattended browser limits on connect (3,072 MB soft cap)</span>
+            </label>
+            <p id="applyLimitsOnConnectHint" class="muted-hint">Sets a 3,072 MB soft memory cap per Chromium vendor (HKCU, shared across Stable/Beta/Dev/Canary), sets WindowOcclusionEnabled=0, excludes chatgpt.com, gemini.google.com, and claude.ai from sleeping/discarding, and updates Firefox user.js managed blocks (prefs.js needs restart). Chrome/Edge will show "Managed by your organization". Leaves HKLM and Process Lasso untouched (read-only warnings only). Supports 1-click rollback.</p>
+          </div>
           <p class="muted-hint" id="apiKeyHint">An Admin Key (sk-admin-...) auto-creates your tunnel; a regular Project Key also needs an existing Tunnel ID. Your key is never saved in extension storage.</p>
 
           <div id="tunnelIdRow" class="sub-field" hidden>
@@ -304,6 +314,48 @@
             <button id="jumpToCustomMcpBtn" type="button" class="primary-btn">Copy Loopback CLI / IDE Config Below ↓</button>
           </div>
         </div>
+
+        <section id="browserLimitsBox" class="bp-connect-box" aria-labelledby="bpConnectTitle" hidden>
+          <div class="bp-connect-head">
+            <div class="bp-connect-copy">
+              <h3 id="bpConnectTitle">Unattended browser limits (optional · Windows)</h3>
+              <p id="bpConnectDesc" class="muted-hint">Applies the unattended preset: 3,072 MB soft memory cap per Chromium vendor (HKCU, shared across Stable/Beta/Dev/Canary), WindowOcclusionEnabled=0, excludes chatgpt.com, gemini.google.com, and claude.ai from sleeping/discarding, and updates Firefox user.js managed blocks (prefs.js needs restart). Chrome/Edge will show "Managed by your organization". Leaves HKLM and Process Lasso untouched (read-only warnings only). Supports 1-click rollback.</p>
+            </div>
+            <span id="bpConnectStatePill" class="scope-pill off">Unchecked</span>
+          </div>
+          <p id="bpConnectUnsupportedNote" class="muted-hint" hidden>Browser resource limits are supported on Windows only.</p>
+          <div id="bpConnectSummaryRow" class="bp-summary-grid" hidden>
+            <div class="bp-stat"><span id="bpStatBrowsersLabel" class="bp-stat-label">Browsers</span><strong id="bpStatBrowsersVal">--</strong></div>
+            <div class="bp-stat"><span id="bpStatEdgeLabel" class="bp-stat-label">Edge Cap</span><strong id="bpStatEdgeVal">--</strong></div>
+            <div class="bp-stat"><span id="bpStatChromeLabel" class="bp-stat-label">Chrome Cap</span><strong id="bpStatChromeVal">--</strong></div>
+            <div class="bp-stat"><span id="bpStatFirefoxLabel" class="bp-stat-label">Firefox Profiles</span><strong id="bpStatFirefoxVal">--</strong></div>
+            <div class="bp-stat"><span id="bpStatSnapshotsLabel" class="bp-stat-label">Snapshots</span><strong id="bpStatSnapshotsVal">--</strong></div>
+          </div>
+          <div id="bpConnectConflicts" class="warn-note bp-list-note" role="status" hidden></div>
+          <div id="bpConnectActions" class="cta-row">
+            <button id="bpConnectPreviewBtn" type="button" class="secondary-btn small">Preview Limits</button>
+            <button id="bpConnectApplyBtn" type="button" class="primary-btn small" disabled>Confirm &amp; Apply</button>
+            <button id="bpConnectRollbackBtn" type="button" class="secondary-btn small" disabled>Rollback</button>
+            <button id="bpConnectRetryBtn" type="button" class="secondary-btn small" hidden>Retry Status</button>
+            <button id="bpConnectCancelRollbackBtn" type="button" class="ghost-btn small" hidden>Cancel</button>
+          </div>
+          <p id="bpConnectStatusLine" class="muted-hint bp-status-line" role="status" aria-live="polite" hidden></p>
+          <div id="bpConnectWarnings" class="warn-note bp-list-note" role="status" hidden></div>
+          <div id="bpConnectDiffWrap" class="bp-diff-wrap" hidden>
+            <table class="bp-diff-table">
+              <thead>
+                <tr>
+                  <th id="bpDiffColTarget">Target</th>
+                  <th id="bpDiffColKey">Setting</th>
+                  <th id="bpDiffColBefore">Current</th>
+                  <th id="bpDiffColAfter">Proposed</th>
+                  <th id="bpDiffColAction">Action</th>
+                </tr>
+              </thead>
+              <tbody id="bpConnectDiffBody"></tbody>
+            </table>
+          </div>
+        </section>
       </div>
     </section>
 

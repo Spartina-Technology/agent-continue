@@ -17,7 +17,8 @@
     [string]$PairCode = '',
     [switch]$NoOpenBrowser,
     [string]$Workspace,
-    [switch]$WorkspaceReadOnly
+    [switch]$WorkspaceReadOnly,
+    [switch]$ApplyBrowserLimits
   )
 
   $ErrorActionPreference = 'Stop'
@@ -243,6 +244,10 @@
     }
     if ($env:AC_INSTALL_NO_PERSIST -eq '1') {
       $passParams.NoPersist = $true
+    }
+    # -ApplyBrowserLimits targets v6.6.1+ Bridge bundles; older pinned -Version builds reject this switch.
+    if ($ApplyBrowserLimits -and -not $WorkspaceReadOnly -and -not $guided) {
+      $passParams.ApplyBrowserLimits = $true
     }
 
     Write-StepLog "Invoking Install-WindowsBridge.ps1 (PairMode=$($effectivePairCode.Length -ge 16))"

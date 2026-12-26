@@ -52,27 +52,27 @@
     </section>
 
     <section class="highlights" aria-labelledby="highlights-title">
-      <h2 id="highlights-title" data-copy="highlightsHeading">v6.6.0 release highlights</h2>
+      <h2 id="highlights-title" data-copy="highlightsHeading">v6.6.1 release highlights</h2>
       <div class="highlight-grid">
         <article class="highlight-card accent-blue" id="highlight-parallel">
           <span class="card-index" aria-hidden="true">01</span>
-          <h3 data-copy="hlParallelTitle">Bounded Receipt Timeouts</h3>
-          <p data-copy="hlParallelBody">Added bounded idle (90s) and hard (180s) receipt confirmation limits so a stalled tab settles cleanly as receipt-timeout instead of hanging indefinitely, letting queue-loop advance safely.</p>
+          <h3 data-copy="hlParallelTitle">Connect Wizard Unattended Limits (Opt-In)</h3>
+          <p data-copy="hlParallelBody">Added an unchecked-by-default unattended browser-limit option in the Connect wizard with AI-site tab-discard exemptions (chatgpt.com, gemini.google.com, claude.ai), standalone Preview/Apply/Rollback controls, retryable status recovery, and fixed the Bridge vnull label.</p>
         </article>
         <article class="highlight-card accent-orange" id="highlight-preflight">
           <span class="card-index" aria-hidden="true">02</span>
-          <h3 data-copy="hlPreflightTitle">3x-7x Faster Dot Delivery & Safe Fallback</h3>
-          <p data-copy="hlPreflightBody">Empty Dot composers start pre-html writes at 8,000 chars (cutting 28 KB prompts from ~29 writes to 3), resolve single descendant ProseMirror views safely, add hidden slow-write bailouts, and back off cleanly on chunk errors without wiping drafts.</p>
+          <h3 data-copy="hlPreflightTitle">Optional Installer Switch</h3>
+          <p data-copy="hlPreflightBody">Added the opt-in -ApplyBrowserLimits switch to the Windows installer scripts so headless setups can apply unattended browser limits explicitly; normal installs, upgrades, and Workspace Read-Only mode never touch browser policies.</p>
         </article>
         <article class="highlight-card accent-green" id="highlight-gemini">
           <span class="card-index" aria-hidden="true">03</span>
-          <h3 data-copy="hlGeminiTitle">Unbound-Tab Hygiene & Heavy-Page Throttling</h3>
-          <p data-copy="hlGeminiBody">Stopped unbound-tab retries from evicting real delivery logs, added exponential backoff when tabs close, raised heavy-page scan caps (30s/60s), and recovered diagnostics health after clean writes.</p>
+          <h3 data-copy="hlGeminiTitle">Process Lasso Aliases &amp; CLI Pause Guard</h3>
+          <p data-copy="hlGeminiBody">Added SmartTrim* prolasso.ini key alias parsing with BoostForegroundProcess=0 gating so live Process Lasso conflicts report accurately, and enforced fail-closed HTTP 423 pause checks on CLI browser-policy apply --confirm (rollback stays available).</p>
         </article>
         <article class="highlight-card accent-amber" id="highlight-support">
           <span class="card-index" aria-hidden="true">04</span>
-          <h3 data-copy="hlSupportTitle">Smarter Safety Holds & Zero Paywalls</h3>
-          <p data-copy="hlSupportBody">Stopped code/quote prose mentioning OAuth or login from triggering false human-only holds while keeping real login, CAPTCHA, 2FA, payment, and legal gates strictly enforced. Always 100% free and MIT open source.</p>
+          <h3 data-copy="hlSupportTitle">Keep-Warm Symmetry &amp; Seamless Updates</h3>
+          <p data-copy="hlSupportBody">Balanced keepWarmAcquired/keepWarmReleased counters across wake pings and tab close, fixed the telemetryDirtySeq and epoch follow-up race so final flushes persist, and shipped seamless v6.6.0 to v6.6.1 auto-updates. Always 100% free and MIT open source.</p>
         </article>
       </div>
     </section>

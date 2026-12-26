@@ -15,6 +15,7 @@ import {
   updateFirefoxUserJsText,
 } from '../bridge/continuity-diagnostics.mjs';
 import { createSecurityGuard, isSensitivePath } from '../bridge/mcp-security.mjs';
+import { readBridgePausedFailClosed } from '../bridge/one-click-engine.mjs';
 
 function makeTempDir(prefix = 'ac-brp-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1052,7 +1053,7 @@ test('Goldfish regression: HTTP /ext/browser-policy/plan -> apply binds callerSc
       host: '127.0.0.1',
       dataDir,
       browserPolicyGovernor: gov,
-      version: '6.6.0',
+      version: '6.6.1',
     });
     const { port, localControlToken: localToken } = await bridge.start();
     const base = `http://127.0.0.1:${port}`;
@@ -1128,6 +1129,342 @@ test('Goldfish regression: HTTP /ext/browser-policy/plan -> apply binds callerSc
     assert.equal(applyBody.ok, true);
   } finally {
     await bridge?.stop?.();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('WS-A regression: parseProlassoIni resolves SmartTrim* aliases, section precedence, OutOfControlProcessRestraint, and BoostForegroundProcess gating', () => {
+  const toUtf16Le = text => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+
+  // (a) UTF-16LE SmartTrim* aliases with SmartTrimIsEnabled=true vs false
+  const aliasedEnabled = toUtf16Le([
+    '[OutOfControlProcessRestraint]',
+    'SmartTrimIsEnabled=true',
+    'SmartTrimClearStandbyList=true',
+    'SmartTrimClearFileCache=true',
+    'SmartTrimAutoMinimumRAMLoad=80',
+  ].join('\r\n'));
+  const enabledParsed = parseProlassoIni(aliasedEnabled);
+  assert.equal(enabledParsed.encoding, 'utf16le');
+  assert.equal(enabledParsed.smartTrimIsEnabled, true);
+  assert.equal(enabledParsed.clearStandbyList, true);
+  assert.equal(enabledParsed.clearFileCache, true);
+  assert.equal(enabledParsed.autoMinimumRamLoad, 80);
+  assert.equal(enabledParsed.smartTrimAggressive, true);
+
+  const aliasedDisabled = toUtf16Le([
+    '[OutOfControlProcessRestraint]',
+    'SmartTrimIsEnabled=false',
+    'SmartTrimClearStandbyList=true',
+    'SmartTrimClearFileCache=true',
+    'SmartTrimAutoMinimumRAMLoad=80',
+  ].join('\r\n'));
+  const disabledParsed = parseProlassoIni(aliasedDisabled);
+  assert.equal(disabledParsed.encoding, 'utf16le');
+  assert.equal(disabledParsed.smartTrimIsEnabled, false);
+  assert.equal(disabledParsed.clearStandbyList, true);
+  assert.equal(disabledParsed.clearFileCache, true);
+  assert.equal(disabledParsed.autoMinimumRamLoad, 80);
+  assert.equal(disabledParsed.smartTrimAggressive, false);
+
+  // (b) Same-section unprefixed false/0 wins over SmartTrim* alias
+  const sameSectionPrimary = parseProlassoIni(toUtf16Le([
+    '[SmartTrim]',
+    'SmartTrimIsEnabled=true',
+    'ClearStandbyList=false',
+    'SmartTrimClearStandbyList=true',
+    'ClearFileCache=0',
+    'SmartTrimClearFileCache=true',
+    'AutoMinimumRAMLoad=0',
+    'SmartTrimAutoMinimumRAMLoad=95',
+    'SmartTrimIntervalMins=30',
+    'IntervalMins=2',
+  ].join('\r\n')));
+  assert.equal(sameSectionPrimary.clearStandbyList, false);
+  assert.equal(sameSectionPrimary.clearFileCache, false);
+  assert.equal(sameSectionPrimary.autoMinimumRamLoad, 0);
+  assert.equal(sameSectionPrimary.smartTrimIntervalMins, 30);
+  assert.equal(sameSectionPrimary.smartTrimAggressive, true);
+
+  // Same-section unprefixed false/90 keeps aggressive false (not overridden by alias)
+  const sameSectionNonAgg = parseProlassoIni(toUtf16Le([
+    '[SmartTrim]',
+    'SmartTrimIsEnabled=true',
+    'ClearStandbyList=false',
+    'SmartTrimClearStandbyList=true',
+    'ClearFileCache=false',
+    'SmartTrimClearFileCache=true',
+    'AutoMinimumRAMLoad=92',
+    'SmartTrimAutoMinimumRAMLoad=70',
+    'SmartTrimIntervalMins=30',
+    'IntervalMins=1',
+  ].join('\r\n')));
+  assert.equal(sameSectionNonAgg.clearStandbyList, false);
+  assert.equal(sameSectionNonAgg.clearFileCache, false);
+  assert.equal(sameSectionNonAgg.autoMinimumRamLoad, 92);
+  assert.equal(sameSectionNonAgg.smartTrimIntervalMins, 30);
+  assert.equal(sameSectionNonAgg.smartTrimAggressive, false);
+
+  // Higher-priority section SmartTrim* alias is NOT overridden by lower-priority section unprefixed key
+  const crossSectionAlias = parseProlassoIni(toUtf16Le([
+    '[SmartTrim]',
+    'SmartTrimIsEnabled=true',
+    'SmartTrimClearStandbyList=true',
+    'SmartTrimClearFileCache=true',
+    'SmartTrimAutoMinimumRAMLoad=80',
+    '[OutOfControlProcessRestraint]',
+    'ClearStandbyList=false',
+    'ClearFileCache=false',
+    'AutoMinimumRAMLoad=95',
+    '[Options]',
+    'ClearStandbyList=false',
+    'ClearFileCache=false',
+    'AutoMinimumRAMLoad=99',
+  ].join('\r\n')));
+  assert.equal(crossSectionAlias.clearStandbyList, true);
+  assert.equal(crossSectionAlias.clearFileCache, true);
+  assert.equal(crossSectionAlias.autoMinimumRamLoad, 80);
+  assert.equal(crossSectionAlias.smartTrimAggressive, true);
+
+  // OutOfControlProcessRestraint precedes ProcessDefaults/Options/General and follows ForegroundBoosting
+  const restraintOrder = parseProlassoIni(toUtf16Le([
+    '[ProcessDefaults]',
+    'ClearStandbyList=false',
+    'ForegroundBoostPriorityClass=0x80',
+    '[OutOfControlProcessRestraint]',
+    'SmartTrimIsEnabled=true',
+    'SmartTrimClearStandbyList=true',
+    'ForegroundBoostPriorityClass=0x20',
+    '[ForegroundBoosting]',
+    'ForegroundBoostPriorityClass=0x100',
+  ].join('\r\n')));
+  assert.equal(restraintOrder.clearStandbyList, true);
+  assert.equal(restraintOrder.foregroundBoostPriorityClass, 256);
+  assert.equal(restraintOrder.foregroundBoostRealtime, true);
+
+  // Empty primary SmartTrimIntervalMins= wins strictly over same-section IntervalMins=5 (no fallback)
+  const emptyPrimaryInterval = parseProlassoIni(toUtf16Le([
+    '[SmartTrim]',
+    'SmartTrimIsEnabled=true',
+    'SmartTrimIntervalMins=',
+    'IntervalMins=5',
+  ].join('\r\n')));
+  assert.equal(emptyPrimaryInterval.smartTrimIntervalMins, null);
+  assert.equal(emptyPrimaryInterval.smartTrimAggressive, false);
+
+  // (c) BoostForegroundProcess gating on foregroundBoostRealtime
+  const boostFalse = parseProlassoIni(toUtf16Le([
+    '[ForegroundBoosting]',
+    'BoostForegroundProcess=false',
+    'ForegroundBoostPriorityClass=0x100',
+  ].join('\r\n')));
+  assert.equal(boostFalse.foregroundBoostPriorityClass, 256);
+  assert.equal(boostFalse.foregroundBoostRealtime, false);
+
+  const boostZero = parseProlassoIni(toUtf16Le([
+    '[ForegroundBoosting]',
+    'BoostForegroundProcess=0',
+    'ForegroundBoostPriorityClass=0x100',
+  ].join('\r\n')));
+  assert.equal(boostZero.foregroundBoostPriorityClass, 256);
+  assert.equal(boostZero.foregroundBoostRealtime, false);
+
+  const boostTrue = parseProlassoIni(toUtf16Le([
+    '[ForegroundBoosting]',
+    'BoostForegroundProcess=true',
+    'ForegroundBoostPriorityClass=0x100',
+  ].join('\r\n')));
+  assert.equal(boostTrue.foregroundBoostPriorityClass, 256);
+  assert.equal(boostTrue.foregroundBoostRealtime, true);
+
+  const boostOmitted = parseProlassoIni(toUtf16Le([
+    '[ForegroundBoosting]',
+    'ForegroundBoostPriorityClass=0x100',
+  ].join('\r\n')));
+  assert.equal(boostOmitted.foregroundBoostPriorityClass, 256);
+  assert.equal(boostOmitted.foregroundBoostRealtime, true);
+
+  // Verify return object schema has no extra fields
+  assert.deepEqual(
+    Object.keys(boostOmitted).sort(),
+    [
+      'autoMinimumRamLoad',
+      'clearFileCache',
+      'clearStandbyList',
+      'encoding',
+      'foregroundBoostPriorityClass',
+      'foregroundBoostRealtime',
+      'sections',
+      'smartTrimAggressive',
+      'smartTrimIntervalMins',
+      'smartTrimIsEnabled',
+      'useEfficiencyMode',
+    ],
+  );
+});
+
+test('WS-A regression: CLI browser-policy apply fails closed when paused or unreadable while rollback stays allowed', async () => {
+  const { runBridgeCli } = await import('../bridge/windows-bridge-cli.mjs');
+  const root = makeTempDir('ac-brp-paused-cli-');
+  const prevExitCode = process.exitCode;
+  const origLog = console.log;
+  const capture = async (argv, governor) => {
+    const lines = [];
+    process.exitCode = undefined;
+    console.log = (...args) => lines.push(args.map(String).join(' '));
+    try {
+      await runBridgeCli(argv, { browserPolicyGovernor: governor });
+      return { exitCode: process.exitCode ?? 0, output: lines.join('\n') };
+    } finally {
+      console.log = origLog;
+      process.exitCode = prevExitCode;
+    }
+  };
+  try {
+    const pausedDir = path.join(root, 'paused');
+    fs.mkdirSync(pausedDir, { recursive: true });
+    fs.writeFileSync(path.join(pausedDir, 'bridge-policy.json'), JSON.stringify({ paused: true }), 'utf8');
+
+    const corruptDir = path.join(root, 'corrupt');
+    fs.mkdirSync(corruptDir, { recursive: true });
+    fs.writeFileSync(path.join(corruptDir, 'bridge-policy.json'), '{not-valid-json', 'utf8');
+
+    let planCalls = 0;
+    let applyCalls = 0;
+    let rollbackCalls = 0;
+    const gov = {
+      async plan() {
+        planCalls += 1;
+        return { ok: true, planToken: 'tok-test', preset: 'unattended', changes: [] };
+      },
+      async apply() {
+        applyCalls += 1;
+        return { ok: true, preset: 'unattended', snapshotId: '1700000000000-abcdef012345' };
+      },
+      async rollback(args) {
+        rollbackCalls += 1;
+        return { ok: true, snapshotId: args.snapshotId || 'latest', restored: true };
+      },
+    };
+
+    // Paused --json apply
+    const pausedJson = await capture(
+      ['browser-policy', 'apply', '--preset', 'unattended', '--confirm', '--data-dir', pausedDir, '--json'],
+      gov,
+    );
+    assert.notEqual(pausedJson.exitCode, 0);
+    assert.deepEqual(JSON.parse(pausedJson.output), { ok: false, error: 'bridge_paused', status: 423 });
+    assert.equal(planCalls, 0);
+    assert.equal(applyCalls, 0);
+
+    // Paused human apply
+    const pausedHuman = await capture(
+      ['browser-policy', 'apply', '--preset', 'unattended', '--confirm', '--data-dir', pausedDir],
+      gov,
+    );
+    assert.notEqual(pausedHuman.exitCode, 0);
+    assert.match(pausedHuman.output, /bridge_paused/);
+    assert.match(pausedHuman.output, /in-process/);
+    assert.match(pausedHuman.output, /--port/);
+    assert.match(pausedHuman.output, /readBridgePausedFailClosed/);
+    assert.match(pausedHuman.output, /probeHolds > 0/);
+    assert.equal(applyCalls, 0);
+
+    // Paused apply WITHOUT --confirm remains allowed (dry-run/plan only, zero mutations)
+    const planBeforeDryRun = planCalls;
+    const applyBeforeDryRun = applyCalls;
+    const pausedDryRun = await capture(
+      ['browser-policy', 'apply', '--preset', 'unattended', '--data-dir', pausedDir, '--json'],
+      gov,
+    );
+    assert.equal(pausedDryRun.exitCode, 0);
+    const pausedDryRunBody = JSON.parse(pausedDryRun.output);
+    assert.equal(pausedDryRunBody.ok, true);
+    assert.equal(pausedDryRunBody.confirmationRequired, true);
+    assert.equal(pausedDryRunBody.applied, false);
+    assert.equal(planCalls - planBeforeDryRun, 1);
+    assert.equal(applyCalls - applyBeforeDryRun, 0);
+
+    // Usage help discloses in-process / --port / readBridgePausedFailClosed limitation
+    const helpOut = await capture(['browser-policy', 'help'], gov);
+    assert.equal(helpOut.exitCode, 0);
+    assert.match(helpOut.output, /in-process/);
+    assert.match(helpOut.output, /--port/);
+    assert.match(helpOut.output, /readBridgePausedFailClosed/);
+    assert.match(helpOut.output, /probeHolds > 0/);
+
+    // Unreadable/corrupt bridge-policy.json fails closed
+    const corruptJson = await capture(
+      ['browser-policy', 'apply', '--preset', 'unattended', '--confirm', '--data-dir', corruptDir, '--json'],
+      gov,
+    );
+    assert.notEqual(corruptJson.exitCode, 0);
+    assert.deepEqual(JSON.parse(corruptJson.output), { ok: false, error: 'bridge_paused', status: 423 });
+    assert.equal(applyCalls, 0);
+
+    // TOCTOU: paused flips during plan() before apply()
+    const flipDir = path.join(root, 'flip');
+    fs.mkdirSync(flipDir, { recursive: true });
+    fs.writeFileSync(path.join(flipDir, 'bridge-policy.json'), JSON.stringify({ paused: false }), 'utf8');
+    const flippingGov = {
+      ...gov,
+      async plan() {
+        planCalls += 1;
+        fs.writeFileSync(path.join(flipDir, 'bridge-policy.json'), JSON.stringify({ paused: true }), 'utf8');
+        return { ok: true, planToken: 'tok-flip', preset: 'unattended', changes: [] };
+      },
+    };
+    const planBeforeFlip = planCalls;
+    const flipJson = await capture(
+      ['browser-policy', 'apply', '--preset', 'unattended', '--confirm', '--data-dir', flipDir, '--json'],
+      flippingGov,
+    );
+    assert.notEqual(flipJson.exitCode, 0);
+    assert.deepEqual(JSON.parse(flipJson.output), { ok: false, error: 'bridge_paused', status: 423 });
+    assert.equal(planCalls - planBeforeFlip, 1);
+    assert.equal(applyCalls, 0);
+
+    // Rollback remains allowed while paused
+    const rbJson = await capture(
+      ['browser-policy', 'rollback', '--confirm', '--data-dir', pausedDir, '--json'],
+      gov,
+    );
+    assert.equal(rbJson.exitCode, 0);
+    assert.equal(JSON.parse(rbJson.output).ok, true);
+    assert.equal(rollbackCalls, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('WS-A regression: readBridgePausedFailClosed returns false on ENOENT', () => {
+  const freshDir = makeTempDir('ac-brp-enoent-');
+  try {
+    assert.equal(readBridgePausedFailClosed(freshDir), false);
+  } finally {
+    fs.rmSync(freshDir, { recursive: true, force: true });
+  }
+});
+
+test('WS-A regression: readBridgePausedFailClosed returns true on symlinked bridge-policy.json', t => {
+  const root = makeTempDir('ac-brp-symlink-');
+  try {
+    const dataDir = path.join(root, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const targetPath = path.join(root, 'unpaused-target.json');
+    fs.writeFileSync(targetPath, JSON.stringify({ paused: false }), 'utf8');
+    const linkPath = path.join(dataDir, 'bridge-policy.json');
+    try {
+      fs.symlinkSync(targetPath, linkPath, 'file');
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'ENOTSUP')) {
+        t.skip(`symlink creation not permitted (${err.code})`);
+        return;
+      }
+      throw err;
+    }
+    assert.equal(readBridgePausedFailClosed(dataDir), true);
+  } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

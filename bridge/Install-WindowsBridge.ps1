@@ -20,7 +20,8 @@ param(
   [switch]$NoPersist,
   [switch]$PreflightOnly,
   [switch]$Uninstall,
-  [switch]$WorkspaceReadOnly
+  [switch]$WorkspaceReadOnly,
+  [switch]$ApplyBrowserLimits
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1031,7 +1032,7 @@ function Publish-BridgeImmutableRelease {
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '6.6.0',
+    [string]$Version = '6.6.1',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
     [scriptblock]$ObserveDaemon = $null,
@@ -1401,7 +1402,7 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.6.0' -ObserveDaemon {
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.6.1' -ObserveDaemon {
   Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 }
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."
@@ -1681,6 +1682,49 @@ if (-not $NoStart) {
     } catch {
       Write-BridgeInstallLog "Standalone one-click warning (daemon stays running): $($_.Exception.Message)" 'WARN'
       Write-Warning "One-click initialization reported: $($_.Exception.Message)"
+    }
+  }
+
+  # 4. Opt-in browser resource policy (only when explicitly requested; never runs on default/auto-update installs)
+  if ($ApplyBrowserLimits -and -not $NoStart -and -not $PreflightOnly -and -not $Uninstall -and -not $WorkspaceReadOnly -and -not $recovered) {
+    try {
+      $policyReleaseId = if ($publishedRelease) { [string]$publishedRelease.ReleaseId } else { '' }
+      $expectedManifestSha = if ($publishedRelease -and $publishedRelease.Pointer) { [string]$publishedRelease.Pointer.manifestSha256 } else { '' }
+      if ($policyReleaseId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z') {
+        Write-BridgeInstallLog 'Skipping opt-in browser-policy: prepared release ID is missing or invalid.' 'WARN'
+        Write-Warning 'Opt-in browser-policy skipped: prepared release ID is invalid.'
+      } elseif ($expectedManifestSha -cnotmatch '^[a-f0-9]{64}\z') {
+        Write-BridgeInstallLog 'Skipping opt-in browser-policy: prepared release manifest hash is missing or invalid.' 'WARN'
+        Write-Warning 'Opt-in browser-policy skipped: prepared release manifest hash is invalid.'
+      } else {
+        $releaseDir = Join-Path (Join-Path $InstallDir 'releases') $policyReleaseId
+        $policyReleaseCheck = Test-BridgeImmutableRelease -TargetInstallDir $InstallDir -ReleaseId $policyReleaseId -ExpectedManifestSha256 $expectedManifestSha -RequiredRelativeFiles @('bridge/windows-bridge-cli.mjs')
+        $policyCli = Join-Path $releaseDir 'bridge\windows-bridge-cli.mjs'
+        if (-not $policyReleaseCheck.Ok -or -not (Test-Path -LiteralPath $policyCli -PathType Leaf)) {
+          $reason = if (-not $policyReleaseCheck.Ok) { [string]$policyReleaseCheck.Error } else { 'cli_missing' }
+          Write-BridgeInstallLog "Skipping opt-in browser-policy: immutable release verification failed ($reason)." 'WARN'
+          Write-Warning "Opt-in browser-policy skipped: release verification failed ($reason)."
+        } else {
+          if ($reusedDaemon -and ($readyInfo.ReleaseId -cne $policyReleaseId)) {
+            $runningLabel = if ($readyInfo.ReleaseId) { [string]$readyInfo.ReleaseId } else { 'unknown' }
+            $mismatchMsg = "Running daemon release ('$runningLabel') differs from CLI release ('$policyReleaseId') executing browser-policy."
+            Write-BridgeInstallLog $mismatchMsg 'WARN'
+            Write-Warning $mismatchMsg
+          }
+          Write-Host 'Applying opt-in unattended browser resource policy (AI sites excluded)...'
+          Write-BridgeInstallLog "Applying opt-in browser-policy (preset=unattended, excludeAiSites=true, cliRelease=$policyReleaseId)..."
+          $global:LASTEXITCODE = 0
+          & $nodeExe $policyCli 'browser-policy' 'apply' '--preset' 'unattended' '--exclude-ai-sites' '--confirm' '--data-dir' $InstallDir
+          if ($LASTEXITCODE -ne 0) {
+            $exitMsg = "Opt-in browser-policy exited with code $LASTEXITCODE (daemon stays running)."
+            Write-BridgeInstallLog $exitMsg 'WARN'
+            Write-Warning $exitMsg
+          }
+        }
+      }
+    } catch {
+      Write-BridgeInstallLog "Opt-in browser-policy warning (daemon stays running): $($_.Exception.Message)" 'WARN'
+      Write-Warning "Opt-in browser-policy reported: $($_.Exception.Message)"
     }
   }
 
