@@ -2,15 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { bucketDurationMs, bucketExecBytes, estimateJsonBytes, incrementHistogram, createEmptyTelemetryMeta } from '../telemetry-store.js';
 
-const source = fs.readFileSync(new URL('../background.js', import.meta.url), 'utf8')
-  .match(/async function executePage\([\s\S]*?(?=\r?\nasync function probe\()/)?.[0];
+const worker = fs.readFileSync(new URL('../background.js', import.meta.url), 'utf8');
+const source = worker.match(/async function executePage\([\s\S]*?(?=\r?\nasync function probe\()/)?.[0];
 assert.ok(source, 'Execute the actual complete worker injection function.');
+const instrumentation = ['bumpHist', 'ensureTelemetryMetaBuckets', 'safeEstimateBytes', 'instrumentedExecuteScript']
+  .map(name => {
+    const fn = worker.match(new RegExp('^(?:async )?function ' + name + '\\([\\s\\S]*?\\n\\}', 'm'))?.[0];
+    assert.ok(fn, 'Missing worker dependency: ' + name);
+    return fn;
+  }).join('\n');
 
 function fixture() {
   let resolve, reject, clock = 1000, scheduled, cleared = 0, requests = 0;
   const injection = new Promise((yes, no) => { resolve = yes; reject = no; });
-  const execute = vm.runInNewContext(`${source}\nexecutePage`, {
+  const execute = vm.runInNewContext(`${instrumentation}\n${source}\nexecutePage`, {
+    telemetryMeta: createEmptyTelemetryMeta(clock), lastExecScriptIntervalMaxMs: 0,
+    markTelemetryDirty() {}, bucketDurationMs, bucketExecBytes, estimateJsonBytes, incrementHistogram,
+    recordAdapterTelemetry() {},
     chrome: { scripting: { executeScript() { requests++; return injection; } } },
     pageAction() {}, translatePageResult: value => value,
     RESULT_STATUSES: new Set(['ready', 'sent', 'busy', 'draft', 'done', 'blocked', 'cancelled', 'unknown', 'error']),

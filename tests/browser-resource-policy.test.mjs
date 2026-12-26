@@ -1053,7 +1053,7 @@ test('Goldfish regression: HTTP /ext/browser-policy/plan -> apply binds callerSc
       host: '127.0.0.1',
       dataDir,
       browserPolicyGovernor: gov,
-      version: '6.6.1',
+      version: '6.7.0',
     });
     const { port, localControlToken: localToken } = await bridge.start();
     const base = `http://127.0.0.1:${port}`;

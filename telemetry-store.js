@@ -41,6 +41,7 @@ export const IN_MEMORY_MAP_KEYS = Object.freeze([
   'runPermitCache',
   'unsupportedEditorDocs',
   'tabHeapBreachStreaks',
+  'tabDomBreachStreaks',
   'lastIdleReloadAt',
   'intentionallyUnprotectedTabs',
   'pendingStartReservationByTask',
@@ -115,6 +116,7 @@ export const MEMORY_EVENT_KIND_MAP = Object.freeze({
   'tab-discarded': 6,
   'tab-frozen': 7,
   'telemetry-shed': 8,
+  'memory-safe-reload': 9,
 });
 
 export const MEMORY_ACTION_CODE_MAP = Object.freeze({

@@ -68,6 +68,7 @@ export const DEFAULT_MEMORY_POLICY = Object.freeze({
   maxTabHeapWarnMb: 768,
   maxTabHeapReloadMb: 0,
   maxDomNodesWarn: 15_000,
+  maxDomNodesReload: 0,
   idleReloadCooldownMin: 30,
 });
 
@@ -117,6 +118,13 @@ export function readMemoryPolicy(raw) {
     'maxDomNodesWarn', 1000, 200_000, true,
     'DOM 节点警告阈值必须为 0 或 1000 至 200000 的整数。',
   );
+  const maxDomNodesReload = readBoundedInt(
+    'maxDomNodesReload', 20_000, 500_000, true,
+    'DOM 节点空闲重载阈值必须为 0 或 20000 至 500000 的整数。',
+  );
+  if (maxDomNodesReload > 0 && maxDomNodesWarn > 0 && maxDomNodesReload < maxDomNodesWarn) {
+    throw new Error(t('DOM 节点空闲重载阈值启用时不能低于警告阈值。'));
+  }
   const idleReloadCooldownMin = readBoundedInt(
     'idleReloadCooldownMin', 5, 1440, false,
     '空闲重载冷却时间必须为 5 至 1440 分钟的整数。',
@@ -127,6 +135,7 @@ export function readMemoryPolicy(raw) {
     maxTabHeapWarnMb,
     maxTabHeapReloadMb,
     maxDomNodesWarn,
+    maxDomNodesReload,
     idleReloadCooldownMin,
   };
 }

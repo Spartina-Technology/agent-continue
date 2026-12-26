@@ -51,9 +51,9 @@ import {
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
 import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
-import { createBrowserResourceGovernor } from './continuity-diagnostics.mjs';
+import { createBrowserResourceGovernor, createResourceCoordinator } from './continuity-diagnostics.mjs';
 
-const BRIDGE_VERSION = '6.6.1';
+const BRIDGE_VERSION = '6.7.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -266,6 +266,13 @@ function normalizeBackupPayload(raw) {
   };
 }
 
+// A shared signal for paired extensions. Never expose the machine's memory sizes.
+export function nextMemoryPressure(previous, free, total) {
+  if (!Number.isFinite(total) || !Number.isFinite(free) || total <= 0 || free < 0 || free > total) return false;
+  const threshold = Math.min(total * 0.08, 3 * 1024 ** 3);
+  return free < (previous ? 1.5 * threshold : threshold);
+}
+
 export function createStreamableHttpBridge(options = {}) {
   const dataDir = options.dataDir;
   if (typeof dataDir !== 'string' || !dataDir) {
@@ -274,6 +281,10 @@ export function createStreamableHttpBridge(options = {}) {
   const host = options.host ?? '127.0.0.1';
   const port = Number.isInteger(options.port) ? options.port : 39140;
   const now = options.now ?? (() => Date.now());
+  const resourceCoordinator = createResourceCoordinator({
+    now,
+    ...(typeof options.getMemoryInfo === 'function' ? { getMemoryInfo: options.getMemoryInfo } : {}),
+  });
   let publicBaseUrl = typeof options.publicBaseUrl === 'string' && options.publicBaseUrl ? options.publicBaseUrl.replace(/\/+$/, '') : '';
   const startupMode = typeof options.tunnelMode === 'string' ? options.tunnelMode : 'openai';
   let tunnelMode = startupMode;
@@ -388,6 +399,34 @@ export function createStreamableHttpBridge(options = {}) {
     ...(options.env !== undefined ? { env: options.env } : {}),
   });
   let browserPolicyInFlight = false;
+  const auditDiskCache = { key: '', rows: [] };
+
+  function readCachedDiskAuditRows(auditLogPath) {
+    const rotatedPath = `${auditLogPath.replace(/\.jsonl$/i, '')}.previous.jsonl`;
+    const statPart = filePath => {
+      try {
+        const st = fs.lstatSync(filePath);
+        if (!st.isFile() || st.isSymbolicLink()) return 'nonfile';
+        return `${st.size}:${st.mtimeMs}`;
+      } catch (err) {
+        if (err?.code === 'ENOENT') return 'missing';
+        return null;
+      }
+    };
+    const curPart = statPart(auditLogPath);
+    const rotPart = statPart(rotatedPath);
+    if (curPart === null || rotPart === null) {
+      return readAuditReceipts({ auditLogPath, limit: 200 });
+    }
+    const cacheKey = `${auditLogPath}|${curPart}|${rotPart}`;
+    if (auditDiskCache.key === cacheKey) {
+      return auditDiskCache.rows;
+    }
+    const rows = readAuditReceipts({ auditLogPath, limit: 200 });
+    auditDiskCache.key = cacheKey;
+    auditDiskCache.rows = rows;
+    return rows;
+  }
   const upstreamFederation = options.upstreamFederation ?? createUpstreamMcpFederation({
     dataDir,
     eventLog,
@@ -1225,7 +1264,45 @@ export function createStreamableHttpBridge(options = {}) {
           })
         : [];
     } else {
-      allAudit = security.getRecentAudit(300);
+      const diskAudit = readCachedDiskAuditRows(path.join(dataDir, 'audit.jsonl'));
+      const memAudit = security.getRecentAudit(300);
+      const auditDedupKey = a => JSON.stringify([
+        a.at || '',
+        a.principal || '',
+        a.tool || '',
+        a.outcome || '',
+        a.durationMs ?? '',
+        a.reason || '',
+        a.summary || '',
+        a.taskId || '',
+        a.idempotencyKey || '',
+        a.routeUsed || '',
+        a.artifactSha256 || '',
+      ]);
+      const mergedAudit = new Map();
+      for (const row of diskAudit) {
+        if (!row || typeof row !== 'object') continue;
+        mergedAudit.set(auditDedupKey(row), row);
+      }
+      for (const row of memAudit) {
+        if (!row || typeof row !== 'object') continue;
+        const key = auditDedupKey(row);
+        if (!mergedAudit.has(key)) mergedAudit.set(key, row);
+      }
+      allAudit = [...mergedAudit.values()]
+        .sort((a, b) => {
+          const ta = Date.parse(String(a?.at || ''));
+          const tb = Date.parse(String(b?.at || ''));
+          const aFinite = Number.isFinite(ta);
+          const bFinite = Number.isFinite(tb);
+          if (aFinite && bFinite) return tb - ta;
+          if (aFinite !== bFinite) return aFinite ? -1 : 1;
+          const sa = String(a?.at || '');
+          const sb = String(b?.at || '');
+          if (sa === sb) return 0;
+          return sb > sa ? 1 : -1;
+        })
+        .slice(0, 300);
     }
     const auditOkCount = allAudit.filter(a => a && a.outcome === 'ok').length;
     const auditBlockedCount = allAudit.filter(a => a && (a.outcome === 'blocked' || a.allowed === false)).length;
@@ -4992,8 +5069,16 @@ export function createStreamableHttpBridge(options = {}) {
       return true;
     }
     if (req.method === 'POST' && pathname === `${prefix}/plan`) {
+      if (security.getState().workspaceReadOnly === true) {
+        sendJson(res, 403, { ok: false, error: 'workspace_read_only' }, headers);
+        return true;
+      }
       const parsed = await readBrowserPolicyJsonBody(req, res, 8192, headers);
       if (!parsed.ok) return true;
+      if (security.getState().workspaceReadOnly === true) {
+        sendJson(res, 403, { ok: false, error: 'workspace_read_only' }, headers);
+        return true;
+      }
       let result;
       try {
         const b = parsed.body && typeof parsed.body === 'object' ? parsed.body : {};
@@ -5016,6 +5101,10 @@ export function createStreamableHttpBridge(options = {}) {
       return true;
     }
     if (req.method === 'POST' && pathname === `${prefix}/apply`) {
+      if (security.getState().workspaceReadOnly === true) {
+        sendJson(res, 403, { ok: false, error: 'workspace_read_only' }, headers);
+        return true;
+      }
       if (security.isPaused()) {
         sendJson(res, 423, { ok: false, error: 'bridge_paused' }, headers);
         return true;
@@ -5026,6 +5115,10 @@ export function createStreamableHttpBridge(options = {}) {
       }
       const parsed = await readBrowserPolicyJsonBody(req, res, 8192, headers);
       if (!parsed.ok) return true;
+      if (security.getState().workspaceReadOnly === true) {
+        sendJson(res, 403, { ok: false, error: 'workspace_read_only' }, headers);
+        return true;
+      }
       if (security.isPaused()) {
         sendJson(res, 423, { ok: false, error: 'bridge_paused' }, headers);
         return true;
@@ -5188,7 +5281,56 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 403, { ok: false, error: 'invalid_extension_token' }, extCors);
         }
         if ((req.method === 'GET' || req.method === 'POST') && pathname === '/ext/status') {
-          return sendJson(res, 200, buildStatusPayload({ includePreflight: true }), extCors);
+          const schedulerSummary = resourceCoordinator.getSummary();
+          return sendJson(res, 200, {
+            ...buildStatusPayload({ includePreflight: true }),
+            memoryConstrained: schedulerSummary.memoryConstrained,
+            pressureLevel: schedulerSummary.pressureLevel,
+            schedulerSummary,
+          }, extCors);
+        }
+        if (req.method === 'POST' && pathname === '/ext/resource-lease') {
+          const headers = { ...extCors, 'Cache-Control': 'no-store' };
+          let body = {};
+          try {
+            const raw = await readBody(req, 2048, { destroyOnLimit: false });
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch (err) {
+            if (err?.message === 'payload_too_large') {
+              return sendJson(res, 413, { ok: false, error: 'payload_too_large' }, { ...headers, Connection: 'close' });
+            }
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, headers);
+          }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, headers);
+          }
+          const callerScope = `ext:${reqOrigin}`;
+          const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+          if (action === 'status') {
+            const summary = resourceCoordinator.getSummary();
+            return sendJson(res, 200, { ok: true, ...summary, summary }, headers);
+          }
+          if (action === 'acquire') {
+            if (typeof body.kind !== 'string' || !['critical', 'recovery', 'heavy'].includes(body.kind)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_lease_kind' }, headers);
+            }
+            const result = resourceCoordinator.acquire({
+              kind: body.kind,
+              reason: typeof body.reason === 'string' ? body.reason : '',
+              ttlMs: body.ttlMs,
+              callerScope,
+            });
+            return sendJson(res, result.ok ? 200 : 400, result, headers);
+          }
+          if (action === 'release') {
+            const leaseId = typeof body.leaseId === 'string' ? body.leaseId : '';
+            if (!leaseId) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_lease_id' }, headers);
+            }
+            const result = resourceCoordinator.release({ leaseId, callerScope });
+            return sendJson(res, 200, result, headers);
+          }
+          return sendJson(res, 400, { ok: false, error: 'invalid_action' }, headers);
         }
         if (pathname === '/ext/browser-policy' || pathname.startsWith('/ext/browser-policy/')) {
           if (await handleBrowserPolicyRoute(req, res, pathname, '/ext/browser-policy', {
@@ -5570,6 +5712,7 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 200, {
             ...buildStatusPayload({ includeSecrets: true, includePreflight: true }),
             upgradeBlockers: upgradeBlockers(1),
+            scheduler: resourceCoordinator.getSummary(),
           });
         }
         if (req.method === 'GET' && pathname === '/api/federation') {
@@ -5636,11 +5779,14 @@ export function createStreamableHttpBridge(options = {}) {
           return sendJson(res, 200, { ...probe, status: upstreamFederation.getStatus() }, headers);
         }
         if (req.method === 'GET' && pathname === '/api/logs') {
-          return sendJson(res, 200, buildLogsPayload(url.searchParams.get('limit'), {
-            level: url.searchParams.get('level') || '',
-            category: url.searchParams.get('category') || '',
-            taskId: url.searchParams.get('taskId') || '',
-          }));
+          return sendJson(res, 200, {
+            ...buildLogsPayload(url.searchParams.get('limit'), {
+              level: url.searchParams.get('level') || '',
+              category: url.searchParams.get('category') || '',
+              taskId: url.searchParams.get('taskId') || '',
+            }),
+            scheduler: resourceCoordinator.getSummary(),
+          });
         }
         if (req.method === 'GET' && pathname === '/api/browser-fleet') {
           const headers = { 'Cache-Control': 'no-store' };

@@ -37,7 +37,7 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.6.1' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.7.0' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 
 function redactSecret(raw, secretToken) {

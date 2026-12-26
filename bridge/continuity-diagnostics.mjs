@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { sanitizeAuditString } from './mcp-security.mjs';
 
@@ -4086,5 +4087,279 @@ export function createBrowserResourceGovernor({
     apply,
     rollback,
     listSnapshots,
+  };
+}
+
+const RESOURCE_LEASE_KINDS = new Set(['critical', 'recovery', 'heavy']);
+const RESOURCE_LEASE_DEFAULT_TTL_MS = 25_000;
+const RESOURCE_LEASE_MIN_TTL_MS = 5_000;
+const RESOURCE_LEASE_MAX_TTL_MS = 60_000;
+const RESOURCE_REASON_MAX_LEN = 48;
+const RESOURCE_SCOPE_MAX_LEN = 256;
+
+const RESOURCE_CONSTRAINED_RECOVERY_GAP_MS = 8_000;
+const RESOURCE_NORMAL_RECOVERY_GAP_MS = 2_000;
+const RESOURCE_NORMAL_HEAVY_GAP_MS = 10_000;
+
+/**
+ * Three-level host memory pressure state machine with hysteresis and high-RAM ceilings.
+ * Returns 'normal' | 'constrained' | 'severe'. Never exposes raw memory sizes.
+ */
+export function nextHostPressureLevel(previousLevel, free, total) {
+  const prev = previousLevel === 'severe' || previousLevel === 'constrained'
+    ? previousLevel
+    : 'normal';
+  if (!Number.isFinite(total) || !Number.isFinite(free) || total <= 0 || free < 0 || free > total) {
+    return 'normal';
+  }
+  const constrainedThreshold = Math.min(total * 0.08, 3 * 1024 ** 3);
+  const severeThreshold = Math.min(total * 0.04, 1.5 * 1024 ** 3);
+  if (free < (prev === 'severe' ? 1.5 * severeThreshold : severeThreshold)) {
+    return 'severe';
+  }
+  if (free < (prev !== 'normal' ? 1.5 * constrainedThreshold : constrainedThreshold)) {
+    return 'constrained';
+  }
+  return 'normal';
+}
+
+function sanitizeLeaseReason(rawReason) {
+  if (typeof rawReason !== 'string' || !rawReason) return '';
+  return sanitizeText(rawReason, RESOURCE_REASON_MAX_LEN)
+    .replace(/[^A-Za-z0-9_.: -]/g, '')
+    .trim()
+    .slice(0, RESOURCE_REASON_MAX_LEN);
+}
+
+function normalizeCallerScope(rawScope) {
+  if (typeof rawScope !== 'string') return '';
+  return rawScope.slice(0, RESOURCE_SCOPE_MAX_LEN);
+}
+
+/**
+ * In-memory, bounded, origin-scoped resource-lease coordinator shared across paired
+ * extensions and Bridge status surfaces. Emits only aggregate counts and pressure level.
+ */
+export function createResourceCoordinator({
+  now = () => Date.now(),
+  getMemoryInfo = () => ({ free: os.freemem(), total: os.totalmem() }),
+  maxLeases = 64,
+  maxPerScope = 8,
+} = {}) {
+  const effectiveMaxLeases = Number.isFinite(maxLeases) ? Math.max(1, Math.floor(maxLeases)) : 64;
+  const effectiveMaxPerScope = Number.isFinite(maxPerScope) ? Math.max(1, Math.floor(maxPerScope)) : 8;
+  const leases = new Map();
+  const lastGrantedAt = { critical: -Infinity, recovery: -Infinity, heavy: -Infinity };
+  let pressureLevel = 'normal';
+  let grantedCount = 0;
+  let deferredCount = 0;
+
+  function currentTs() {
+    const raw = now();
+    return Number.isFinite(raw) ? raw : Date.now();
+  }
+
+  function pruneExpired(ts) {
+    for (const [id, entry] of leases) {
+      if (entry.expiresAt <= ts) {
+        leases.delete(id);
+      }
+    }
+  }
+
+  function updatePressure() {
+    try {
+      const info = typeof getMemoryInfo === 'function' ? getMemoryInfo() : null;
+      if (!info || typeof info !== 'object') {
+        pressureLevel = 'normal';
+      } else {
+        pressureLevel = nextHostPressureLevel(pressureLevel, info.free, info.total);
+      }
+    } catch {
+      pressureLevel = 'normal';
+    }
+    return {
+      pressureLevel,
+      memoryConstrained: pressureLevel !== 'normal',
+    };
+  }
+
+  function countActive() {
+    const active = { critical: 0, recovery: 0, heavy: 0 };
+    for (const entry of leases.values()) {
+      active[entry.kind] += 1;
+    }
+    return active;
+  }
+
+  function evictOldestMatching(predicate) {
+    for (const [id, entry] of leases) {
+      if (predicate(entry)) {
+        leases.delete(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function buildSummary() {
+    return {
+      pressureLevel,
+      memoryConstrained: pressureLevel !== 'normal',
+      active: countActive(),
+      grantedCount,
+      deferredCount,
+    };
+  }
+
+  function refreshPressure() {
+    const ts = currentTs();
+    pruneExpired(ts);
+    return updatePressure();
+  }
+
+  function getSummary() {
+    refreshPressure();
+    return buildSummary();
+  }
+
+  function acquire({ kind, reason = '', ttlMs, callerScope } = {}) {
+    if (typeof kind !== 'string' || !RESOURCE_LEASE_KINDS.has(kind)) {
+      return { ok: false, error: 'invalid_lease_kind' };
+    }
+    const ts = currentTs();
+    pruneExpired(ts);
+    updatePressure();
+    const memoryConstrained = pressureLevel !== 'normal';
+    const scope = normalizeCallerScope(callerScope);
+    const cleanReason = sanitizeLeaseReason(reason);
+    const rawTtl = Number.isFinite(ttlMs) ? ttlMs : RESOURCE_LEASE_DEFAULT_TTL_MS;
+    const clampedTtl = Math.min(RESOURCE_LEASE_MAX_TTL_MS, Math.max(RESOURCE_LEASE_MIN_TTL_MS, Math.floor(rawTtl)));
+    const isCritical = kind === 'critical';
+
+    let active = countActive();
+    let scopeClassCount = 0;
+    for (const entry of leases.values()) {
+      if (entry.callerScope === scope && (entry.kind === 'critical') === isCritical) {
+        scopeClassCount += 1;
+      }
+    }
+
+    const deny = (denyReason, retryAfterMs) => {
+      deferredCount += 1;
+      return {
+        ok: true,
+        granted: false,
+        reason: denyReason,
+        retryAfterMs,
+        pressureLevel,
+        memoryConstrained,
+      };
+    };
+
+    if (kind === 'recovery' && pressureLevel === 'severe') {
+      return deny('host_memory_severe', 15_000);
+    }
+    if (kind === 'heavy') {
+      if (pressureLevel === 'severe') return deny('host_memory_severe', 30_000);
+      if (pressureLevel === 'constrained') return deny('host_memory_constrained', 30_000);
+    }
+
+    if (scopeClassCount >= effectiveMaxPerScope) {
+      if (isCritical) {
+        evictOldestMatching(entry => entry.callerScope === scope && entry.kind === 'critical');
+        active = countActive();
+      } else {
+        return deny('scope_limit', 10_000);
+      }
+    }
+
+    if (kind === 'critical') {
+      if (leases.size >= effectiveMaxLeases) {
+        if (!evictOldestMatching(entry => entry.kind === 'heavy')) {
+          if (!evictOldestMatching(entry => entry.kind === 'recovery')) {
+            evictOldestMatching(entry => entry.kind === 'critical');
+          }
+        }
+      }
+    } else if (kind === 'recovery') {
+      if (pressureLevel === 'constrained') {
+        if (active.critical > 0) return deny('critical_active', 6_000);
+        if (active.recovery >= 1) return deny('recovery_busy', 8_000);
+        const elapsed = ts - lastGrantedAt.recovery;
+        if (elapsed >= 0 && elapsed < RESOURCE_CONSTRAINED_RECOVERY_GAP_MS) {
+          return deny('stagger_cooldown', RESOURCE_CONSTRAINED_RECOVERY_GAP_MS - elapsed);
+        }
+      } else {
+        if (active.recovery >= 2) return deny('recovery_busy', 2_000);
+        const elapsed = ts - lastGrantedAt.recovery;
+        if (elapsed >= 0 && elapsed < RESOURCE_NORMAL_RECOVERY_GAP_MS) {
+          return deny('stagger_cooldown', RESOURCE_NORMAL_RECOVERY_GAP_MS - elapsed);
+        }
+      }
+      if (leases.size >= effectiveMaxLeases) {
+        return deny('capacity_limit', 10_000);
+      }
+    } else {
+      if (active.critical > 0) return deny('critical_active', 30_000);
+      if (active.recovery > 0) return deny('recovery_busy', 30_000);
+      if (active.heavy > 0) return deny('heavy_busy', 30_000);
+      const elapsed = ts - lastGrantedAt.heavy;
+      if (elapsed >= 0 && elapsed < RESOURCE_NORMAL_HEAVY_GAP_MS) {
+        return deny('stagger_cooldown', RESOURCE_NORMAL_HEAVY_GAP_MS - elapsed);
+      }
+      if (leases.size >= effectiveMaxLeases) {
+        return deny('capacity_limit', 10_000);
+      }
+    }
+
+    const leaseId = crypto.randomBytes(12).toString('hex');
+    const expiresAt = ts + clampedTtl;
+    leases.set(leaseId, {
+      leaseId,
+      kind,
+      reason: cleanReason,
+      callerScope: scope,
+      acquiredAt: ts,
+      expiresAt,
+    });
+    lastGrantedAt[kind] = ts;
+    grantedCount += 1;
+    return {
+      ok: true,
+      granted: true,
+      leaseId,
+      kind,
+      expiresAt,
+      ttlMs: clampedTtl,
+      pressureLevel,
+      memoryConstrained,
+    };
+  }
+
+  function release({ leaseId, callerScope } = {}) {
+    const ts = currentTs();
+    pruneExpired(ts);
+    updatePressure();
+    const id = typeof leaseId === 'string' ? leaseId : '';
+    const scope = normalizeCallerScope(callerScope);
+    const entry = id ? leases.get(id) : undefined;
+    let released = false;
+    if (entry && entry.callerScope === scope) {
+      leases.delete(id);
+      released = true;
+    }
+    return {
+      ok: true,
+      released,
+      summary: buildSummary(),
+    };
+  }
+
+  return {
+    acquire,
+    release,
+    refreshPressure,
+    getSummary,
   };
 }

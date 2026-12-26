@@ -427,6 +427,89 @@ test('disconnected sendMessage sync throw and rejected promise are swallowed cle
   }
 });
 
+function pingFixture(size) {
+  const h = createHarness();
+  const reads = { tags: [], selectors: [] };
+  const doc = h.context.document;
+  doc.visibilityState = 'hidden';
+  doc.getElementsByTagName = tag => {
+    reads.tags.push(tag);
+    return { length: tag === '*' ? size : 2 };
+  };
+  doc.querySelectorAll = sel => { reads.selectors.push(sel); return []; };
+  function ping(message = { metricsOnly: true }) {
+    let sample;
+    h.onMessageListeners[0]({ type: 'AC_PERF_PING', ...message }, {}, response => { sample = response.sample; });
+    return sample;
+  }
+  return { h, reads, ping };
+}
+
+test('six long hidden conversations keep primary counts but avoid editor and repeated turn scans', () => {
+  for (let i = 0; i < 6; i++) {
+    const { h, reads, ping } = pingFixture(85_000);
+    assert.equal(ping().turns, 0);
+    for (let tick = 1; tick < 5; tick++) {
+      h.advance(120_000);
+      const sample = ping();
+      assert.equal(sample.domNodes, 85_000);
+      for (const k of ['turns', 'svgs', 'canvases', 'iframes', 'assistantBusy', 'composerHasDraft', 'modalOpen']) {
+        assert.equal(sample[k], null, k);
+      }
+    }
+    assert.equal(reads.selectors.length, 1);
+    assert.equal(reads.tags.length, 8);
+    h.advance(120_000);
+    assert.equal(ping().turns, 0);
+    assert.equal(reads.selectors.length, 2);
+    assert.equal(ping({}).composerHasDraft, true, 'missing editor forbids reload even immediately after a metric ping');
+    assert.ok(reads.selectors.length > 3, 'fresh preflight does real DOM queries');
+    h.firePageHide();
+  }
+});
+
+test('shared memory hint expires, does not slow foreground scans and never bypasses reload checks', async () => {
+  const { h, reads, ping } = pingFixture(200);
+  const hint = { metricsOnly: true, hostPressureUntil: 200_000 };
+  assert.equal(ping(hint).turns, null);
+  assert.equal(reads.selectors.length, 0);
+  await h.runOneScan();
+  const mutation = () => h.mutationObservers[0].cb([{ target: {} }]);
+  mutation();
+  assert.equal([...h.timers.values()][0].delay, 30_000);
+  h.context.document.visibilityState = 'visible';
+  mutation();
+  assert.equal([...h.timers.values()][0].delay, 2_000);
+  assert.equal(ping(hint).turns, 0);
+  h.context.document.visibilityState = 'hidden';
+  assert.equal(ping({}).composerHasDraft, true);
+  h.advance(201_000);
+  assert.equal(ping(hint).turns, 0);
+  assert.equal(ping({ ...hint, hostPressureUntil: 99_999_999 }).turns, 0);
+  h.firePageHide();
+});
+
+test('pressure avoids repeat whole-document counts but preserves fresh preflight and the ten minute sample', () => {
+  const { h, reads, ping } = pingFixture(85_000);
+  const poll = () => ping({ metricsOnly: true, hostPressureUntil: h.context.Date.now() + 300_000 });
+  assert.equal(poll().domNodes, 85_000);
+  for (let i = 0; i < 4; i++) {
+    h.advance(120_000);
+    const sampled = poll();
+    assert.equal(sampled.domNodes, null);
+    assert.equal(sampled.styleSheets, null);
+    assert.equal(sampled.composerHasDraft, null);
+  }
+  assert.deepEqual(reads.tags, ['*']);
+  h.advance(120_000);
+  assert.equal(poll().domNodes, 85_000);
+  assert.equal(ping({}).domNodes, 85_000);
+  assert.ok(reads.selectors.length > 0);
+  assert.equal(poll().domNodes, null);
+  assert.equal(ping().domNodes, 85_000);
+  h.firePageHide();
+});
+
 test('content.js contains zero setInterval calls', () => {
   assert.equal(/\bsetInterval\s*\(/.test(CONTENT_SCRIPT), false);
 });

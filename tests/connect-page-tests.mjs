@@ -235,6 +235,7 @@ test('cached page resumes requested polling once and respects cancellation', () 
   const ctx = { window: target, document: target, $: () => target,
     setInterval(fn, ms) { timers.set(id, ms); return id++; }, clearInterval(key) { timers.delete(key); },
     pageSuspended: false, pollingRequested: false, pollTimer: null, diagPollTimer: null,
+    bannerResizeObservers: [],
     readDeadline:null, lastStatus:null, clearTimeout(key) { timers.delete(key); },
     diagFlight: {}, statusRevision: 0, lastLogsData: null, renderDiagLogs() {}, fetchDiagLogs() {}, refreshExtensionLine() {} };
   runInNewContext([
@@ -514,6 +515,7 @@ test('empty repair stops before dispatch when profile changes during refresh', a
     let dispatched = 0;
     let refreshed = 0;
     await runInNewContext(holds + fn + '; runConfigure(true)', {
+      $: () => null,
       lastStatus: status, extToken: 'fixture', activeStep2Channel: 'openai', busy: false,
       isBridgePaused: () => false, renderState() {}, showToast() {}, t: k => k,
       refreshBridgeState() { refreshed++; hold(); }, fetchBridge() { dispatched++; }

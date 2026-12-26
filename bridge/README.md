@@ -165,6 +165,49 @@ Note on **Cloudflare Workers Relay & Zero-Quota Failover** (`cloudflare-worker` 
 
 ---
 
+## Memory pressure and resource-lease coordination across browser profiles
+
+Authenticated `/ext/status` includes `memoryConstrained`, `pressureLevel`
+(`'normal' | 'constrained' | 'severe'`), and `schedulerSummary` (aggregate
+active counts and granted/deferred totals). All paired browsers on this Bridge
+share the same signal. `constrained` turns on below 8% of host RAM free
+(threshold capped at 3 GiB) and `severe` turns on below 4% (capped at 1.5 GiB);
+each clears at 1.5 times its threshold. No process list, PIDs, URLs, lease IDs,
+or memory sizes are sent by this signal. An unavailable reading does not assert
+pressure. The extension uses the existing health poll and ignores unhealthy or
+expired observations (seven minutes).
+
+Paired extensions may also call authenticated `POST /ext/resource-lease`
+(`Cache-Control: no-store`, 2048-byte request limit returning `413` with
+`Connection: close`, same origin/token guard as `/ext/status`) with:
+- `{ action: "status" }` — returns the sanitized coordinator summary.
+- `{ action: "acquire", kind: "critical" | "recovery" | "heavy", reason?, ttlMs? }` —
+  grants or defers a bounded lease (`ttlMs` clamped to 5–60 s, default 25 s).
+  `critical` leases always succeed (evicting oldest non-critical leases first
+  when at capacity); `recovery` and `heavy` leases honor host pressure,
+  concurrency, stagger cooldowns, per-scope caps, and capacity limits.
+- `{ action: "release", leaseId }` — releases only a lease held by the same
+  calling origin (`ext:<origin>`), preserving stagger cooldown timestamps.
+
+Hidden task pages under pressure skip secondary DOM counts and increase the
+minimum spacing of background dialog scans from 15 to 30 seconds. Routine
+hidden pings under pressure count all nodes at most once per ten minutes;
+heap metrics still update. Large
+hidden pages (at least 50,000 nodes or 1 GiB of reported JS heap) also use
+that spacing independently of pairing, with secondary counts at most once
+per ten minutes on routine hidden samples. Missing counts are null, not zero.
+This may delay background detection of a new dialog. Explicit scans and
+foreground timing are unchanged. Metric-only pings do not read the editor
+and cannot authorize a reload. An idle reload still requires a fresh check
+for drafts, generation, and dialogs. This does not enforce a browser RAM cap.
+
+To compare against a trusted local revision, run
+`node tests/manual/pressure-dom.mjs BASE_COMMIT` and open the printed loopback
+URL once. The fixture exercises six synthetic documents with forced hidden
+visibility, a mock runtime and five pressure pings per document. It does not
+contact any provider. Compare the 30 replies and DOM calls per variant, not
+the short-run timing as a proxy for system RAM or live delivery.
+
 ## Restarting an existing Bridge
 
 For `start`, an explicit port, mode or profile overrides just that setting.

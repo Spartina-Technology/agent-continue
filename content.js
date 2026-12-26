@@ -102,6 +102,7 @@
   const safeDomCount = fn => {
     try {
       const v = fn();
+      if (v == null) return null;
       const n = Number(v);
       if (!Number.isFinite(n) || n < 0) return null;
       return Math.min(Number.MAX_SAFE_INTEGER, Math.round(n));
@@ -168,7 +169,12 @@
   }
 
   const busyExtraSelector = '.typing-indicator, [data-is-streaming="true"], [aria-busy="true"], button[aria-label*="Cancel" i], button[aria-label*="取消" i]';
-  function buildPerfPingSample() {
+  let heavyBackgroundPage = false;
+  let hostPressureUntil = 0;
+  let lastDetailSampleAt = null;
+  let lastNodeCountAt = null;
+  const recentCount = (at, now) => at !== null && now >= at && now - at < 600_000;
+  function buildPerfPingSample(metricsOnly = false) {
     const { scanMsMax, scanMsP95 } = computePerfScanStats();
     let heapUsedMb = null;
     let heapTotalMb = null;
@@ -191,7 +197,7 @@
     let assistantBusy = true;
     let modalOpen = true;
     try {
-      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      if (!metricsOnly && typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
         const styleCache = new WeakMap();
         const { mainEditor: editor, overlayRoots } = getOverlayContext(styleCache);
         try {
@@ -221,19 +227,34 @@
       assistantBusy = true;
       modalOpen = true;
     }
+    const now = Date.now();
+    const hiddenMetrics = metricsOnly && visibilityState === 'hidden';
+    const underPressure = hiddenMetrics && hostPressureUntil > now;
+    // A live HTMLCollection.length may traverse the document again after a mutation.
+    // Preserve heap sampling, but never report a stale count as a fresh measurement.
+    const omitNodeCount = underPressure && recentCount(lastNodeCountAt, now);
+    const domNodes = omitNodeCount ? null : countByTag('*');
+    if (!omitNodeCount) {
+      lastNodeCountAt = now;
+      heavyBackgroundPage = domNodes >= 50_000 || heapUsedMb >= 1024;
+    }
+    // Only count secondary DOM details occasionally on large, hidden pages.
+    // No editor, dialog or node references survive a ping.
+    const sparse = underPressure || (hiddenMetrics && heavyBackgroundPage && recentCount(lastDetailSampleAt, now));
+    if (!sparse) lastDetailSampleAt = now;
     return {
       heapUsedMb,
       heapTotalMb,
       heapLimitMb,
       heapPeakMb: perfHeapPeakMb > 0 ? Math.round(perfHeapPeakMb) : null,
-      domNodes: countByTag('*'),
-      turns: safeDomCount(() => typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
+      domNodes,
+      turns: sparse ? null : safeDomCount(() => typeof document !== 'undefined' && typeof document.querySelectorAll === 'function'
         ? document.querySelectorAll(getTurnBoundarySelector()).length
         : null),
-      iframes: countByTag('iframe'),
-      svgs: countByTag('svg'),
-      canvases: countByTag('canvas'),
-      styleSheets: safeDomCount(() => typeof document !== 'undefined' && document.styleSheets ? document.styleSheets.length : null),
+      iframes: sparse ? null : countByTag('iframe'),
+      svgs: sparse ? null : countByTag('svg'),
+      canvases: sparse ? null : countByTag('canvas'),
+      styleSheets: omitNodeCount ? null : safeDomCount(() => typeof document !== 'undefined' && document.styleSheets ? document.styleSheets.length : null),
       longTasks: toNonNegativeInt(perfLongTasks),
       maxLongTaskMs: toNonNegativeInt(perfMaxLongTaskMs),
       scanCount: toNonNegativeInt(perfScanCount),
@@ -248,9 +269,9 @@
       extListeners: toNonNegativeInt(extListeners),
       viewportBucket: getViewportBucket(),
       dprBucket: getDprBucket(),
-      composerHasDraft,
-      assistantBusy,
-      modalOpen,
+      composerHasDraft: metricsOnly ? null : composerHasDraft,
+      assistantBusy: metricsOnly ? null : assistantBusy,
+      modalOpen: metricsOnly ? null : modalOpen,
     };
   }
 
@@ -559,7 +580,7 @@
       if (node.closest?.(overlaySelector) || node.closest?.(sidebarSelector)) break;
       if (typeof node.querySelectorAll === 'function') {
         if ([...node.querySelectorAll(editorSel)].filter(e => isElementVisible(e, styleCache)).length > 1) break;
-        if (node.querySelectorAll(turnSel).length > 0) break;
+        if (node.querySelector ? node.querySelector(turnSel) : node.querySelectorAll(turnSel).length > 0) break;
         if ([...node.querySelectorAll(composerSendSelector)].some(btn => !isExcludedNonSendButton(btn) && isElementVisible(btn, styleCache))) return true;
         if ([...node.querySelectorAll(stopControlSelector)].some(btn => isElementVisible(btn, styleCache))) return true;
       }
@@ -1831,7 +1852,7 @@
   let lastScanAt = 0;
   let lastScanDurationMs = 0;
   const getMinScanGapMs = (isHidden = (typeof document !== 'undefined' && document.visibilityState === 'hidden')) => {
-    const baseGap = isHidden ? 15000 : 2000;
+    const baseGap = isHidden ? (heavyBackgroundPage || hostPressureUntil > Date.now() ? 30000 : 15000) : 2000;
     const maxGap = isHidden ? 60000 : 30000;
     return lastScanDurationMs > 50 ? Math.min(maxGap, Math.max(baseGap, Math.round(lastScanDurationMs * 40))) : baseGap;
   };
@@ -2198,7 +2219,12 @@
     if (tornDown) return false;
     if (message?.type === 'AC_PERF_PING') {
       try {
-        sendResponse?.({ ok: true, sample: buildPerfPingSample() });
+        if (message.metricsOnly === true) {
+          const until = message.hostPressureUntil;
+          const now = Date.now();
+          hostPressureUntil = Number.isSafeInteger(until) && until > now && until <= now + 420_000 ? until : 0;
+        }
+        sendResponse?.({ ok: true, sample: buildPerfPingSample(message.metricsOnly === true) });
       } catch {}
       return false;
     }
@@ -2251,6 +2277,10 @@
         lastTakeoverMaskCount = 0;
         lastScanAt = 0;
         lastScanDurationMs = 0;
+        heavyBackgroundPage = false;
+        hostPressureUntil = 0;
+        lastDetailSampleAt = null;
+        lastNodeCountAt = null;
         lastRoutineApprovalAt = 0;
         lastRoutineApprovalHandled = false;
         lastTakeoverAt = 0;
@@ -2340,6 +2370,10 @@
   const teardown = () => {
     if (tornDown) return;
     tornDown = true;
+    heavyBackgroundPage = false;
+    hostPressureUntil = 0;
+    lastDetailSampleAt = null;
+    lastNodeCountAt = null;
     releaseKeepWarmLock();
     scanEpoch++;
     if (scanTimer !== null) {

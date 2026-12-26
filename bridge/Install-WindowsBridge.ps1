@@ -30,7 +30,7 @@ if (!$Uninstall) {
   $scopeFile = Join-Path $InstallDir 'bridge-config.json'
   $hasSavedScope = Test-Path -LiteralPath $scopeFile
   if ($hasSavedScope) {
-    try { $savedScope = [IO.File]::ReadAllText($scopeFile) | ConvertFrom-Json -ErrorAction Stop }
+    try { $savedScope = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($scopeFile)) -ErrorAction Stop }
     catch { throw 'BRIDGE_WORKSPACE_CONFIG_UNREADABLE' }
     if ($savedScope.PSObject.Properties['workspaceReadOnly'] -and $savedScope.workspaceReadOnly -isnot [bool]) {
       throw 'BRIDGE_WORKSPACE_CONFIG_UNREADABLE'
@@ -46,6 +46,23 @@ if (!$Uninstall) {
       if (!$PSBoundParameters.ContainsKey('Workspace')) { $Workspace = @($savedScope.workspaceRoots[0]) }
     } elseif ($WorkspaceReadOnly) {
       throw 'BRIDGE_REVIEW_EXISTING_INSTALL: The saved installation is not read-only. Upgrade will not replace its access grant. Review the original workspace and Tunnel in the local Bridge before a separate scope migration.'
+    }
+    if ($null -ne $savedScope -and $savedScope -isnot [array] -and $savedScope.GetType().FullName -eq 'System.Management.Automation.PSCustomObject') {
+      if (!$PSBoundParameters.ContainsKey('Mode') -and
+          $savedScope.mode -is [string] -and
+          $savedScope.mode -cin @('openai', 'auto', 'tailscale', 'cloudflare', 'local')) {
+        $Mode = $savedScope.mode
+      }
+      if (!$PSBoundParameters.ContainsKey('Port') -and
+          ($savedScope.port -is [int] -or $savedScope.port -is [long]) -and
+          $savedScope.port -ge 1024 -and $savedScope.port -le 65535) {
+        $Port = [int]$savedScope.port
+      }
+      if (!$PSBoundParameters.ContainsKey('OpenAIProfile') -and
+          $savedScope.openaiProfile -is [string] -and
+          $savedScope.openaiProfile.Trim() -imatch '^[a-z0-9][a-z0-9_-]{0,48}\z') {
+        $OpenAIProfile = $savedScope.openaiProfile.Trim()
+      }
     }
   }
   if ($WorkspaceReadOnly) {
@@ -257,7 +274,6 @@ function Get-BridgeDaemonObservation {
     [int]$RequestedPort,
     [Alias('ExpectedSupervisorPid')][int]$ExpectedPid = 0
   )
-  $unverified = @{State='Unverified'}
   try {
     $record = Read-BridgeRuntimeFile (Join-Path $DataDir 'bridge-port.json')
     $recordPort = 0
@@ -267,11 +283,15 @@ function Get-BridgeDaemonObservation {
     if ($null -ne $record) {
       $receipt = ConvertFrom-Json -InputObject $record -ErrorAction Stop
       if (-not [int]::TryParse([string]$receipt.port, [ref]$recordPort) -or $recordPort -lt 1024 -or $recordPort -gt 65535 -or
-          -not [int]::TryParse([string]$receipt.pid, [ref]$recordPid) -or $recordPid -lt 1) { return $unverified }
+          -not [int]::TryParse([string]$receipt.pid, [ref]$recordPid) -or $recordPid -lt 1) {
+        return @{State='Unverified'; Reason='receipt_invalid_port_or_pid'}
+      }
       $supervisorProperty = $receipt.PSObject.Properties['supervisorPid']
       if ($supervisorProperty -and $null -ne $supervisorProperty.Value -and
           (-not [int]::TryParse([string]$supervisorProperty.Value, [ref]$recordSupervisorPid) -or
-           $recordSupervisorPid -lt 1 -or $recordSupervisorPid -eq $recordPid)) { return $unverified }
+           $recordSupervisorPid -lt 1 -or $recordSupervisorPid -eq $recordPid)) {
+        return @{State='Unverified'; Reason='receipt_invalid_supervisor_pid'}
+      }
       $receiptTime = $receipt.updatedAt
       # PowerShell 7 may decode an ISO timestamp to DateTime; do not stringify it and lose its offset or precision.
       if ($receiptTime -is [DateTimeOffset]) {
@@ -280,86 +300,169 @@ function Get-BridgeDaemonObservation {
         $writtenAt = [DateTimeOffset]::new($receiptTime)
       } elseif ($receiptTime -is [string] -and $receiptTime -cmatch 'T.*(?:Z|[+-]\d{2}:\d{2})\z') {
         if (-not [DateTimeOffset]::TryParse($receiptTime, [Globalization.CultureInfo]::InvariantCulture,
-            [Globalization.DateTimeStyles]::None, [ref]$writtenAt)) { return $unverified }
-      } else { return $unverified }
+            [Globalization.DateTimeStyles]::None, [ref]$writtenAt)) {
+          return @{State='Unverified'; Reason='receipt_invalid_timestamp'}
+        }
+      } else {
+        return @{State='Unverified'; Reason='receipt_missing_or_invalid_timestamp'}
+      }
     }
     $lastPort = [Math]::Min(65535, $RequestedPort + 10)
-    $listeners = @(Get-NetTCPConnection -ErrorAction Stop | Where-Object {
-      $_.State -eq 'Listen' -and ($_.LocalPort -eq $recordPort -or
-        ($_.LocalPort -ge $RequestedPort -and $_.LocalPort -le $lastPort))
+    $allListeners = @()
+    try {
+      $allListeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop)
+    } catch {
+      $isEmpty = (
+        $_.CategoryInfo.Category -eq 'ObjectNotFound' -and (
+          $_.FullyQualifiedErrorId -eq 'CmdletizationQuery_NotFound,Get-NetTCPConnection' -or
+          $_.Exception.Message -match 'No (?:matching )?MSFT_NetTCPConnection objects found'
+        )
+      )
+      if (-not $isEmpty) { throw }
+      $allListeners = @()
+    }
+    $listeners = @($allListeners | Where-Object {
+      $_.LocalPort -eq $recordPort -or
+        ($_.LocalPort -ge $RequestedPort -and $_.LocalPort -le $lastPort)
     })
-    if ($ExpectedPid -and $recordSupervisorPid -ne $ExpectedPid) { return $unverified }
+    if ($ExpectedPid -and $recordSupervisorPid -ne $ExpectedPid) {
+      return @{State='Unverified'; Reason='expected_supervisor_pid_mismatch'}
+    }
     $ipv4Owners = @($listeners | Where-Object {
       $_.LocalPort -eq $recordPort -and $_.LocalAddress -in '127.0.0.1','0.0.0.0'
     } | Select-Object -ExpandProperty OwningProcess -Unique)
     if (-not $recordPid -or $ipv4Owners.Count -ne 1 -or $ipv4Owners[0] -ne $recordPid) {
-      if ($ExpectedPid -or ($recordPid -and @(Get-Process -ErrorAction Stop | Where-Object Id -eq $recordPid).Count)) {
-        return $unverified
+      if ($ExpectedPid) {
+        return @{State='Unverified'; Reason='expected_listener_not_ready'}
+      }
+      if ($recordPid -and @(Get-Process -ErrorAction Stop | Where-Object Id -eq $recordPid).Count) {
+        return @{State='Unverified'; Reason='receipt_pid_alive_listener_mismatch'}
       }
       $occupied = @($listeners | Select-Object -ExpandProperty LocalPort -Unique)
-      if (-not @($RequestedPort..$lastPort | Where-Object { $_ -notin $occupied }).Count) { return $unverified }
+      if (-not @($RequestedPort..$lastPort | Where-Object { $_ -notin $occupied }).Count) {
+        return @{State='Unverified'; Reason='port_range_exhausted'}
+      }
       # An unidentified Node listener could be this Bridge before it publishes its receipt.
       foreach ($listenerPid in @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)) {
-        if (-not $listenerPid) { return $unverified }
+        if (-not $listenerPid) { return @{State='Unverified'; Reason='listener_pid_missing'} }
         $other = Get-Process -Id $listenerPid -ErrorAction Stop
         if ($other.Id -ne $listenerPid -or $other.HasExited -or -not $other.Path -or
-            -not [IO.Path]::IsPathRooted($other.Path) -or
-            [IO.Path]::GetFileName($other.Path) -ieq 'node.exe') { return $unverified }
+            -not [IO.Path]::IsPathRooted($other.Path)) {
+          return @{State='Unverified'; Reason='listener_owner_unverified'}
+        }
+        if ([IO.Path]::GetFileName($other.Path) -ieq 'node.exe') {
+          return @{State='Unverified'; Reason='unidentified_node_listener'}
+        }
       }
       return @{State='Absent'}
     }
+    if (-not $nodeExe -or [string]::IsNullOrWhiteSpace($nodeExe)) {
+      return @{State='Unverified'; Reason='node_exe_missing'}
+    }
+    $expectedNodePath = [IO.Path]::GetFullPath($nodeExe)
     $daemonProcess = Get-Process -Id $recordPid -ErrorAction Stop
-    if (-not $daemonProcess.Path -or $daemonProcess.Path -ine $nodeExe -or
-        -not $daemonProcess.StartTime -or $daemonProcess.StartTime.ToUniversalTime() -gt $writtenAt.UtcDateTime) { return $unverified }
+    if (-not $daemonProcess.Path) { return @{State='Unverified'; Reason='daemon_path_missing'} }
+    $daemonPath = [IO.Path]::GetFullPath($daemonProcess.Path)
+    if ($daemonPath -ine $expectedNodePath) { return @{State='Unverified'; Reason='daemon_path_mismatch'} }
+    if (-not $daemonProcess.StartTime -or $daemonProcess.StartTime.ToUniversalTime() -gt $writtenAt.UtcDateTime) {
+      return @{State='Unverified'; Reason='daemon_start_time_mismatch'}
+    }
     $supervisorProcess = $null
     if ($recordSupervisorPid) {
       $supervisorProcess = Get-Process -Id $recordSupervisorPid -ErrorAction Stop
-      if (-not $supervisorProcess.Path -or $supervisorProcess.Path -ine $nodeExe -or
-          -not $supervisorProcess.StartTime -or $supervisorProcess.HasExited -or
-          $supervisorProcess.StartTime.ToUniversalTime() -gt $daemonProcess.StartTime.ToUniversalTime()) { return $unverified }
+      if (-not $supervisorProcess.Path) { return @{State='Unverified'; Reason='supervisor_path_missing'} }
+      $supervisorPath = [IO.Path]::GetFullPath($supervisorProcess.Path)
+      if ($supervisorPath -ine $expectedNodePath) { return @{State='Unverified'; Reason='supervisor_path_mismatch'} }
+      if (-not $supervisorProcess.StartTime -or $supervisorProcess.HasExited -or
+          $supervisorProcess.StartTime.ToUniversalTime() -gt $daemonProcess.StartTime.ToUniversalTime()) {
+        return @{State='Unverified'; Reason='supervisor_start_time_mismatch'}
+      }
       $childProcess = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $recordPid" -ErrorAction Stop
       if (-not $childProcess -or @($childProcess).Count -ne 1 -or
           [int]$childProcess[0].ParentProcessId -ne $recordSupervisorPid -or
-          [int]$childProcess[0].ProcessId -ne $recordPid) { return $unverified }
+          [int]$childProcess[0].ProcessId -ne $recordPid) {
+        return @{State='Unverified'; Reason='supervisor_parent_mismatch'}
+      }
     }
     $statusUri = "http://127.0.0.1:$recordPort/api/runtime-identity"
     $localToken = Read-BridgeRuntimeFile (Join-Path $DataDir 'local-control-token.txt')
-    if (-not $localToken -or -not $localToken.Trim()) { return $unverified }
+    if (-not $localToken -or -not $localToken.Trim()) {
+      return @{State='Unverified'; Reason='local_token_missing'}
+    }
     $headers = @{ 'X-Bridge-Local-Token' = $localToken.Trim() }
     try {
-      $identity = Invoke-RestMethod -Uri $statusUri -Headers $headers -UseBasicParsing -TimeoutSec 2 -MaximumRedirection 0 -ErrorAction Stop
+      $identity = Invoke-RestMethod -Uri $statusUri -Headers $headers -UseBasicParsing -TimeoutSec 5 -MaximumRedirection 0 -ErrorAction Stop
     } catch {
-      if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) {
-        return @{State='LegacyIdentityUnavailable'}
+      $httpStatus = $null
+      if ($_.Exception.Response -and $null -ne $_.Exception.Response.StatusCode) {
+        try { $httpStatus = [int]$_.Exception.Response.StatusCode } catch { $httpStatus = $null }
       }
-      return $unverified
+      if ($httpStatus -eq 404) {
+        return @{State='LegacyIdentityUnavailable'; Reason='legacy_identity_404'}
+      }
+      if ($httpStatus -eq 423) {
+        return @{State='Paused'; Reason='bridge_paused_423'}
+      }
+      if ($null -ne $httpStatus -and $httpStatus -ge 100 -and $httpStatus -le 599) {
+        return @{State='Unverified'; Reason="identity_http_$httpStatus"}
+      }
+      $reqErrType = if ($_.Exception) { $_.Exception.GetType().Name } else { 'Error' }
+      if ($reqErrType -cnotmatch '^[A-Za-z0-9_.]{1,40}\z') { $reqErrType = 'Error' }
+      return @{State='Unverified'; Reason="identity_request_failed:$reqErrType"}
     }
     $expectedDir = [IO.Path]::GetFullPath($DataDir)
     if ($expectedDir -ine [IO.Path]::GetPathRoot($expectedDir)) { $expectedDir = $expectedDir.TrimEnd([char]'\') }
-    if ($identity.ok -isnot [bool] -or -not $identity.ok -or $identity.port -ne $recordPort -or
-        $identity.pid -ne $recordPid -or $identity.dataDir -ine $expectedDir -or
-        $identity.mode -cne $effectiveMode -or $identity.profile -cne $OpenAIProfile.Trim() -or
-        $daemonProcess.HasExited) { return $unverified }
+    if ($identity.ok -isnot [bool] -or -not $identity.ok) {
+      return @{State='Unverified'; Reason='identity_not_ok'}
+    }
+    if ($identity.port -ne $recordPort) {
+      return @{State='Unverified'; Reason='identity_port_mismatch'}
+    }
+    if ($identity.pid -ne $recordPid) {
+      return @{State='Unverified'; Reason='identity_pid_mismatch'}
+    }
+    if ($identity.dataDir -ine $expectedDir) {
+      return @{State='Unverified'; Reason='identity_datadir_mismatch'}
+    }
+    if ($identity.mode -cne $effectiveMode) {
+      return @{State='Unverified'; Reason='identity_mode_mismatch'}
+    }
+    if ($identity.profile -cne $OpenAIProfile.Trim()) {
+      return @{State='Unverified'; Reason='identity_profile_mismatch'}
+    }
+    if ($daemonProcess.HasExited) {
+      return @{State='Unverified'; Reason='daemon_exited'}
+    }
     $identitySupervisorPid = 0
     $identitySupervisorProperty = $identity.PSObject.Properties['supervisorPid']
     if ($identitySupervisorProperty -and $null -ne $identitySupervisorProperty.Value) {
       if (-not [int]::TryParse([string]$identitySupervisorProperty.Value, [ref]$identitySupervisorPid) -or
-          $identitySupervisorPid -lt 1) { return $unverified }
+          $identitySupervisorPid -lt 1) {
+        return @{State='Unverified'; Reason='identity_invalid_supervisor_pid'}
+      }
     }
-    if ($identitySupervisorPid -ne $recordSupervisorPid -or
-        ($supervisorProcess -and $supervisorProcess.HasExited)) { return $unverified }
+    if ($identitySupervisorPid -ne $recordSupervisorPid) {
+      return @{State='Unverified'; Reason='identity_supervisor_pid_mismatch'}
+    }
+    if ($supervisorProcess -and $supervisorProcess.HasExited) {
+      return @{State='Unverified'; Reason='supervisor_exited'}
+    }
     $releaseId = ''
     $releaseProperty = $identity.PSObject.Properties['releaseId']
     if ($releaseProperty) {
       if ($releaseProperty.Value -isnot [string] -or $releaseProperty.Value -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z') {
-        return $unverified
+        return @{State='Unverified'; Reason='identity_invalid_release_id'}
       }
       $releaseId = $releaseProperty.Value
     }
     return @{State='Authenticated'; Pid=$recordPid; Port=$recordPort; StartedAt=$daemonProcess.StartTime.ToUniversalTime().Ticks; SupervisorPid=$recordSupervisorPid; SupervisorStartedAt=$(if ($supervisorProcess) { $supervisorProcess.StartTime.ToUniversalTime().Ticks } else { 0 }); ReleaseId=$releaseId; Data=@{
       ok=$true; tunnelMode=$identity.mode; mcpUrl="http://127.0.0.1:$recordPort/mcp"
     }}
-  } catch { return $unverified }
+  } catch {
+    $errType = if ($_.Exception) { $_.Exception.GetType().Name } else { 'Error' }
+    if ($errType -cnotmatch '^[A-Za-z0-9_.]{1,48}\z') { $errType = 'Error' }
+    return @{State='Unverified'; Reason="exception:$errType"}
+  }
 }
 
 function Test-BridgeSameDaemonObservation($Before, $After) {
@@ -375,11 +478,15 @@ function Test-BridgeSameDaemonObservation($Before, $After) {
 function Assert-BridgePayloadUpdateAllowed([ref]$StartupSnapshot) {
   if ($Port -lt 1024 -or $Port -gt 65535) { throw 'Invalid Windows Bridge port.' }
   $observed = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
+  if ($observed.State -eq 'Paused') {
+    throw 'BRIDGE_UPGRADE_PAUSED: The existing Bridge is paused (Kill Switch HTTP 423). Resume or stop it through verified operator controls before upgrading.'
+  }
   if ($observed.State -eq 'LegacyIdentityUnavailable') {
     throw 'BRIDGE_UPGRADE_RESTART_REQUIRED: The existing listener returned 404 for runtime identity. Its process and installed payload were left untouched by preflight. Stop your existing Bridge through its verified operator controls (pausing alone is not a stop), then rerun this installer. For browser pairing, use a fresh setup command if the previous code expired.'
   }
   if ($observed.State -notin 'Absent','Authenticated') {
-    throw 'BRIDGE_UPGRADE_IDENTITY_UNVERIFIED: Could not establish that the Bridge installation is safe to update. No payload was applied by preflight. Confirm the existing Bridge is fully stopped through its verified operator controls, then rerun the installer.'
+    $safeReason = if ($observed.Reason -is [string] -and $observed.Reason -cmatch '^[A-Za-z0-9_.:-]{1,64}\z') { $observed.Reason } else { 'unknown' }
+    throw "BRIDGE_UPGRADE_IDENTITY_UNVERIFIED: Could not establish that the Bridge installation is safe to update (Reason=$safeReason). No payload was applied by preflight. Confirm the existing Bridge is fully stopped through its verified operator controls, then rerun the installer."
   }
   try { $startup = Assert-BridgeStartupPreflight }
   catch { throw ('BRIDGE_UPGRADE_IDENTITY_UNVERIFIED: Startup ownership could not be verified. No payload was applied by preflight. ' + $_.Exception.Message) }
@@ -392,7 +499,14 @@ function Assert-BridgePayloadUpdateAllowed([ref]$StartupSnapshot) {
   }
   # Scheduler and runtime observations are separate. Recheck after the task read, but this is not a scheduler lock.
   $current = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
+  if ($current.State -eq 'Paused') {
+    throw 'BRIDGE_UPGRADE_PAUSED: The existing Bridge is paused (Kill Switch HTTP 423). Resume or stop it through verified operator controls before upgrading.'
+  }
   if (-not (Test-BridgeSameDaemonObservation $observed $current)) {
+    if ($current.State -notin 'Absent','Authenticated') {
+      $safeReason = if ($current.Reason -is [string] -and $current.Reason -cmatch '^[A-Za-z0-9_.:-]{1,64}\z') { $current.Reason } else { 'unknown' }
+      throw "BRIDGE_UPGRADE_RUNTIME_CHANGED: The Bridge runtime changed during startup inspection (Reason=$safeReason). No payload was applied by this check. Wait for it to settle, then rerun setup."
+    }
     throw 'BRIDGE_UPGRADE_RUNTIME_CHANGED: The Bridge runtime changed during startup inspection. No payload was applied by this check. Wait for it to settle, then rerun setup.'
   }
 }
@@ -1032,7 +1146,7 @@ function Publish-BridgeImmutableRelease {
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '6.6.1',
+    [string]$Version = '6.7.0',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
     [scriptblock]$ObserveDaemon = $null,
@@ -1402,7 +1516,7 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.6.1' -ObserveDaemon {
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.7.0' -ObserveDaemon {
   Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 }
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."
@@ -1546,14 +1660,21 @@ function Start-BridgeDaemonWithVerifiedIdentity {
   if ($ExpectedReleaseId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z') { throw 'Invalid prepared Bridge release ID.' }
   if ($Port -lt 1024 -or $Port -gt 65535) { throw 'Invalid Windows Bridge port.' }
   $before = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
+  if ($before.State -eq 'Paused') {
+    throw 'BRIDGE_UPGRADE_PAUSED: The existing Bridge is paused (Kill Switch HTTP 423). Resume or stop it through verified operator controls before upgrading.'
+  }
   if ($before.State -notin 'Absent','Authenticated') {
-    throw 'An existing Windows Bridge listener or runtime could not be identified; no daemon was launched.'
+    $safeReason = if ($before.Reason -is [string] -and $before.Reason -cmatch '^[A-Za-z0-9_.:-]{1,64}\z') { $before.Reason } else { 'unknown' }
+    throw "An existing Windows Bridge listener or runtime could not be identified (Reason=$safeReason); no daemon was launched."
   }
   $startup = Assert-BridgeStartupPreflight
   if ($before.State -eq 'Absent' -and $startup.Task -and $startup.Task.State -in 'Running','Queued') {
     throw 'The existing root scheduled task is already active; no second daemon was launched.'
   }
   $current = Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
+  if ($current.State -eq 'Paused') {
+    throw 'BRIDGE_UPGRADE_PAUSED: The existing Bridge is paused (Kill Switch HTTP 423). Resume or stop it through verified operator controls before upgrading.'
+  }
   if (-not (Test-BridgeSameDaemonObservation $before $current)) {
     throw 'The Windows Bridge runtime changed during startup inspection; no daemon was launched.'
   }

@@ -1517,9 +1517,9 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 6.6.1
+  // Confirm upstream received clientInfo version 6.7.0
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.6.1');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.7.0');
 
   // 4b. Oversized probe body returns 413 payload_too_large (v6.1.0 M3)
   const bigRes = await fetch(`${base}/api/federation/probe`, {

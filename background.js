@@ -431,9 +431,15 @@ let nextSlotIdx = 0;
 const tabLastActiveAt = new Map();
 const intentionallyUnprotectedTabs = new Set();
 const tabHeapBreachStreaks = new Map();
+const tabDomBreachStreaks = new Map();
 const lastIdleReloadAt = new Map();
 const lastMemWarnAt = new Map();
 const lastReloadSkippedAt = new Map();
+let lastLocalRecoveryAt = 0;
+const LOCAL_RECOVERY_STAGGER_MS = 6_000;
+const BRIDGE_LEASE_NEG_CACHE_MS = 15_000;
+let cachedLeaseBridgeOrigin = null;
+let cachedLeaseBridgeFailUntil = 0;
 const swStartedAt = Date.now();
 let swBootCount = 1;
 let swBootReason = 'wake';
@@ -445,6 +451,7 @@ let telemetryDirtySeq = 0;
 let perfSummaryDirtySeq = 0;
 let telemetryEpoch = 0;
 let telemetryFlushInFlight = null;
+let telemetryClearInFlight = Promise.resolve();
 let telemetryInFlightDirtySeq = -1;
 let telemetryFlushFollowUp = null;
 let telemetryFlushFollowUpEpoch = -1;
@@ -586,12 +593,12 @@ function recordMemoryEvent(kind, jobOrTab, action, extra = {}, now = Date.now())
   meta.swUptimeMs = Math.max(0, now - swStartedAt);
   markTelemetryDirty();
 }
-function bumpPerfHourly(patch, now = Date.now()) {
+function bumpPerfHourly(patch, now = Date.now(), duringFlush = false) {
   try {
     const next = updatePerfHourly(telemetryPerfHourly, now, patch);
     if (Array.isArray(next)) telemetryPerfHourly = next.slice(-PERF_HOURLY_LIMIT);
   } catch { /* Telemetry never delays task execution. */ }
-  telemetryDirty = true;
+  if (!duringFlush) markTelemetryDirty();
 }
 function collectInMemoryMapSizes() {
   const counts = {
@@ -624,6 +631,7 @@ function collectInMemoryMapSizes() {
     runPermitCache: runPermitCache.size,
     unsupportedEditorDocs: unsupportedEditorDocs.size,
     tabHeapBreachStreaks: tabHeapBreachStreaks.size,
+    tabDomBreachStreaks: tabDomBreachStreaks.size,
     lastIdleReloadAt: lastIdleReloadAt.size,
     intentionallyUnprotectedTabs: intentionallyUnprotectedTabs.size,
     pendingStartReservationByTask: pendingStartReservationByTask.size,
@@ -645,7 +653,7 @@ async function instrumentedExecuteScript(details) {
   const argBytes = Array.isArray(details?.args) ? safeEstimateBytes(details.args) : 0;
   meta.executeScript.calls += 1;
   meta.executeScript.argBytesHist = bumpHist(meta.executeScript.argBytesHist, bucketExecBytes(argBytes));
-  telemetryDirty = true;
+  markTelemetryDirty();
   try {
     const res = await chrome.scripting.executeScript(details);
     const elapsedMs = Math.max(0, Date.now() - startedAt);
@@ -661,6 +669,8 @@ async function instrumentedExecuteScript(details) {
     meta.executeScript.msHist = bumpHist(meta.executeScript.msHist, bucketDurationMs(elapsedMs));
     if (elapsedMs > lastExecScriptIntervalMaxMs) lastExecScriptIntervalMaxMs = elapsedMs;
     throw err;
+  } finally {
+    if (meta === telemetryMeta) markTelemetryDirty();
   }
 }
 function recordAdapterTelemetry(telemetry) {
@@ -671,15 +681,15 @@ function recordAdapterTelemetry(telemetry) {
   const maxChunkSize = Number.isSafeInteger(telemetry.maxChunkSize) ? telemetry.maxChunkSize : telemetry.chunkSize;
   if (Number.isSafeInteger(promptLen) && promptLen >= 0) {
     meta.promptLenHist = bumpHist(meta.promptLenHist, bucketPromptLen(promptLen));
-    telemetryDirty = true;
+    markTelemetryDirty();
   }
   if (Number.isSafeInteger(chunkCount) && chunkCount >= 0) {
     meta.chunkCountHist = bumpHist(meta.chunkCountHist, bucketChunkCount(chunkCount));
-    telemetryDirty = true;
+    markTelemetryDirty();
   }
   if (Number.isSafeInteger(maxChunkSize) && maxChunkSize >= 0) {
     meta.chunkSizeHist = bumpHist(meta.chunkSizeHist, bucketChunkSize(maxChunkSize));
-    telemetryDirty = true;
+    markTelemetryDirty();
   }
 }
 function clearTabMemoryTracking(tabId) {
@@ -690,6 +700,7 @@ function clearTabMemoryTracking(tabId) {
   tabLastActiveAt.delete(tabId);
   intentionallyUnprotectedTabs.delete(tabId);
   tabHeapBreachStreaks.delete(tabId);
+  tabDomBreachStreaks.delete(tabId);
   lastIdleReloadAt.delete(tabId);
   lastMemWarnAt.delete(tabId);
   lastReloadSkippedAt.delete(tabId);
@@ -779,16 +790,20 @@ async function measureStorageUsage() {
       } catch { /* ignore */ }
     }
   }
-  const snapshot = await chrome.storage.local.get(STORAGE_BYTE_KEYS).catch(() => ({}));
-  for (const key of STORAGE_BYTE_KEYS) {
-    if (byKey[key] === undefined) {
-      byKey[key] = Object.hasOwn(snapshot, key) ? safeEstimateBytes(snapshot[key]) : 0;
-    }
+  // getBytesInUse already measured most keys; don't clone the history to count it again.
+  const missing = STORAGE_BYTE_KEYS.filter(key => byKey[key] === undefined);
+  const snapshot = missing.length ? await chrome.storage.local.get(missing).catch(() => ({})) : {};
+  for (const key of missing) {
+    byKey[key] = Object.hasOwn(snapshot, key) ? safeEstimateBytes(snapshot[key]) : 0;
   }
   if (!totalBytes) {
     totalBytes = Object.values(byKey).reduce((sum, n) => sum + (Number.isSafeInteger(n) ? n : 0), 0);
   }
   const telemetryBytes = TELEMETRY_QUOTA_KEYS.reduce((sum, key) => sum + (byKey[key] || 0), 0);
+  if (totalBytes > STORAGE_SHED_TOTAL_BYTES || telemetryBytes > STORAGE_SHED_TELEMETRY_BYTES) {
+    const needed = ['logs', 'deliveryDiagnostics'].filter(key => !missing.includes(key));
+    if (needed.length) Object.assign(snapshot, await chrome.storage.local.get(needed).catch(() => ({})));
+  }
   meta.storageBytesTotal = totalBytes;
   meta.storageBytesByKey = byKey;
   lastMeasuredStorageBytesTotal = totalBytes;
@@ -822,15 +837,20 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
     return telemetryFlushInFlight;
   }
   const now = Date.now();
-  if (!force && (!telemetryDirty || now - lastTelemetryFlushAt < TELEMETRY_FLUSH_INTERVAL_MS)) {
+  if (!telemetryDirty || (!force && now - lastTelemetryFlushAt < TELEMETRY_FLUSH_INTERVAL_MS)) {
     return;
   }
+  // Capture the clear barrier synchronously before assigning telemetryFlushInFlight
+  // so clear -> flush -> clear forms a strict DAG with zero circular wait.
+  const clearBarrier = telemetryClearInFlight;
   const flushEpoch = telemetryEpoch;
   const flushDirtySeq = telemetryDirtySeq;
   const flushSummarySeq = perfSummaryDirtySeq;
   telemetryInFlightDirtySeq = flushDirtySeq;
   telemetryFlushInFlight = (async () => {
     try {
+      await clearBarrier;
+      if (flushEpoch !== telemetryEpoch) return;
       await Promise.all([
         activityStorageWrite.catch(() => undefined),
         diagnosticStorageWrite.catch(() => undefined),
@@ -896,7 +916,7 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
         shedOccurred = true;
       }
       if (flushEpoch !== telemetryEpoch) return;
-      bumpPerfHourly({ storageKbMax: Math.round(usage.totalBytes / 1024) }, now);
+      bumpPerfHourly({ storageKbMax: Math.round(usage.totalBytes / 1024) }, now, true);
       patch.perfTimeline = telemetryPerfTimeline.slice(-PERF_TIMELINE_LIMIT);
       patch.swTimeline = telemetrySwTimeline.slice(-SW_TIMELINE_LIMIT);
       patch.perfHourly = telemetryPerfHourly.slice(-PERF_HOURLY_LIMIT);
@@ -906,11 +926,13 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
         lastPerfPullAt,
         lastIdleReloadAt: [...lastIdleReloadAt.entries()].slice(-64),
         tabHeapBreachStreaks: [...tabHeapBreachStreaks.entries()].slice(-64),
+        tabDomBreachStreaks: [...tabDomBreachStreaks.entries()].slice(-64),
       };
       if (perfLatestSummaryDirty && cachedPerfLatestSummary) {
         const cleanSummary = sanitizePerfLatestSummary(cachedPerfLatestSummary);
         if (cleanSummary) patch.perfLatestSummary = cleanSummary;
       }
+      if (flushEpoch !== telemetryEpoch) return;
       await chrome.storage.local.set(patch);
       if (flushEpoch === telemetryEpoch) {
         if (telemetryDirtySeq === flushDirtySeq) telemetryDirty = false;
@@ -931,7 +953,8 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
 }
 function clearTelemetryData({ clearPolicy = false } = {}) {
   telemetryEpoch += 1;
-  const inflight = telemetryFlushInFlight;
+  const prevClear = telemetryClearInFlight;
+  const prevFlush = telemetryFlushInFlight;
   telemetryFlushFollowUp = null;
   telemetryFlushFollowUpEpoch = -1;
   telemetryPerfTimeline = [];
@@ -962,6 +985,7 @@ function clearTelemetryData({ clearPolicy = false } = {}) {
     runPermitCache.clear();
     unsupportedEditorDocs.clear();
     tabHeapBreachStreaks.clear();
+    tabDomBreachStreaks.clear();
     lastIdleReloadAt.clear();
     lastMemWarnAt.clear();
     lastReloadSkippedAt.clear();
@@ -972,14 +996,34 @@ function clearTelemetryData({ clearPolicy = false } = {}) {
   const removeKeys = clearPolicy
     ? [...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY, MEMORY_POLICY_KEY]
     : [...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY];
-  return Promise.resolve(inflight).catch(() => undefined)
+  telemetryClearInFlight = prevClear
+    .then(() => (prevFlush ? prevFlush.catch(() => undefined) : undefined))
     .then(() => chrome.storage?.local?.remove?.(removeKeys))
     .catch(() => undefined);
+  return telemetryClearInFlight;
+}
+let hostPressureUntil = 0;
+let hostPressureLevel = 'normal';
+function updateHostPressure(health) {
+  const at = health?.checkedAt;
+  const fresh = health?.state === 'ok' && Number.isSafeInteger(at) && at > 0 && at <= Date.now();
+  const level = health?.pressureLevel;
+  if (fresh && (level === 'severe' || level === 'constrained')) {
+    hostPressureLevel = level;
+    hostPressureUntil = at + 7 * 60_000;
+  } else if (fresh && health.memoryConstrained === true) {
+    hostPressureLevel = 'constrained';
+    hostPressureUntil = at + 7 * 60_000;
+  } else {
+    hostPressureLevel = 'normal';
+    hostPressureUntil = 0;
+  }
 }
 async function hydrateTelemetryAndPolicy(bootReason = 'wake') {
   swBootReason = bootReason;
   try {
-    const stored = await chrome.storage.local.get([...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY, MEMORY_POLICY_KEY]).catch(() => ({}));
+    const stored = await chrome.storage.local.get([...PERF_STORAGE_KEYS, TELEMETRY_RUNTIME_STATE_KEY, MEMORY_POLICY_KEY, 'acBridgeHealth']).catch(() => ({}));
+    updateHostPressure(stored.acBridgeHealth);
     if (Object.hasOwn(stored, MEMORY_POLICY_KEY) && stored[MEMORY_POLICY_KEY] != null) {
       try { cachedMemoryPolicy = readMemoryPolicy(stored[MEMORY_POLICY_KEY]); }
       catch { cachedMemoryPolicy = { ...DEFAULT_MEMORY_POLICY }; }
@@ -1003,6 +1047,13 @@ async function hydrateTelemetryAndPolicy(bootReason = 'wake') {
           }
         }
       }
+      if (Array.isArray(rt.tabDomBreachStreaks)) {
+        for (const pair of rt.tabDomBreachStreaks.slice(-64)) {
+          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] >= 0) {
+            tabDomBreachStreaks.set(pair[0], pair[1]);
+          }
+        }
+      }
     }
     const cleanMeta = sanitizeTelemetryMeta(stored?.telemetryMeta);
     telemetryMeta = cleanMeta || createEmptyTelemetryMeta(swStartedAt, 0, swBootReason);
@@ -1020,7 +1071,7 @@ async function hydrateTelemetryAndPolicy(bootReason = 'wake') {
     cachedPerfLatestSummary = sanitizePerfLatestSummary(stored?.perfLatestSummary) || null;
     lastMeasuredStorageBytesTotal = telemetryMeta.storageBytesTotal || 0;
     bumpPerfHourly({ swBoots: 1 }, swStartedAt);
-    telemetryDirty = true;
+    markTelemetryDirty();
   } catch {
     cachedMemoryPolicy = { ...DEFAULT_MEMORY_POLICY };
     telemetryMeta = createEmptyTelemetryMeta(swStartedAt, 1, swBootReason);
@@ -1106,10 +1157,12 @@ async function syncAllTabsProtection(tasksSnapshot = undefined, now = Date.now()
     }
   }
 }
-async function sendPerfPing(tabId, timeoutMs = 3000) {
+async function sendPerfPing(tabId, timeoutMs = 3000, metricsOnly = false) {
   if (!Number.isInteger(tabId)) return null;
   try {
-    const raced = await raceWithTimeout(chrome.tabs?.sendMessage?.(tabId, { type: 'AC_PERF_PING' }), timeoutMs);
+    const message = { type: 'AC_PERF_PING', ...(metricsOnly ? { metricsOnly: true } : {}) };
+    if (metricsOnly && hostPressureUntil > Date.now()) message.hostPressureUntil = hostPressureUntil;
+    const raced = await raceWithTimeout(chrome.tabs?.sendMessage?.(tabId, message), timeoutMs);
     if (raced.timedOut || raced.error || raced.value?.ok !== true) return null;
     const sample = sanitizePerfPingSample(raced.value.sample);
     return sample;
@@ -1143,13 +1196,28 @@ async function evaluateMemorySample(job, sample, now = Date.now()) {
       void flushTelemetryIfDirty({ force: true }).catch(() => undefined);
     }
   }
-  if (!(policy.maxTabHeapReloadMb > 0 && Number.isFinite(heapUsed) && heapUsed >= policy.maxTabHeapReloadMb)) {
+  let heapStreak = 0;
+  if (policy.maxTabHeapReloadMb > 0 && Number.isFinite(heapUsed) && heapUsed >= policy.maxTabHeapReloadMb) {
+    heapStreak = (tabHeapBreachStreaks.get(tabId) || 0) + 1;
+    setBoundedMap(tabHeapBreachStreaks, tabId, heapStreak, 64);
+  } else {
     tabHeapBreachStreaks.delete(tabId);
-    return;
   }
-  const streak = (tabHeapBreachStreaks.get(tabId) || 0) + 1;
-  setBoundedMap(tabHeapBreachStreaks, tabId, streak, 64);
-  if (streak < 2) return;
+  let domStreak = 0;
+  if (policy.maxDomNodesReload === 0) {
+    tabDomBreachStreaks.delete(tabId);
+  } else if (Number.isFinite(domNodes)) {
+    if (domNodes >= policy.maxDomNodesReload) {
+      domStreak = (tabDomBreachStreaks.get(tabId) || 0) + 1;
+      setBoundedMap(tabDomBreachStreaks, tabId, domStreak, 64);
+    } else {
+      tabDomBreachStreaks.delete(tabId);
+    }
+  } else {
+    // Pressure-skipped sample (domNodes === null): preserve existing streak.
+    domStreak = tabDomBreachStreaks.get(tabId) || 0;
+  }
+  if (heapStreak < 2 && domStreak < 2) return;
   const cooldownMs = policy.idleReloadCooldownMin * 60_000;
   const logSkipped = (reason) => {
     const prevSkip = lastReloadSkippedAt.get(tabId) || 0;
@@ -1190,48 +1258,63 @@ async function evaluateMemorySample(job, sample, now = Date.now()) {
     logSkipped('tab-not-idle');
     return;
   }
-  // Guardrail 8: fail-closed fresh AC_PERF_PING immediately before reload.
-  const fresh = await sendPerfPing(tabId, 3000);
+  // Guardrail 8: fail-closed fresh non-metricsOnly AC_PERF_PING immediately before reload.
+  const fresh = await sendPerfPing(tabId, 3000, false);
   if (!fresh || fresh.composerHasDraft !== false || fresh.assistantBusy !== false || fresh.modalOpen !== false) {
     logSkipped('preflight-failed');
     return;
   }
-  const canReload = await transact(async () => {
-    const cur = await getJob(job.id);
-    const ts = Date.now();
-    if (!isJobIdleSafe(cur, ts)) return false;
-    let checkTab = null;
-    try { checkTab = await chrome.tabs.get(tabId); } catch { return false; }
-    if (!checkTab || checkTab.active !== false || checkTab.discarded === true || checkTab.status !== 'complete'
-        || checkTab.audible === true || !validateTarget(checkTab.url) || normalizeUrl(checkTab.url) !== cur.url) {
-      return false;
-    }
-    pendingDiscardWakeTabIds.delete(tabId);
-    tabHeapBreachStreaks.delete(tabId);
-    tabPerfPrevCounters.delete(tabId);
-    setBoundedMap(lastIdleReloadAt, tabId, ts, 64);
-    return true;
-  });
-  if (!canReload) {
-    logSkipped('state-changed');
+  if (isLocalRecoveryStaggered(Date.now())) {
+    logSkipped('bridge-stagger-deferred');
+    return;
+  }
+  const lease = await requestBridgeResourceLease({ kind: 'heavy', reason: 'idle-reload', ttlMs: 25_000, timeoutMs: 1500 });
+  if (lease?.granted === false) {
+    logSkipped('bridge-stagger-deferred');
     return;
   }
   try {
-    await chrome.tabs.reload(tabId, { bypassCache: false });
-    const reloadedAt = Date.now();
-    meta.tabLifecycle.memReloads = (meta.tabLifecycle.memReloads || 0) + 1;
-    bumpPerfHourly({ memReloads: 1 }, reloadedAt);
-    recordMemoryEvent('memory-idle-reload', job, 'reload', {
-      heapUsedMb: fresh.heapUsedMb ?? sample.heapUsedMb,
-      heapLimitMb: fresh.heapLimitMb ?? sample.heapLimitMb,
-      domNodes: fresh.domNodes ?? sample.domNodes,
-    }, reloadedAt);
-    await recordActivityEvent('memory-idle-reload',
-      t('已按内存策略安全重载空闲高内存标签页以释放内存。'),
-      jobLogContext(job, null, { code: 'memory-idle-reload', trigger: 'alarm' }));
-    void flushTelemetryIfDirty({ force: true }).catch(() => undefined);
-  } catch {
-    logSkipped('reload-rejected');
+    const canReload = await transact(async () => {
+      const cur = await getJob(job.id);
+      const ts = Date.now();
+      if (!isJobIdleSafe(cur, ts)) return false;
+      let checkTab = null;
+      try { checkTab = await chrome.tabs.get(tabId); } catch { return false; }
+      if (!checkTab || checkTab.active !== false || checkTab.discarded === true || checkTab.status !== 'complete'
+          || checkTab.audible === true || !validateTarget(checkTab.url) || normalizeUrl(checkTab.url) !== cur.url) {
+        return false;
+      }
+      pendingDiscardWakeTabIds.delete(tabId);
+      tabHeapBreachStreaks.delete(tabId);
+      tabDomBreachStreaks.delete(tabId);
+      tabPerfPrevCounters.delete(tabId);
+      setBoundedMap(lastIdleReloadAt, tabId, ts, 64);
+      lastLocalRecoveryAt = ts;
+      return true;
+    });
+    if (!canReload) {
+      logSkipped('state-changed');
+      return;
+    }
+    try {
+      await chrome.tabs.reload(tabId, { bypassCache: false });
+      const reloadedAt = Date.now();
+      meta.tabLifecycle.memReloads = (meta.tabLifecycle.memReloads || 0) + 1;
+      bumpPerfHourly({ memReloads: 1 }, reloadedAt);
+      recordMemoryEvent('memory-idle-reload', job, 'reload', {
+        heapUsedMb: fresh.heapUsedMb ?? sample.heapUsedMb,
+        heapLimitMb: fresh.heapLimitMb ?? sample.heapLimitMb,
+        domNodes: fresh.domNodes ?? sample.domNodes,
+      }, reloadedAt);
+      await recordActivityEvent('memory-idle-reload',
+        t('已按内存策略安全重载空闲高内存标签页以释放内存。'),
+        jobLogContext(job, null, { code: 'memory-idle-reload', trigger: 'alarm' }));
+      void flushTelemetryIfDirty({ force: true }).catch(() => undefined);
+    } catch {
+      logSkipped('reload-rejected');
+    }
+  } finally {
+    if (lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
   }
 }
 function recordPerfTimelineSample(job, sample, now = Date.now()) {
@@ -1342,7 +1425,7 @@ function recordSwTimelineSample(tasks, now = Date.now()) {
       telemetrySwTimeline = telemetrySwTimeline.slice(-SW_TIMELINE_LIMIT);
     }
   }
-  telemetryDirty = true;
+  markTelemetryDirty();
 }
 async function handleTelemetryAlarmTick() {
   const tasks = await getTasks();
@@ -1357,7 +1440,7 @@ async function handleTelemetryAlarmTick() {
     lastPerfPullAt = now;
     for (const job of enabledTasks) {
       if (!Number.isInteger(job.tabId)) continue;
-      const sample = await sendPerfPing(job.tabId, 3000);
+      const sample = await sendPerfPing(job.tabId, 3000, true);
       if (!sample) continue;
       recordPerfTimelineSample(job, sample, now);
       await evaluateMemorySample(job, sample, now);
@@ -1486,12 +1569,16 @@ let draftQueue = Promise.resolve();
 let draftClearPending = 0;
 let draftClearFailed = false;
 chrome.storage.onChanged?.addListener?.((changes, area) => {
+  if (area === 'local' && changes.acBridgeHealth) updateHostPressure(changes.acBridgeHealth.newValue);
   if (area === 'local' && changes.config) configRevision++;
   if (area === 'local' && changes.acExtToken) {
+    resetBridgeLeaseCache();
     const nextToken = typeof changes.acExtToken.newValue === 'string' ? changes.acExtToken.newValue.trim() : '';
     if (nextToken) {
       void syncBridgeHealAlarm();
     } else {
+      hostPressureUntil = 0;
+      hostPressureLevel = 'normal';
       void chrome.alarms?.clear?.(BRIDGE_HEAL_ALARM)?.catch?.(() => undefined);
     }
   }
@@ -2412,7 +2499,7 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
   if (epoch === activityEpoch) activityDiscardPrevious = false;
 }
 function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.now()) {
-  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'tab-discarded', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only', 'lease-waiting', 'wait-deadline-expired', 'wait-page-changed', 'wait-reply-invalid', 'memory-threshold-warn', 'memory-idle-reload', 'memory-reload-skipped', 'telemetry-shed'];
+  const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'tab-discarded', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only', 'lease-waiting', 'wait-deadline-expired', 'wait-page-changed', 'wait-reply-invalid', 'memory-threshold-warn', 'memory-idle-reload', 'memory-reload-skipped', 'memory-safe-reload', 'telemetry-shed'];
   const targetKinds = ['dot', 'chatgpt', 'gemini', 'claude'];
   const runKinds = ['send', 'takeover-reply', 'reply-check', 'approval-check', 'check'];
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
@@ -3079,6 +3166,118 @@ async function hasBridgeOriginAccess() {
     return false;
   }
 }
+function resetBridgeLeaseCache({ origin = null } = {}) {
+  cachedLeaseBridgeOrigin = origin;
+  cachedLeaseBridgeFailUntil = 0;
+}
+function isLocalRecoveryStaggered(now = Date.now()) {
+  return lastLocalRecoveryAt > 0 && now >= lastLocalRecoveryAt && (now - lastLocalRecoveryAt) < LOCAL_RECOVERY_STAGGER_MS;
+}
+async function requestBridgeResourceLease({ kind = 'recovery', reason = '', ttlMs = 25_000, timeoutMs = undefined } = {}) {
+  const fallback = { granted: true, fallback: true };
+  if (typeof fetch !== 'function') return fallback;
+  const epoch = bridgeClearEpoch;
+  let stored = null;
+  try {
+    stored = await chrome.storage?.local?.get?.(['acExtToken']);
+  } catch {
+    return fallback;
+  }
+  const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
+  if (!token) return fallback;
+  if (!(await hasBridgeOriginAccess())) return fallback;
+  if (epoch !== bridgeClearEpoch) return fallback;
+  const now = Date.now();
+  if (cachedLeaseBridgeFailUntil > now) return fallback;
+  let origin = cachedLeaseBridgeOrigin;
+  if (!origin) {
+    if (getSupportedBridgePorts().length > 1) {
+      if (kind === 'critical') return fallback;
+      const discovery = await discoverBridgeOrigin({ retryOnce: false }).catch(() => null);
+      if (epoch !== bridgeClearEpoch) return fallback;
+      if (!discovery?.ok || !discovery.origin) {
+        cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+        return fallback;
+      }
+      origin = discovery.origin;
+    } else {
+      origin = BRIDGE_ORIGIN;
+    }
+    cachedLeaseBridgeOrigin = origin;
+  }
+  const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : (kind === 'critical' ? 400 : 1500);
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, effectiveTimeoutMs) : null;
+  try {
+    const res = await fetch(`${origin}/ext/resource-lease`, {
+      method: 'POST',
+      headers: {
+        'X-Agent-Continue-Ext-Token': token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'acquire', kind, reason: String(reason || '').slice(0, 48), ttlMs }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        cachedLeaseBridgeOrigin = null;
+        cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+      }
+      return fallback;
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || data.ok !== true || typeof data.granted !== 'boolean') {
+      cachedLeaseBridgeOrigin = null;
+      cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+      return fallback;
+    }
+    cachedLeaseBridgeFailUntil = 0;
+    return { ...data, origin };
+  } catch (err) {
+    if (kind === 'critical' && (err?.name === 'AbortError' || err?.name === 'TimeoutError')) {
+      return fallback;
+    }
+    cachedLeaseBridgeOrigin = null;
+    cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+    return fallback;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+async function releaseBridgeResourceLease(leaseId, explicitOrigin = null) {
+  if (typeof leaseId !== 'string' || !leaseId || typeof fetch !== 'function') return false;
+  const epoch = bridgeClearEpoch;
+  const origin = (typeof explicitOrigin === 'string' && explicitOrigin) ? explicitOrigin : cachedLeaseBridgeOrigin;
+  if (!origin) return false;
+  let stored = null;
+  try {
+    stored = await chrome.storage?.local?.get?.(['acExtToken']);
+  } catch {
+    return false;
+  }
+  const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
+  if (!token || epoch !== bridgeClearEpoch || !(await hasBridgeOriginAccess()) || epoch !== bridgeClearEpoch) return false;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 800) : null;
+  try {
+    const res = await fetch(`${origin}/ext/resource-lease`, {
+      method: 'POST',
+      headers: {
+        'X-Agent-Continue-Ext-Token': token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'release', leaseId }),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 async function fetchExtStatusWithRetry(bridgeOrigin, token, timeoutMs) {
   const url = `${bridgeOrigin}/ext/status`;
   const doFetch = () => fetch(url, {
@@ -3263,12 +3462,20 @@ async function runBridgeSelfHealCheck() {
     }
 
     if (healthState === 'ok') {
+      resetBridgeLeaseCache({ origin: activeBridgeOrigin });
+      const rawLevel = statusData?.pressureLevel;
+      const pressureLevel = (rawLevel === 'severe' || rawLevel === 'constrained' || rawLevel === 'normal')
+        ? rawLevel
+        : (statusData?.memoryConstrained === true ? 'constrained' : 'normal');
+      const memoryConstrained = statusData?.memoryConstrained === true || pressureLevel !== 'normal';
       await chrome.storage?.local?.set?.({
         acBridgeHealth: {
           state: 'ok',
           checkedAt: Date.now(),
           tunnelId: statusData.officialProfile?.tunnelId || null,
           activeTools: statusData.capabilities?.activeTools || 26,
+          ...(memoryConstrained ? { memoryConstrained: true } : {}),
+          pressureLevel,
         },
       }).catch(() => undefined);
       if (epoch !== bridgeClearEpoch) return;
@@ -3316,6 +3523,7 @@ async function runBridgeSelfHealCheck() {
       }
 
       const repaired = Boolean(repairRes?.ok && (repairData?.ok === true || repairData?.tunnelReady === true));
+      if (repaired) resetBridgeLeaseCache({ origin: activeBridgeOrigin });
       await chrome.storage?.local?.set?.({
         acBridgeHealth: { state: repaired ? 'ok' : 'degraded', checkedAt: Date.now() },
       }).catch(() => undefined);
@@ -3935,11 +4143,37 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               }
               if (tab.discarded) {
                 if (neverEnteredPage) {
-                  recordPendingDiscardWake(tabId, current.id, delivery?.intent ?? captureTaskIntent(current.id));
-                  Promise.resolve(chrome.tabs.reload?.(tabId)).catch(() => {
-                    pendingDiscardWakeTabIds.delete(tabId);
-                  });
-                  resolvePreAdmissionBusy(t('目标标签已休眠，正在自动唤醒刷新，一分钟后再检查。'));
+                  if (isLocalRecoveryStaggered(Date.now())) {
+                    resolvePreAdmissionBusy(t('目标标签已休眠，因资源错峰暂缓自动唤醒，稍后再检查。'));
+                    return;
+                  }
+                  const lease = await requestBridgeResourceLease({ kind: 'recovery', reason: 'recover-admission-wake', ttlMs: 20_000, timeoutMs: 1500 });
+                  if (lease?.granted === false) {
+                    resolvePreAdmissionBusy(t('目标标签已休眠，因资源错峰暂缓自动唤醒，稍后再检查。'));
+                    return;
+                  }
+                  let reloaded = false;
+                  try {
+                    if (settled || pending.closed || pending.confirmedReceipt) return;
+                    const latest = await getJob(current.id).catch(() => null);
+                    if (settled || pending.closed || pending.confirmedReceipt || !latest?.enabled || latest.phase !== 'sending'
+                      || latest.runId !== args.runId || latest.tabId !== tabId || latest.url !== args.expectedUrl) return;
+                    if (isLocalRecoveryStaggered(Date.now())) {
+                      resolvePreAdmissionBusy(t('目标标签已休眠，因资源错峰暂缓自动唤醒，稍后再检查。'));
+                      return;
+                    }
+                    lastLocalRecoveryAt = Date.now();
+                    recordPendingDiscardWake(tabId, current.id, delivery?.intent ?? captureTaskIntent(current.id));
+                    reloaded = true;
+                    Promise.resolve().then(() => chrome.tabs.reload?.(tabId)).catch(() => {
+                      pendingDiscardWakeTabIds.delete(tabId);
+                    }).finally(() => {
+                      if (lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
+                    });
+                    resolvePreAdmissionBusy(t('目标标签已休眠，正在自动唤醒刷新，一分钟后再检查。'));
+                  } finally {
+                    if (!reloaded && lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
+                  }
                 } else {
                   pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
                 }
@@ -4857,6 +5091,9 @@ async function commitRun(message, sender) {
   if (!permit) return { ok: false, code: 'cancelled' };
   if (permit.duplicate) return { ok: false, code: 'unknown' };
   if (!isTaskIntentCurrent(permit.taskId, permit.cap)) return { ok: false, code: 'cancelled' };
+  const criticalLeasePromise = hostPressureUntil > Date.now()
+    ? requestBridgeResourceLease({ kind: 'critical', reason: 'commit-run', ttlMs: 25_000, timeoutMs: 400 }).catch(() => null)
+    : null;
   try {
     const allowed = async () => {
       const checked = await checkRun(message.runId, sender);
@@ -5052,7 +5289,7 @@ async function commitRun(message, sender) {
     if (isUnsupportedEditorDocCached(permit.tabId, permit.documentId, permit.args.expectedUrl)) {
       const meta = ensureTelemetryMetaBuckets();
       meta.contention.editorCommitSkips = (meta.contention.editorCommitSkips || 0) + 1;
-      telemetryDirty = true;
+      markTelemetryDirty();
       return await finishUnsupportedView({ fromCache: true });
     }
     const prepared = await prepareStable();
@@ -5113,6 +5350,13 @@ async function commitRun(message, sender) {
     }
     return { ok: false, dispatched: false, code: 'not-dispatched', reason: 'waiting-send' };
   } catch { return { ok: false, code: 'unknown' }; }
+  finally {
+    if (criticalLeasePromise) {
+      void criticalLeasePromise.then(lease => {
+        if (lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
+      });
+    }
+  }
 }
 async function runStillCurrent(snapshot) {
   return transact(async () => { const job = await getJob(snapshot.id); return Boolean(!revokedRuns.has(snapshot.runId) && job?.enabled && job.phase === 'sending' && job.id === snapshot.id && job.runId === snapshot.runId); });
@@ -5705,12 +5949,21 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
       else if (!await runStillCurrent(snapshot) || !deliveryIntentCurrent(delivery) || hasDeliveryEvidence(delivery)) result = { status: 'cancelled' };
       else if (resolved.tab.discarded) {
         recordPendingDiscardWake(resolved.tab.id, snapshot.id, delivery?.intent ?? version);
+        const criticalLeasePromise = hostPressureUntil > Date.now()
+          ? requestBridgeResourceLease({ kind: 'critical', reason: 'active-send-wake', ttlMs: 25_000, timeoutMs: 400 }).catch(() => null)
+          : null;
         try {
           await chrome.tabs.reload(resolved.tab.id);
           result = { status: 'busy', message: t('目标标签已休眠，正在自动唤醒刷新，一分钟后再检查。') };
         } catch {
           pendingDiscardWakeTabIds.delete(resolved.tab.id);
           result = { status: 'busy', message: t('目标标签已冻结或休眠，请设置网站始终保持活动。') };
+        } finally {
+          if (criticalLeasePromise) {
+            void criticalLeasePromise.then(lease => {
+              if (lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
+            });
+          }
         }
       } else if (resolved.tab.frozen) {
         const wakeDesiredProtect = shouldProtectTabNow(snapshot, cachedMemoryPolicy);
@@ -7444,8 +7697,24 @@ async function rebindOrphanedJobIfUnique(version, expectedTabId = null, _options
     if (!Number.isInteger(candidate?.id) || boundTabIds.has(candidate.id)) continue;
     if (expectedTabId !== null && candidate.id !== expectedTabId) continue;
     if (candidate.discarded === true) {
-      if (canAttemptOrphanWake(candidate.id)) {
-        Promise.resolve(chrome.tabs.reload?.(candidate.id)).catch(() => undefined);
+      if (!isLocalRecoveryStaggered(Date.now()) && canAttemptOrphanWake(candidate.id)) {
+        const lease = await requestBridgeResourceLease({ kind: 'recovery', reason: 'orphan-wake', ttlMs: 20_000, timeoutMs: 1500 });
+        if (lease?.granted === false) {
+          orphanWakeAttempts.delete(candidate.id);
+          continue;
+        }
+        try {
+          if (!isTaskIntentCurrent(precheck.id, cap) || isLocalRecoveryStaggered(Date.now())) {
+            orphanWakeAttempts.delete(candidate.id);
+            continue;
+          }
+          lastLocalRecoveryAt = Date.now();
+          await chrome.tabs.reload?.(candidate.id);
+        } catch {
+          /* ignore reload failure */
+        } finally {
+          if (lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
+        }
       }
       continue;
     }
@@ -7518,9 +7787,100 @@ async function handlePagePerfSample(message, sender) {
     fullSample: prev?.fullSample ? { ...prev.fullSample, ...sample } : { ...sample },
   }, TAB_PERF_LATEST_CAP);
   cachedPerfLatestSummary = { updatedAt: now, sample };
-  perfLatestSummaryDirty = true;
-  telemetryDirty = true;
+  markPerfSummaryDirty();
+  markTelemetryDirty();
   return { ok: true };
+}
+
+function isSafeManualReloadJob(cur, ts = Date.now()) {
+  return Boolean(
+    cur
+    && cur.phase === 'idle'
+    && (cur.submissionFenceUntil || 0) <= ts
+    && !inFlightTaskIds.has(cur.id)
+    && !cur.awaitingReply
+    && !cur.manualSubmissionPending
+    && !cur.pendingRecovery
+  );
+}
+async function handleSafeReloadTab(message) {
+  const tabId = message?.tabId;
+  if (!Number.isInteger(tabId)) return { ok: false, code: 'task_not_found' };
+  const reqTaskId = typeof message?.taskId === 'string' && message.taskId ? message.taskId : null;
+  const tasks = await getTasks();
+  let job = null;
+  if (reqTaskId) {
+    const candidate = Object.hasOwn(tasks, reqTaskId) ? tasks[reqTaskId] : null;
+    if (candidate && candidate.tabId === tabId) job = candidate;
+  } else {
+    const tid = findTaskIdForTab(tasks, tabId);
+    job = tid ? tasks[tid] : null;
+  }
+  if (!job) return { ok: false, code: 'task_not_found' };
+  if (!isSafeManualReloadJob(job, Date.now())) return { ok: false, code: 'in_flight' };
+  let liveTab = null;
+  try { liveTab = await chrome.tabs.get(tabId); } catch { liveTab = null; }
+  if (!liveTab || liveTab.discarded === true || liveTab.audible === true || liveTab.status !== 'complete'
+      || !validateTarget(liveTab.url) || normalizeUrl(liveTab.url) !== job.url) {
+    return { ok: false, code: 'tab_unavailable' };
+  }
+  const fresh = await sendPerfPing(tabId, 3000, false);
+  if (!fresh || typeof fresh.composerHasDraft !== 'boolean' || typeof fresh.assistantBusy !== 'boolean' || typeof fresh.modalOpen !== 'boolean') {
+    return { ok: false, code: 'preflight_failed' };
+  }
+  if (fresh.composerHasDraft !== false) return { ok: false, code: 'draft_present' };
+  if (fresh.assistantBusy !== false) return { ok: false, code: 'assistant_busy' };
+  if (fresh.modalOpen !== false) return { ok: false, code: 'modal_open' };
+  const lease = await requestBridgeResourceLease({ kind: 'recovery', reason: 'safe-reload-tab', ttlMs: 25_000, timeoutMs: 1500 });
+  if (lease?.granted === false) {
+    return {
+      ok: false,
+      code: 'stagger_deferred',
+      ...(Number.isFinite(lease.retryAfterMs) ? { retryAfterMs: lease.retryAfterMs } : {}),
+    };
+  }
+  try {
+    const check = await transact(async () => {
+      const cur = await getJob(job.id);
+      const ts = Date.now();
+      if (!cur || cur.tabId !== tabId) return { ok: false, code: 'task_not_found' };
+      if (!isSafeManualReloadJob(cur, ts)) return { ok: false, code: 'in_flight' };
+      let checkTab = null;
+      try { checkTab = await chrome.tabs.get(tabId); } catch { return { ok: false, code: 'tab_unavailable' }; }
+      if (!checkTab || checkTab.discarded === true || checkTab.audible === true || checkTab.status !== 'complete'
+          || !validateTarget(checkTab.url) || normalizeUrl(checkTab.url) !== cur.url) {
+        return { ok: false, code: 'tab_unavailable' };
+      }
+      pendingDiscardWakeTabIds.delete(tabId);
+      tabHeapBreachStreaks.delete(tabId);
+      tabDomBreachStreaks.delete(tabId);
+      tabPerfPrevCounters.delete(tabId);
+      lastLocalRecoveryAt = ts;
+      return { ok: true, job: cur };
+    });
+    if (!check.ok) return check;
+    try {
+      await chrome.tabs.reload(tabId, { bypassCache: false });
+    } catch {
+      return { ok: false, code: 'reload_failed' };
+    }
+    const reloadedAt = Date.now();
+    const meta = ensureTelemetryMetaBuckets();
+    meta.tabLifecycle.memReloads = (meta.tabLifecycle.memReloads || 0) + 1;
+    bumpPerfHourly({ memReloads: 1 }, reloadedAt);
+    recordMemoryEvent('memory-safe-reload', check.job, 'reload', {
+      heapUsedMb: fresh.heapUsedMb,
+      heapLimitMb: fresh.heapLimitMb,
+      domNodes: fresh.domNodes,
+    }, reloadedAt);
+    await recordActivityEvent('memory-safe-reload',
+      t('已手动安全重载空闲标签页以释放内存。'),
+      jobLogContext(check.job, null, { code: 'memory-safe-reload', trigger: 'user' })).catch(() => undefined);
+    void flushTelemetryIfDirty({ force: true }).catch(() => undefined);
+    return { ok: true };
+  } finally {
+    if (lease?.leaseId) void releaseBridgeResourceLease(lease.leaseId, lease.origin);
+  }
 }
 
 async function dispatch(message, sender, version, taskIntent = null) {
@@ -7540,7 +7900,7 @@ async function dispatch(message, sender, version, taskIntent = null) {
   }
   if (!message || typeof message.type !== 'string') throw fail(t('无效请求。'));
   const ownExtensionPage = chrome.runtime.id && sender.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
-  if (['PREPARE_START', 'CANCEL_START', 'START', 'PAUSE', 'RESUME', 'SEND_NOW', 'SELECT_ACTIVE_TASK', 'PAUSE_TASK', 'RESUME_TASK', 'SEND_NOW_TASK', 'REMOVE_TASK', 'PAUSE_ALL', 'RESUME_ALL', 'CLEAR_DATA', 'SAVE_DRAFT', 'SAVE_TEMPLATES', 'SYNC_OPTIONAL_SITE_SCRIPTS', 'GET_EXTENSION_UPDATE_STATE', 'CHECK_EXTENSION_UPDATE', 'APPLY_EXTENSION_UPDATE', 'RELOAD_EXTENSION_FOR_UPDATE', 'GET_MEMORY_POLICY', 'SET_MEMORY_POLICY', 'GET_TELEMETRY_SUMMARY'].includes(message.type) && !ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+  if (['PREPARE_START', 'CANCEL_START', 'START', 'PAUSE', 'RESUME', 'SEND_NOW', 'SELECT_ACTIVE_TASK', 'PAUSE_TASK', 'RESUME_TASK', 'SEND_NOW_TASK', 'REMOVE_TASK', 'PAUSE_ALL', 'RESUME_ALL', 'CLEAR_DATA', 'SAVE_DRAFT', 'SAVE_TEMPLATES', 'SYNC_OPTIONAL_SITE_SCRIPTS', 'GET_EXTENSION_UPDATE_STATE', 'CHECK_EXTENSION_UPDATE', 'APPLY_EXTENSION_UPDATE', 'RELOAD_EXTENSION_FOR_UPDATE', 'GET_MEMORY_POLICY', 'SET_MEMORY_POLICY', 'GET_TELEMETRY_SUMMARY', 'SAFE_RELOAD_TAB'].includes(message.type) && !ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
   /* @cws-device-start */
   if (message.type === 'ACTIVITY_DIAGNOSTIC') {
     if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
@@ -7691,6 +8051,10 @@ async function dispatch(message, sender, version, taskIntent = null) {
     case 'GET_TELEMETRY_SUMMARY': {
       if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
       return await buildTelemetrySummaryResponse();
+    }
+    case 'SAFE_RELOAD_TAB': {
+      if (!ownExtensionPage) throw fail(t('此操作只能从扩展控制面板发起。'));
+      return await handleSafeReloadTab(message);
     }
     case 'PREPARE_START':
       if (message.parallel === true) {
@@ -8162,11 +8526,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     lastDialogPingAt.delete(tabId);
     pruneUnsupportedEditorDocsForTab(tabId);
     tabHeapBreachStreaks.delete(tabId);
+    tabDomBreachStreaks.delete(tabId);
     tabPerfPrevCounters.delete(tabId);
   } else if (changeInfo.url && verifiedTopDocuments.get(tabId)?.url !== normalizeUrl(changeInfo.url)) {
     clearVerifiedTopDocument(tabId);
     pruneUnsupportedEditorDocsForTab(tabId);
     tabHeapBreachStreaks.delete(tabId);
+    tabDomBreachStreaks.delete(tabId);
     tabPerfPrevCounters.delete(tabId);
   }
   const hasUrlChange = Boolean(changeInfo.url);
@@ -8201,7 +8567,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
           await recordActivityEvent('tab-frozen', t('目标标签页已被浏览器冻结。'),
             jobLogContext(job, null, { code: 'tab-frozen', trigger: 'tab-updated' })).catch(() => undefined);
         }
-        telemetryDirty = true;
+        markTelemetryDirty();
       }
       if (!hasUrlChange && !isComplete && !isAutoDiscardReset && !isWakeTransition) return;
     }

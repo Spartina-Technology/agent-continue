@@ -92,6 +92,7 @@ const EXPECTED_IN_MEMORY_MAP_KEYS = [
   'runPermitCache',
   'unsupportedEditorDocs',
   'tabHeapBreachStreaks',
+  'tabDomBreachStreaks',
   'lastIdleReloadAt',
   'intentionallyUnprotectedTabs',
   'pendingStartReservationByTask',
@@ -269,7 +270,7 @@ function makeFullTelemetryMeta(baseAt) {
   return meta;
 }
 
-test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.6.1 contract', () => {
+test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.7.0 contract', () => {
   assert.equal(LOG_LIMIT, 500);
   assert.equal(INCIDENT_LOG_LIMIT, 300);
   assert.equal(DELIVERY_LIMIT, 60);
@@ -283,8 +284,8 @@ test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.6.1 contract
   assert.equal(STORAGE_SHED_TOTAL_BYTES, 8_500_000);
   assert.equal(STORAGE_SHED_TELEMETRY_BYTES, 1_500_000);
 
-  assert.equal(IN_MEMORY_MAP_KEYS.length, 32);
-  assert.equal(new Set(IN_MEMORY_MAP_KEYS).size, 32);
+  assert.equal(IN_MEMORY_MAP_KEYS.length, 33);
+  assert.equal(new Set(IN_MEMORY_MAP_KEYS).size, 33);
   assert.deepEqual([...IN_MEMORY_MAP_KEYS], EXPECTED_IN_MEMORY_MAP_KEYS);
   assert.ok(Object.isFrozen(IN_MEMORY_MAP_KEYS));
   assert.ok(Object.isFrozen(STORAGE_BYTE_KEYS));
@@ -298,6 +299,7 @@ test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.6.1 contract
   assert.deepEqual(TARGET_CODE_MAP, { unknown: 0, dot: 1, chatgpt: 2, gemini: 3, claude: 4 });
   assert.deepEqual(VIS_CODE_MAP, { unknown: 0, visible: 1, hidden: 2, prerender: 3 });
   assert.equal(MEMORY_EVENT_KIND_MAP['memory-threshold-warn'], 1);
+  assert.equal(MEMORY_EVENT_KIND_MAP['memory-safe-reload'], 9);
   assert.equal(MEMORY_ACTION_CODE_MAP.reload, 2);
 
   assert.equal(Object.hasOwn(DEFAULT_CONFIG, 'memoryPolicy'), false);
@@ -312,6 +314,7 @@ test('readMemoryPolicy validates strict own-data types, bounds, cross-field cons
     maxTabHeapWarnMb: 768,
     maxTabHeapReloadMb: 0,
     maxDomNodesWarn: 15_000,
+    maxDomNodesReload: 0,
     idleReloadCooldownMin: 30,
   });
   assert.ok(Object.isFrozen(DEFAULT_MEMORY_POLICY));
@@ -328,6 +331,7 @@ test('readMemoryPolicy validates strict own-data types, bounds, cross-field cons
     maxTabHeapWarnMb: 128,
     maxTabHeapReloadMb: 256,
     maxDomNodesWarn: 1000,
+    maxDomNodesReload: 20_000,
     idleReloadCooldownMin: 5,
     extraIgnored: 'ignored',
   }), {
@@ -336,6 +340,7 @@ test('readMemoryPolicy validates strict own-data types, bounds, cross-field cons
     maxTabHeapWarnMb: 128,
     maxTabHeapReloadMb: 256,
     maxDomNodesWarn: 1000,
+    maxDomNodesReload: 20_000,
     idleReloadCooldownMin: 5,
   });
 
@@ -345,6 +350,7 @@ test('readMemoryPolicy validates strict own-data types, bounds, cross-field cons
     maxTabHeapWarnMb: 8192,
     maxTabHeapReloadMb: 8192,
     maxDomNodesWarn: 200_000,
+    maxDomNodesReload: 500_000,
     idleReloadCooldownMin: 1440,
   }), {
     keepWarmMode: 'always',
@@ -352,14 +358,18 @@ test('readMemoryPolicy validates strict own-data types, bounds, cross-field cons
     maxTabHeapWarnMb: 8192,
     maxTabHeapReloadMb: 8192,
     maxDomNodesWarn: 200_000,
+    maxDomNodesReload: 500_000,
     idleReloadCooldownMin: 1440,
   });
 
   assert.equal(readMemoryPolicy({ maxTabHeapWarnMb: 0, maxTabHeapReloadMb: 256 }).maxTabHeapReloadMb, 256);
   assert.equal(readMemoryPolicy({ maxTabHeapWarnMb: 768, maxTabHeapReloadMb: 0 }).maxTabHeapReloadMb, 0);
+  assert.equal(readMemoryPolicy({ maxDomNodesWarn: 0, maxDomNodesReload: 20_000 }).maxDomNodesReload, 20_000);
+  assert.equal(readMemoryPolicy({ maxDomNodesWarn: 50_000, maxDomNodesReload: 0 }).maxDomNodesReload, 0);
 
   // Cross-field violation: reload < warn when both > 0
   assert.throws(() => readMemoryPolicy({ maxTabHeapWarnMb: 768, maxTabHeapReloadMb: 512 }), Error);
+  assert.throws(() => readMemoryPolicy({ maxDomNodesWarn: 50_000, maxDomNodesReload: 30_000 }), Error);
 
   const invalids = [
     'invalid',
@@ -378,6 +388,9 @@ test('readMemoryPolicy validates strict own-data types, bounds, cross-field cons
     { maxTabHeapReloadMb: 16385 },
     { maxDomNodesWarn: 999 },
     { maxDomNodesWarn: 200_001 },
+    { maxDomNodesReload: 19_999 },
+    { maxDomNodesReload: 500_001 },
+    { maxDomNodesReload: 25_000.5 },
     { idleReloadCooldownMin: 0 },
     { idleReloadCooldownMin: 4 },
     { idleReloadCooldownMin: 1441 },
@@ -595,7 +608,7 @@ test('worst-case storage telemetry and full v8 export stay strictly under 1.5 MB
         platform: 'Win32', browser: 'Chromium/136', language: 'en-US',
         browserFlavor: 'chrome', browserMajor: 136, viewportBucket: 'lg', dprBucket: '2',
       },
-      extensionVersion: '6.6.1',
+      extensionVersion: '6.7.0',
       now: baseAt + 80 * 3_600_000,
       includeTimestamps,
     });
@@ -703,7 +716,7 @@ test('privacy fuzzing blocks prompts, URLs, emails, titles, tabIds, and getter t
     memoryEvents: [poisonedMemEvt],
     telemetryMeta: poisonedMeta,
     environment: poisonedEnv,
-    extensionVersion: '6.6.1',
+    extensionVersion: '6.7.0',
     now: baseAt + 60_000,
     includeTimestamps: false,
   });
@@ -919,6 +932,7 @@ async function createBgHarness(seed = {}) {
     ]),
     alarms: new Map(),
     tabMessages: [],
+    reloads: [],
     telemetryWrites: [],
     badge: { text: '', color: '', title: '' },
   };
@@ -928,7 +942,9 @@ async function createBgHarness(seed = {}) {
     state,
     listeners,
     beforeStorageSet: seed.beforeStorageSet || null,
+    beforeStorageRemove: seed.beforeStorageRemove || null,
     onTabMessage: seed.onTabMessage || (() => ({ ok: true, keepWarm: true })),
+    onTabReload: seed.onTabReload || null,
     chrome: null,
     extSender: (page = 'popup.html') => ({ id: 'ext-tb-test', url: `chrome-extension://ext-tb-test/${page}` }),
   };
@@ -951,6 +967,7 @@ async function createBgHarness(seed = {}) {
       }
     },
     async remove(key) {
+      await h.beforeStorageRemove?.(name, key, state);
       for (const k of Array.isArray(key) ? key : [key]) delete state[name][k];
     },
     async setAccessLevel() {},
@@ -1009,7 +1026,10 @@ async function createBgHarness(seed = {}) {
         if (tab) Object.assign(tab, upd);
         return tbCopy(tab);
       },
-      async reload() {},
+      async reload(tabId, opts) {
+        state.reloads.push({ tabId, opts: tbCopy(opts) });
+        if (h.onTabReload) return await h.onTabReload(tabId, opts);
+      },
       async sendMessage(tabId, msg) {
         state.tabMessages.push({ tabId, msg: tbCopy(msg) });
         return h.onTabMessage(tabId, msg);
@@ -1034,7 +1054,7 @@ async function createBgHarness(seed = {}) {
     },
     runtime: {
       id: 'ext-tb-test',
-      getManifest: () => ({ version: '6.6.1', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-tb-test/' + p,
       reload() {},
@@ -1059,6 +1079,599 @@ async function createBgHarness(seed = {}) {
   };
   return h;
 }
+
+test('storage accounting avoids history clones on normal summaries and rewrites only dirty telemetry', async () => {
+  const h = await createBgHarness();
+  const reads = [];
+  const area = h.chrome.storage.local;
+  const get = area.get;
+  area.get = keys => { reads.push(keys); return get(keys); };
+  area.getBytesInUse = async key => key === null ? 42000 : 24;
+  const query = () => h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  const first = await query();
+  assert.equal(first.summary.storageBytesTotal, 42000);
+  const writes = h.state.telemetryWrites.length;
+  assert.ok(writes >= 1);
+  for (let i = 0; i < 5; i++) assert.equal((await query()).ok, true);
+  assert.equal(h.state.telemetryWrites.length, writes);
+  assert.ok(!reads.some(keys => Array.isArray(keys) && keys.includes('deliveryDiagnostics')));
+});
+
+test('partial byte measurements request missing keys only; quota path still trims oldest histories', async () => {
+  for (const over of [false, true]) {
+    const h = await createBgHarness();
+    h.state.local.logs = [1, 2, 3, 4];
+    h.state.local.deliveryDiagnostics = [5, 6, 7, 8];
+    const area = h.chrome.storage.local;
+    const get = area.get;
+    const reads = [];
+    area.get = keys => { if (Array.isArray(keys)) reads.push(keys); return get(keys); };
+    area.getBytesInUse = async key => {
+      if (key === 'perfTimeline') throw new Error('unavailable');
+      return key === null ? (over ? STORAGE_SHED_TOTAL_BYTES + 100 : 10000) : 8;
+    };
+    const result = await h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+    assert.equal(result.summary.shedCount, over ? 1 : 0);
+    assert.ok(reads.some(keys => keys.length === 1 && keys[0] === 'perfTimeline'));
+    assert.equal(reads.some(keys => keys.includes('deliveryDiagnostics')), over);
+    assert.deepEqual(h.state.local.logs, over ? [2, 3, 4] : [1, 2, 3, 4]);
+    assert.deepEqual(h.state.local.deliveryDiagnostics, over ? [6, 7, 8] : [5, 6, 7, 8]);
+  }
+});
+
+test('alarm uses metrics only and accepts only recent hints from a healthy paired bridge', async () => {
+  for (const age of [0, 500_000]) {
+    const h = await createBgHarness();
+    await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha',
+      config: { prompt: 'Synthetic', intervalMinutes: 10, keepAwake: false } });
+    const checkedAt = Date.now() - age;
+    await h.chrome.storage.local.set({ acBridgeHealth: { state: 'ok', checkedAt, memoryConstrained: true } });
+    for (const alarm of h.listeners.onAlarm) alarm({ name: 'ac-telemetry-keepwarm' });
+    const findPing = () => h.state.tabMessages.find(x => x.msg?.type === 'AC_PERF_PING');
+    await tbUntil(findPing, 'metrics ping');
+    const { msg } = findPing();
+    assert.equal(msg.metricsOnly, true);
+    assert.equal(msg.hostPressureUntil, age ? undefined : checkedAt + 420_000);
+    await tbDelay(20);
+  }
+});
+
+test('background.js contains no bare telemetryDirty = true outside markTelemetryDirty()', () => {
+  const bg = read('background.js');
+  const matches = bg.match(/.*telemetryDirty\s*=\s*true.*/g) || [];
+  assert.equal(matches.length, 1, `Expected only markTelemetryDirty(), found: ${matches.join(' | ')}`);
+  assert.ok(matches[0].includes('function markTelemetryDirty()'));
+});
+
+test('maxDomNodesReload preserves streak when domNodes is null and reloads with non-metricsOnly preflight', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  try {
+    const samples = [
+      { heapUsedMb: 200, heapLimitMb: 4096, domNodes: 80_000, visibilityState: 'hidden', composerHasDraft: null, assistantBusy: null, modalOpen: null },
+      { heapUsedMb: 200, heapLimitMb: 4096, domNodes: null, visibilityState: 'hidden', composerHasDraft: null, assistantBusy: null, modalOpen: null },
+      { heapUsedMb: 200, heapLimitMb: 4096, domNodes: 85_000, visibilityState: 'hidden', composerHasDraft: null, assistantBusy: null, modalOpen: null },
+    ];
+    let pingIdx = 0;
+    const h = await createBgHarness({
+      tabs: [
+        { id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+        { id: 2, url: 'https://gemini.google.com/app/beta', title: 'Beta', active: true, windowId: 10, autoDiscardable: true },
+      ],
+      onTabMessage: (_tabId, msg) => {
+        if (msg?.type === 'AC_KEEP_WARM') return { ok: true, keepWarm: true };
+        if (msg?.type === 'AC_PERF_PING') {
+          if (msg.metricsOnly === true) {
+            const s = samples[Math.min(pingIdx++, samples.length - 1)];
+            return { ok: true, sample: { ...s, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } };
+          }
+          return { ok: true, sample: { heapUsedMb: 200, heapLimitMb: 4096, domNodes: 85_000, visibilityState: 'hidden', composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } };
+        }
+        return null;
+      },
+    });
+    assert.equal((await h.message({ type: 'SET_MEMORY_POLICY', policy: { maxTabHeapReloadMb: 0, maxDomNodesWarn: 15_000, maxDomNodesReload: 50_000, idleReloadCooldownMin: 5 } })).ok, true);
+    assert.equal((await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'DOM reload test', intervalMinutes: 30, keepAwake: false } })).ok, true);
+    // Push nextAt safely beyond IDLE_RELOAD_MIN_NEXT_AT_MS.
+    const tEntry = Object.values(h.state.session.tasks)[0];
+    tEntry.nextAt = Date.now() + 30 * 60_000;
+    const fireTick = async () => {
+      h.state.local.acTelemetryState = { ...(h.state.local.acTelemetryState || {}), lastPerfPullAt: 0 };
+      // Advance internal throttle by using a fresh alarm after waiting or directly invoking with reset.
+      for (const alarm of h.listeners.onAlarm) alarm({ name: 'ac-telemetry-keepwarm' });
+      await tbDelay(40);
+    };
+    const origNow = Date.now;
+    let fakeNow = origNow();
+    Date.now = () => fakeNow;
+    try {
+      tEntry.nextAt = fakeNow + 30 * 60_000;
+      await fireTick();
+      assert.equal(h.state.reloads.length, 0);
+      fakeNow += 125_000;
+      await fireTick(); // domNodes === null -> streak preserved at 1, no reload
+      assert.equal(h.state.reloads.length, 0);
+      fakeNow += 125_000;
+      await fireTick(); // domNodes === 85_000 -> streak hits 2, triggers fresh preflight + reload
+      await tbUntil(() => h.state.reloads.length === 1, 'DOM threshold idle reload');
+    } finally {
+      Date.now = origNow;
+    }
+    const pings = h.state.tabMessages.filter(m => m.msg?.type === 'AC_PERF_PING');
+    assert.equal(pings.at(-1).msg.metricsOnly, undefined, 'preflight ping must be non-metricsOnly');
+    assert.deepEqual(h.state.reloads[0], { tabId: 1, opts: { bypassCache: false } });
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('local stagger defers second idle reload within 6s even when unpaired', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  const origNow = Date.now;
+  let fakeNow = origNow();
+  Date.now = () => fakeNow;
+  try {
+    const h = await createBgHarness({
+      tabs: [
+        { id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+        { id: 2, url: 'https://gemini.google.com/app/beta', title: 'Beta', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+      ],
+      onTabMessage: (_tabId, msg) => {
+        if (msg?.type === 'AC_KEEP_WARM') return { ok: true, keepWarm: true };
+        if (msg?.type === 'AC_PERF_PING') {
+          return { ok: true, sample: { heapUsedMb: 200, heapLimitMb: 4096, domNodes: 85_000, visibilityState: 'hidden', composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } };
+        }
+        return null;
+      },
+    });
+    assert.equal((await h.message({ type: 'SET_MEMORY_POLICY', policy: { maxTabHeapReloadMb: 0, maxDomNodesWarn: 15_000, maxDomNodesReload: 50_000, idleReloadCooldownMin: 5 } })).ok, true);
+    assert.equal((await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'First', intervalMinutes: 30, keepAwake: false } })).ok, true);
+    assert.equal((await h.message({ type: 'START', parallel: true, tabId: 2, targetUrl: 'https://gemini.google.com/app/beta', config: { prompt: 'Second', intervalMinutes: 30, keepAwake: false } })).ok, true);
+    for (const task of Object.values(h.state.session.tasks)) task.nextAt = fakeNow + 30 * 60_000;
+    for (const alarm of h.listeners.onAlarm) alarm({ name: 'ac-telemetry-keepwarm' });
+    await tbDelay(40);
+    assert.equal(h.state.reloads.length, 0);
+    fakeNow += 125_000;
+    for (const alarm of h.listeners.onAlarm) alarm({ name: 'ac-telemetry-keepwarm' });
+    await tbUntil(() => h.state.reloads.length === 1, 'first tab reloads');
+    await tbDelay(40);
+    assert.equal(h.state.reloads.length, 1, 'second tab must be deferred by LOCAL_RECOVERY_STAGGER_MS');
+    const summary = await h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+    assert.equal(summary.ok, true);
+    assert.equal(h.state.local.telemetryMeta.tabLifecycle.memReloadSkipped, 1);
+  } finally {
+    Date.now = origNow;
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('maxDomNodesReload === 0 clears streak and never reloads on DOM count alone', async () => {
+  const origNow = Date.now;
+  let fakeNow = origNow();
+  Date.now = () => fakeNow;
+  try {
+    const h = await createBgHarness({
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabMessage: (_tabId, msg) => {
+        if (msg?.type === 'AC_KEEP_WARM') return { ok: true, keepWarm: true };
+        if (msg?.type === 'AC_PERF_PING') {
+          return { ok: true, sample: { heapUsedMb: 200, heapLimitMb: 4096, domNodes: 300_000, visibilityState: 'hidden', composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } };
+        }
+        return null;
+      },
+    });
+    assert.equal((await h.message({ type: 'SET_MEMORY_POLICY', policy: { maxTabHeapReloadMb: 0, maxDomNodesReload: 0, idleReloadCooldownMin: 5 } })).ok, true);
+    assert.equal((await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'No DOM reload', intervalMinutes: 30, keepAwake: false } })).ok, true);
+    Object.values(h.state.session.tasks)[0].nextAt = fakeNow + 30 * 60_000;
+    for (let i = 0; i < 3; i++) {
+      fakeNow += 125_000;
+      for (const alarm of h.listeners.onAlarm) alarm({ name: 'ac-telemetry-keepwarm' });
+      await tbDelay(30);
+    }
+    assert.equal(h.state.reloads.length, 0);
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test('clearTelemetryData barrier prevents Flush 2 from racing ahead of remove() without deadlocking', async () => {
+  const flush1Entered = tbDeferred();
+  const releaseFlush1 = tbDeferred();
+  const removeEntered = tbDeferred();
+  const releaseRemove = tbDeferred();
+  const events = [];
+  let flush1Held = false;
+  let removeHeld = false;
+  const h = await createBgHarness({
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: true } : null),
+    beforeStorageSet: async (name, value) => {
+      if (name === 'local' && Object.hasOwn(value, 'telemetryMeta')) {
+        if (!flush1Held && h.state.telemetryWrites.length >= 2) {
+          flush1Held = true;
+          events.push('flush1-start');
+          flush1Entered.resolve();
+          await releaseFlush1.promise;
+          events.push('flush1-end');
+        } else if (removeHeld) {
+          events.push('flush2-set');
+        }
+      }
+    },
+    beforeStorageRemove: async (name, key) => {
+      if (name === 'local' && Array.isArray(key) && key.includes('telemetryMeta') && !removeHeld) {
+        removeHeld = true;
+        events.push('remove-start');
+        removeEntered.resolve();
+        await releaseRemove.promise;
+        events.push('remove-end');
+      }
+    },
+  });
+  await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Barrier 1', intervalMinutes: 10, keepAwake: false } });
+  await tbDelay(20);
+  await h.message({ type: 'GET_TELEMETRY_SUMMARY' }); // baseline write #1
+  h.removeTab(1); // dirty so flush1 runs
+  await tbDelay(10);
+  const f1 = h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  await flush1Entered.promise;
+  const clearP = h.message({ type: 'CLEAR_LOGS' });
+  await tbDelay(20);
+  // Queue epoch-2 dirty + Flush 2 while remove() is still pending behind Flush 1.
+  await h.message({ type: 'START', parallel: true, tabId: 2, targetUrl: 'https://gemini.google.com/app/beta', config: { prompt: 'Barrier 2', intervalMinutes: 10, keepAwake: false } });
+  h.removeTab(2);
+  await tbDelay(10);
+  releaseFlush1.resolve();
+  await removeEntered.promise;
+  const f2 = h.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  await tbDelay(30);
+  assert.equal(events.includes('flush2-set'), false, 'Flush 2 must wait for clearBarrier remove() to finish');
+  releaseRemove.resolve();
+  await Promise.all([f1, clearP, f2]);
+  await tbUntil(() => events.includes('flush2-set'), 'Flush 2 persisted after remove()');
+  assert.ok(events.indexOf('remove-end') < events.indexOf('flush2-set'));
+});
+
+test('SAFE_RELOAD_TAB fails closed on unsafe states and TOCTOU, permits active tab, and records memory-safe-reload', async () => {
+  const origFetch = globalThis.fetch;
+  const leaseCalls = [];
+  globalThis.fetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    leaseCalls.push(body);
+    if (body.action === 'acquire') {
+      return { ok: true, status: 200, async json() { return { ok: true, granted: true, leaseId: 'lease-safe-1' }; } };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, released: true }; } };
+  };
+  try {
+    let preflight = { heapUsedMb: 512, heapLimitMb: 4096, domNodes: 90_000, composerHasDraft: false, assistantBusy: false, modalOpen: false };
+    let onPreflight = null;
+    const h = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabMessage: (_tabId, msg) => {
+        if (msg?.type === 'AC_KEEP_WARM') return { ok: true, keepWarm: true };
+        if (msg?.type === 'AC_PERF_PING') {
+          onPreflight?.();
+          return preflight ? { ok: true, sample: { ...preflight, visibilityState: 'visible', longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } } : { ok: false };
+        }
+        return null;
+      },
+    });
+    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    await h.chrome.storage.local.set({ acExtToken: 'tok-test' });
+    await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Safe reload', intervalMinutes: 30, keepAwake: false } });
+    const [taskId] = Object.keys(h.state.session.tasks);
+
+    // Non-extension sender rejected.
+    const blockedSender = await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId }, { id: 'ext-tb-test', tab: { id: 1 }, url: 'https://chatgpt.com/c/alpha' });
+    assert.equal(blockedSender.ok, false);
+    assert.ok(blockedSender.error);
+
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 999 })).code, 'task_not_found');
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId: 'wrong-task' })).code, 'task_not_found');
+
+    h.state.session.tasks[taskId].phase = 'sending';
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'in_flight');
+    h.state.session.tasks[taskId].phase = 'idle';
+
+    h.state.tabs[0].audible = true;
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'tab_unavailable');
+    h.state.tabs[0].audible = false;
+
+    h.state.tabs[0].discarded = true;
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'tab_unavailable');
+    h.state.tabs[0].discarded = false;
+
+    h.state.tabs[0].status = 'loading';
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'tab_unavailable');
+    h.state.tabs[0].status = 'complete';
+
+    h.state.tabs[0].url = 'https://chatgpt.com/c/other';
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'tab_unavailable');
+    h.state.tabs[0].url = 'https://chatgpt.com/c/alpha';
+
+    preflight = null;
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'preflight_failed');
+    preflight = { heapUsedMb: 512, heapLimitMb: 4096, domNodes: 90_000, composerHasDraft: true, assistantBusy: false, modalOpen: false };
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'draft_present');
+    preflight = { heapUsedMb: 512, heapLimitMb: 4096, domNodes: 90_000, composerHasDraft: false, assistantBusy: true, modalOpen: false };
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'assistant_busy');
+    preflight = { heapUsedMb: 512, heapLimitMb: 4096, domNodes: 90_000, composerHasDraft: false, assistantBusy: false, modalOpen: true };
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'modal_open');
+
+    // TOCTOU: tab becomes audible during preflight -> rejected inside transact().
+    preflight = { heapUsedMb: 512, heapLimitMb: 4096, domNodes: 90_000, composerHasDraft: false, assistantBusy: false, modalOpen: false };
+    onPreflight = () => { h.state.tabs[0].audible = true; };
+    assert.equal((await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId })).code, 'tab_unavailable');
+    assert.equal(h.state.reloads.length, 0);
+    onPreflight = null;
+    h.state.tabs[0].audible = false;
+
+    // Success on user-active tab.
+    const ok = await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1, taskId });
+    assert.deepEqual(ok, { ok: true });
+    assert.deepEqual(h.state.reloads, [{ tabId: 1, opts: { bypassCache: false } }]);
+    await tbUntil(() => leaseCalls.some(c => c.action === 'release' && c.leaseId === 'lease-safe-1'), 'lease released');
+    assert.ok(leaseCalls.some(c => c.action === 'acquire' && c.kind === 'recovery'));
+    await tbUntil(
+      () => Array.isArray(h.state.local.memoryEvents)
+        && h.state.local.memoryEvents.some(t => t[1] === MEMORY_EVENT_KIND_MAP['memory-safe-reload'] && t[7] === MEMORY_ACTION_CODE_MAP.reload),
+      'memory-safe-reload event flushed',
+    );
+    assert.ok(h.state.local.logs.some(e => e.event === 'memory-safe-reload' && e.diagnostic?.code === 'memory-safe-reload'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('resource-lease defers under pressure, fails open when offline/ungranted, and backs off on error', async () => {
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let mode = 'defer';
+  globalThis.fetch = async (_url, opts) => {
+    fetchCalls += 1;
+    const body = JSON.parse(opts.body);
+    if (mode === 'offline') throw new Error('ECONNREFUSED');
+    if (mode === '404') return { ok: false, status: 404, async json() { return {}; } };
+    if (mode === 'defer') return { ok: true, status: 200, async json() { return { ok: true, granted: false, reason: 'host_memory_constrained', retryAfterMs: 30_000 }; } };
+    return { ok: true, status: 200, async json() { return body.action === 'acquire' ? { ok: true, granted: true, leaseId: 'lease-crit-1' } : { ok: true, released: true }; } };
+  };
+  try {
+    // Missing host permission -> zero loopback fetch calls, fail-open reload proceeds.
+    const hNoPerm = await createBgHarness({
+      grantedOrigins: ['https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabMessage: (_tabId, msg) => msg?.type === 'AC_PERF_PING'
+        ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
+        : { ok: true, keepWarm: true },
+    });
+    hNoPerm.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    await hNoPerm.chrome.storage.local.set({ acExtToken: 'tok-no-perm' });
+    await hNoPerm.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'No perm', intervalMinutes: 30, keepAwake: false } });
+    assert.deepEqual(await hNoPerm.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
+    assert.equal(fetchCalls, 0);
+
+    // Granted origin: deferred -> stagger_deferred; offline -> fail-open + 15s negative cache.
+    const h = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabMessage: (_tabId, msg) => msg?.type === 'AC_PERF_PING'
+        ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
+        : { ok: true, keepWarm: true },
+    });
+    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    await h.chrome.storage.local.set({ acExtToken: 'tok-granted' });
+    await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Defer', intervalMinutes: 30, keepAwake: false } });
+
+    mode = 'defer';
+    const deferred = await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 });
+    assert.deepEqual(deferred, { ok: false, code: 'stagger_deferred', retryAfterMs: 30_000 });
+    assert.equal(h.state.reloads.length, 0);
+
+    mode = 'offline';
+    const beforeOffline = fetchCalls;
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
+    assert.equal(fetchCalls, beforeOffline + 1);
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
+    assert.equal(fetchCalls, beforeOffline + 1, '15s negative cache avoids repeated offline probes');
+
+    // Token change invalidates negative cache.
+    mode = '404';
+    await h.chrome.storage.local.set({ acExtToken: 'tok-rotated' });
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
+    assert.equal(fetchCalls, beforeOffline + 2);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('releaseBridgeResourceLease uses acquired origin even after cache cleared and negative cache armed', async () => {
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let failAcquire = false;
+  globalThis.fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push({ url, body });
+    if (body.action === 'acquire') {
+      if (failAcquire) return { ok: false, status: 404, async json() { return {}; } };
+      return { ok: true, status: 200, async json() { return { ok: true, granted: true, leaseId: 'lease-orig-1' }; } };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, released: true }; } };
+  };
+  try {
+    const reloadEntered = tbDeferred();
+    const releaseReload = tbDeferred();
+    const h = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabMessage: (_tabId, msg) => msg?.type === 'AC_PERF_PING'
+        ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
+        : { ok: true, keepWarm: true },
+      onTabReload: async () => {
+        if (!failAcquire) {
+          reloadEntered.resolve();
+          await releaseReload.promise;
+        }
+      },
+    });
+    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    await h.chrome.storage.local.set({ acExtToken: 'tok-release-origin' });
+    await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Release origin', intervalMinutes: 30, keepAwake: false } });
+
+    const firstReload = h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 });
+    await reloadEntered.promise;
+    // Trigger a 404 acquire that clears cachedLeaseBridgeOrigin and arms cachedLeaseBridgeFailUntil.
+    failAcquire = true;
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
+    releaseReload.resolve();
+    assert.deepEqual(await firstReload, { ok: true });
+    await tbUntil(
+      () => calls.some(c => c.url === 'http://127.0.0.1:39140/ext/resource-lease' && c.body.action === 'release' && c.body.leaseId === 'lease-orig-1'),
+      'original lease released despite cleared cache and negative backoff',
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('critical AbortError and HTTP 400 do not poison lease cache; multi-port critical skips discovery', async () => {
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  let mode = 'http400';
+  globalThis.fetch = async (url, opts) => {
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    calls.push({ url, body });
+    if (mode === 'http400') return { ok: false, status: 400, async json() { return { ok: false, error: 'bad_request' }; } };
+    if (mode === 'abort') throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    if (mode === 'defer') return { ok: true, status: 200, async json() { return { ok: true, granted: false, reason: 'host_memory_constrained', retryAfterMs: 30_000 }; } };
+    return { ok: true, status: 200, async json() { return { ok: true, granted: true, leaseId: 'lease-ok' }; } };
+  };
+  try {
+    const h = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabMessage: (_tabId, msg) => msg?.type === 'AC_PERF_PING'
+        ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
+        : { ok: true, keepWarm: true },
+    });
+    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    await h.chrome.storage.local.set({
+      acExtToken: 'tok-cache-guard',
+      acBridgeHealth: { state: 'ok', checkedAt: Date.now(), memoryConstrained: true, pressureLevel: 'constrained' },
+    });
+    await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Cache guard', intervalMinutes: 30, keepAwake: false } });
+
+    // HTTP 400 fails open without poisoning cache.
+    mode = 'http400';
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
+    mode = 'defer';
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: false, code: 'stagger_deferred', retryAfterMs: 30_000 });
+
+    // Critical AbortError on discarded active send fails open without poisoning cache.
+    mode = 'abort';
+    h.state.tabs[0].discarded = true;
+    await h.message({ type: 'SEND_NOW' });
+    await tbUntil(() => calls.some(c => c.body?.kind === 'critical'), 'critical lease attempted');
+    await tbDelay(20);
+    h.state.tabs[0].discarded = false;
+    mode = 'defer';
+    assert.deepEqual(await h.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: false, code: 'stagger_deferred', retryAfterMs: 30_000 });
+
+    // Multi-port manifest with empty cached origin skips discovery for critical probes.
+    const beforeMulti = calls.length;
+    const hMulti = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: true, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+    });
+    hMulti.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    await hMulti.chrome.storage.local.set({
+      acExtToken: 'tok-multi',
+      acBridgeHealth: { state: 'ok', checkedAt: Date.now(), memoryConstrained: true, pressureLevel: 'constrained' },
+    });
+    await hMulti.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Multi port', intervalMinutes: 30, keepAwake: false } });
+    await hMulti.message({ type: 'SEND_NOW' });
+    await tbDelay(30);
+    assert.equal(calls.length, beforeMulti, 'multi-port critical probe must skip discovery when origin uncached');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('recoverAdmission handles sync throw on reload cleanly and reports deferral message when lease denied', async () => {
+  const origFetch = globalThis.fetch;
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // Case A: synchronous throw from chrome.tabs.reload cleans up wake tracking and releases lease without hanging.
+    const callsA = [];
+    globalThis.fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      callsA.push({ url, body });
+      if (body.action === 'acquire') {
+        return { ok: true, status: 200, async json() { return { ok: true, granted: true, leaseId: 'lease-rec-sync' }; } };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true, released: true }; } };
+    };
+    const hA = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+    });
+    hA.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    hA.chrome.scripting.executeScript = async details => {
+      if (Array.isArray(details.files)) return [{ frameId: 0, documentId: 'doc-1' }];
+      if (details.args?.[0]?.mode === 'send') {
+        hA.state.tabs[0].discarded = true;
+        return new Promise(() => {});
+      }
+      return [{ frameId: 0, documentId: 'doc-1', result: { status: 'ready', identity: 'id-1' } }];
+    };
+    hA.chrome.tabs.reload = () => { throw new Error('sync reload boom'); };
+    await hA.chrome.storage.local.set({ acExtToken: 'tok-rec-a' });
+    await hA.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Sync throw', intervalMinutes: 30, keepAwake: false } });
+    const resA = await hA.message({ type: 'SEND_NOW' });
+    assert.equal(resA.ok, true);
+    await tbUntil(() => callsA.some(c => c.body.action === 'release' && c.body.leaseId === 'lease-rec-sync'), 'recovery lease released after sync throw');
+    await tbDelay(30);
+    assert.deepEqual(unhandled, []);
+    const taskA = Object.values(hA.state.session.tasks)[0];
+    assert.equal(taskA.phase, 'idle');
+
+    // Case B: deferred lease reports deferral message instead of claiming reload started.
+    let reloadCallsB = 0;
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      async json() { return { ok: true, granted: false, reason: 'host_memory_constrained', retryAfterMs: 30_000 }; },
+    });
+    const hB = await createBgHarness({
+      grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
+      tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
+      onTabReload: async () => { reloadCallsB += 1; },
+    });
+    hB.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    hB.chrome.scripting.executeScript = async details => {
+      if (Array.isArray(details.files)) return [{ frameId: 0, documentId: 'doc-1' }];
+      if (details.args?.[0]?.mode === 'send') {
+        hB.state.tabs[0].discarded = true;
+        return new Promise(() => {});
+      }
+      return [{ frameId: 0, documentId: 'doc-1', result: { status: 'ready', identity: 'id-1' } }];
+    };
+    await hB.chrome.storage.local.set({ acExtToken: 'tok-rec-b' });
+    await hB.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Deferred wake', intervalMinutes: 30, keepAwake: false } });
+    const resB = await hB.message({ type: 'SEND_NOW' });
+    assert.equal(resB.ok, true);
+    assert.equal(reloadCallsB, 0);
+    const taskB = Object.values(hB.state.session.tasks)[0];
+    assert.match(taskB.statusText, /暂缓/);
+    assert.doesNotMatch(taskB.statusText, /正在自动唤醒刷新/);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    globalThis.fetch = origFetch;
+  }
+});
 
 test('recordMemoryEvent uses markTelemetryDirty() so concurrent flush preserves dirty bit', async () => {
   const bgSource = read('background.js');

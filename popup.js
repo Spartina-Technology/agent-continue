@@ -158,12 +158,29 @@ let currentMemoryPolicy = null;
 let memoryPolicyDirty = false;
 let memoryPolicySaving = false;
 let telemetrySummaryRequest = 0;
+let cachedBridgeHealth = null;
+let bridgeHealthRevision = 0;
+let safeReloadBusy = false;
+let safeReloadStatusState = null;
+const SAFE_RELOAD_CODES = Object.freeze({
+  ok: ['已安全重载当前标签页。', 'ok'],
+  draft_present: ['未重载：检测到未发送草稿，请先处理草稿。', 'warn'],
+  assistant_busy: ['未重载：Agent 正在回复中，请稍后再试。', 'warn'],
+  modal_open: ['未重载：页面存在打开的对话框，请先关闭或处理。', 'warn'],
+  in_flight: ['未重载：当前有发送任务正在执行。', 'warn'],
+  tab_unavailable: ['未重载：目标标签页不可用、正在播放音频或未加载完成。', 'error'],
+  stagger_deferred: ['未重载：主机正处于错峰保护期，请稍后重试。', 'warn'],
+  preflight_failed: ['未重载：安全预检未通过，请稍后重试。', 'error'],
+  task_not_found: ['未重载：未找到对应的绑定任务。', 'error'],
+  reload_failed: ['未重载：标签页重载失败，请稍后重试。', 'error'],
+});
 const DEFAULT_MEMORY_POLICY_UI = Object.freeze({
   keepWarmMode: 'active-only',
   autoReleaseKeepWarmOnIdleMs: 120_000,
   maxTabHeapWarnMb: 768,
   maxTabHeapReloadMb: 0,
   maxDomNodesWarn: 15_000,
+  maxDomNodesReload: 0,
   idleReloadCooldownMin: 30,
 });
 let diagnosticHealth = null;
@@ -238,6 +255,7 @@ const eventLabels = () => ({
   'tab-discarded': t('标签页已被丢弃'),
   'tab-frozen': t('标签页已冻结'),
   'telemetry-shed': t('遥测已裁剪'),
+  'memory-safe-reload': t('手动安全重载'),
 });
 
 if (fullView) {
@@ -688,6 +706,7 @@ function renderCountdown() {
     }
   }
   renderParallelCountdowns();
+  syncSafeReloadButtonState();
 }
 function inferSiteKind(taskOrUrl) {
   const explicit = taskOrUrl && typeof taskOrUrl === 'object' ? taskOrUrl.siteKind : '';
@@ -989,6 +1008,7 @@ function renderParallelTasks() {
     }
   }
   renderParallelCountdowns();
+  syncSafeReloadButtonState();
 }
 async function runParallelAction(type, extras = {}) {
   if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA') return;
@@ -1313,9 +1333,16 @@ async function refreshBridgeSummaryAndLogs() {
   if ($('bridgeLogBadge')) $('bridgeLogBadge').textContent = t('连接状态未确认');
   if ($('bridgeLogMeta')) $('bridgeLogMeta').textContent = '';
   try {
+    const currentHealthRev = bridgeHealthRevision;
     const stored = await chrome.storage?.local?.get?.(['acExtToken', 'acBridgeHealth']).catch(() => null);
     const token = typeof stored?.acExtToken === 'string' ? stored.acExtToken.trim() : '';
-    const cachedHealth = stored?.acBridgeHealth && typeof stored.acBridgeHealth === 'object' ? stored.acBridgeHealth : null;
+    const cachedHealth = stored?.acBridgeHealth && typeof stored.acBridgeHealth === 'object' && !Array.isArray(stored.acBridgeHealth)
+      ? stored.acBridgeHealth
+      : null;
+    if (currentHealthRev === bridgeHealthRevision) {
+      cachedBridgeHealth = cachedHealth;
+      renderHostPressurePill();
+    }
     let permitted = false;
     try {
       const patterns = getDeclaredBridgeHostPatterns();
@@ -1615,7 +1642,7 @@ function paint(job) {
     ? t('这里显示正在运行任务的实际配置。暂停后可编辑；“继续原任务”会沿用原配置。')
     : job ? t('修改设置后点击“绑定目标并开始”建立新任务。“继续原任务”沿用原提示词、间隔和计数。')
       : t('默认每 20 分钟重复同一条提示词，不设发送次数上限。首次发送从启动时计时。'));
-  renderPromptMeta(config); renderQueue(config); renderTargets(); renderCountdown(); renderParallelTasks();
+  renderPromptMeta(config); renderQueue(config); renderTargets(); renderCountdown(); renderParallelTasks(); syncSafeReloadButtonState();
 }
 async function refresh() {
   const requestId = ++stateRequest;
@@ -1728,15 +1755,150 @@ function syncMemoryPolicyForm(policy) {
   const warnEl = $('memoryMaxHeapWarnMb');
   const reloadEl = $('memoryMaxHeapReloadMb');
   const domEl = $('memoryMaxDomNodesWarn');
+  const domReloadEl = $('memoryMaxDomNodesReload');
   const coolEl = $('memoryIdleReloadCooldownMin');
   if (modeEl && ['active-only', 'always', 'off'].includes(policy.keepWarmMode)) modeEl.value = policy.keepWarmMode;
   if (warnEl && Number.isFinite(policy.maxTabHeapWarnMb)) warnEl.value = String(policy.maxTabHeapWarnMb);
   if (reloadEl && Number.isFinite(policy.maxTabHeapReloadMb)) reloadEl.value = String(policy.maxTabHeapReloadMb);
   if (domEl && Number.isFinite(policy.maxDomNodesWarn)) domEl.value = String(policy.maxDomNodesWarn);
+  if (domReloadEl && Number.isFinite(policy.maxDomNodesReload)) domReloadEl.value = String(policy.maxDomNodesReload);
   if (coolEl && Number.isFinite(policy.idleReloadCooldownMin)) coolEl.value = String(policy.idleReloadCooldownMin);
+}
+function resolveHostPressureLevel(health) {
+  if (!health || typeof health !== 'object' || Array.isArray(health)) return null;
+  if (health.pressureLevel === 'normal' || health.pressureLevel === 'constrained' || health.pressureLevel === 'severe') {
+    return health.pressureLevel;
+  }
+  if (health.memoryConstrained === true) return 'constrained';
+  if (health.memoryConstrained === false) return 'normal';
+  return null;
+}
+function renderHostPressurePill() {
+  const pill = $('memoryHostPressure');
+  if (!pill) return;
+  const level = resolveHostPressureLevel(cachedBridgeHealth);
+  if (level === 'severe') {
+    pill.textContent = t('严重受限');
+    pill.dataset.tone = 'danger';
+  } else if (level === 'constrained') {
+    pill.textContent = t('资源受限');
+    pill.dataset.tone = 'warn';
+  } else if (level === 'normal') {
+    pill.textContent = t('压力正常');
+    pill.dataset.tone = 'ok';
+  } else {
+    pill.textContent = '--';
+    pill.dataset.tone = '';
+  }
+}
+function resolveActiveReloadTarget() {
+  if (activeTaskId) {
+    const activeMatch = parallelTasks.find(task => task && task.id === activeTaskId);
+    if (activeMatch) {
+      if (Number.isInteger(activeMatch.tabId) && activeMatch.tabId >= 0) {
+        return {
+          tabId: activeMatch.tabId,
+          taskId: typeof activeMatch.id === 'string' && activeMatch.id ? activeMatch.id : undefined,
+        };
+      }
+      return null;
+    }
+  }
+  if (latestJob && (!activeTaskId || latestJob.id === activeTaskId)) {
+    if (Number.isInteger(latestJob.tabId) && latestJob.tabId >= 0) {
+      return {
+        tabId: latestJob.tabId,
+        taskId: typeof latestJob.id === 'string' && latestJob.id ? latestJob.id : undefined,
+      };
+    }
+    if (activeTaskId && latestJob.id === activeTaskId) return null;
+  }
+  const candidates = [];
+  if (latestJob) candidates.push(latestJob);
+  for (const task of parallelTasks) {
+    if (task && !candidates.includes(task)) candidates.push(task);
+  }
+  for (const candidate of candidates) {
+    if (Number.isInteger(candidate?.tabId) && candidate.tabId >= 0) {
+      return {
+        tabId: candidate.tabId,
+        taskId: typeof candidate.id === 'string' && candidate.id ? candidate.id : undefined,
+      };
+    }
+  }
+  return null;
+}
+function syncSafeReloadButtonState() {
+  const btn = $('safeReloadTabBtn');
+  if (!btn) return;
+  const next = safeReloadBusy || !resolveActiveReloadTarget();
+  if (btn.disabled !== next) btn.disabled = next;
+}
+function renderSafeReloadStatus() {
+  const el = $('safeReloadStatus');
+  if (!el) return;
+  if (!safeReloadStatusState) {
+    el.textContent = '';
+    el.dataset.tone = '';
+    el.hidden = true;
+    return;
+  }
+  if (safeReloadStatusState.pending) {
+    el.textContent = t('正在检查并安全重载标签页…');
+    el.dataset.tone = '';
+    el.hidden = false;
+    return;
+  }
+  const entry = safeReloadStatusState.code && Object.hasOwn(SAFE_RELOAD_CODES, safeReloadStatusState.code)
+    ? SAFE_RELOAD_CODES[safeReloadStatusState.code]
+    : null;
+  if (entry) {
+    el.textContent = t(entry[0]);
+    el.dataset.tone = entry[1];
+  } else {
+    el.textContent = t('安全重载未完成，请稍后重试。');
+    el.dataset.tone = 'error';
+  }
+  el.hidden = false;
+}
+async function handleSafeReloadTab() {
+  if (safeReloadBusy) return;
+  const target = resolveActiveReloadTarget();
+  if (!target) {
+    safeReloadStatusState = { code: 'task_not_found' };
+    syncSafeReloadButtonState();
+    renderSafeReloadStatus();
+    return;
+  }
+  safeReloadBusy = true;
+  safeReloadStatusState = { pending: true };
+  syncSafeReloadButtonState();
+  renderSafeReloadStatus();
+  try {
+    const message = { type: 'SAFE_RELOAD_TAB', tabId: target.tabId };
+    if (target.taskId) message.taskId = target.taskId;
+    const response = await request(message);
+    if (response?.ok === true) {
+      safeReloadStatusState = { code: 'ok' };
+      void refreshTelemetrySummary();
+    } else {
+      const matchedCode = [response?.reason, response?.code, response?.error]
+        .find(candidate => typeof candidate === 'string' && Object.hasOwn(SAFE_RELOAD_CODES, candidate));
+      safeReloadStatusState = matchedCode ? { code: matchedCode } : { fallback: true };
+    }
+  } catch {
+    safeReloadStatusState = { fallback: true };
+  } finally {
+    safeReloadBusy = false;
+    syncSafeReloadButtonState();
+    renderSafeReloadStatus();
+  }
 }
 function renderMemoryHealth() {
   if (!$('memoryHealthCard')) return;
+  renderHostPressurePill();
+  syncSafeReloadButtonState();
+  renderSafeReloadStatus();
   const sum = telemetrySummary;
   const badge = $('memoryHealthBadge');
   const storageText = $('memoryStorageText');
@@ -1896,13 +2058,18 @@ async function saveMemoryPolicy() {
   const maxTabHeapWarnMb = readNum('memoryMaxHeapWarnMb');
   const maxTabHeapReloadMb = readNum('memoryMaxHeapReloadMb');
   const maxDomNodesWarn = readNum('memoryMaxDomNodesWarn');
+  const maxDomNodesReload = readNum('memoryMaxDomNodesReload');
   const idleReloadCooldownMin = readNum('memoryIdleReloadCooldownMin');
-  if (![maxTabHeapWarnMb, maxTabHeapReloadMb, maxDomNodesWarn, idleReloadCooldownMin].every(n => Number.isFinite(n))) {
+  if (![maxTabHeapWarnMb, maxTabHeapReloadMb, maxDomNodesWarn, maxDomNodesReload, idleReloadCooldownMin].every(n => Number.isFinite(n))) {
     setMemoryPolicyStatus(t('请填写有效的内存策略数值。'), true);
     return;
   }
   if (maxTabHeapReloadMb > 0 && maxTabHeapWarnMb > 0 && maxTabHeapReloadMb < maxTabHeapWarnMb) {
     setMemoryPolicyStatus(t('空闲重载阈值需为 0，或不低于堆告警阈值。'), true);
+    return;
+  }
+  if (maxDomNodesReload > 0 && maxDomNodesWarn > 0 && maxDomNodesReload < maxDomNodesWarn) {
+    setMemoryPolicyStatus(t('DOM 空闲重载阈值需为 0，或不低于 DOM 告警阈值。'), true);
     return;
   }
   const policy = {
@@ -1913,6 +2080,7 @@ async function saveMemoryPolicy() {
     maxTabHeapWarnMb,
     maxTabHeapReloadMb,
     maxDomNodesWarn,
+    maxDomNodesReload,
     idleReloadCooldownMin,
   };
   memoryPolicySaving = true;
@@ -2051,6 +2219,7 @@ async function act(type, extras = {}, { powerUnavailable = false } = {}) {
       messageRecipes.clear(); lastTranslation = null;
       clearTimeout(saveTimer); draftConfig = normalized(); templates = []; logs = []; loaded = false;
       telemetrySummary = null; currentMemoryPolicy = null; memoryPolicyDirty = false;
+      safeReloadStatusState = null;
       setMemoryPolicyStatus('');
       resetBrowserPolicyUi();
       parallelTasks = []; activeTaskId = null; hasServerTasks = false; parallelAddOpen = false;
@@ -2795,11 +2964,12 @@ $('refreshLogs').addEventListener('click', () => {
   void refreshTelemetrySummary();
   if ($('browserPolicyDetails')?.open) void refreshBrowserPolicyStatus();
 });
-for (const policyInputId of ['memoryKeepWarmMode', 'memoryMaxHeapWarnMb', 'memoryMaxHeapReloadMb', 'memoryMaxDomNodesWarn', 'memoryIdleReloadCooldownMin']) {
+for (const policyInputId of ['memoryKeepWarmMode', 'memoryMaxHeapWarnMb', 'memoryMaxHeapReloadMb', 'memoryMaxDomNodesWarn', 'memoryMaxDomNodesReload', 'memoryIdleReloadCooldownMin']) {
   $(policyInputId)?.addEventListener('change', () => { memoryPolicyDirty = true; });
   $(policyInputId)?.addEventListener('input', () => { memoryPolicyDirty = true; });
 }
 $('saveMemoryPolicyBtn')?.addEventListener('click', () => { void saveMemoryPolicy(); });
+$('safeReloadTabBtn')?.addEventListener('click', () => { void handleSafeReloadTab(); });
 
 // ---------- Browser Resource Governor (Windows, opt-in via paired Bridge) ----------
 let bpLastStatus = null;
@@ -2913,24 +3083,47 @@ function readBpLimitFromSummary(section) {
   }
   return null;
 }
-function formatBpDiffValue(value) {
+function formatBpDiffValue(value, kind = '') {
   if (value === undefined || value === null) return t('未设置');
   if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
     return value === '' ? t('空') : String(value);
   }
   if (Array.isArray(value)) return value.length ? value.join(', ') : t('空');
   if (typeof value === 'object') {
-    if (value.kind === 'numbered_list_subkey') {
-      const entries = Array.isArray(value.entries)
-        ? value.entries.map(item => (typeof item === 'string' ? item : item?.value)).filter(Boolean)
-        : [];
-      return entries.length ? entries.join(', ') : t('未设置');
+    const isNumberedList = kind === 'numbered_list_subkey'
+      || value.kind === 'numbered_list_subkey'
+      || (Object.hasOwn(value, 'subkeyExisted') && Array.isArray(value.entries));
+    if (isNumberedList) {
+      if (Array.isArray(value.addedPatterns)) {
+        const patterns = value.addedPatterns
+          .map(item => (typeof item === 'string' ? item : item?.value))
+          .filter(item => typeof item === 'string' && item.length > 0);
+        return patterns.length ? patterns.join(', ') : t('空');
+      }
+      if (value.subkeyExisted === false) return t('未设置');
+      if (Array.isArray(value.entries)) {
+        const entries = value.entries
+          .map(item => (typeof item === 'string' ? item : item?.value))
+          .filter(item => typeof item === 'string' && item.length > 0);
+        return entries.length ? entries.join(', ') : t('空');
+      }
+      if (Array.isArray(value.additions)) {
+        const additions = value.additions
+          .map(item => (typeof item === 'string' ? item : item?.value))
+          .filter(item => typeof item === 'string' && item.length > 0);
+        return additions.length ? additions.join(', ') : t('空');
+      }
+      if (Object.hasOwn(value, 'value') && value.value !== undefined) return formatBpDiffValue(value.value, kind);
+      return t('空');
     }
     if (Array.isArray(value.addedPatterns)) {
-      return value.addedPatterns.length ? value.addedPatterns.join(', ') : t('未设置');
+      const patterns = value.addedPatterns
+        .map(item => (typeof item === 'string' ? item : item?.value))
+        .filter(item => typeof item === 'string' && item.length > 0);
+      return patterns.length ? patterns.join(', ') : t('未设置');
     }
     if (value.present === false) return t('未设置');
-    if (Object.hasOwn(value, 'value') && value.value !== undefined) return formatBpDiffValue(value.value);
+    if (Object.hasOwn(value, 'value') && value.value !== undefined) return formatBpDiffValue(value.value, kind);
     try { return JSON.stringify(value); } catch { return '--'; }
   }
   return String(value);
@@ -3021,8 +3214,8 @@ function renderBrowserPolicyDiff() {
       const cells = [
         typeof (change.target ?? change.family ?? change.scope) === 'string' ? (change.target ?? change.family ?? change.scope) : '--',
         typeof (change.key ?? change.name) === 'string' ? (change.key ?? change.name) : '--',
-        formatBpDiffValue(change.before),
-        formatBpDiffValue(change.after),
+        formatBpDiffValue(change.before, change.kind),
+        formatBpDiffValue(change.after, change.kind),
         typeof change.action === 'string' ? change.action : '--',
       ];
       for (const value of cells) {
@@ -3502,6 +3695,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
       : null;
     renderExtUpdateBanner();
   }
+  if (area === 'local' && Object.hasOwn(changes, 'acBridgeHealth')) {
+    bridgeHealthRevision++;
+    cachedBridgeHealth = changes.acBridgeHealth.newValue && typeof changes.acBridgeHealth.newValue === 'object'
+      && !Array.isArray(changes.acBridgeHealth.newValue)
+      ? changes.acBridgeHealth.newValue
+      : null;
+    renderMemoryHealth();
+  }
   if (area === 'local' && Object.hasOwn(changes, 'memoryPolicy')) {
     if (changes.memoryPolicy.newValue && typeof changes.memoryPolicy.newValue === 'object') {
       currentMemoryPolicy = changes.memoryPolicy.newValue;
@@ -3580,13 +3781,19 @@ void refresh();
 void refreshBridgeSummaryAndLogs();
 (async () => {
   const currentTemplateRevision = templateRevision;
+  const currentBridgeHealthRevision = bridgeHealthRevision;
   try {
-    const local = await chrome.storage.local.get(['templates', 'uiTheme', 'uiAccent', 'draftClearPending', 'acExtUpdateState']);
+    const local = await chrome.storage.local.get(['templates', 'uiTheme', 'uiAccent', 'draftClearPending', 'acExtUpdateState', 'acBridgeHealth']);
     if (currentTemplateRevision === templateRevision && local.draftClearPending !== true) {
       templates = Array.isArray(local.templates) ? local.templates.filter(item => typeof item?.id === 'string' && typeof item.name === 'string' && typeof item.prompt === 'string' && Array.isArray(item.queue)).slice(0, 30) : [];
     }
+    if (currentBridgeHealthRevision === bridgeHealthRevision) {
+      cachedBridgeHealth = local.acBridgeHealth && typeof local.acBridgeHealth === 'object' && !Array.isArray(local.acBridgeHealth)
+        ? local.acBridgeHealth
+        : null;
+    }
     extUpdateState = local.acExtUpdateState && typeof local.acExtUpdateState === 'object' ? local.acExtUpdateState : null;
     const theme = ['system', 'light', 'dark'].includes(local.uiTheme) ? local.uiTheme : 'light';
-    $('theme').value = theme; applyTheme(theme); applyAccent(local.uiAccent); renderTemplates(); renderExtUpdateBanner();
+    $('theme').value = theme; applyTheme(theme); applyAccent(local.uiAccent); renderTemplates(); renderExtUpdateBanner(); renderMemoryHealth();
   } catch { tell(t('部分本机偏好未能载入。'), true); }
 })();

@@ -2406,7 +2406,7 @@ test('v5.0.2 Win+R irm|iex installer works in real Windows PowerShell 5.1, verif
     const pairSecret = 'TestPairSecret_AbCdEfGh0123456789';
     const psCmd = [String.raw`
       function Read-Host { return $env:AC_FIXTURE_EMPTY_DIR }
-      function Get-NetTCPConnection { [CmdletBinding()] param() }
+      function Get-NetTCPConnection { [CmdletBinding()] param([string]$State) }
       function Microsoft.PowerShell.Commands.GetItemCommand {
         [CmdletBinding()] param([string]$LiteralPath, [switch]$Force)
         if ([IO.Path]::GetFileName($LiteralPath) -ieq 'AgentContinue Bridge Daemon.lnk') {
@@ -3116,7 +3116,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.6.1-aaaaaaaaaaaa',
+    releaseId: '6.7.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3145,17 +3145,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.6.1-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.7.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.6.1');
-    assert.equal(extStatus.version, '6.6.1');
+    assert.equal(apiStatus.version, '6.7.0');
+    assert.equal(extStatus.version, '6.7.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.6.1');
+    assert.equal(extStatus.layers.L2_device.version, '6.7.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3205,7 +3205,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
 
     // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.6.1'));
+    assert.ok(uiHtml.includes('V6.7.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3745,7 +3745,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.6.1 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.7.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.6.1'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.7.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4062,7 +4062,7 @@ test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.6.1-test';
+    const releaseId = '6.7.0-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
@@ -4510,3 +4510,157 @@ test('v6.1.0: HTTP /mcp windows_powershell batch security, lock release, workspa
   assert.equal(refusedOut.toolApprovalMode, 'auto');
   assert.equal(refusedOut.computerUseEnabled, true);
 });
+
+test('Windows installer WS4 preflight hardening: AST, 423 paused, null nodeExe, Listen/TimeoutSec, and Reason surfacing', {skip: process.platform !== 'win32'}, () => {
+  const installerPath = fileURLToPath(new URL('./Install-WindowsBridge.ps1', import.meta.url));
+  const installerRaw = fs.readFileSync(installerPath, 'utf8');
+  assert.match(installerRaw, /Get-NetTCPConnection\s+-State\s+Listen\s+-ErrorAction\s+Stop/);
+  assert.match(installerRaw, /Invoke-RestMethod\s+[^\r\n]*-TimeoutSec\s+5\b/);
+
+  const escapedInstaller = installerPath.replaceAll("'", "''");
+  const source = [
+    "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; $errors=$null;",
+    "$ast=[Management.Automation.Language.Parser]::ParseFile('" + escapedInstaller + "',[ref]$null,[ref]$errors);",
+    'if ($errors) { throw ($errors | Out-String) }',
+    "foreach($name in 'Get-BridgeDaemonObservation','Assert-BridgePayloadUpdateAllowed','Start-BridgeDaemonWithVerifiedIdentity','Test-BridgeSameDaemonObservation') {",
+    "  $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true);",
+    "  if (-not $fn) { throw ('Missing function: ' + $name) }; . ([scriptblock]::Create($fn.Extent.Text))",
+    '};',
+    "$fixtureDir='C:\\SyntheticFixture'; $InstallDir=$fixtureDir; $Port=39140; $NoPersist=$true; $effectiveMode='openai'; $OpenAIProfile='fixture-profile';",
+    "$launcherCliEntry=''; $launcherArgLine='';",
+    'function Read-BridgeRuntimeFile { param($Path);',
+    "  if ($Path -eq (Join-Path $fixtureDir 'bridge-port.json')) {",
+    "    if ($script:scenario -in 'nullNodeAbsent','emptyCim') { return $null };",
+    '    return \'{"port":39143,"pid":8001,"supervisorPid":8003,"updatedAt":"2026-01-01T00:00:30Z"}\'',
+    '  };',
+    "  return 'secret-token-never-print'",
+    '};',
+    'function Get-NetTCPConnection { param([string]$State,[string]$ErrorAction);',
+    "  $script:lastListenState=$State;",
+    "  if ($script:scenario -eq 'emptyCim') {",
+    "    $err=[Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('No matching MSFT_NetTCPConnection objects found by CIM query'),'CmdletizationQuery_NotFound,Get-NetTCPConnection',[Management.Automation.ErrorCategory]::ObjectNotFound,$null);",
+    "    throw $err",
+    '  };',
+    "  if ($script:scenario -eq 'realCimErr') { throw 'synthetic access denied for user alice' };",
+    "  if ($script:scenario -eq 'nullNodeAbsent') { return };",
+    "  [pscustomobject]@{State='Listen';LocalPort=39143;LocalAddress='127.0.0.1';OwningProcess=8001}",
+    '};',
+    'function Get-Process { param($Id);',
+    "  $p=if ($script:scenario -eq 'normalizedPath') {'C:/Fixture/../Fixture/node.exe'} else {'C:\\Fixture\\node.exe'};",
+    "  if ($Id -eq 8003) { return [pscustomobject]@{Id=8003;Path=$p;StartTime=[datetime]'2025-12-31T23:59:59Z';HasExited=$false} };",
+    "  [pscustomobject]@{Id=8001;Path=$p;StartTime=[datetime]'2026-01-01T00:00:00Z';HasExited=$false}",
+    '};',
+    'function Get-CimInstance { param($ClassName,$Filter); [pscustomobject]@{ProcessId=8001;ParentProcessId=8003} };',
+    'function Invoke-RestMethod { param($Uri,$Headers,[switch]$UseBasicParsing,$TimeoutSec,$MaximumRedirection);',
+    "  $script:lastTimeout=$TimeoutSec;",
+    "  if ($script:scenario -eq 'paused423') {",
+    "    $ex=[InvalidOperationException]::new('paused');",
+    "    Add-Member -InputObject $ex -NotePropertyName Response -NotePropertyValue @{StatusCode=423}; throw $ex",
+    '  };',
+    "  if ($script:scenario -eq 'authErr') { throw 'http://127.0.0.1:39143/?token=secret-token-never-print' };",
+    "  [pscustomobject]@{ok=$true;port=39143;pid=8001;supervisorPid=8003;mode='openai';profile='fixture-profile';dataDir=$fixtureDir}",
+    '};',
+    "$obsResults=@(foreach ($case in 'paused423','nullNodeLive','nullNodeAbsent','normalizedPath','emptyCim','realCimErr','authErr') {",
+    "  $script:scenario=$case; $script:lastListenState=''; $script:lastTimeout=0;",
+    "  $nodeExe=if ($case -in 'nullNodeLive','nullNodeAbsent') {$null} else {'C:\\Fixture\\node.exe'};",
+    '  $r=Get-BridgeDaemonObservation -DataDir $fixtureDir -RequestedPort 39140;',
+    '  @{scenario=$case;state=$r.State;reason=[string]$r.Reason;listenState=$script:lastListenState;timeout=$script:lastTimeout}',
+    '});',
+    'function Assert-BridgeStartupPreflight { $script:preflightHits++; @{Task=$null;Shortcut=$null} };',
+    'function Assert-BridgeImmutableStartupTarget { param($Current,$Selection) };',
+    'function Select-BridgeInstallerStartup { param($Current) \'register\' };',
+    "$surfaceResults=@(foreach ($mode in 'updatePaused','updatePausedRecheck','updateUnverified','updateUnsafeReason','updateChangedUnverified','startPaused','startPausedRecheck','startUnverified') {",
+    "  $script:preflightHits=0; $script:obsCalls=0;",
+    "  function Get-BridgeDaemonObservation { param($DataDir,$RequestedPort,[Alias('ExpectedSupervisorPid')]$ExpectedPid);",
+    "    $script:obsCalls++;",
+    "    if ($mode -in 'updatePaused','startPaused') { return @{State='Paused';Reason='bridge_paused_423'} };",
+    "    if ($mode -in 'updatePausedRecheck','startPausedRecheck') { return $(if ($script:obsCalls -ge 2) {@{State='Paused';Reason='bridge_paused_423'}} else {@{State='Absent'}}) };",
+    "    if ($mode -eq 'updateChangedUnverified') { return $(if ($script:obsCalls -ge 2) {@{State='Unverified';Reason='identity_http_503'}} else {@{State='Authenticated';Pid=8001;Port=39140;StartedAt=101;ReleaseId='fixture-rel';SupervisorPid=0;SupervisorStartedAt=0}}) };",
+    "    if ($mode -eq 'updateUnsafeReason') { return @{State='Unverified';Reason='bad token?x=1'} };",
+    "    return @{State='Unverified';Reason='local_token_missing'}",
+    '  };',
+    "  $msg='';",
+    '  try {',
+    "    if ($mode -like 'update*') { Assert-BridgePayloadUpdateAllowed ([ref]$null) } else { Start-BridgeDaemonWithVerifiedIdentity -ExpectedReleaseId 'fixture-rel' | Out-Null }",
+    '  } catch { $msg=$_.Exception.Message };',
+    '  @{mode=$mode;message=$msg}',
+    '});',
+    'ConvertTo-Json -Compress -Depth 4 -InputObject @{obs=$obsResults;surface=$surfaceResults}',
+  ].join('\n');
+  const ps = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const stdout = execFileSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')],
+    {encoding: 'utf8', windowsHide: true, timeout: 20000});
+  const { obs, surface } = JSON.parse(stdout);
+  const byObs = Object.fromEntries(obs.map(item => [item.scenario, item]));
+  assert.equal(byObs.paused423.state, 'Paused');
+  assert.equal(byObs.paused423.reason, 'bridge_paused_423');
+  assert.equal(byObs.paused423.listenState, 'Listen');
+  assert.equal(byObs.paused423.timeout, 5);
+  assert.equal(byObs.nullNodeLive.state, 'Unverified');
+  assert.equal(byObs.nullNodeLive.reason, 'node_exe_missing');
+  assert.equal(byObs.nullNodeAbsent.state, 'Absent');
+  assert.equal(byObs.normalizedPath.state, 'Authenticated');
+  assert.equal(byObs.normalizedPath.timeout, 5);
+  assert.equal(byObs.emptyCim.state, 'Absent');
+  assert.equal(byObs.emptyCim.listenState, 'Listen');
+  assert.equal(byObs.realCimErr.state, 'Unverified');
+  assert.match(byObs.realCimErr.reason, /^exception:/);
+  assert.doesNotMatch(byObs.realCimErr.reason, /alice/i);
+  assert.equal(byObs.authErr.state, 'Unverified');
+  assert.match(byObs.authErr.reason, /^identity_request_failed:/);
+  assert.doesNotMatch(byObs.authErr.reason, /secret-token|127\.0\.0\.1|\?/i);
+
+  const bySurf = Object.fromEntries(surface.map(item => [item.mode, item.message]));
+  assert.match(bySurf.updatePaused, /^BRIDGE_UPGRADE_PAUSED:/);
+  assert.match(bySurf.updatePausedRecheck, /^BRIDGE_UPGRADE_PAUSED:/);
+  assert.match(bySurf.updateUnverified, /BRIDGE_UPGRADE_IDENTITY_UNVERIFIED:.*\(Reason=local_token_missing\)/);
+  assert.match(bySurf.updateUnsafeReason, /BRIDGE_UPGRADE_IDENTITY_UNVERIFIED:.*\(Reason=unknown\)/);
+  assert.match(bySurf.updateChangedUnverified, /BRIDGE_UPGRADE_RUNTIME_CHANGED:.*\(Reason=identity_http_503\)/);
+  assert.match(bySurf.startPaused, /^BRIDGE_UPGRADE_PAUSED:/);
+  assert.match(bySurf.startPausedRecheck, /^BRIDGE_UPGRADE_PAUSED:/);
+  assert.match(bySurf.startUnverified, /\(Reason=local_token_missing\)/);
+});
+
+test('Windows installer resolves unbound bridge-config.json defaults once at script scope', {skip: process.platform !== 'win32'}, () => {
+  const installerPath = fileURLToPath(new URL('./Install-WindowsBridge.ps1', import.meta.url));
+  const dir = makeTempDir('ac-installer-defaults-');
+  try {
+    const escapedInstaller = installerPath.replaceAll("'", "''");
+    const escapedDir = dir.replaceAll("'", "''");
+    const source = [
+      "$ErrorActionPreference='Stop'; $errors=$null;",
+      "$ast=[Management.Automation.Language.Parser]::ParseFile('" + escapedInstaller + "',[ref]$null,[ref]$errors);",
+      'if ($errors) { throw ($errors | Out-String) }',
+      '$ifBlocks=@($ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] });',
+      "$configBlock=$ifBlocks | Where-Object { $_.Extent.Text -match 'bridge-config\\.json' } | Select-Object -First 1;",
+      "if (-not $configBlock) { throw 'Missing bridge-config.json resolution block' };",
+      "$effStmt=$ast.EndBlock.Statements | Where-Object { $_.Extent.Text -match '^\\$effectiveMode\\s*=' } | Select-Object -First 1;",
+      "if (-not $effStmt) { throw 'Missing effectiveMode assignment' };",
+      "$runner=[scriptblock]::Create(($ast.ParamBlock.Extent.Text + \"`n\" + $configBlock.Extent.Text + \"`n\" + $effStmt.Extent.Text + \"`n@{mode=`$Mode;effectiveMode=`$effectiveMode;port=`$Port;profile=`$OpenAIProfile}\"));",
+      "$cfgPath=Join-Path '" + escapedDir + "' 'bridge-config.json';",
+      "[IO.File]::WriteAllText($cfgPath, '{\"mode\":\"local\",\"port\":39155,\"openaiProfile\":\"  Custom_Prof-2  \"}');",
+      "$unbound=& $runner -InstallDir '" + escapedDir + "';",
+      "$bound=& $runner -InstallDir '" + escapedDir + "' -Mode 'tailscale' -Port 39200 -OpenAIProfile 'explicit-prof';",
+      "$uninst=& $runner -InstallDir '" + escapedDir + "' -Uninstall;",
+      "[IO.File]::WriteAllText($cfgPath, '{\"mode\":\"INVALID\",\"port\":\"39155\",\"openaiProfile\":\"../bad\"}');",
+      "$invalid=& $runner -InstallDir '" + escapedDir + "';",
+      "[IO.File]::WriteAllText($cfgPath, '{\"mode\":\"auto\",\"port\":39160,\"openaiProfile\":\"auto-prof\"}');",
+      "$autoMode=& $runner -InstallDir '" + escapedDir + "';",
+      "[IO.File]::WriteAllText($cfgPath, '[{\"mode\":\"local\",\"port\":39170,\"openaiProfile\":\"arr-prof\"}]');",
+      "$arrayCfg=& $runner -InstallDir '" + escapedDir + "';",
+      'ConvertTo-Json -Compress -Depth 3 -InputObject @{unbound=$unbound;bound=$bound;uninst=$uninst;invalid=$invalid;autoMode=$autoMode;arrayCfg=$arrayCfg}',
+    ].join('\n');
+    const ps = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const stdout = execFileSync(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')],
+      {encoding: 'utf8', windowsHide: true, timeout: 20000});
+    const res = JSON.parse(stdout);
+    assert.deepEqual(res.unbound, {mode: 'local', effectiveMode: 'local', port: 39155, profile: 'Custom_Prof-2'});
+    assert.deepEqual(res.bound, {mode: 'tailscale', effectiveMode: 'tailscale', port: 39200, profile: 'explicit-prof'});
+    assert.deepEqual(res.uninst, {mode: 'openai', effectiveMode: 'openai', port: 39140, profile: 'private-research'});
+    assert.deepEqual(res.invalid, {mode: 'openai', effectiveMode: 'openai', port: 39140, profile: 'private-research'});
+    assert.deepEqual(res.autoMode, {mode: 'auto', effectiveMode: 'openai', port: 39160, profile: 'auto-prof'});
+    assert.deepEqual(res.arrayCfg, {mode: 'openai', effectiveMode: 'openai', port: 39140, profile: 'private-research'});
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

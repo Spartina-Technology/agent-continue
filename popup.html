@@ -49,7 +49,7 @@
           </div>
           <div class="hero-art" aria-hidden="true">
             <canvas id="heroArtCanvas" class="hero-art-canvas"></canvas>
-            <span class="hero-art-tag">V6.6.1</span>
+            <span class="hero-art-tag">V6.7.0</span>
           </div>
         </section>
         <section id="extUpdateBanner" class="card ext-update-banner" hidden aria-live="polite">
@@ -232,6 +232,14 @@
               <strong id="memoryBridgeRam" class="memory-metric-value">--</strong>
             </div>
           </div>
+          <div class="memory-action-row">
+            <div class="memory-host-pressure-wrap">
+              <span class="memory-metric-label">Host pressure</span>
+              <span id="memoryHostPressure" class="quiet-tag memory-host-pressure">--</span>
+            </div>
+            <button id="safeReloadTabBtn" type="button" class="small-button" disabled>Safe reload tab</button>
+          </div>
+          <p id="safeReloadStatus" class="memory-safe-reload-status" role="status" aria-live="polite" hidden></p>
           <p id="memoryWarnHint" class="memory-warn-hint" hidden>Reload idle tab to free SPA heap.</p>
           <div id="memorySlotEmpty" class="helper">No tab telemetry snapshots yet.</div>
           <div id="memorySlotTableWrap" class="memory-table-wrap" hidden>
@@ -273,11 +281,15 @@
                 <input id="memoryMaxDomNodesWarn" type="number" min="0" max="200000" step="100" value="15000">
               </div>
               <div>
+                <label for="memoryMaxDomNodesReload">DOM idle reload (0=off)</label>
+                <input id="memoryMaxDomNodesReload" type="number" min="0" max="500000" step="1000" value="0">
+              </div>
+              <div class="memory-policy-span">
                 <label for="memoryIdleReloadCooldownMin">Reload cooldown (min)</label>
                 <input id="memoryIdleReloadCooldownMin" type="number" min="5" max="1440" step="1" value="30">
               </div>
             </div>
-            <p class="helper">Idle reload defaults to 0 (off). When enabled, it only reloads a background, idle, non-audible tab with no draft, no busy reply, and no open modal after 2 consecutive breaches and cooldown.</p>
+            <p class="helper">Heap and DOM-node idle reload default to 0 (off). When enabled, they only reload a background, idle, non-audible tab with no draft, no busy reply, and no open modal after 2 consecutive breaches and cooldown.</p>
             <div class="memory-policy-actions">
               <button id="saveMemoryPolicyBtn" type="button" class="primary small-button">Save policy</button>
               <span id="memoryPolicyStatus" class="memory-policy-status" role="status" aria-live="polite"></span>
