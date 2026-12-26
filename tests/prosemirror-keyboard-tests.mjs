@@ -2,6 +2,7 @@
 // profile. All prompts and messages are synthetic; every network route is local.
 import assert from 'node:assert/strict';
 import { assertTaskAlarms } from './assert-task-alarms.mjs';
+import { markSend, readSentTrace } from './sent-trace.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -222,6 +223,8 @@ async function closeBrowser() {
   browser = null; browserProcess = null;
 }
 const call = message => control.evaluate(message => chrome.runtime.sendMessage(message), message);
+const latestDelivery = () => worker.evaluate(async () =>
+  (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics?.at(-1));
 async function start(page, config = {}) {
   const tab = await worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url), page.url());
   const result = await call({ type: 'START', tabId: tab.id, config: { prompt, ...config } });
@@ -5185,10 +5188,11 @@ try {
       });
       await start(page, { prompt: largePrompt, sendMethod: 'auto', intervalMinutes: 30 });
       const begin = performance.now();
+      const beforeSend = await markSend(latestDelivery);
       const result = await call({ type: 'SEND_NOW' });
       const elapsedMs = performance.now() - begin;
       const observed = await inspect(page);
-      const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+      const trace = await readSentTrace(latestDelivery, beforeSend);
       console.log('MARKDOWN SAMPLE RESULT ' + JSON.stringify({ characters: largePrompt.length,
         lines: largePrompt.split('\n').length, elapsedMs, submissions: observed.submits,
         pastes: observed.pastes, chunks: trace?.counters?.textChunks, maxWriteMs: trace?.timings?.maxDomWriteMs }));
@@ -5294,13 +5298,14 @@ try {
         return original(name, ui, value);
       };
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
     const writes = await worker.evaluate(async tabId => {
       const frames = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => finalChunkCount });
       return frames.find(frame => frame.frameId === 0)?.result;
     }, started.job.tabId);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(writes, 2);
     assert.equal(trace.counters.slowChunks, 1);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
@@ -5427,13 +5432,14 @@ try {
         return original(name, ui, value);
       };
     } }), {tabId: started.job.tabId, delayMs});
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
     const counts = await worker.evaluate(async tabId => {
       const frames = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => slowContinue });
       return frames.find(frame => frame.frameId === 0)?.result;
     }, started.job.tabId);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(counts.lengths.reduce((total, length) => total + length, 0), largePrompt.length);
     assert.equal(counts.lengths[0], 1000);
     assert.deepEqual(counts.lengths.slice(1, 5), Array(4).fill(reduced));
@@ -5709,11 +5715,12 @@ try {
     const started = await start(page, { prompt: largePrompt, sendMethod: 'auto', intervalMinutes: 30 });
     await worker.evaluate(async tabId => chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => {
       const original = document.execCommand.bind(document);
-      globalThis.longRunningProbe = { chunks: 0 };
+      globalThis.longRunningProbe = { chunks: 0, delayed: 0 };
       document.execCommand = (name, ui, value) => {
         if (name === 'insertText') {
           longRunningProbe.chunks++;
           if (longRunningProbe.chunks <= 4) {
+            longRunningProbe.delayed++;
             const begin = performance.now();
             while (performance.now() - begin < 2100) {}
           }
@@ -5721,13 +5728,20 @@ try {
         return original(name, ui, value);
       };
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
     assert.deepEqual(observed.sentTexts, [largePrompt]);
     assert.equal(observed.submits, 1);
-    assert.equal(trace.counters.slowChunks, 4);
+    const injected = await worker.evaluate(async tabId => {
+      const frames = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => longRunningProbe });
+      return frames.find(frame => frame.frameId === 0)?.result;
+    }, started.job.tabId);
+    assert.equal(injected.delayed, 4, 'The fixture must delay all four insertions');
+    assert.equal(trace.reason, 'receipt-confirmed');
+    assert.equal(trace.counters.slowChunks, 4, 'All four delays must reach the terminal diagnostic');
   });
   await scenario('A verified slow complete draft adopts a page rewrite before one submission', async page => {
     const largePrompt = 'SYNTHETIC_REASSERT_SLOW_' + 'r'.repeat(3500);
@@ -5773,9 +5787,10 @@ try {
         return original(name, ui, value);
       };
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(result.job.enabled, true);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
     assert.equal(result.job.unknownCount, 0);
@@ -5927,9 +5942,10 @@ try {
         return original(name, ui, value);
       };
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
     assert.deepEqual(observed.sentTexts, [largePrompt]);
     assert.equal(trace.counters.chunkRestarts, 1);
@@ -5990,6 +6006,7 @@ try {
     const largePrompt = 'SYNTHETIC_SECTION_A_' + 'a'.repeat(1900) + '\n\n' + 'SYNTHETIC_SECTION_B_' + 'b'.repeat(1900) + '\n\n' + 'SYNTHETIC_SECTION_C_' + 'c'.repeat(1900);
     const expected = largePrompt;
     const started = await start(page, { prompt: largePrompt, sendMethod: 'button', intervalMinutes: 30 });
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
@@ -5997,7 +6014,7 @@ try {
     assert.equal(result.job.prompt, largePrompt);
     assert.equal(result.job.unknownCount, 0);
     assert.equal(started.job.prompt, largePrompt);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(trace.counters.insertedBlankSeparators, 0);
   });
   await scenario('A prepared editor adopts a later nonempty rewrite without changing its saved prompt', async page => {
@@ -6305,9 +6322,10 @@ try {
         },
       });
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
     assert.deepEqual(observed.sentTexts, [largePrompt]);
     assert.ok(trace.timings.serializationMs >= 300, 'Serialization cost must not disappear into unclassified elapsed time');
@@ -6336,13 +6354,14 @@ try {
         },
       });
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
     const visits = await worker.evaluate(async tabId => {
       const frames = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => prefixVisits });
       return frames.find(frame => frame.frameId === 0)?.result;
     }, started.job.tabId);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     assert.equal(result.job.sentCount, 1, result.job.statusText);
     assert.deepEqual(observed.sentTexts, [largePrompt]);
     console.log('SYNTHETIC PREFIX WORK ' + JSON.stringify({ visits, chunks: trace.counters.textChunks,
@@ -7204,13 +7223,14 @@ try {
         return reply;
       };
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const probe = await worker.evaluate(async tabId => {
       const frames = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => transientUnserializable });
       return frames.find(frame => frame.frameId === 0)?.result;
     }, started.job.tabId);
     const observed = await inspect(page);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     console.log('TRANSIENT UNSERIALIZABLE RESULT ' + JSON.stringify({ method, writes: probe.writes,
       invalidReads: probe.invalidReads, selections: probe.selections, restarts: trace.counters.chunkRestarts,
       submissions: observed.submits, exact: observed.sentTexts[0] === largePrompt }));
@@ -7392,13 +7412,14 @@ try {
         return addRange.call(this, range);
       };
     } }), started.job.tabId);
+    const beforeSend = await markSend(latestDelivery);
     const result = await call({ type: 'SEND_NOW' });
     const observed = await inspect(page);
     const probe = await worker.evaluate(async tabId => {
       const frames = await chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => postwriteTransient });
       return frames.find(frame => frame.frameId === 0)?.result;
     }, started.job.tabId);
-    const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
+    const trace = await readSentTrace(latestDelivery, beforeSend);
     console.log('POSTWRITE TRANSIENT RESULT ' + JSON.stringify({ method, writes: probe.writes, selections: probe.selections,
       invalidReads: probe.invalidReads, restarts: trace.counters.chunkRestarts, submissions: observed.submits,
       exact: observed.sentTexts[0] === largePrompt }));

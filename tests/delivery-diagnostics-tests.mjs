@@ -1,4 +1,5 @@
 import { evictionCounts } from '../delivery-diagnostics.js';
+import { markSend, readSentTrace } from './sent-trace.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeDeliveryDiagnostics, createDeliveryTrace, updateDeliveryTrace } from '../delivery-diagnostics.js';
@@ -645,4 +646,38 @@ test('pagePerf export keeps valid optional heapUsedMb and heapPeakMb and omits a
 
   const withCappedHeap = buildActivityExport({ now, pagePerf: { ...base, heapUsedMb: 9_999_999, heapPeakMb: 0 } });
   assert.deepEqual(withCappedHeap.pagePerf, { ...base, heapUsedMb: 1_000_000, heapPeakMb: 0 });
+});
+
+const frame = (sequence, state, slowChunks) => ({
+  sequence, state, startedAt: Date.now(), counters: { slowChunks },
+});
+
+test('ignore older deliveries and running snapshots even when the counter looks right', async () => {
+  const mark = await markSend(async () => frame(2, 'sent', 4));
+  const pending = [frame(2, 'sent', 4), { ...frame(3, 'sent', 4), startedAt: mark.earliest - 1 },
+    frame(4, 'running', 3), frame(4, 'running', 4), frame(4, 'sent', 4)];
+  const end = pending.at(-1);
+  assert.equal(await readSentTrace(async () => pending.shift(), mark), end);
+  assert.equal(pending.length, 0);
+});
+
+test('a wrong final count stays visible, even if a later send would match', async () => {
+  const mark = await markSend(async () => null);
+  const pending = [frame(1, 'running', 3), frame(1, 'sent', 3), frame(2, 'sent', 4)];
+  assert.equal((await readSentTrace(async () => pending.shift(), mark)).counters.slowChunks, 3);
+  assert.equal(pending.length, 1);
+});
+
+test('a second send cannot replace the pending one', async () => {
+  const pending = [frame(3, 'running', 3), frame(4, 'sent', 4)];
+  await assert.rejects(readSentTrace(async () => pending.shift(), { previous: 2, earliest: 0 }), /overtook/);
+});
+
+test('interruption, a lost update, and a read that never returns all fail', async () => {
+  const mark = {previous: 0, earliest: 0};
+  for (const state of ['cancelled', 'unknown', 'manual-sent', 'error', 'blocked', 'interrupted']) {
+    await assert.rejects(readSentTrace(async () => frame(1, state, 4), mark), /Unexpected terminal/);
+  }
+  await assert.rejects(readSentTrace(async () => frame(1, 'running', 4), mark, 20), /Missing terminal/);
+  await assert.rejects(readSentTrace(() => new Promise(() => {}), mark, 20), /Missing terminal/);
 });
