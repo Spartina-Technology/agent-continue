@@ -2,6 +2,7 @@
 // pages are intercepted synthetic fixtures; no signed-in browser or user file.
 import assert from 'node:assert/strict';
 import { assertTaskAlarms } from './assert-task-alarms.mjs';
+import { bounded, ownChromium, runStages, withCleanup } from './mv3-lifecycle.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +22,8 @@ const sentinel = 'MV3_SYNTHETIC_PROMPT\nContinue the local fixture only.';
 const checks = [];
 let context;
 let browser;
-let browserProcess;
+let owner;
+let launchNumber = 0;
 let welcomeChecked = false;
 const pass = name => { checks.push(name); console.log('PASS ' + name); };
 // Chromium exposes rich-text paragraph boundaries as double innerText line breaks.
@@ -122,12 +124,14 @@ function syntheticPdf(text) {
   for (const offset of offsets) output += String(offset).padStart(10, '0') + ' 00000 n \n';
   return Buffer.from(output + `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\nstartxref\n${xref}\n%%EOF\n`);
 }
-async function launch() {
+async function launch(stage) {
+  const number = ++launchNumber;
+  stage('launch=' + number + ' spawn');
   // Playwright's launch path enables focus emulation in its own CDP session.
   // Sending false from a second session cannot release that session's capture
   // handle, which keeps inactive tabs visible. The public noDefaults option
   // prevents this override at its source; normal browser visibility is retained.
-  browserProcess = spawn(chromePath || playwright.chromium.executablePath(), [
+  const child = spawn(chromePath || playwright.chromium.executablePath(), [
     '--no-sandbox', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--disable-component-extensions-with-background-pages',
     '--disable-default-apps', '--disable-dev-shm-usage', '--window-size=1200,1000',
@@ -135,18 +139,9 @@ async function launch() {
     `--user-data-dir=${profile}`, `--disable-extensions-except=${root}`, `--load-extension=${root}`,
     ...headed ? [] : ['--headless=new'], 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
-  const endpoint = await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Isolated Chrome startup timed out')), 15000);
-    let stderr = '';
-    browserProcess.stderr.on('data', chunk => {
-      stderr = (stderr + chunk).slice(-8000);
-      const match = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (match) { clearTimeout(timeout); resolve(match[1]); }
-    });
-    browserProcess.once('error', error => { clearTimeout(timeout); reject(error); });
-    browserProcess.once('exit', (code, signal) => { clearTimeout(timeout); reject(new Error(`Isolated Chrome exited (${signal ?? code}) before connecting`)); });
-  });
-  browser = await playwright.chromium.connectOverCDP(endpoint, { noDefaults: true });
+  owner = ownChromium(child, number);
+  browser = await owner.connect((endpoint, options) => playwright.chromium.connectOverCDP(endpoint, options), stage);
+  stage('launch=' + number + ' routing');
   const launched = browser.contexts()[0];
   await launched.route('https://**/*', async route => {
     const url = new URL(route.request().url());
@@ -157,13 +152,16 @@ async function launch() {
     if (url.hostname === 'unrelated-work.invalid') return route.fulfill({ status: 200, contentType: 'text/html', body: workFixture });
     return route.abort();
   });
+  stage('launch=' + number + ' worker');
   const worker = launched.serviceWorkers().find(item => item.url().endsWith('/background.js'))
     || await launched.waitForEvent('serviceworker', { predicate: item => item.url().endsWith('/background.js'), timeout: 15000 });
   const id = new URL(worker.url()).host;
+  stage('launch=' + number + ' control-page');
   const control = await newTestPage(launched);
   await control.goto(`chrome-extension://${id}/popup.html?view=full`);
   await control.waitForFunction(() => !document.querySelector('#check').disabled, null, { timeout: 15000 });
   if (!welcomeChecked) {
+    stage('launch=' + number + ' welcome');
     let welcome = null;
     const deadline = Date.now() + 8000;
     while (!welcome && Date.now() < deadline) {
@@ -202,44 +200,25 @@ async function newTestPage(browserContext) {
   return browserContext.newPage();
 }
 async function closeBrowser() {
-  const child = browserProcess;
-  if (!child) return;
-  if (!child.pid) { browserProcess = null; return; }
-  const exited = new Promise(resolve => {
-    if (child.exitCode !== null || child.signalCode !== null) resolve();
-    else child.once('exit', resolve);
-  });
-  // Browser.close acknowledges the request before the process has finished
-  // saving its profile. Do not interrupt that normal exit with an immediate
-  // SIGTERM: headed Chromium can then treat the next start as crash recovery.
-  const timeout = setTimeout(() => child.kill('SIGKILL'), 5000);
-  if (browser?.isConnected()) {
-    const session = await browser.newBrowserCDPSession();
-    await session.send('Browser.close').catch(() => {});
-    await browser.close().catch(() => {});
-  } else if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-  await exited; clearTimeout(timeout);
-  browser = null; browserProcess = null;
+  if (!owner) return;
+  await owner.close();
+  owner = browser = context = null;
 }
 const call = (page, message) => page.evaluate(message => chrome.runtime.sendMessage(message), message);
 const state = page => call(page, { type: 'GET_STATE' });
 const workerTab = (worker, url) => worker.evaluate(async url => (await chrome.tabs.query({})).find(tab => tab.url === url), url);
 async function recoveryDiagnostics(worker, control) {
   const current = await state(control);
-  const { tabId, url, targetIdentity, lastResult, statusText } = current.job || {};
-  const tabs = await worker.evaluate(async () => (await chrome.tabs.query({}))
-    .map(({ id, windowId, url, pendingUrl, status, active }) => ({ id, windowId, url, pendingUrl, status, active })));
-  const pages = await Promise.all(context.pages().filter(page => page.url().startsWith('https://chatgpt.com/')).map(page => page.evaluate(() => {
-    const last = [...document.querySelectorAll('article.message-row')].at(-1);
-    return { url: location.href, readyState: document.readyState, identity: last?.dataset.messageId?.split('~').slice(0, 2).join('~') || null };
-  })));
-  // This profile contains intercepted synthetic fixtures only. Never log a
-  // prompt, editor contents or chat message body even when a test fails.
-  return { browser: browser?.version(), job: { tabId, url, targetIdentity, lastResult, statusText }, tabs, pages };
+  const tabs = await worker.evaluate(async () => (await chrome.tabs.query({})).length);
+  const pages = context.pages().filter(page => page.url().startsWith('https://chatgpt.com/'));
+  const complete = await Promise.all(pages.map(page => page.evaluate(() => document.readyState === 'complete')));
+  return { tabs, pages: pages.length, complete: complete.filter(Boolean).length,
+    enabled: current.job?.enabled === true, bound: Number.isInteger(current.job?.tabId) };
 }
 
-try {
-  let session = await launch(); context = session.context;
+async function run(stage, diagnose) {
+  let session = await launch(stage); context = session.context;
+  stage('manifest-and-state');
   let { worker, control, id } = session;
   // CDP-attached default contexts do not opt into download events by default.
   // This browser/profile is disposable; never change a user's download policy.
@@ -253,6 +232,7 @@ try {
   assert.equal((await state(control)).ok, true, 'Full extension page must pass sender authorization.');
   pass('Real extension: manifest/service worker load and full-control-page runtime messages are authorized.');
 
+  stage('devices-and-setup');
   assert.ok(manifest.optional_permissions.includes('nativeMessaging'));
   assert.equal(manifest.permissions.includes('nativeMessaging'), false);
   // Navigation persists the existing draft; seed that ordinary saved state so
@@ -260,9 +240,10 @@ try {
   await worker.evaluate(config => chrome.storage.local.set({ config }), (await state(control)).config);
   const storedBeforeDevices = await worker.evaluate(() => chrome.storage.local.get(null));
   await control.locator('#tab-settings').click();
-  const openedConnect = context.waitForEvent('page', { timeout: 15000 });
-  await control.locator('#connectComputer').click();
-  const connectPage = await openedConnect;
+  const [connectPage] = await Promise.all([
+    context.waitForEvent('page', { timeout: 15000 }),
+    control.locator('#connectComputer').click(),
+  ]);
   await connectPage.waitForLoadState('domcontentloaded');
   assert.equal(connectPage.url(), `chrome-extension://${id}/connect.html`);
   await connectPage.close();
@@ -301,9 +282,11 @@ try {
   await devices.locator('#exportConsent').check();
   // noDefaults deliberately omits Playwright's download routing. Observe the
   // owned browser's native events and read the completed file, not UI feedback.
+  let cleanupDownload;
   const setupDownload = new Promise((resolve, reject) => {
     let guid;
     const cleanup = () => { clearTimeout(timeout); downloadPolicy.off('Browser.downloadWillBegin', began); downloadPolicy.off('Browser.downloadProgress', progressed); };
+    cleanupDownload = cleanup;
     const began = event => {
       if (event.suggestedFilename !== 'agent-continue-setup-request.json') return;
       guid = event.guid;
@@ -318,12 +301,18 @@ try {
     downloadPolicy.on('Browser.downloadWillBegin', began);
     downloadPolicy.on('Browser.downloadProgress', progressed);
   });
-  await devices.locator('#downloadSetup').click();
-  const exportedSetup = await setupDownload.catch(async error => {
-    console.error('Synthetic setup export diagnostic', { feedback: await devices.locator('#export-feedback').innerText(),
-      dialogOpen: await devices.locator('#setupReview').evaluate(element => element.open) });
+  let exportedSetup;
+  try {
+    [exportedSetup] = await Promise.all([setupDownload, devices.locator('#downloadSetup').click()]);
+  } catch (error) {
+    await diagnose('setup', async () => ({
+      feedbackVisible: await devices.locator('#export-feedback').isVisible(),
+      dialogOpen: await devices.locator('#setupReview').evaluate(element => element.open),
+    }));
     throw error;
-  });
+  } finally {
+    cleanupDownload();
+  }
   assert.deepEqual(JSON.parse(await fs.readFile(exportedSetup, 'utf8')), expectedSetup);
   await fs.unlink(exportedSetup);
   assert.equal(await devices.locator('#installation-status').innerText(), 'Not verified');
@@ -335,6 +324,7 @@ try {
   pass('Real MV3 Devices navigation loads under extension CSP; native access stays ungranted, Check requests no permission and changes no scheduler storage.');
   pass('Real MV3 setup handoff exports the actual extension identity through explicit review and consent, without native permission or scheduler changes; installation and chat grants stay unverified.');
 
+  stage('import-and-start');
   const dot = await newTestPage(context); await dot.goto('https://chatgpt.com/dots/home');
   const ordinary = await newTestPage(context); await ordinary.goto('https://chatgpt.com/c/mv3-fixture');
   const dotTab = await workerTab(worker, dot.url());
@@ -364,6 +354,7 @@ try {
   await assertTaskAlarms(worker, true);
   pass('Actual controls: local TXT import, no-send self-check and Start bind dot, create alarms and prevent discarding.');
 
+  stage('hidden-send');
   const work = await newTestPage(context); await work.goto('https://unrelated-work.invalid/'); await work.bringToFront();
   await work.locator('#work').focus();
   await work.locator('#work').evaluate(element => element.setSelectionRange(9, 17));
@@ -388,6 +379,7 @@ try {
   assert.equal(await dot.evaluate(() => fixture.focusCalls), 0);
   pass('Real hidden-tab Ctrl+Enter: one dot message confirmed without any Send click; foreground tab, text, selection and focus remain unchanged.');
 
+  stage('manual-pause');
   const paused = await call(control, { type: 'PAUSE' });
   assert.equal(paused.ok, true); assert.equal(paused.job.enabled, false);
   await assertTaskAlarms(worker, false);
@@ -395,6 +387,7 @@ try {
   assert.equal((await call(control, { type: 'SEND_NOW' })).ok, false);
   pass('Pause: actual alarms are removed, original autoDiscardable is restored and Send Now is rejected.');
 
+  stage('handback');
   const handback = await newTestPage(context);
   await handback.goto('https://chatgpt.com/dots/mv3-return-only');
   const handbackTab = await workerTab(worker, handback.url());
@@ -474,6 +467,7 @@ try {
   pass('Dot binds to a no-composer handback without clicking until the persisted opt-in; authorized document handback occurs once without a prompt send.');
 
   for (const [route, label] of [['dots', 'Dot'], ['c', 'ordinary ChatGPT']]) {
+  stage('prepared-payload-' + route);
   const priorityPage = await newTestPage(context);
   await priorityPage.goto(`https://chatgpt.com/${route}/mv3-priority`);
   const priorityTab = await workerTab(worker, priorityPage.url());
@@ -503,6 +497,7 @@ try {
   pass(`Real isolated-world ${label}: one page-restored prepared payload is adopted and confirmed without reinjection or a second method.`);
   }
 
+  stage('worker-clock');
   const clockPage = await newTestPage(context);
   await clockPage.goto('https://chatgpt.com/dots/mv3-clock');
   await clockPage.evaluate(() => { fixture.receiptDelayMs = 500; });
@@ -538,6 +533,7 @@ try {
   pass('Real isolated-world page timers clamped to 60 seconds: worker-clock send confirms one delayed receipt with no page timer calls.');
 
   for (const busy of [true, false]) {
+    stage(busy ? 'controlled-interrupt' : 'controlled-idle');
     const controlled = await newTestPage(context);
     await controlled.goto('https://chatgpt.com/dots/' + (busy ? 'mv3-interrupt' : 'mv3-controlled'));
     const controlledTab = await workerTab(worker, controlled.url());
@@ -572,6 +568,7 @@ try {
       : 'Real isolated-world editing: beforeinput updates the controlled page model and confirms one send without foreground focus changes.');
   }
 
+  stage('pdf-import');
   await control.bringToFront(); await control.locator('#tab-prompt').click();
   const pdfText = 'MV3_LOCAL_PDF_SYNTHETIC';
   const pageErrors = []; control.on('pageerror', error => pageErrors.push(error.message));
@@ -581,6 +578,7 @@ try {
   assert.deepEqual(pageErrors, []);
   pass('Real extension CSP: bundled PDF.js worker extracts a synthetic PDF locally without exposing its text in the UI.');
 
+  stage('ordinary-send');
   const ordinaryTab = await workerTab(worker, ordinary.url());
   const config = (await state(control)).config;
   const ordinaryStart = await call(control, { type: 'START', tabId: ordinaryTab.id, config: { ...config, prompt: 'MV3_STANDARD_SYNTHETIC' } });
@@ -590,6 +588,7 @@ try {
   assert.equal(await ordinary.evaluate(() => fixture.sentTexts[0]), 'MV3_STANDARD_SYNTHETIC');
   pass('Standard ChatGPT: exact target routing and actual isolated-world send also work with the ordinary composer fixture.');
 
+  stage('spa-navigation');
   const spaPage = await newTestPage(context);
   await spaPage.goto('https://chatgpt.com/');
   await spaPage.evaluate(() => history.pushState({}, '', '/dots/mv3-spa-push'));
@@ -626,6 +625,7 @@ try {
   pass('SPA navigation: history.pushState from root to Dot preserves sender verification for immediate autoAllow sends and observer auto-allow.');
 
   if (testRealDueAlarm) {
+    stage('real-due-alarm', 210000);
     assert.equal((await call(control, { type: 'PAUSE' })).ok, true);
     const duePage = await newTestPage(context);
     await duePage.goto('https://chatgpt.com/c/mv3-due-remount');
@@ -678,13 +678,16 @@ try {
     pass('Actual Chromium alarm refills an in-place remount, confirms one configured send, and pauses at the limit.');
   }
 
+  stage('save-active-task');
   const restartStart = await call(control, { type: 'START', tabId: dotTab.id, config: { ...config, prompt: sentinel } });
   assert.equal(restartStart.ok, true);
   const oldJobId = restartStart.job.id;
   const oldTabId = restartStart.job.tabId;
   // Closing the entire browser clears session storage, unlike worker suspension.
-  await closeBrowser(); context = null;
-  session = await launch(); context = session.context; worker = session.worker; control = session.control;
+  stage('launch=' + launchNumber + ' shutdown', 30000);
+  await closeBrowser();
+  session = await launch(stage); context = session.context; worker = session.worker; control = session.control;
+  stage('restore-active-task');
   assert.equal(session.id, id);
   let activeBeforePause;
   try {
@@ -695,9 +698,9 @@ try {
     // This scenario deliberately tests recovery while the original page is
     // closed. Chromium may restore its previous tabs during startup; close only
     // pages in this disposable test profile before establishing that precondition.
-    const startupTargets = await worker.evaluate(async url => (await chrome.tabs.query({})).filter(tab => tab.url === url || tab.pendingUrl === url)
-      .map(({ id, windowId, url, pendingUrl, status }) => ({ id, windowId, url, pendingUrl, status })), restored.job.url);
-    if (startupTargets.length) console.log('INFO Synthetic tabs restored by Chromium before the closed-target scenario: ' + JSON.stringify(startupTargets));
+    const startupTargets = await worker.evaluate(async url => (await chrome.tabs.query({}))
+      .filter(tab => tab.url === url || tab.pendingUrl === url).length, restored.job.url);
+    if (startupTargets) console.log('[mv3] restored synthetic targets=' + startupTargets);
     for (const page of context.pages()) if (page !== control) await page.close();
     assert.equal((await worker.evaluate(async url => (await chrome.tabs.query({})).filter(tab => tab.url === url || tab.pendingUrl === url).length, restored.job.url)), 0,
       'The original target must be closed before testing the missing-page recovery state');
@@ -729,6 +732,7 @@ try {
     assert.ok(resumedSend.job.tabId !== oldTabId || restored.job.tabId === null);
     pass('Real browser restart: persisted enabled job ignores stale tab ID, waits for its exact page and resumes without sending to another conversation.');
 
+    stage('route-change');
     // A client-side route change keeps old history and the composer mounted.
     await restoredDot.evaluate(() => history.replaceState(null, '', '/dots/mv3-unrelated'));
     await control.waitForFunction(async () => (await chrome.storage.session.get('job')).job?.tabId === null);
@@ -753,14 +757,16 @@ try {
     assert.equal((await call(control, { type: 'PAUSE' })).ok, true);
     pass('A live Dot route change with stale history does not inherit the task; the original normalized address can rebind.');
   } catch (error) {
-    try { console.error('Synthetic restart diagnostics: ' + JSON.stringify(await recoveryDiagnostics(worker, control))); }
-    catch { console.error('Synthetic restart diagnostics were unavailable.'); }
+    await diagnose('restart', () => recoveryDiagnostics(worker, control));
     throw error;
   }
+  stage('save-pause');
   const pausedBeforeReopen = (await state(control)).job;
   assert.equal(pausedBeforeReopen.enabled, false);
-  await closeBrowser(); context = null;
-  session = await launch(); context = session.context; worker = session.worker; control = session.control;
+  stage('launch=' + launchNumber + ' shutdown', 30000);
+  await closeBrowser();
+  session = await launch(stage); context = session.context; worker = session.worker; control = session.control;
+  stage('restore-pause');
   const afterReopen = (await state(control)).job;
   assert.equal(afterReopen.id, pausedBeforeReopen.id);
   assert.equal(afterReopen.enabled, false);
@@ -771,6 +777,7 @@ try {
   assert.equal((await call(control, { type: 'SEND_NOW' })).ok, false);
   pass('A full browser reopen preserves the manual scheduler pause, count and prompt without arming an alarm.');
 
+  stage('seed-pause-checkpoint');
   // Replay the exact durable checkpoint in the disposable profile, rather
   // than racing a real process kill between two browser storage requests.
   const checkpoint = await worker.evaluate(async job => {
@@ -780,8 +787,10 @@ try {
   assert.equal(checkpoint.resumeJob.enabled, true);
   assert.equal(checkpoint.resumeJob.runId, activeBeforePause.runId);
   assert.equal(checkpoint.mostRecentPausedRun, activeBeforePause.runId);
-  await closeBrowser(); context = null;
-  session = await launch(); context = session.context; worker = session.worker; control = session.control;
+  stage('launch=' + launchNumber + ' shutdown', 30000);
+  await closeBrowser();
+  session = await launch(stage); context = session.context; worker = session.worker; control = session.control;
+  stage('recover-pause');
   const recoveredPause = (await state(control)).job;
   assert.equal(recoveredPause.id, activeBeforePause.id);
   assert.equal(recoveredPause.sentCount, activeBeforePause.sentCount);
@@ -797,6 +806,7 @@ try {
   assert.equal((await call(control, { type: 'PAUSE' })).ok, true);
   pass('Chromium reopens a replayed Pause checkpoint without enabling stale recovery; explicit Resume still works.');
 
+  stage('long-history');
   const longDot = await newTestPage(context);
   await longDot.goto('https://chatgpt.com/dots/mv3-long-history');
   await longDot.evaluate(() => {
@@ -838,6 +848,7 @@ try {
   assert.equal((await call(control, { type: 'PAUSE' })).ok, true);
   pass('Hidden MV3 long-history Dot receives one full multiline turn and preserves its live diagnostic counters.');
 
+  stage('packaged-manifest');
   const packagedManifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
   if (packagedManifest.version_name?.includes(' Windows device preview (')) {
     assert.equal((await worker.evaluate(() => chrome.runtime.getManifest())).version_name, packagedManifest.version_name);
@@ -847,8 +858,15 @@ try {
     await support.close();
     pass('Packaged preview: Support reads back the loaded manifest fingerprint.');
   }
-  console.log(`\n${checks.length}/${checks.length} MV3 integration scenarios passed.`);
-} finally {
-  await closeBrowser();
-  await fs.rm(profile, { recursive: true, force: true });
 }
+
+await withCleanup(() => runStages(run), () => withCleanup(closeBrowser, async () => {
+  if (owner?.running()) {
+    console.warn('[mv3] profile retained because Chromium exit was not confirmed');
+    return;
+  }
+  console.log('[mv3] profile cleanup start');
+  await bounded('profile cleanup', 10000, () => fs.rm(profile, { recursive: true, force: true, maxRetries: 3 }));
+  console.log('[mv3] profile cleanup done');
+}));
+console.log(`\n${checks.length}/${checks.length} MV3 integration scenarios passed.`);
