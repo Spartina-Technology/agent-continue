@@ -1,6 +1,7 @@
 // Official ProseMirror packages, an actual MV3 extension, and a throwaway browser
 // profile. All prompts and messages are synthetic; every network route is local.
 import assert from 'node:assert/strict';
+import { assertTaskAlarms } from './assert-task-alarms.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -2817,7 +2818,7 @@ try {
     assert.deepEqual([observed.buttonClicks, observed.keyboardCommands, observed.submits], [1, 0, 1]);
     assert.deepEqual(observed.sentTexts, [expected]);
     assert.deepEqual(await page.locator('article.message-row.self .message-body').allTextContents(), [expected.replace(/\u00a0/g, ' ')]);
-    assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 1);
+    await assertTaskAlarms(worker, true);
   });
   await scenario('A replaced document after dispatch pauses an unknown MV3 submission without replay', async page => {
     await start(page, { sendMethod: 'button', intervalMinutes: 1 });
@@ -2838,7 +2839,7 @@ try {
     assert.equal(outcome.job.unknownCount, 1);
     assert.equal(outcome.job.nextAt, null);
     assert.equal((await call({ type: 'SEND_NOW' })).ok, false);
-    assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+    await assertTaskAlarms(worker, false);
     assert.equal((await inspect(page)).submits, 0);
   });
   await scenario('A mismatched new receipt pauses the actual MV3 task with a content-free diagnostic', async page => {
@@ -2871,7 +2872,7 @@ try {
     const observed = await inspect(page);
     assert.deepEqual([observed.buttonClicks, observed.keyboardCommands, observed.submits], [1, 0, 1]);
     assert.deepEqual(observed.sentTexts, [expected]);
-    assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+    await assertTaskAlarms(worker, false);
     const local = await worker.evaluate(() => chrome.storage.local.get(['logs', 'deliveryDiagnostics']));
     const exported = await control.evaluate(async local => {
       const { buildActivityExport } = await import(chrome.runtime.getURL('activity-export.js'));
@@ -2937,7 +2938,7 @@ try {
       assert.equal(state.job?.enabled ?? false, false);
       assert.equal(state.job?.phase === 'sending', false);
       assert.equal((await inspect(page)).submits, 0);
-      assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+      await assertTaskAlarms(worker, false);
     } finally { await control.reload(); }
   });
   await scenario('Pause in another real popup fences a Start waiting on local draft persistence', async page => {
@@ -2972,7 +2973,7 @@ try {
       assert.equal(state.job?.enabled ?? false, false, 'a cross-panel Pause must fence the delayed Start');
       assert.equal(state.job?.phase === 'sending', false);
       assert.equal((await inspect(page)).submits, 0);
-      assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+      await assertTaskAlarms(worker, false);
     } finally { await second.close(); await control.reload(); }
   });
   await scenario('A reserved Start interrupted by a real MV3 worker restart never activates afterward', async page => {
@@ -3030,7 +3031,7 @@ try {
       assert.equal(state.job?.enabled ?? false, false);
       assert.equal(state.job?.phase === 'sending', false);
       assert.equal((await inspect(page)).submits, 0);
-      assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+      await assertTaskAlarms(worker, false);
     } finally { await control.reload(); }
   });
   await scenario('A real popup START commits only its reserved prepared synthetic draft', async page => {
@@ -3052,7 +3053,7 @@ try {
     assert.equal(state.job?.tabId, tab.id);
     assert.equal(state.job?.prompt, 'MV3_SYNTHETIC_RESERVED_START_SUCCESS');
     assert.equal((await inspect(page)).submits, 0);
-    assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 1);
+    await assertTaskAlarms(worker, true);
   });
   await scenario('A real popup cancels a TXT download when its draft changes during the pause check', async page => {
     const text = 'MV3_SYNTHETIC_EXACT_DRAFT';
@@ -3138,7 +3139,7 @@ try {
     assert.equal(restored.job.lastResult ?? 'unknown', 'unknown');
     assert.deepEqual(restored.job.promptDelivery, reservation);
     assert.equal((await inspect(page)).submits, 0);
-    assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+    await assertTaskAlarms(worker, false);
     await session.detach();
   });
   await scenario('Long text avoids a page paste-to-attachment handler and sends as one message', async page => {
@@ -7916,7 +7917,7 @@ try {
       assert.equal(resumed.ok, false, 'An unacknowledged cancellation must survive worker restart and block Resume');
       assert.equal(after.job.enabled, false);
       assert.equal(after.job.sentCount, 0);
-      assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+      await assertTaskAlarms(worker, false);
       assert.deepEqual([observed.buttonClicks, observed.keyboardCommands, observed.submits], [0, 0, 0]);
       await worker.evaluate(async tabId => chrome.scripting.executeScript({ target: { tabId }, world: 'ISOLATED', func: () => globalThis.releaseRestartPause?.() }), started.job.tabId);
       await sending;
@@ -8094,7 +8095,7 @@ try {
       assert.equal(outcome.job.prompt, configured);
       assert.deepEqual(await page.locator('#history .message-row.self .message-body').allTextContents(), [stale]);
       assert.equal(commits.filter(entry => entry.phase === 'commit').length, 1);
-      assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+      await assertTaskAlarms(worker, false);
       const trace = (await worker.evaluate(async () => (await chrome.storage.local.get('deliveryDiagnostics')).deliveryDiagnostics))?.at(-1);
       assert.equal(trace.state, 'unknown');
       assert.equal(trace.reason, 'receipt-mismatch');

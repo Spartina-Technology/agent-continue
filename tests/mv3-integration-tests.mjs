@@ -1,6 +1,7 @@
 // Real MV3 extension APIs in an isolated throwaway Chromium profile. All chat
 // pages are intercepted synthetic fixtures; no signed-in browser or user file.
 import assert from 'node:assert/strict';
+import { assertTaskAlarms } from './assert-task-alarms.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -360,7 +361,7 @@ try {
   assert.equal(started.job.sendMethod, 'ctrl-enter');
   assert.equal(started.job.maxSends, 0); assert.deepEqual(started.job.stopMarkers, []);
   assert.equal((await workerTab(worker, dot.url())).autoDiscardable, false);
-  assert.ok((await worker.evaluate(() => chrome.alarms.getAll())).length > 0);
+  await assertTaskAlarms(worker, true);
   pass('Actual controls: local TXT import, no-send self-check and Start bind dot, create alarms and prevent discarding.');
 
   const work = await newTestPage(context); await work.goto('https://unrelated-work.invalid/'); await work.bringToFront();
@@ -389,7 +390,7 @@ try {
 
   const paused = await call(control, { type: 'PAUSE' });
   assert.equal(paused.ok, true); assert.equal(paused.job.enabled, false);
-  assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+  await assertTaskAlarms(worker, false);
   assert.equal((await workerTab(worker, dot.url())).autoDiscardable, originalDiscard);
   assert.equal((await call(control, { type: 'SEND_NOW' })).ok, false);
   pass('Pause: actual alarms are removed, original autoDiscardable is restored and Send Now is rejected.');
@@ -671,7 +672,7 @@ try {
     assert.deepEqual(await duePage.evaluate(() => ({
       remounts: fixture.remounts, clicks: fixture.sendClicks, texts: fixture.sentTexts,
     })), { remounts: 1, clicks: 1, texts: [duePrompt] });
-    assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+    await assertTaskAlarms(worker, false);
     assert.equal((await call(control, { type: 'SEND_NOW' })).ok, false);
     await duePage.close();
     pass('Actual Chromium alarm refills an in-place remount, confirms one configured send, and pauses at the limit.');
@@ -766,7 +767,7 @@ try {
   assert.equal(afterReopen.nextAt, null);
   assert.equal(afterReopen.sentCount, pausedBeforeReopen.sentCount);
   assert.equal(afterReopen.prompt, pausedBeforeReopen.prompt);
-  assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+  await assertTaskAlarms(worker, false);
   assert.equal((await call(control, { type: 'SEND_NOW' })).ok, false);
   pass('A full browser reopen preserves the manual scheduler pause, count and prompt without arming an alarm.');
 
@@ -787,7 +788,7 @@ try {
   assert.match(recoveredPause.statusText, /last pause was restored|已恢复上次的暂停操作/i);
   assert.equal(recoveredPause.enabled, false);
   assert.equal(recoveredPause.nextAt, null);
-  assert.equal((await worker.evaluate(() => chrome.alarms.getAll())).length, 0);
+  await assertTaskAlarms(worker, false);
   assert.equal((await call(control, { type: 'SEND_NOW' })).ok, false);
   const explicitResume = await call(control, { type: 'RESUME' });
   assert.equal(explicitResume.ok, true);
