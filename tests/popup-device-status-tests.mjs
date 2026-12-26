@@ -140,6 +140,13 @@ function popupBridgeFixture(acBridgeHealth) {
   const end = popup.indexOf('function paint(', start);
   assert.ok(start >= 0 && end > start, 'popup bridge rendering slice not found');
 
+  // Refreshes clear stale telemetry, then render it again for a fresh reply.
+  // The two renderers live outside the bridge slice. Use their real
+  // missing-card paths so a renamed or missing dependency fails here.
+  const healthStart = popup.indexOf('function renderHostPressurePill()');
+  const healthEnd = popup.indexOf('async function refreshTelemetrySummary()', healthStart);
+  assert.ok(healthStart > end && healthEnd > healthStart, 'memory renderer not found');
+
   const classes = new Set();
   const button = id => ({
     id, textContent: '',
@@ -169,6 +176,7 @@ function popupBridgeFixture(acBridgeHealth) {
   const context = createContext({
     $: id => nodes[id] ?? null,
     reportedBridgeVersion,
+    cachedBridgeHealth: null, bridgeHealthRevision: 0,
     t: (key, ...values) => Array.isArray(key) ? String.raw({ raw: key }, ...values) : key,
     chrome: {
       storage: { local: { get: async () => ({ acExtToken: 'fixture', acBridgeHealth }) } },
@@ -184,6 +192,8 @@ function popupBridgeFixture(acBridgeHealth) {
       return responses.shift();
     },
   });
+  runInContext(popup.slice(healthStart, healthEnd), context,
+    { filename: 'popup.js', lineOffset: popup.slice(0, healthStart).split('\n').length - 1 });
   const refresh = runInContext(popup.slice(start, end) + '\nrefreshBridgeSummaryAndLogs', context,
     { filename: 'popup.js', lineOffset: popup.slice(0, start).split('\n').length - 1 });
 
@@ -266,6 +276,17 @@ for (const source of ['root', 'security', 'capabilities', 'L6_revocation']) {
     ui.assertNotReady();
   });
 }
+
+test('popup clears the last successful logs when the next bridge request fails', async () => {
+  const ui = popupBridgeFixture();
+  const response = openaiLogs();
+  await ui.render(response);
+  const logs = () => runInContext('lastBridgeLogsData', ui.context);
+  assert.equal(logs(), await response.json());
+  await ui.render({ ok: false, status: 503 });
+  assert.equal(logs(), null);
+  ui.assertNotReady();
+});
 
 test('popup does not claim cached bridge success after a 503', async () => {
   const ui = popupBridgeFixture({ state: 'ok', activeTools: 18 });
