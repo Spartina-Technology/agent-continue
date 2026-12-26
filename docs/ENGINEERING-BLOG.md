@@ -1,6 +1,6 @@
 # How Agent Continue v6.3.0 schedules chats and checks local access
 
-**Language:** **English** · [简体中文](ENGINEERING-BLOG.zh-CN.md) · [Interactive Web Edition](https://1235357.github.io/agent-continue-blog.html) · [Project README](../README.md) · [L1–L6 Troubleshooting](TROUBLESHOOTING.md)
+**Language:** **English** · [简体中文](ENGINEERING-BLOG.zh-CN.md) · [Interactive Web Edition](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html) · [Project README](../README.md) · [L1–L6 Troubleshooting](TROUBLESHOOTING.md)
 
 ---
 
@@ -187,4 +187,4 @@ Beyond Layer-2 tool approvals, long autonomous coding sessions often stall on mu
 
 ---
 
-*Explore next: [Architecture Diagram Source (Draw.io)](figures/agent-continue-architecture.drawio) · [Transport & Recovery Diagram Source (Draw.io)](figures/agent-continue-transport-recovery.drawio) · [L1–L6 Self-Test Source (Draw.io)](figures/agent-continue-l1-l6-selftest.drawio) · [Multi-Assistant Guide](ASSISTANTS.md) · [Windows Bridge Reference](../bridge/README.md) · [Interactive Web Edition](https://1235357.github.io/agent-continue-blog.html)*
+*Explore next: [Architecture Diagram Source (Draw.io)](figures/agent-continue-architecture.drawio) · [Transport & Recovery Diagram Source (Draw.io)](figures/agent-continue-transport-recovery.drawio) · [L1–L6 Self-Test Source (Draw.io)](figures/agent-continue-l1-l6-selftest.drawio) · [Multi-Assistant Guide](ASSISTANTS.md) · [Windows Bridge Reference](../bridge/README.md) · [Interactive Web Edition](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html)*

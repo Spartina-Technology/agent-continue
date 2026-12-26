@@ -1,6 +1,6 @@
 # Agent Continue v6.3.0 如何调度多个对话并验证本机访问
 
-**语言版本：** [English](ENGINEERING-BLOG.md) · **简体中文** · [网页交互版](https://1235357.github.io/agent-continue-blog.html) · [项目主页 README](../README.zh-CN.md) · [L1–L6 排障矩阵](TROUBLESHOOTING.md)
+**语言版本：** [English](ENGINEERING-BLOG.md) · **简体中文** · [网页交互版](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html) · [项目主页 README](../README.zh-CN.md) · [L1–L6 排障矩阵](TROUBLESHOOTING.md)
 
 ---
 
@@ -183,4 +183,4 @@ Agent Continue v5.13.0 在五个核心演进阶段之上进一步收束 `L1–L6
 
 ---
 
-*延伸阅读：[架构总览可编辑图源 (Draw.io)](figures/agent-continue-architecture.drawio) · [传输与恢复可编辑图源 (Draw.io)](figures/agent-continue-transport-recovery.drawio) · [L1–L6 自检闭环图源 (Draw.io)](figures/agent-continue-l1-l6-selftest.drawio) · [多助手接入矩阵](ASSISTANTS.md) · [Windows 守护桥参考](../bridge/README.md) · [网页交互版博客](https://1235357.github.io/agent-continue-blog.html)*
+*延伸阅读：[架构总览可编辑图源 (Draw.io)](figures/agent-continue-architecture.drawio) · [传输与恢复可编辑图源 (Draw.io)](figures/agent-continue-transport-recovery.drawio) · [L1–L6 自检闭环图源 (Draw.io)](figures/agent-continue-l1-l6-selftest.drawio) · [多助手接入矩阵](ASSISTANTS.md) · [Windows 守护桥参考](../bridge/README.md) · [网页交互版博客](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html)*

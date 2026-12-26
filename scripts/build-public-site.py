@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/Spartina-Technology/agent-continue"
 PORTFOLIO = "https://1235357.github.io/"
 PORTFOLIO_SHOWCASE = "https://1235357.github.io/projects/agent-continue.html"
+DIAGRAM = PORTFOLIO + "figures/agent-continue-architecture"
 UNIVERSE = "https://1235357.github.io/#universe"
 ENGINEERING_NOTES_INDEX = "https://1235357.github.io/agent-delivery-handbook/notes/"
 AGENT_CONTINUE_NOTE = "https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html"
@@ -28,6 +29,7 @@ UPDATED_DATE_RE = re.compile(r"\bUpdated:\s*(\d{4}-\d{2}-\d{2})\b")
 
 EXACT_ALLOWED_HREFS = frozenset({
     REPOSITORY,
+    f"{REPOSITORY}/releases/latest",
     f"{REPOSITORY}/issues",
     f"{REPOSITORY}/issues/new/choose",
     PORTFOLIO,
@@ -44,338 +46,131 @@ EXACT_ALLOWED_HREFS = frozenset({
 STYLE = """
 :root {
   color-scheme: light;
-  --grey-1: #fbfaf8;
+  --sheet: #fbfaf8;
   --paper: #fffefa;
-  --paper-2: #f5f4f1;
-  --ink: #181715;
-  --body: #2b2926;
-  --secondary: #585653;
-  --line: #c7c4c0;
-  --line-subtle: #d8d6d2;
-  --line-strong: #aba9a4;
-  --accent: #002fa7;
-  --accent-deep: #001f75;
-  --accent-soft: #ebf0fc;
-  --ok: #155e4a;
-  --ok-soft: #edf6f3;
-  --coral: #9e3b28;
+  --ink: #1b1a18;
+  --body: #33312d;
+  --muted: #56534e;
+  --line: #d4d0c8;
+  --blue: #002fa7;
+  --tint: #eef2fc;
+  --serif: 'Newsreader', Georgia, 'Times New Roman', serif;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  color: var(--ink);
-  background: var(--grey-1);
-  font: 1rem/1.68 system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  -webkit-font-smoothing: antialiased;
+  background: var(--sheet);
+  color: var(--body);
+  font: 1.05rem/1.65 system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  overflow-wrap: anywhere;
 }
-.site-header {
-  width: 100%;
-  background: var(--grey-1);
-  border-bottom: 1px solid var(--line);
+a { color: var(--blue); text-underline-offset: .21em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+[id] { scroll-margin-block-start: 1rem; }
+:where(h1,h2,h3):target { text-decoration: underline; text-decoration-color: #8ba5ec; text-underline-offset: .16em; }
+.skip-link { position: absolute; inset: .6rem auto auto .6rem; z-index: 1; padding: .65rem 1rem; background: var(--paper); }
+.skip-link:not(:focus) { clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.site-header { border-bottom: 1px solid var(--line); }
+.header-inner, main, .page-footer {
+  width: min(70rem, 100% - 2 * clamp(1.1rem, 5vw, 4rem));
+  margin-inline: auto;
 }
-.header-inner {
-  max-width: 100rem;
-  min-height: 3.9rem;
-  margin: 0 auto;
-  padding: 0.52rem clamp(0.9rem, 2.4vw, 3rem);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem 1.25rem;
+.header-inner, .header-inner nav, .page-footer, .actions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .25rem clamp(1rem, 2vw, 1.5rem);
 }
-.brand-signature {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem;
-  font: 560 clamp(1.08rem, 1.45vw, 1.32rem)/1.18 'Newsreader', Georgia, 'Times New Roman', serif;
-  letter-spacing: -0.035em;
-  color: var(--ink);
+.header-inner { justify-content: space-between; padding-block: .55rem; }
+.header-inner a, .actions a, .page-footer a, .index a {
+  display: inline-flex; align-items: center; min-height: 44px; max-width: 100%;
+  font-size: .97rem; line-height: 1.4; font-weight: 550;
 }
-.brand-signature a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  color: var(--ink);
-  text-decoration: none;
-  font-weight: 560;
-}
-.brand-signature a:hover {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 0.21em;
-}
-.brand-sep {
-  color: var(--line-strong);
-  font-weight: 400;
-  user-select: none;
-}
-.site-header nav {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.2rem clamp(0.65rem, 1.45vw, 1.5rem);
-}
-.site-header nav a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font-size: 0.94rem;
-  font-weight: 530;
-  white-space: nowrap;
-  color: var(--secondary);
-  text-decoration: none;
-}
-.site-header nav a:hover {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 0.21em;
-}
-.site-header nav a[aria-current="page"] {
-  color: var(--accent);
-  font-weight: 600;
-}
-.site-header nav a:last-child {
-  color: var(--accent);
-  font-weight: 560;
-}
-main {
-  position: relative;
-  overflow: hidden;
-  max-width: 60rem;
-  margin: 2rem auto;
-  padding: 2.25rem 2rem 3rem;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 1px 4px rgba(24, 23, 21, 0.04);
-}
-.eyebrow {
-  display: inline-block;
-  max-width: 100%;
-  margin-top: 0.25rem;
-  padding: 0.2rem 0.65rem;
-  border-radius: 3px;
-  background: var(--accent-soft);
-  border: 1px solid var(--line);
-  font: 600 0.75rem/1.4 ui-monospace, Consolas, monospace;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  color: var(--accent);
-}
-h1 {
-  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
-  font-size: clamp(1.95rem, 3.2vw, 2.45rem);
-  font-weight: 560;
-  line-height: 1.16;
-  margin: 0.85rem 0 0.65rem;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-  text-wrap: balance;
-}
-h1 em.brush-accent {
-  font-style: italic;
-  font-weight: 445;
-  color: var(--blue, var(--accent, #002fa7));
-  position: relative;
-  display: inline-block;
-  white-space: nowrap;
-}
-h1 em.brush-accent svg {
-  position: absolute;
-  left: -0.02em;
-  bottom: -0.19em;
-  width: 103%;
-  height: 0.18em;
-  overflow: visible;
-  pointer-events: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2.55;
-  stroke-linecap: round;
-}
-h2 {
-  font-size: 1.15rem;
-  margin: 0 0 0.75rem;
-  color: var(--ink);
-  text-wrap: balance;
-}
-.card h2 {
-  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
-  font-size: 1.32rem;
-  font-weight: 580;
-  line-height: 1.24;
-  letter-spacing: -0.014em;
-}
-p { color: var(--body); margin: 0.75rem 0; }
-.meta {
-  font-size: 0.9rem;
-  color: var(--secondary);
-  margin: 0 0 0.25rem;
-}
-a { color: var(--accent); text-underline-offset: 0.2em; overflow-wrap: anywhere; font-weight: 600; }
-a:hover { color: var(--ok); }
-a:focus-visible { outline: 2px solid var(--ok); outline-offset: 3px; }
-ul, ol { padding-left: 1.35rem; margin: 0.75rem 0 0.9rem; }
-li { margin: 0.45rem 0; color: var(--body); }
+.header-inner a { color: var(--ink); text-decoration: none; }
+.header-inner a[aria-current], .header-inner a:hover, .index a:hover { color: var(--blue); text-decoration: underline; }
+.header-inner .brand { font: 600 1.3rem/1.2 var(--serif); letter-spacing: -.025em; }
+h1, h2, h3, strong, dt { color: var(--ink); }
+h1, h2 { font-family: var(--serif); text-wrap: balance; }
+h1 { margin: .55rem 0 1.15rem; font-size: clamp(2.45rem, 6.1vw, 4.8rem); font-weight: 500; line-height: 1.02; letter-spacing: -.04em; }
+.brush-accent { color: var(--blue); position: relative; display: inline-block; }
+.brush-underline { position: absolute; inset: auto auto -.12em 0; width: 100%; height: .14em; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+h2 { margin: 0 0 .75rem; font-size: clamp(1.65rem, 3vw, 2.18rem); font-weight: 550; line-height: 1.16; letter-spacing: -.022em; }
+h3 { margin: 0; font-size: 1.12rem; line-height: 1.4; }
+p { margin: .7rem 0; }
+ul, ol { padding-left: 1.4rem; }
+li { padding-left: .18rem; margin-block: .5rem; }
+li::marker { color: var(--blue); font-weight: 600; }
 code {
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  font-size: 0.86em;
-  padding: 0.08em 0.3em;
-  border-radius: 3px;
-  background: var(--paper-2);
-  border: 1px solid var(--line-subtle);
-  color: var(--ink);
-  overflow-wrap: anywhere;
+  font: .9em/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  background: #f0eee9; color: var(--ink); border-radius: .18rem; padding: .08em .27em;
 }
-strong { color: var(--ink); font-weight: 600; }
-.card {
-  background: var(--paper-2);
-  border: 1px solid var(--line);
-  border-top: 3px solid var(--accent);
-  border-radius: 6px;
-  box-shadow: 0 1px 2px rgba(18, 20, 23, 0.04), 0 6px 18px rgba(18, 20, 23, 0.025);
-  padding: 1.15rem 1.35rem;
-  margin-top: 1.35rem;
+.intro {
+  display: grid; grid-template-columns: minmax(0, 2.3fr) minmax(15rem, 1fr);
+  align-items: start; gap: clamp(2rem, 5vw, 5rem); padding-block: clamp(2rem, 5vw, 4.65rem);
 }
-.guarantees-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.8rem 1rem;
-  margin-top: 0.85rem;
+.version { margin: 0; font-size: .95rem; color: var(--muted); }
+.lead { max-width: 54ch; font-size: clamp(1.12rem, 1.7vw, 1.3rem); line-height: 1.55; }
+.actions { margin-top: 1.1rem; }
+.actions .primary { padding: .7rem 1.1rem; background: var(--blue); color: white; border-radius: .28rem; text-decoration: none; }
+.actions .primary:hover { text-decoration: underline; }
+.index { padding-left: 1.4rem; border-left: 2px solid var(--blue); }
+.index h2 { font-size: 1.32rem; margin-bottom: .45rem; }
+.index a { display: flex; color: var(--blue); text-decoration: none; padding-block: .3rem; }
+.index a::before { content: ""; margin-right: .7rem; width: .42rem; height: .42rem; flex: none; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
+.guide, .policy-doc { max-width: 52rem; margin-inline: auto; }
+.guide > section, .policy-doc h2 { border-top: 1px solid var(--line); padding-top: clamp(1.6rem, 3vw, 2.5rem); }
+.guide > section { padding-bottom: clamp(1.6rem, 3vw, 2.5rem); }
+.guide > section:last-child { padding-bottom: 0; }
+.guide > section > :last-child, .comparison p { margin-bottom: 0; }
+.comparison, .guarantees {
+  display: grid; gap: 1rem 2rem; grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block: 1.4rem; padding: clamp(1rem, 2.3vw, 1.6rem); background: var(--tint);
 }
-.guarantee-item {
-  background: var(--paper);
-  border: 1px solid var(--line-subtle);
-  border-radius: 5px;
-  padding: 0.8rem 0.95rem;
+.comparison p, .guarantees p { font-size: 1rem; line-height: 1.58; margin: .45rem 0 0; }
+.comparison code, .guarantees code { background: var(--paper); }
+.checks { margin-block: 1.2rem; }
+.checks div { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .3rem 1rem; padding-block: .85rem; border-block-start: 1px solid var(--line); }
+.checks div:last-child { border-block-end: 1px solid var(--line); }
+dt, summary { font-weight: 650; }
+dd { margin: 0; }
+details { margin: 1rem 0; padding: .35rem 1.1rem; border: 1px solid var(--line); background: var(--paper); }
+summary { color: var(--blue); min-height: 44px; cursor: pointer; padding-block: .48rem; }
+summary:hover { text-decoration: underline; text-underline-offset: .21em; }
+details[open] { padding-bottom: .65rem; }
+.policy-doc { margin-top: 2rem; }
+.policy-doc h2 { margin-top: 2rem; }
+.policy-doc h3 { margin-top: 1.25rem; }
+.table-wrap { margin-block: 1.25rem; }
+table { width: 100%; border-collapse: collapse; font-size: .98rem; line-height: 1.55; }
+th, td { padding: .85rem 1rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font-weight: 600; color: var(--ink); }
+thead th { background: var(--tint); }
+tbody th { width: 30%; }
+.page-footer { gap: .3rem 1.35rem; border-top: 1px solid var(--line); padding: 1.1rem 0 2rem; margin-top: 3rem; }
+.page-footer a { color: var(--muted); }
+.page-footer a:first-child { color: var(--blue); margin-right: auto; }
+@media (max-width: 51rem) {
+  .intro { grid-template-columns: minmax(0, 1fr); gap: 1.6rem; }
+  .index { padding-left: 1rem; }
+  .index-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: 0 .9rem; }
+  .header-inner { gap: 0 1rem; }
 }
-.guarantee-title {
-  font-size: 0.92rem;
-  font-weight: 700;
-  color: var(--ink);
-  margin: 0 0 0.28rem;
+@media (max-width: 40rem) {
+  body { font-size: 1rem; }
+  .header-inner nav { gap: .1rem 1rem; }
+  .header-inner a, .actions a, .index a, .page-footer a { font-size: .95rem; }
+  .comparison, .guarantees, .checks div { grid-template-columns: minmax(0, 1fr); }
+  .comparison > div + div, .guarantees > div + div { border-top: 1px solid #c5cfe9; padding-top: 1rem; }
+  .table-wrap :is(table, tbody, tr, th, td) { display: block; width: 100%; }
+  thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  tbody th { padding: .7rem .85rem; background: var(--tint); border: 0; }
+  tbody td { padding: .7rem .85rem 1.1rem; border: 0; }
 }
-.guarantee-desc {
-  font-size: 0.88rem;
-  line-height: 1.55;
-  color: var(--body);
-  margin: 0;
-}
-.policy-doc {
-  margin-top: 1.5rem;
-}
-.policy-doc h2 {
-  font-family: 'Newsreader', Georgia, 'Times New Roman', serif;
-  font-size: 1.35rem;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.01em;
-  margin: 2rem 0 0.7rem;
-  padding-top: 1.25rem;
-  border-top: 1px solid var(--line-subtle);
-  color: var(--ink);
-}
-.policy-doc h3 {
-  font-size: 1.05rem;
-  font-weight: 600;
-  margin: 1.25rem 0 0.5rem;
-  color: var(--ink);
-}
-.table-wrap {
-  margin: 1rem 0 1.25rem;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--paper);
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.92rem;
-  line-height: 1.55;
-}
-th, td {
-  text-align: left;
-  vertical-align: top;
-  padding: 0.7rem 0.9rem;
-  border-bottom: 1px solid var(--line-subtle);
-  color: var(--body);
-  overflow-wrap: anywhere;
-}
-thead th {
-  background: var(--paper-2);
-  color: var(--ink);
-  font-weight: 600;
-  font-size: 0.85rem;
-  letter-spacing: 0.01em;
-  border-bottom: 1px solid var(--line);
-}
-tbody tr:last-child td { border-bottom: none; }
-tbody td:first-child { width: 30%; font-weight: 600; color: var(--ink); }
-details.release-notes {
-  margin-top: 2rem;
-  background: var(--paper-2);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.9rem 1.15rem;
-}
-details.release-notes summary {
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 0.95rem;
-  color: var(--ink);
-}
-details.release-notes summary:hover { color: var(--accent); }
-details.release-notes[open] summary {
-  margin-bottom: 0.8rem;
-  padding-bottom: 0.65rem;
-  border-bottom: 1px solid var(--line);
-}
-details.release-notes p {
-  font-size: 0.89rem;
-  line-height: 1.62;
-  margin: 0.55rem 0 0;
-}
-details.release-notes code {
-  background: var(--paper);
-  border-color: var(--line);
-}
-.notes-lead {
-  color: var(--secondary);
-}
-.page-footer {
-  margin-top: 2rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--line-subtle);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem 1rem;
-  font-size: 0.84rem;
-  color: var(--secondary);
-}
-.page-footer a {
-  color: var(--secondary);
-  font-weight: 500;
-  text-decoration: none;
-}
-.page-footer a:hover {
-  color: var(--accent);
-  text-decoration: underline;
-}
-@media (max-width: 640px) {
-  .header-inner { min-height: 3.5rem; padding: 0.38rem 0.85rem; gap: 0.15rem 0.6rem; }
-  .brand-signature { font-size: clamp(0.98rem, 4.1vw, 1.12rem); }
-  .brand-signature a { min-height: 40px; }
-  .site-header nav { gap: 0.1rem 0.85rem; }
-  .site-header nav a { font-size: 0.86rem; min-height: 40px; }
-  main { margin: 0.85rem; padding: 1.5rem 1.15rem 2rem; }
-  .eyebrow { font-size: 0.68rem; letter-spacing: 0.04em; padding: 0.18rem 0.5rem; }
-  .guarantees-grid { grid-template-columns: 1fr; }
-  th, td { padding: 0.55rem 0.65rem; font-size: 0.86rem; }
-  tbody td:first-child { width: auto; }
+@media print {
+  .skip-link, .site-header, .index, .page-footer { display: none; }
+  .intro { display: block; padding: 0; }
+  main { width: 100%; }
+  a { color: inherit; }
+  h1, h2, h3, th { break-after: avoid; }
+  details > * { display: block; }
 }
 """
 
@@ -521,15 +316,17 @@ def render_markdown_blocks(lines: list[str], *, root: Path = ROOT) -> str:
             while i < n and lines[i].strip().startswith("|"):
                 rows.append(_split_table_row(lines[i]))
                 i += 1
-            head_html = "".join(f"<th>{render_inline(cell, root=root)}</th>" for cell in headers)
+            head_html = "".join(f'<th scope="col" role="columnheader">{render_inline(cell, root=root)}</th>' for cell in headers)
             body_rows = []
             for row in rows:
-                cells = "".join(f"<td>{render_inline(cell, root=root)}</td>" for cell in row)
-                body_rows.append(f"<tr>{cells}</tr>")
+                cells = [render_inline(cell, root=root) for cell in row]
+                row_title = f'<th scope="row" role="rowheader">{cells[0]}</th>'
+                values = "".join(f'<td role="cell">{cell}</td>' for cell in cells[1:])
+                body_rows.append(f'<tr role="row">{row_title}{values}</tr>')
             blocks.append(
-                '<div class="table-wrap"><table>'
-                f"<thead><tr>{head_html}</tr></thead>"
-                f"<tbody>{''.join(body_rows)}</tbody>"
+                '<div class="table-wrap"><table role="table">'
+                f'<thead role="rowgroup"><tr role="row">{head_html}</tr></thead>'
+                f"""<tbody role="rowgroup">{''.join(body_rows)}</tbody>"""
                 "</table></div>"
             )
             continue
@@ -621,115 +418,236 @@ def render_page(title: str, content: str, active_page: str = "index.html") -> st
 <style>{STYLE}</style>
 </head>
 <body>
-<header class="site-header"><div class="header-inner"><div class="brand-signature"><a href="{PORTFOLIO}">Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a></div><nav aria-label="Documentation"><a href="index.html"{home_current}>Home</a><a href="privacy.html"{privacy_current}>Privacy</a><a href="{PORTFOLIO_SHOWCASE}">← Case Study</a><a href="{AGENT_CONTINUE_NOTE}">Engineering Notes ↗</a><a href="{UNIVERSE}">3D Universe ↗</a><a href="{PORTFOLIO}">Portfolio →</a></nav></div></header>
-<main>
+<a class="skip-link" href="#main-content">Skip to content</a>
+<header class="site-header">
+<div class="header-inner">
+<a class="brand" href="{REPOSITORY}">Spartina Technology</a>
+<nav aria-label="Documentation">
+<a href="index.html"{home_current}>Agent Continue</a>
+<a href="privacy.html"{privacy_current}>Privacy</a>
+<a href="{PORTFOLIO_SHOWCASE}">Project case</a>
+</nav>
+</div>
+</header>
+<main id="main-content" tabindex="-1">
 {content}
 </main>
+<footer class="page-footer" aria-label="Related links">
+<a href="#main-content">Back to top</a>
+<a href="{AGENT_CONTINUE_NOTE}">How the six checks work</a>
+<a href="{ENGINEERING_NOTES_INDEX}">Engineering notes</a>
+<a href="{UNIVERSE}">Project map</a>
+<a href="{PORTFOLIO}">Zhentong Ye’s portfolio</a>
+</footer>
 </body>
 </html>
 """
 
 
+BRUSH = '<svg class="brush-underline" viewBox="0 0 290 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15Q131 -4 286 7 M46 16Q185 2 264 11"/></svg>'
+
+
 def render_index(version: str | None = None) -> str:
     release_version = version or load_release_version()
-    return render_page("Agent Continue", f"""<span class="eyebrow">OPEN-SOURCE BRIDGE · V{escape(release_version)}</span>
-<h1>Agent Continue: schedule &amp; bridge <em class="brush-accent">AI agents.<svg class="brush-underline" viewBox="0 0 290 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15Q131 -4 286 7 M46 16Q185 2 264 11"/></svg></em></h1>
-<p>Schedule prompts in ChatGPT (including OpenAI Your Dot), Gemini and Claude. The extension can bind up to eight chat tabs in one browser profile. Install the optional Windows Bridge if your assistant also needs access to local tools or SSH hosts.</p>
-<p><a href="{REPOSITORY}/blob/main/README.md">Installation guide</a> · <a href="{REPOSITORY}/blob/main/README.zh-CN.md">中文指南</a> · <a href="{REPOSITORY}/blob/main/CHANGELOG.md">Release history</a></p>
-<section class="card">
-<h2>Five chats are due. Why do two wait?</h2>
-<p>The scheduler can start up to three scheduled dispatches at once. It spaces attempts from the same web origin by 1.2 seconds. Here is an example with all three slots free and no recent dispatches.</p>
-<div class="guarantees-grid">
-<div class="guarantee-item">
-<h3 class="guarantee-title">First batch</h3>
-<p class="guarantee-desc">ChatGPT A, Gemini and Claude each use a different origin. All three can start.</p>
-</div>
-<div class="guarantee-item">
-<h3 class="guarantee-title">Waiting for a slot and the interval</h3>
-<p class="guarantee-desc">ChatGPT B and Your Dot share <code>chatgpt.com</code> with A. Only one can go next on that origin.</p>
+    return render_page("Agent Continue · Browser scheduler and Windows Bridge", f"""<div class="intro">
+<div>
+<p class="version">Open source · v{escape(release_version)}</p>
+<h1 id="ac-hero-title">Agent <em class="brush-accent">Continue{BRUSH}</em></h1>
+<p class="lead">Schedule prompts in ChatGPT (including OpenAI Your Dot), Gemini and Claude.
+If your assistant also needs to read a file or run a command on your PC, add the Windows Bridge.</p>
+<div class="actions">
+<a class="primary" href="{REPOSITORY}/blob/main/README.md">Installation guide</a>
+<a lang="zh-Hans" href="{REPOSITORY}/blob/main/README.zh-CN.md">中文指南</a>
+<a href="{REPOSITORY}/releases/latest">Latest release</a>
 </div>
 </div>
-<p>Check the chat to confirm delivery. <a href="{REPOSITORY}/blob/main/docs/ENGINEERING-BLOG.md">Read the walkthrough</a> or <a href="{REPOSITORY}/blob/main/tests/task-pool-tests.mjs">inspect the scheduler test</a>.</p>
+<nav class="index" aria-labelledby="guide-index">
+<h2 id="guide-index">In this guide</h2>
+<div class="index-links">
+<a href="#ac-sub-title">Schedule prompts</a>
+<a href="#ac-arch-title">Connect Windows</a>
+<a href="#ac-steps-title">Diagnose a connection</a>
+<a href="#ac-tools-title">Work with a locked PC</a>
+<a href="#support">Get support</a>
+</div>
+</nav>
+</div>
+<div class="guide">
+<section aria-labelledby="ac-sub-title">
+<h2 id="ac-sub-title">Why do two of five chats wait?</h2>
+<p>The browser extension can schedule prompts in up to eight chat tabs in one profile.
+It supports Chrome, Edge and Firefox, with controls in English and Simplified Chinese.
+Choose a conversation and start its queue. Scheduling alone needs no Windows software.</p>
+<p>Suppose five chats are due at once. The scheduler allows three scheduled dispatches at a time.
+It spaces attempts on the same web origin by at least 1.2 seconds.
+In this example all three slots are free and no site has a recent attempt.</p>
+<div class="comparison">
+<div><h3>Three can start</h3>
+<p>ChatGPT A, Gemini and Claude each use a different web address. The scheduler picks one chat from each.</p></div>
+<div><h3>Two wait</h3>
+<p>ChatGPT B and Your Dot share <code>chatgpt.com</code> with A.
+Only one can go next, once the interval has passed and a slot is free.</p></div>
+</div>
+<p>A sleeping browser can delay the next check. To confirm delivery, look for your message in the selected chat.
+If the result is unclear, check there before sending it again.</p>
+<div class="actions">
+<a href="{REPOSITORY}/blob/main/tests/task-pool-tests.mjs">Scheduler test</a>
+<a href="{REPOSITORY}/blob/main/docs/ENGINEERING-BLOG.md">Worked example</a>
+</div>
 </section>
-<section class="card">
-<h2>Can your assistant read a local file?</h2>
-<p>The Bridge includes 26 built-in tools (18 Core + 8 Toggleable Computer Use). Your settings determine which tools a client can use. The L1–L6 checks help locate faults in the installation, transport or permissions.</p>
-<p>To check client access, create a temporary marker in one authorized directory. Ask the intended client to read it once and compare the result locally. Test ChatGPT and Dot separately. <a href="{REPOSITORY}/blob/main/bridge/README.md">Follow the workspace read check</a>.</p>
+<section aria-labelledby="ac-arch-title">
+<h2 id="ac-arch-title">How does a file request reach Windows?</h2>
+<p>Suppose you ask your assistant to read a log. The browser sends your prompt to the service you chose.
+To read the file, the assistant also needs a connection to your PC and permission to use the file tool.</p>
+<ol>
+<li><strong>Install the Windows Bridge.</strong> This separate app runs the tools on your PC.
+Use a pairing code to connect the extension to the local app.</li>
+<li><strong>Choose a route.</strong> ChatGPT and Your Dot can use the OpenAI tunnel.
+A client such as Claude can use a persistent HTTPS relay.</li>
+<li><strong>Authorize the client.</strong> Grant access to the intended workspace.
+A local read ends on Windows. If the log lives on a private Linux host,
+Windows needs a separate Secure Shell (SSH) connection to that host.</li>
+</ol>
+<p><a href="{DIAGRAM}.html">Trace a request in the interactive diagram</a>.
+Select the tunnel or relay to see where the routes meet.
+The diagram shows an example, independent of the status of your PC.</p>
+<div class="actions" role="group" aria-label="Diagram files">
+<a href="{DIAGRAM}.excalidraw">Excalidraw source</a>
+<a href="{DIAGRAM}.drawio">Draw.io source</a>
+<a href="{DIAGRAM}.svg">Static SVG</a>
+</div>
 </section>
-<div class="card">
-<h2>Project and support</h2>
-<p>Spartina Technology · Project contact · Zhentong Ye</p>
-<ul>
-<li><a href="{PORTFOLIO_SHOWCASE}">Agent Continue case study &amp; architecture overview</a></li>
-<li><a href="{AGENT_CONTINUE_NOTE}">Engineering note: L1–L6 recovery architecture</a></li>
-<li><a href="{ENGINEERING_NOTES_INDEX}">Agent Delivery Handbook — engineering notes index</a></li>
-<li><a href="{UNIVERSE}">3D Universe interactive map (Zhentong Ye)</a></li>
-<li><a href="{PORTFOLIO}">Zhentong Ye portfolio homepage</a></li>
-<li><a href="{REPOSITORY}">GitHub source repository</a></li>
-<li><a href="{REPOSITORY}/issues">GitHub issues</a></li>
-<li>Email: <a href="mailto:{EMAIL}">{EMAIL}</a></li>
-<li><a href="{LINKEDIN}">Zhentong Ye on LinkedIn</a></li>
-<li><a href="privacy.html">Privacy and Data Handling</a></li>
-</ul>
-</div>""", active_page="index.html")
+<section aria-labelledby="ac-steps-title">
+<h2 id="ac-steps-title">The Bridge replies. Can the assistant read a file?</h2>
+<p>The extension can detect a disconnected Bridge. Its six diagnostic checks (L1–L6) help locate the problem.
+A reply from the local app tells you it is running. The next check is whether this assistant can open the file.</p>
+<dl class="checks">
+<div><dt>Browser and device</dt><dd>Check site access and whether the app is running.
+If the browser cannot reach the app, first check its local address.</dd></div>
+<div><dt>Route and identity</dt><dd>A tunnel or relay can be available while the app rejects the caller.
+Check the selected connection and pairing. A missing status report alone does not mean the key expired.</dd></div>
+<div><dt>Tools and revocation</dt><dd>Check the tools available to that client and look for an active pause or revoked access.
+Leave an intentional pause in place.</dd></div>
+</dl>
+<details><summary>What the local self-test checks</summary>
+<p>On an active Bridge, <code>POST /ext/self-test</code> checks an echo and a Windows status reply.
+It also checks that the app rejects an unauthorized request (<code>401</code>),
+an unknown session (<code>404</code>) and a tool call during a pause (<code>423</code>).
+These are expected responses to the test requests. A Bridge already on pause stays paused.</p>
+<p><a href="{REPOSITORY}/blob/main/bridge/bridge.test.mjs">Read the self-test cases</a></p>
+</details>
+<p>To check the client itself, choose <strong>Verify client read</strong> if your version offers it.
+Create a temporary file in one authorized directory and ask the intended client to read it once.
+Confirm that you saw its reply and that the returned marker matches in the local panel.
+Test ChatGPT and Dot separately with fresh files. Check a remote SSH connection separately too.</p>
+<div class="actions">
+<a href="{REPOSITORY}/blob/main/bridge/README.md#workspace-read-check">Workspace read check</a>
+<a href="{REPOSITORY}/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting guide</a>
+</div>
+</section>
+<section aria-labelledby="ac-tools-title">
+<h2 id="ac-tools-title">What works when Windows is locked?</h2>
+<p>The full Bridge includes 26 tools. Your settings determine which tools the client can use.</p>
+<div class="comparison">
+<div><h3>18 core tools</h3>
+<p>An authorized shell command can keep running with the screen locked while the PC stays awake.
+File access, terminal output and SSH depend on the connection and your permissions.</p></div>
+<div><h3>8 optional desktop tools</h3>
+<p>For a screenshot or a click, use an unlocked desktop.
+You can turn these controls off and still use an authorized file tool.</p></div>
+</div>
+<p>Before granting access, review <a href="privacy.html">what the extension and Bridge store and send</a>.</p>
+</section>
+<section aria-labelledby="support">
+<h2 id="support">Versions and support</h2>
+<p>The version above identifies the source. Check the version running on your device before comparing it with
+the <a href="{REPOSITORY}/blob/main/CHANGELOG.md">release history</a>.
+Check the Bridge package against the checksum published with its release.</p>
+<p><a href="{REPOSITORY}/issues">GitHub issues</a> and their attachments are public.
+Use a made-up example and remove private paths, keys and conversation links before sharing.</p>
+<div class="actions">
+<a href="{REPOSITORY}">Source code</a>
+<a href="mailto:{EMAIL}">Email Zhentong Ye</a>
+<a href="{LINKEDIN}">LinkedIn</a>
+</div>
+</section>
+</div>""")
 
 
 def render_privacy(policy: str, version: str | None = None) -> str:
-    """Render PRIVACY.md as structured, XSS-safe plain-English HTML with collapsed release notes."""
+    """Render PRIVACY.md as structured, XSS-safe HTML with collapsed release notes."""
     release_version = version or load_release_version()
     updated_date, scope_text, body_lines = split_policy_document(policy)
     body_html = render_markdown_blocks(body_lines)
-
-    meta_parts = [f"Applies to Agent Continue v{escape(release_version)}"]
+    meta_line = f"Applies to Agent Continue v{escape(release_version)}"
     if updated_date:
-        meta_parts.append(f"Policy updated {escape(updated_date)}")
-    meta_parts.append(f'<a href="{REPOSITORY}/blob/main/PRIVACY.md">Canonical PRIVACY.md source</a>')
-    meta_line = " · ".join(meta_parts)
+        meta_line += f' · <span style="white-space: nowrap">Updated {escape(updated_date)}</span>'
 
     release_notes_html = ""
     if scope_text:
         release_notes_html = (
             '\n<details class="release-notes" id="release-specific-privacy-notes">\n'
             "<summary>Release-specific privacy notes</summary>\n"
-            '<p class="notes-lead">Historical release scope notes and compliance disclaimers preserved from <code>PRIVACY.md</code>:</p>\n'
             f"<p>{render_inline(scope_text)}</p>\n"
             "</details>"
         )
 
-    return render_page("Privacy and Data Handling | Agent Continue", f"""<span class="eyebrow">PRIVACY &amp; DATA HANDLING · V{escape(release_version)}</span>
-<h1>Privacy and <em class="brush-accent">Data Handling<svg class="brush-underline" viewBox="0 0 290 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15Q131 -4 286 7 M46 16Q185 2 264 11"/></svg></em></h1>
-<p class="meta">{meta_line}</p>
-<section class="card" aria-labelledby="core-guarantees-heading">
-<h2 id="core-guarantees-heading">Core Privacy Guarantees</h2>
-<div class="guarantees-grid">
-<div class="guarantee-item">
-<div class="guarantee-title">Local-first processing &amp; storage</div>
-<p class="guarantee-desc">Prompts, queues, templates, and imported files are parsed and stored locally in your browser profile (<code>chrome.storage.local</code>), with no cloud sync or developer database.</p>
+    # Only expose links that exist in the current policy. Synthetic or future
+    # versions of PRIVACY.md may have different headings.
+    shortcuts = (
+        ("stored-data", "Stored data"),
+        ("windows-transport-and-runtime-credentials", "Windows credentials"),
+        ("permissions", "Permissions"),
+        ("pause-and-deletion", "Pause and deletion"),
+        ("developer-and-support", "Support"),
+    )
+    headings = {slugify_heading(line[3:]) for line in body_lines if line.startswith("## ")}
+    policy_links = "".join(
+        f'<a href="#{slug}">{label}</a>\n' for slug, label in shortcuts if slug in headings
+    )
+    return render_page("Privacy and data handling · Agent Continue", f"""<div class="intro">
+<div>
+<p class="version">{meta_line}</p>
+<h1 id="ac-priv-title">Privacy and data <em class="brush-accent">handling{BRUSH}</em></h1>
+<p class="lead">Your queue stays in this browser profile. When you send a prompt,
+the service you chose receives it. Windows tools can also return file contents to that conversation.</p>
+<div class="actions">
+<a class="primary" href="#privacy-content">Read the full policy</a>
+<a href="{REPOSITORY}/blob/main/PRIVACY.md">Source on GitHub</a>
 </div>
-<div class="guarantee-item">
-<div class="guarantee-title">Zero developer telemetry</div>
-<p class="guarantee-desc">No developer collection backend, third-party analytics, or automatic log uploads. Diagnostic exports save locally as JSON and are shared only if you choose.</p>
 </div>
-<div class="guarantee-item">
-<div class="guarantee-title">Explicit user approval</div>
-<p class="guarantee-desc">Nothing sends automatically on install. Prompts go only to your chosen ChatGPT, Gemini, or Claude conversation, and optional Windows tools require separate setup and consent.</p>
+<nav class="index" aria-labelledby="policy-index">
+<h2 id="policy-index">In this policy</h2>
+<div class="index-links">
+<a href="#core-guarantees-heading">Overview</a>
+{policy_links}</div>
+</nav>
 </div>
-<div class="guarantee-item">
-<div class="guarantee-title">Scoped, opt-in permissions</div>
-<p class="guarantee-desc">Install-time site access is limited to <code>chatgpt.com</code>. Gemini, Claude, local Bridge loopback (<code>127.0.0.1</code>), native messaging, and installer downloads remain opt-in.</p>
+<div class="guide">
+<section aria-labelledby="core-guarantees-heading">
+<h2 id="core-guarantees-heading">Core privacy guarantees</h2>
+<div class="guarantees">
+<div><h3>Local storage</h3>
+<p>The extension parses imported files locally. It saves prompts, queues and templates in your browser profile.
+Hidden text remains readable to the extension.</p></div>
+<div><h3>No automatic reports to the developer</h3>
+<p>There is no developer collection server or third-party analytics.
+Exporting diagnostic logs creates a local file. You choose whether to share it.</p></div>
+<div><h3>You choose where to send</h3>
+<p>Scheduling starts when you start a task. Prompts go to the conversation you select.
+Connecting to the Windows app and authorizing an assistant to use its tools are separate decisions.</p></div>
+<div><h3>Optional permissions</h3>
+<p>Site access starts with <code>chatgpt.com</code>. Gemini, Claude, the local Bridge, native messaging,
+installer downloads and keeping the PC awake require additional permission.</p></div>
 </div>
-</div>
+<p>The extension can store a temporary pairing code and a local connection token.
+Some clients ask for an operator PIN to approve a connection. Keep the Windows runtime key in a protected file on the PC.
+See the policy below for what remains after you clear browser data.</p>
 </section>
-<article id="privacy-content" class="policy-doc">
+</div>
+<article id="privacy-content" class="policy-doc" aria-label="Full privacy policy">
 {body_html}{release_notes_html}
-</article>
-<footer class="page-footer" aria-label="Related links">
-<a href="index.html">← Agent Continue Home</a>
-<a href="{PORTFOLIO_SHOWCASE}">Case Study ↗</a>
-<a href="{ENGINEERING_NOTES_INDEX}">Engineering Notes Index ↗</a>
-<a href="{UNIVERSE}">3D Universe ↗</a>
-<a href="{PORTFOLIO}">Portfolio →</a>
-</footer>""", active_page="privacy.html")
+</article>""", active_page="privacy.html")
 
 
 def build_site(output_dir: Path) -> None:

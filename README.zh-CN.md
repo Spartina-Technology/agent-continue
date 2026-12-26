@@ -58,7 +58,7 @@
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md">工程技术长文</a> ·
 
-  <a href="https://1235357.github.io/agent-continue-blog.html">网页交互博客</a> ·
+  <a href="https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html">网页交互博客</a> ·
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/skills/agent-continue-local-ops/SKILL.md">Agent Skill</a> ·
 
@@ -176,7 +176,7 @@
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">English Blog</a> ·
 
-  <a href="https://1235357.github.io/agent-continue-blog.html">网页交互版</a> ·
+  <a href="https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html">网页交互版</a> ·
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio">架构 Draw.io XML</a> ·
 
@@ -544,7 +544,7 @@ Windows Bridge 运行受监督的自动更新运行时，且**默认开启**（�
 
 | **文档总导航与 `L1–L6` 排障矩阵** | [`docs/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/README.md) · [`docs/TROUBLESHOOTING.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md) · [`skills/agent-continue-local-ops/SKILL.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/skills/agent-continue-local-ops/SKILL.md) |
 
-| **多标签调度与 Bridge 架构演进（中文 / EN）** | [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-continue-blog.html) |
+| **多标签调度与 Bridge 架构演进（中文 / EN）** | [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html) |
 
 | **可编辑双栏架构图源文件 (Draw.io)** | [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.drawio) · [`agent-continue-l1-l6-selftest.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.drawio) |
 

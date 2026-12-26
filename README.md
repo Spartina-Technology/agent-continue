@@ -58,7 +58,7 @@
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">Engineering Blog</a> ·
 
-  <a href="https://1235357.github.io/agent-continue-blog.html">Web Showcase</a> ·
+  <a href="https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html">Web Showcase</a> ·
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/skills/agent-continue-local-ops/SKILL.md">Agent Skill</a> ·
 
@@ -174,7 +174,7 @@ Selection starts an attempt. Check the conversation for delivery. If you also us
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md">Scheduler walkthrough and architecture history</a> ·
 
-  <a href="https://1235357.github.io/agent-continue-blog.html">Interactive Web Edition</a> ·
+  <a href="https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html">Interactive Web Edition</a> ·
 
   <a href="https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio">Architecture Draw.io XML</a> ·
 
@@ -542,7 +542,7 @@ The long-lived supervisor imports only the trusted shims installed under `launch
 
 | **Documentation Index & `L1–L6` Troubleshooting** | [`docs/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/README.md) · [`docs/TROUBLESHOOTING.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md) · [`skills/agent-continue-local-ops/SKILL.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/skills/agent-continue-local-ops/SKILL.md) |
 
-| **Scheduler and Bridge engineering notes (EN / 中文)** | [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-continue-blog.html) |
+| **Scheduler and Bridge engineering notes (EN / 中文)** | [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`docs/ENGINEERING-BLOG.zh-CN.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.zh-CN.md) · [`1235357.github.io/agent-continue-blog.html`](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html) |
 
 | **Editable Architecture Diagrams (Draw.io)** | [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.drawio) · [`agent-continue-l1-l6-selftest.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.drawio) |
 

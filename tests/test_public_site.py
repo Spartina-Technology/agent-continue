@@ -21,6 +21,12 @@ REPO_BLOB_RE = re.compile(
 PUBLIC_LINKS = {
     "https://github.com/Spartina-Technology/agent-continue",
     "https://github.com/Spartina-Technology/agent-continue/issues",
+    "https://github.com/Spartina-Technology/agent-continue/releases/latest",
+    "https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check",
+    "https://1235357.github.io/figures/agent-continue-architecture.html",
+    "https://1235357.github.io/figures/agent-continue-architecture.excalidraw",
+    "https://1235357.github.io/figures/agent-continue-architecture.drawio",
+    "https://1235357.github.io/figures/agent-continue-architecture.svg",
     "https://1235357.github.io/",
     "https://1235357.github.io/#universe",
     "https://1235357.github.io/projects/agent-continue.html",
@@ -94,15 +100,18 @@ class PublicSiteTests(unittest.TestCase):
 
         # Above-the-fold plain-English guarantees and overview lead before collapsed release notes.
         for guarantee in (
-            "Core Privacy Guarantees",
-            "Local-first processing &amp; storage",
-            "Zero developer telemetry",
-            "Explicit user approval",
-            "Scoped, opt-in permissions",
+            "Core privacy guarantees",
+            "Local storage",
+            "No automatic reports to the developer",
+            "You choose where to send",
+            "Optional permissions",
+            "temporary pairing code and a local connection token",
+            "Windows runtime key in a protected file",
+            "keeping the PC awake",
         ):
             self.assertIn(guarantee, source)
 
-        guarantees_pos = source.index("Core Privacy Guarantees")
+        guarantees_pos = source.index("Core privacy guarantees")
         overview_pos = source.index("Agent Continue processes scheduler configuration and imported documents locally")
         dev_support_pos = source.index('id="developer-and-support"')
         details_pos = source.index('<details class="release-notes"')
@@ -169,11 +178,12 @@ class PublicSiteTests(unittest.TestCase):
         self.assertIn("privacy.html", links)
         self.assertIn("Agent Continue", source)
         self.assertIn("Zhentong Ye", source)
-        self.assertIn(f"OPEN-SOURCE BRIDGE · V{self.version}", source)
-        self.assertIn(f"PRIVACY &amp; DATA HANDLING · V{self.version}", privacy_source)
+        self.assertIn(f"Open source · v{self.version}", source)
+        self.assertIn("Privacy and data", privacy_source)
         self.assertIn(f"Applies to Agent Continue v{self.version}", privacy_source)
         self.assertIn("L1–L6", source)
-        self.assertIn("18 Core + 8 Toggleable Computer Use", source)
+        self.assertIn("18 core tools", source)
+        self.assertIn("8 optional desktop tools", source)
         privacy_links = {attrs.get("href") for tag, attrs in
                          Page(privacy_source).elements if tag == "a"}
         self.assertIn("index.html", privacy_links)
@@ -189,14 +199,90 @@ class PublicSiteTests(unittest.TestCase):
             self.assertIn(nav_link, privacy_links)
         self.assertIn('<meta name="theme-color" content="#fbfaf8">', source)
         self.assertIn('<meta name="theme-color" content="#fbfaf8">', privacy_source)
-        self.assertIn('Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a>', source)
-        self.assertIn('Zhentong (Tony) Ye</a><span class="brand-sep" aria-hidden="true">/</span><a href="index.html">Agent Continue</a>', privacy_source)
+        for html in (source, privacy_source):
+            self.assertIn('class="brand" href="https://github.com/Spartina-Technology/agent-continue">Spartina Technology</a>', html)
+            self.assertIn("Zhentong Ye’s portfolio", html)
+            self.assertIn("Project map", html)
+            self.assertNotIn("3D Universe", html)
         self.assertIn("ChatGPT (including OpenAI Your Dot)", source)
         self.assertIn('href="index.html" aria-current="page"', source)
         self.assertIn('href="privacy.html" aria-current="page"', privacy_source)
         for legacy in ("#ff6b35", "#c5e803", "#ffd500", "#fbf8ef", "blog.html", "agent-continue-blog.html"):
             self.assertNotIn(legacy, source)
             self.assertNotIn(legacy, privacy_source)
+
+    def test_bookmarks_reach_visible_headings_on_each_destination(self):
+        guide = {
+            "ac-hero-title": "h1", "ac-sub-title": "h2", "ac-arch-title": "h2",
+            "ac-steps-title": "h2", "ac-tools-title": "h2", "support": "h2",
+        }
+        privacy = {
+            "ac-priv-title": "h1", "core-guarantees-heading": "h2", "privacy-content": "article",
+            "release-specific-privacy-notes": "details", "data-flow": "h2", "stored-data": "h2",
+            "hidden-text-is-not-encryption": "h2", "imports-and-exports": "h2",
+            "diagnostic-log-export": "h2", "optional-windows-access-and-approvals": "h2",
+            "windows-transport-and-runtime-credentials": "h2",
+            "windows-telemetry-logs-and-durable-records": "h2", "permissions": "h2",
+            "pause-and-deletion": "h2", "developer-and-support": "h2",
+        }
+        for name, expected in (("index.html", guide), ("privacy.html", privacy)):
+            with self.subTest(page=name):
+                page = Page(self.pages[name])
+                targets = {a["id"]: tag for tag, a in page.elements if "id" in a}
+                self.assertEqual(len(targets), sum("id" in a for _, a in page.elements))
+                self.assertEqual(sum(tag == "h1" for tag, _ in page.elements), 1)
+                self.assertEqual(targets.get("main-content"), "main")
+                for fragment, tag in expected.items():
+                    self.assertEqual(targets.get(fragment), tag, fragment)
+                links = [a["href"] for tag, a in page.elements if tag == "a"]
+                self.assertEqual(links[0], "#main-content")
+                self.assertIn("https://1235357.github.io/projects/agent-continue.html", links)
+                self.assertIn('name="referrer" content="no-referrer"', self.pages[name])
+                self.assertIn(":focus-visible", self.pages[name])
+                self.assertIn("min-height: 44px", self.pages[name])
+                for tag, attrs in page.elements:
+                    if "aria-labelledby" in attrs:
+                        self.assertIn(attrs["aria-labelledby"], targets)
+                if name == "index.html":
+                    self.assertTrue({"#" + key for key in guide if key != "ac-hero-title"} <= set(links))
+                else:
+                    self.assertIn("#privacy-content", links)
+                    self.assertIn("#pause-and-deletion", links)
+                    self.assertIn("#windows-transport-and-runtime-credentials", links)
+
+    def test_policy_has_scoped_headers_and_preserves_the_original_links(self):
+        source = self.pages["privacy.html"]
+        page = Page(source)
+        policy = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+        links = {a["href"] for tag, a in page.elements if tag == "a"}
+        for href in re.findall(r"\]\(([^)\s]+)\)", policy):
+            if not href.startswith(("#", "https://", "mailto:")):
+                self.assertTrue((ROOT / href).is_file())
+                href = "https://github.com/Spartina-Technology/agent-continue/blob/main/" + href
+            self.assertIn(href, links)
+        self.assertGreater(source.count('scope="row"'), 15)
+        self.assertEqual(source.count('scope="row"'), source.count('<td role="cell">'))
+        self.assertEqual(source.count('scope="col"'), 2 * source.count('<table role="table">'))
+        self.assertIn('role="rowheader"', source)
+        self.assertIn('role="columnheader"', source)
+
+    def test_guide_preserves_setup_diagnostics_diagrams_and_locked_desktop_limits(self):
+        source = self.pages["index.html"]
+        for text in ("Chrome, Edge and Firefox", "Simplified Chinese", "pairing code",
+                     "OpenAI tunnel", "persistent HTTPS relay", "Secure Shell (SSH)",
+                     "POST /ext/self-test", "echo", "401", "404", "423", "intentional pause",
+                     "Verify client read", "local panel", "26 tools", "18 core tools",
+                     "8 optional desktop tools", "screen locked", "unlocked desktop",
+                     "turn these controls off"):
+            self.assertIn(text, source)
+        self.assertNotIn("PIN pairs the browser", source)
+        self.assertNotIn("No Keys in Chrome", self.pages["privacy.html"])
+        self.assertIn("https://github.com/Spartina-Technology/agent-continue/releases/latest", source)
+        for suffix in ("html", "drawio", "svg", "excalidraw"):
+            self.assertIn(f'href="https://1235357.github.io/figures/agent-continue-architecture.{suffix}"', source)
+        for link in re.findall(r'href="https://github.com/Spartina-Technology/agent-continue/blob/main/([^"#]+)', source):
+            self.assertTrue((ROOT / link).is_file(), link)
+        self.assertIn("## Workspace read check", (ROOT / "bridge/README.md").read_text(encoding="utf-8"))
 
     def test_scheduler_example_and_read_check_are_distinct(self):
         source = self.pages["index.html"]

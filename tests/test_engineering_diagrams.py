@@ -76,7 +76,7 @@ class EngineeringDiagramsTests(unittest.TestCase):
             self.assertIn("docs/figures/agent-continue-architecture.svg", text)
             self.assertIn("docs/figures/agent-continue-transport-recovery.drawio", text)
             self.assertIn(f"docs/{blog_name}", text)
-            self.assertIn("https://1235357.github.io/agent-continue-blog.html", text)
+            self.assertIn("https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html", text)
 
     def test_engineering_blogs_cover_five_stages_and_decomposition(self):
         for rel in ("docs/ENGINEERING-BLOG.md", "docs/ENGINEERING-BLOG.zh-CN.md"):
