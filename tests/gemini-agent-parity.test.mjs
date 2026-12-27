@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.2', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.3', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},

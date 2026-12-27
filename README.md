@@ -20,7 +20,7 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
 
-[![Release version 6.8.2](https://img.shields.io/badge/Release_Version-v6.8.2-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Release version 6.8.3](https://img.shields.io/badge/Release_Version-v6.8.3-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 
@@ -82,7 +82,7 @@
 
 > [!NOTE]
 
-> **v6.8.2 release boundary:** The source tree, `manifest.json`, package metadata, and v6 release manifests are locked to `6.8.2`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release.
+> **v6.8.3 release boundary:** The source tree, `manifest.json`, package metadata, and v6 release manifests are locked to `6.8.3`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release.
 
 >
 
@@ -120,9 +120,10 @@ Check the installed Agent Continue Windows Bridge without installing software or
 
 
 
-## What’s new in v6.8.2
+## What’s new in v6.8.3
 
-- **Gemini Probe Batching, Target Label Clarity, Federation Backoff & Grok OAuth Readiness (`adapter.js`, `popup.js`, `background.js`, `bridge/upstream-mcp-federation.mjs`, `bridge/oauth-server.mjs`):** Enables fail-closed `allowProbeFallback` `pre-html` batching for Gemini Quill editors (with sync + 50 ms async `DOMObserver` rollback to `insertText` on mismatch) to eliminate per-newline IPC stalls observed in `v6.8.2` Edge `159` telemetry (`8.8–13.5 s`, `chunks=80`, `batchSkipReason='not-dot'`); disambiguates generic `"Google Gemini"` page titles as `Gemini Agent` (`/agent`), `Gemini Gem` (`/gem/<id>`), or `Gemini Chat` (`/app/<id>`); adds bounded exponential backoff (`30 s → 30 min`) and `warn → info` reopen deduplication to federation circuit breakers (eliminating repeated 15-minute `oauth:Google` `tools/list` warning storms against offline SSH tunnels); and adds `.grok.com` / `.x.ai` to the OAuth 2.1 redirect allowlist for Grok Custom Remote MCP connectors over the existing Cloudflare Worker relay — keeping `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, zero new install-time permissions, and seamless `v6.8.2 → v6.8.2` auto-update.
+- **Integrated Auto-Starting, Self-Healing SSH Tunnel Supervisor (`bridge/upstream-mcp-federation.mjs`, `bridge/streamable-http-server.mjs`):** Optional `sshTunnels` entries in local `upstream-mcps.json` now launch automatically inside the Bridge daemon (`windowsHide: true`, loopback-only `-L 127.0.0.1:<localPort>:...`, strict argv validation, zero external scripts or scheduled tasks required), detect and adopt externally open ports (`external_listening`), auto-reconnect with bounded exponential backoff (`2 s → 60 s`), immediately reset matching upstream circuit breakers once ports open, expose live tunnel pills plus a 1-click **Reconnect Tunnels & Probe** button in `/ui` (`POST /api/federation/tunnels/restart`), and shut down cleanly on daemon stop/upgrade — keeping `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, zero new `bridge/*.mjs` files, and seamless `v6.8.3 → v6.8.3` auto-update.
+- **Gemini Probe Batching, Target Label Clarity, Federation Backoff & Grok OAuth Readiness (v6.8.2, `adapter.js`, `popup.js`, `background.js`, `bridge/upstream-mcp-federation.mjs`, `bridge/oauth-server.mjs`):** Enables fail-closed `allowProbeFallback` `pre-html` batching for Gemini Quill editors (with sync + 50 ms async `DOMObserver` rollback to `insertText` on mismatch) to eliminate per-newline IPC stalls observed in `v6.8.2` Edge `159` telemetry (`8.8–13.5 s`, `chunks=80`, `batchSkipReason='not-dot'`); disambiguates generic `"Google Gemini"` page titles as `Gemini Agent` (`/agent`), `Gemini Gem` (`/gem/<id>`), or `Gemini Chat` (`/app/<id>`); adds bounded exponential backoff (`30 s → 30 min`) and `warn → info` reopen deduplication to federation circuit breakers (eliminating repeated 15-minute `oauth:Google` `tools/list` warning storms against offline SSH tunnels); and adds `.grok.com` / `.x.ai` to the OAuth 2.1 redirect allowlist for Grok Custom Remote MCP connectors over the existing Cloudflare Worker relay — keeping `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, zero new install-time permissions, and seamless `v6.8.2 → v6.8.2` auto-update.
 - **Unpacked Split-Brain Auto-Reload, Live Gemini Agent ("Vega") DOM Hardening & CI Parity (v6.8.1, `config.js`, `background.js`, `popup.*`, `adapter.js`, `editor-commit.js`, `bridge/Install-WindowsBridge.ps1`):** Detects disk-popup vs stale-Service-Worker version mismatches in unpacked Chrome/Edge/Firefox installs (`swVersion` vs `BUNDLE_VERSION`), shows an honest hero badge, and triggers a loop-safe idle `chrome.runtime.reload()` automatically so updated unpacked extensions never stall on old background code; hardens live Google Gemini Agent (`vega-turn-list` with `role="log" aria-live="polite"`, locale-independent `gem-icon-button.send-button` Send selector, empty-state composer disambiguation alongside Grammarly, and clear `vega-monothread-onboarding` guidance); restores fail-closed `/dots/home` route-change protection (129/129 Dot adapter scenarios) and `windows-bridge-release-readiness-tests.ps1` `Get-NetTCPConnection` compatibility — keeping `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, and seamless `v6.8.0 → v6.8.1` auto-update.
 - **Gemini Agent & Multi-Site Parity, 1-Click Permissions, SPA Promotion & `WkuPressureGuard` Compatibility (v6.8.0, `config.js`, `task-pool.js`, `popup.*`, `adapter.js`, `editor-commit.js`, `content.js`, `dialog-classifier.js`, `background.js`, `bridge/continuity-diagnostics.mjs`, `bridge/streamable-http-server.mjs`, `bridge/Install-WindowsBridge.ps1`):** Recognizes Google Gemini Agent (`/agent` & `/u/<idx>/agent`), Gemini Gems (`/gem/<id>`), and Claude/ChatGPT `/project/...` threads; requests optional Gemini/Claude host permission inside the user click gesture on bind, check, resume, or parallel-tab add; brings `fullAutoApproval`, structured decision unblocking, MCP `Run tool`/`Approve` confirmation cards, and a 3-factor structural feed receipt fallback to Gemini & Claude; atomically tracks mid-send and idle same-tab Gemini workspace-to-thread SPA URL promotion (`/agent -> /agent/<id>`, `/gem/<g> -> /gem/<g>/<c>`); preserves `WkuPressureGuard` `5/5` Edge `900 s` Sleeping Tabs configuration in Browser Resource Governor (`wku_pressure_guard_preserved`); and hardens audit cache `ctimeMs` + installer `BRIDGE_UPGRADE_RUNTIME_CHANGED` diagnostics — keeping `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, zero new install-time permissions, and seamless `v6.7.0 → v6.8.0` auto-update.
 - **Cross-Browser Unified Resource Coordinator, Pressure-Aware DOM Throttling, Safe Tab Reload & Installer Hardening (v6.7.0, `bridge/continuity-diagnostics.mjs`, `bridge/streamable-http-server.mjs`, `bridge/Install-WindowsBridge.ps1`, `config.js`, `content.js`, `background.js`, `telemetry-store.js`, `popup.*`):** Adds `nextHostPressureLevel()` (`normal` / `constrained` / `severe` hysteresis), `createResourceCoordinator()`, authenticated `/ext/status` pressure/scheduler counts (zero raw OS bytes), and origin-bound `POST /ext/resource-lease` (`critical` always grants; `recovery`/`heavy` stagger and yield). Hidden tabs skip secondary DOM counts under host pressure; opt-in `maxDomNodesReload` handles DOM bloat alongside a 1-click `#safeReloadTabBtn` (`SAFE_RELOAD_TAB`) fail-closed preflight and Host Pressure pill. Adds a deadlock-free telemetry clear-vs-flush barrier, merges disk `audit.jsonl` into `/api/logs` (deduped on `at`, capped at 300), enforces server-side `403 workspace_read_only` on browser-policy `plan`/`apply`, aligns `popup.js` `numbered_list_subkey` diff formatting, and hardens `Install-WindowsBridge.ps1` (`bridge-config.json` defaults, HTTP `423` `BRIDGE_UPGRADE_PAUSED`, null-safe Node path check, 5s timeout) — keeping `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, and seamless `v6.6.1 → v6.7.0` auto-update.
@@ -165,7 +166,7 @@ Selection starts an attempt. Check the conversation for delivery. If you also us
 
 <p align="center">
 
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.2 — End-to-End Architecture & Unified Security Gate" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.3 — End-to-End Architecture & Unified Security Gate" width="100%"/>
 
 </p>
 
@@ -241,7 +242,7 @@ Agent Continue deliberately builds strictly on **standard official protocols and
 
 | --- | :---: | :---: | :---: |
 
-| **Target Package** | `agent-continue-6.8.2-cws-store.zip` / `agent-continue-6.8.2-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.2.zip` |
+| **Target Package** | `agent-continue-6.8.3-cws-store.zip` / `agent-continue-6.8.3-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.3.zip` |
 
 | **ChatGPT, Your Dot & Optional Gemini/Claude Scheduler** | ✅ | — *(OS Daemon)* | ✅ |
 
@@ -289,7 +290,7 @@ Open **Agent Continue** in Chrome or Edge (fresh installs open [`connect.html`](
 
 ### 1. Install the Scheduler Extension (Chrome / Edge / Firefox)
 
-- Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)**, or check **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** for the published version first. Release artifact names: `agent-continue-6.8.2.zip`, `agent-continue-6.8.2-cws-store.zip`, `agent-continue-6.8.2-firefox.zip`, and the Windows Bridge assets (`agent-continue-windows-bridge.zip`, `install-bridge.ps1`, `SHA256SUMS`). Follow [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md).
+- Install directly from the **[Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)**, or check **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** for the published version first. Release artifact names: `agent-continue-6.8.3.zip`, `agent-continue-6.8.3-cws-store.zip`, `agent-continue-6.8.3-firefox.zip`, and the Windows Bridge assets (`agent-continue-windows-bridge.zip`, `install-bridge.ps1`, `SHA256SUMS`). Follow [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md).
 
 - Open any ChatGPT or Your Dot tab on `chatgpt.com` (or bind a Gemini `/app/<id>`, `/agent`, `/gem/<id>`, or Claude `/chat/<id>` / `/project/<id>/chat/<id>` tab with 1-click optional permission grant), enter a prompt (or import local PDF/DOCX/MD), bind the target, and start. Pause anytime with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd>.
 
@@ -631,7 +632,7 @@ A terminal unknown result is never replayed. In `queue-loop` mode, a result prov
 
 
 
-On supported Dot, ChatGPT, Gemini, and Claude decision cards, when the relevant auto-decision policy is enabled, v6.8.2 chooses the first safety-qualified option in visual top-to-bottom order, with left-to-right and DOM order as tie-breakers. It does not prioritize a “recommended” badge over that order. After a successful automatic click, the scheduler appends one authorization reply per decision fingerprint and suppresses duplicate clicks or replies for the same unchanged card.
+On supported Dot, ChatGPT, Gemini, and Claude decision cards, when the relevant auto-decision policy is enabled, v6.8.3 chooses the first safety-qualified option in visual top-to-bottom order, with left-to-right and DOM order as tie-breakers. It does not prioritize a “recommended” badge over that order. After a successful automatic click, the scheduler appends one authorization reply per decision fingerprint and suppresses duplicate clicks or replies for the same unchanged card.
 
 
 
@@ -715,7 +716,7 @@ Generates `agent-continue-windows-private-chatgpt.zip` containing `.codex-plugin
 
 
 
-- **Release & Version Boundaries**: The v6.8.2 source tree, `manifest.json`, package metadata, and release manifests are locked to `6.8.2`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release, not necessarily this source snapshot. The historical v2.2.1 release remains scheduler-only with historical schema 3 diagnostics; current builds use **schema 8**.
+- **Release & Version Boundaries**: The v6.8.3 source tree, `manifest.json`, package metadata, and release manifests are locked to `6.8.3`. Chrome Web Store review and already-installed browser extensions are separate channels and may lag; the dynamic GitHub Release badge reflects the latest public Release, not necessarily this source snapshot. The historical v2.2.1 release remains scheduler-only with historical schema 3 diagnostics; current builds use **schema 8**.
 
 - **Diagnostic Exports (`schema 8`)**: Manual JSON exports omit prompts, chat text, paths, keys, and raw exceptions, using relative millisecond timings by default (`Include exact timestamps` is opt-in only on the support page). A `timing-probe` diagnostic can retain `kind`, `status`, numeric `durationMs` / `firstMs`, and boolean `hidden`, `ok`, and `allowed` values. Exporting never uploads data automatically.
 

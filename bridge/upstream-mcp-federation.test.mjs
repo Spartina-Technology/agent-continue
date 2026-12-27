@@ -1,3 +1,4 @@
+import { normalizeSshTunnelConfig, buildSshTunnelArgs } from './upstream-mcp-federation.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -151,13 +152,7 @@ test('Opt-in default, bad config fail-closed behavior, ID validation, and mtime/
   assert.deepEqual(await fed.listTools(), []);
   assert.equal(fetchCount, 0);
   assert.deepEqual(fed.getStatus(), {
-    enabled: false,
-    configPresent: false,
-    configError: null,
-    upstreamCount: 0,
-    enabledCount: 0,
-    totalTools: 0,
-    upstreams: [],
+    enabled: false, configPresent: false, configError: null, tunnelConfigError: null, upstreamCount: 0, enabledCount: 0, totalTools: 0, upstreams: [], sshTunnels: [],
   });
 
   // 2. Config with 0 enabled upstreams -> disabled, 0 network calls
@@ -1517,9 +1512,9 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 6.8.2
+  // Confirm upstream received clientInfo version 6.8.3
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.2');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.3');
 
   // 4b. Oversized probe body returns 413 payload_too_large (v6.1.0 M3)
   const bigRes = await fetch(`${base}/api/federation/probe`, {
@@ -1676,4 +1671,81 @@ test('Upstream circuit breaker applies bounded exponential backoff and deduplica
   assert.equal(fed.getStatus().upstreams[0].state, 'open');
   clock += 1000;
   assert.equal(fed.getStatus().upstreams[0].state, 'half_open');
+});
+
+test('SSH tunnel supervisor validates strict argv, rejects injection, auto-starts, resets breakers, adopts external ports, and stops cleanly', async t => {
+  const { EventEmitter } = await import('node:events');
+  assert.equal(normalizeSshTunnelConfig({ id: 'bad', host: '-oProxyCommand=calc', forwards: [{ localPort: 18030, remotePort: 8030 }] }).ok, false);
+  assert.equal(normalizeSshTunnelConfig({ id: 'bad2', host: 'user@host;rm', forwards: [{ localPort: 18030, remotePort: 8030 }] }).ok, false);
+  assert.equal(normalizeSshTunnelConfig({ id: 'bad3', host: 'good-host', forwards: [{ localPort: 80, remotePort: 8030 }] }).ok, false);
+  const valid = normalizeSshTunnelConfig({ id: 'cluster_a', host: 'yingda-alias', forwards: [{ localPort: 18030, remoteHost: '127.0.0.1', remotePort: 8030 }] });
+  assert.equal(valid.ok, true);
+  const argv = buildSshTunnelArgs(valid.config);
+  assert.deepEqual(argv.slice(-4), ['-L', '127.0.0.1:18030:127.0.0.1:8030', '--', 'yingda-alias']);
+  assert.ok(argv.includes('ExitOnForwardFailure=yes') && argv.includes('BatchMode=yes'));
+
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const configObj = {
+    sshTunnels: [{ id: 'cluster_a', enabled: true, autoStart: true, host: 'yingda-alias', forwards: [{ localPort: 18991, remoteHost: '127.0.0.1', remotePort: 8991 }], restartMinMs: 1000, restartMaxMs: 5000 }],
+    upstreams: [{ id: 'svc_a', enabled: true, url: 'http://127.0.0.1:18991/mcp', failureThreshold: 1, cooldownMs: 60000 }],
+  };
+  assert.equal(validateUpstreamConfigObject(configObj).ok, true);
+  writeUpstreamConfig(dataDir, configObj);
+
+  let portOpen = false;
+  const spawns = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.pid = 42000 + spawns.length;
+    child.killed = false;
+    child.kill = () => { child.killed = true; child.emit('exit', 0, 'SIGTERM'); };
+    spawns.push({ cmd, args, opts, child });
+    portOpen = true;
+    return child;
+  };
+  const fed = createUpstreamMcpFederation({
+    dataDir,
+    spawnImpl: fakeSpawn,
+    portProbeImpl: async () => portOpen,
+  });
+  await fed.startTunnels();
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0].opts.windowsHide, true);
+  assert.equal(spawns[0].opts.stdio, 'ignore');
+  await new Promise(r => setTimeout(r, 400));
+  let st = fed.getStatus();
+  assert.equal(st.sshTunnels[0].state, 'running');
+  assert.equal(st.sshTunnels[0].portsOpen, 1);
+  await fed.stopTunnels();
+  assert.equal(spawns[0].child.killed, true);
+  assert.equal(fed.getStatus().sshTunnels[0].state, 'stopped');
+
+  // External listening skips spawn completely
+  portOpen = true;
+  await fed.startTunnels();
+  assert.equal(spawns.length, 1);
+  assert.equal(fed.getStatus().sshTunnels[0].state, 'external_listening');
+  await fed.stopTunnels();
+
+  // HTTP /api/federation/tunnels/restart enforces 423 when paused and validates tunnelId
+  const bridge = createStreamableHttpBridge({ dataDir, port: 0, upstreamFederation: fed });
+  const { port } = await bridge.start();
+  t.after(async () => { if (bridge.server.listening) await bridge.stop(); });
+  const headers = { 'X-Bridge-Local-Token': bridge.localControlToken, 'Content-Type': 'application/json' };
+  const badRes = await fetch(`http://127.0.0.1:${port}/api/federation/tunnels/restart`, {
+    method: 'POST', headers, body: JSON.stringify({ tunnelId: '../evil' }),
+  });
+  assert.equal(badRes.status, 400);
+  const okRes = await fetch(`http://127.0.0.1:${port}/api/federation/tunnels/restart`, {
+    method: 'POST', headers, body: JSON.stringify({}),
+  });
+  assert.equal(okRes.status, 200);
+  const okBody = await okRes.json();
+  assert.equal(okBody.tunnels.ok, true);
+  bridge.security.setPaused(true);
+  const pausedRes = await fetch(`http://127.0.0.1:${port}/api/federation/tunnels/restart`, {
+    method: 'POST', headers, body: JSON.stringify({}),
+  });
+  assert.equal(pausedRes.status, 423);
 });

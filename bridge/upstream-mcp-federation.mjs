@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -37,8 +38,136 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.2' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.3' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
+const SSH_TUNNEL_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
+const SSH_HOST_RE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const SSH_REMOTE_HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$/;
+const MAX_SSH_TUNNELS = 8;
+const MAX_SSH_FORWARDS = 16;
+const TUNNEL_EXTERNAL_POLL_MS = 30_000;
+const TUNNEL_HEALTHY_RESET_MS = 60_000;
+
+function resolveDefaultSshExe() {
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+    const candidate = path.join(sysRoot, 'System32', 'OpenSSH', 'ssh.exe');
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch { /* fallback to PATH */ }
+  }
+  return 'ssh';
+}
+
+function defaultProbeLocalTcpPort(port, timeoutMs = 250) {
+  return new Promise(resolve => {
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    let settled = false;
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch { /* ignore */ }
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
+}
+
+export function normalizeSshTunnelConfig(rawEntry) {
+  if (!isPlainObject(rawEntry)) {
+    return { ok: false, configError: 'Each sshTunnels entry must be a JSON object.' };
+  }
+  const id = typeof rawEntry.id === 'string' ? rawEntry.id.trim() : '';
+  if (!SSH_TUNNEL_ID_RE.test(id)) {
+    return { ok: false, configError: `Invalid sshTunnel id '${sanitizeAuditString(id, 32)}'.` };
+  }
+  const enabled = rawEntry.enabled !== false;
+  const autoStart = rawEntry.autoStart !== false;
+  const host = typeof rawEntry.host === 'string' ? rawEntry.host.trim() : '';
+  if (!SSH_HOST_RE.test(host) || host.includes('..')) {
+    return { ok: false, configError: `sshTunnel '${id}' has invalid host.` };
+  }
+  if (!Array.isArray(rawEntry.forwards) || rawEntry.forwards.length === 0 || rawEntry.forwards.length > MAX_SSH_FORWARDS) {
+    return { ok: false, configError: `sshTunnel '${id}' must define 1..${MAX_SSH_FORWARDS} forwards.` };
+  }
+  const seenLocalPorts = new Set();
+  const forwards = [];
+  for (let i = 0; i < rawEntry.forwards.length; i++) {
+    const f = rawEntry.forwards[i];
+    if (!isPlainObject(f)) {
+      return { ok: false, configError: `sshTunnel '${id}' forwards[${i}] must be an object.` };
+    }
+    const localPort = Number(f.localPort);
+    const remotePort = Number(f.remotePort);
+    const remoteHost = typeof f.remoteHost === 'string' ? f.remoteHost.trim() : '127.0.0.1';
+    if (!Number.isInteger(localPort) || localPort < 1024 || localPort > 65535) {
+      return { ok: false, configError: `sshTunnel '${id}' forwards[${i}].localPort must be 1024..65535.` };
+    }
+    if (seenLocalPorts.has(localPort)) {
+      return { ok: false, configError: `sshTunnel '${id}' duplicates localPort ${localPort}.` };
+    }
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+      return { ok: false, configError: `sshTunnel '${id}' forwards[${i}].remotePort must be 1..65535.` };
+    }
+    if (!SSH_REMOTE_HOST_RE.test(remoteHost) || remoteHost.includes('..')) {
+      return { ok: false, configError: `sshTunnel '${id}' forwards[${i}].remoteHost is invalid.` };
+    }
+    seenLocalPorts.add(localPort);
+    forwards.push({ localPort, remoteHost, remotePort });
+  }
+  const serverAliveInterval = clampInt(rawEntry.serverAliveInterval, 5, 120, 15);
+  const serverAliveCountMax = clampInt(rawEntry.serverAliveCountMax, 1, 10, 3);
+  const strictRaw = typeof rawEntry.strictHostKeyChecking === 'string' ? rawEntry.strictHostKeyChecking.trim().toLowerCase() : 'yes';
+  const strictHostKeyChecking = strictRaw === 'accept-new' ? 'accept-new' : 'yes';
+  const restartMinMs = clampInt(rawEntry.restartMinMs, 1000, 60000, 2000);
+  const restartMaxMs = Math.max(restartMinMs, clampInt(rawEntry.restartMaxMs, 5000, 300000, 60000));
+  const signature = JSON.stringify({
+    enabled,
+    autoStart,
+    host,
+    forwards,
+    serverAliveInterval,
+    serverAliveCountMax,
+    strictHostKeyChecking,
+    restartMinMs,
+    restartMaxMs,
+  });
+  return {
+    ok: true,
+    config: {
+      id,
+      enabled,
+      autoStart,
+      host,
+      forwards,
+      serverAliveInterval,
+      serverAliveCountMax,
+      strictHostKeyChecking,
+      restartMinMs,
+      restartMaxMs,
+      signature,
+    },
+  };
+}
+
+export function buildSshTunnelArgs(cfg) {
+  const args = [
+    '-N', '-T',
+    '-o', 'BatchMode=yes',
+    '-o', 'ExitOnForwardFailure=yes',
+    '-o', `ServerAliveInterval=${cfg.serverAliveInterval}`,
+    '-o', `ServerAliveCountMax=${cfg.serverAliveCountMax}`,
+    '-o', `StrictHostKeyChecking=${cfg.strictHostKeyChecking}`,
+  ];
+  for (const f of cfg.forwards) {
+    args.push('-L', `127.0.0.1:${f.localPort}:${f.remoteHost}:${f.remotePort}`);
+  }
+  args.push('--', cfg.host);
+  return args;
+}
 
 function redactSecret(raw, secretToken) {
   const text = raw === null || raw === undefined ? '' : String(raw);
@@ -642,6 +771,27 @@ export function validateUpstreamConfigObject(parsed) {
     });
   }
 
+  const upstreamErrors = [];
+  if (parsed.sshTunnels !== undefined) {
+    if (!Array.isArray(parsed.sshTunnels) || parsed.sshTunnels.length > MAX_SSH_TUNNELS) {
+      errors.push(`sshTunnels: Expected array of at most ${MAX_SSH_TUNNELS} entries.`);
+    } else {
+      const seenTunnelIds = new Set();
+      for (let i = 0; i < parsed.sshTunnels.length; i++) {
+        const res = normalizeSshTunnelConfig(parsed.sshTunnels[i]);
+        if (!res.ok) {
+          errors.push(`sshTunnels[${i}]: ${res.configError}`);
+          continue;
+        }
+        if (seenTunnelIds.has(res.config.id)) {
+          errors.push(`sshTunnels[${i}]: Duplicate sshTunnel id '${res.config.id}'.`);
+          continue;
+        }
+        seenTunnelIds.add(res.config.id);
+      }
+    }
+  }
+  void upstreamErrors;
   return {
     ok: errors.length === 0,
     errors,
@@ -779,19 +929,243 @@ export function createUpstreamMcpFederation({
   eventLog = null,
   fetchImpl = globalThis.fetch,
   lookupImpl,
+  spawnImpl = spawn,
+  sshExe = null,
+  portProbeImpl = defaultProbeLocalTcpPort,
   now = () => Date.now(),
 } = {}) {
   if (typeof dataDir !== 'string' || !dataDir.trim()) {
     throw new Error('federation_data_dir_required');
   }
   const configPath = path.join(dataDir, UPSTREAM_MCPS_FILENAME);
+  const resolvedSshExe = sshExe || resolveDefaultSshExe();
 
   let configPresent = false;
   let configError = null;
+  let tunnelConfigError = null;
   let cachedStatKey = '';
   let upstreamOrder = [];
   const stateById = new Map();
+  let tunnelOrder = [];
+  const tunnelStateById = new Map();
+  let tunnelsStarted = false;
   let nextRpcId = 1;
+
+  function createTunnelRuntimeState(cfg) {
+    return {
+      id: cfg.id,
+      config: cfg,
+      state: cfg.enabled ? 'stopped' : 'disabled',
+      child: null,
+      pid: null,
+      startedAt: 0,
+      restartAttempts: 0,
+      nextRetryAt: 0,
+      retryTimer: null,
+      readyTimer: null,
+      externalPollTimer: null,
+      portsOpen: 0,
+      lastError: null,
+      stopping: false,
+      inFlightStart: false,
+    };
+  }
+
+  function clearTunnelTimers(tState) {
+    if (tState.retryTimer) { clearTimeout(tState.retryTimer); tState.retryTimer = null; }
+    if (tState.readyTimer) { clearTimeout(tState.readyTimer); tState.readyTimer = null; }
+    if (tState.externalPollTimer) { clearTimeout(tState.externalPollTimer); tState.externalPollTimer = null; }
+  }
+
+  function stopTunnelRuntime(tState) {
+    tState.stopping = true;
+    clearTunnelTimers(tState);
+    const child = tState.child;
+    tState.child = null;
+    tState.pid = null;
+    if (child && !child.killed) {
+      try { child.kill(); } catch { /* ignore */ }
+    }
+    tState.state = tState.config.enabled ? 'stopped' : 'disabled';
+    tState.nextRetryAt = 0;
+  }
+
+  function localPortOfUpstream(upState) {
+    try {
+      const u = new URL(upState.config.url);
+      if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return null;
+      const p = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+      return Number.isInteger(p) ? p : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function resetBreakersForPorts(ports) {
+    const portSet = new Set(ports);
+    for (const upState of stateById.values()) {
+      const lp = localPortOfUpstream(upState);
+      if (lp && portSet.has(lp)) {
+        upState.consecutiveFailures = 0;
+        upState.reopenCount = 0;
+        upState.circuitState = 'closed';
+        upState.halfOpenProbeInFlight = false;
+        upState.lastError = null;
+      }
+    }
+  }
+
+  async function countOpenTunnelPorts(tState) {
+    const checks = await Promise.all(tState.config.forwards.map(f => portProbeImpl(f.localPort)));
+    const open = checks.filter(Boolean).length;
+    tState.portsOpen = open;
+    return open;
+  }
+
+  function scheduleTunnelRetry(tState, reason) {
+    if (!tunnelsStarted || !tState.config.enabled || tState.stopping) return;
+    clearTunnelTimers(tState);
+    const attempt = Math.min(tState.restartAttempts, 8);
+    const delayMs = Math.min(tState.config.restartMaxMs, tState.config.restartMinMs * (2 ** attempt));
+    tState.restartAttempts = Math.min(tState.restartAttempts + 1, 8);
+    tState.state = 'backing_off';
+    tState.nextRetryAt = now() + delayMs;
+    tState.lastError = sanitizeAuditString(reason || 'tunnel_exited', 120);
+    eventLog?.record?.({
+      level: tState.restartAttempts === 1 ? 'warn' : 'info',
+      category: 'mcp',
+      code: 'federation.tunnel_retry',
+      message: `SSH tunnel '${tState.id}' exited (${tState.lastError}); retrying in ${Math.round(delayMs / 1000)}s.`,
+    });
+    tState.retryTimer = setTimeout(() => {
+      tState.retryTimer = null;
+      if (tunnelsStarted && tState.config.enabled && !tState.stopping) {
+        void startTunnelSupervisor(tState);
+      }
+    }, delayMs);
+    tState.retryTimer.unref?.();
+  }
+
+  function scheduleExternalTunnelPoll(tState) {
+    if (!tunnelsStarted || !tState.config.enabled || tState.stopping) return;
+    if (tState.externalPollTimer) { clearTimeout(tState.externalPollTimer); tState.externalPollTimer = null; }
+    tState.externalPollTimer = setTimeout(async () => {
+      tState.externalPollTimer = null;
+      if (!tunnelsStarted || !tState.config.enabled || tState.stopping || tState.child) return;
+      const open = await countOpenTunnelPorts(tState);
+      if (open === tState.config.forwards.length) {
+        scheduleExternalTunnelPoll(tState);
+      } else {
+        tState.state = 'stopped';
+        void startTunnelSupervisor(tState);
+      }
+    }, TUNNEL_EXTERNAL_POLL_MS);
+    tState.externalPollTimer.unref?.();
+  }
+
+  async function startTunnelSupervisor(tState, { force = false } = {}) {
+    if (!tState.config.enabled) return false;
+    if (tState.child || tState.inFlightStart) return true;
+    tState.inFlightStart = true;
+    tState.stopping = false;
+    clearTunnelTimers(tState);
+    try {
+      const total = tState.config.forwards.length;
+      const open = await countOpenTunnelPorts(tState);
+      if (tState.stopping || (!force && !tunnelsStarted)) return false;
+      if (open === total) {
+        tState.state = 'external_listening';
+        tState.restartAttempts = 0;
+        tState.nextRetryAt = 0;
+        tState.lastError = null;
+        resetBreakersForPorts(tState.config.forwards.map(f => f.localPort));
+        scheduleExternalTunnelPoll(tState);
+        return true;
+      }
+
+      const args = buildSshTunnelArgs(tState.config);
+      let child;
+      try {
+        child = spawnImpl(resolvedSshExe, args, { stdio: 'ignore', windowsHide: true });
+      } catch (err) {
+        tState.inFlightStart = false;
+        scheduleTunnelRetry(tState, err?.code || err?.message || 'spawn_failed');
+        return false;
+      }
+      tState.child = child;
+      tState.pid = Number.isInteger(child?.pid) ? child.pid : null;
+      tState.startedAt = now();
+      tState.state = 'starting';
+      tState.nextRetryAt = 0;
+
+      const onFinished = (reason) => {
+        if (tState.child !== child) return;
+        const livedMs = Math.max(0, now() - tState.startedAt);
+        tState.child = null;
+        tState.pid = null;
+        tState.portsOpen = 0;
+        if (tState.stopping || !tunnelsStarted) {
+          tState.state = tState.config.enabled ? 'stopped' : 'disabled';
+          return;
+        }
+        if (livedMs >= TUNNEL_HEALTHY_RESET_MS) {
+          tState.restartAttempts = 0;
+        }
+        scheduleTunnelRetry(tState, reason);
+      };
+
+      child?.once?.('error', err => onFinished(err?.code || err?.message || 'ssh_error'));
+      child?.once?.('exit', (code, signal) => onFinished(signal ? `signal_${signal}` : `exit_${code ?? 'unknown'}`));
+
+      eventLog?.record?.({
+        level: 'info',
+        category: 'mcp',
+        code: 'federation.tunnel_start',
+        message: `Starting SSH tunnel '${tState.id}' (${total} forward(s)).`,
+      });
+
+      const pollReadiness = async (remaining) => {
+        if (tState.child !== child || tState.stopping) return;
+        const curOpen = await countOpenTunnelPorts(tState);
+        if (tState.child !== child || tState.stopping) return;
+        if (curOpen === total) {
+          tState.state = 'running';
+          tState.lastError = null;
+          resetBreakersForPorts(tState.config.forwards.map(f => f.localPort));
+          eventLog?.record?.({
+            level: 'info',
+            category: 'mcp',
+            code: 'federation.tunnel_ready',
+            message: `SSH tunnel '${tState.id}' ready (${curOpen}/${total} port(s) open).`,
+          });
+          return;
+        }
+        if (remaining > 0) {
+          tState.readyTimer = setTimeout(() => { tState.readyTimer = null; void pollReadiness(remaining - 1); }, 350);
+          tState.readyTimer.unref?.();
+        }
+      };
+      tState.readyTimer = setTimeout(() => { tState.readyTimer = null; void pollReadiness(20); }, 250);
+      tState.readyTimer.unref?.();
+      return true;
+    } finally {
+      tState.inFlightStart = false;
+    }
+  }
+
+  function kickTunnelForUpstream(upState) {
+    if (!tunnelsStarted) return;
+    const lp = localPortOfUpstream(upState);
+    if (!lp) return;
+    for (const tState of tunnelStateById.values()) {
+      if (!tState.config.enabled || !tState.config.autoStart) continue;
+      if (tState.child || tState.inFlightStart) continue;
+      if (tState.state === 'backing_off' && tState.nextRetryAt > now()) continue;
+      if (tState.config.forwards.some(f => f.localPort === lp)) {
+        void startTunnelSupervisor(tState);
+      }
+    }
+  }
 
   function createRuntimeState(cfg) {
     return {
@@ -820,8 +1194,12 @@ export function createUpstreamMcpFederation({
   function clearConfig(present, errorMsg = null) {
     configPresent = present;
     configError = errorMsg ? sanitizeAuditString(errorMsg, 180) : null;
+    tunnelConfigError = null;
     upstreamOrder = [];
     stateById.clear();
+    for (const tState of tunnelStateById.values()) stopTunnelRuntime(tState);
+    tunnelOrder = [];
+    tunnelStateById.clear();
   }
 
   function reloadConfig() {
@@ -900,6 +1278,49 @@ export function createUpstreamMcpFederation({
     cachedStatKey = statKey;
     configPresent = true;
     configError = null;
+
+    const nextTunnelConfigs = [];
+    let nextTunnelErr = null;
+    if (parsed.sshTunnels !== undefined) {
+      if (!Array.isArray(parsed.sshTunnels) || parsed.sshTunnels.length > MAX_SSH_TUNNELS) {
+        nextTunnelErr = `sshTunnels: Expected array of at most ${MAX_SSH_TUNNELS} entries.`;
+      } else {
+        const seenTunnelIds = new Set();
+        for (let i = 0; i < parsed.sshTunnels.length; i++) {
+          const norm = normalizeSshTunnelConfig(parsed.sshTunnels[i]);
+          if (!norm.ok) { nextTunnelErr = norm.configError; continue; }
+          if (seenTunnelIds.has(norm.config.id)) {
+            nextTunnelErr = `Duplicate sshTunnel id '${norm.config.id}'.`;
+            continue;
+          }
+          seenTunnelIds.add(norm.config.id);
+          nextTunnelConfigs.push(norm.config);
+        }
+      }
+    }
+    tunnelConfigError = nextTunnelErr ? sanitizeAuditString(nextTunnelErr, 180) : null;
+
+    const nextTunnelIds = new Set(nextTunnelConfigs.map(c => c.id));
+    for (const existingId of [...tunnelStateById.keys()]) {
+      if (!nextTunnelIds.has(existingId)) {
+        stopTunnelRuntime(tunnelStateById.get(existingId));
+        tunnelStateById.delete(existingId);
+      }
+    }
+    tunnelOrder = nextTunnelConfigs.map(c => c.id);
+    for (const cfg of nextTunnelConfigs) {
+      const existing = tunnelStateById.get(cfg.id);
+      if (!existing || existing.config.signature !== cfg.signature) {
+        if (existing) stopTunnelRuntime(existing);
+        const fresh = createTunnelRuntimeState(cfg);
+        tunnelStateById.set(cfg.id, fresh);
+        if (tunnelsStarted && cfg.enabled && cfg.autoStart) {
+          void startTunnelSupervisor(fresh);
+        }
+      } else {
+        existing.config = cfg;
+      }
+    }
 
     const nextIds = new Set(nextConfigs.map(c => c.id));
     for (const existingId of [...stateById.keys()]) {
@@ -1435,6 +1856,7 @@ export function createUpstreamMcpFederation({
       } catch (err) {
         if (err?.code !== 'circuit_open') {
           recordBreakerFailure(upState, err, { secretToken });
+          kickTunnelForUpstream(upState);
         }
       } finally {
         release?.();
@@ -1571,11 +1993,87 @@ export function createUpstreamMcpFederation({
     }
   }
 
+  async function startTunnels() {
+    tunnelsStarted = true;
+    reloadConfig();
+    const list = [];
+    for (const id of tunnelOrder) {
+      const tState = tunnelStateById.get(id);
+      if (tState && tState.config.enabled && tState.config.autoStart) {
+        list.push(startTunnelSupervisor(tState));
+      }
+    }
+    await Promise.allSettled(list);
+  }
+
+  async function stopTunnels() {
+    tunnelsStarted = false;
+    for (const tState of tunnelStateById.values()) {
+      stopTunnelRuntime(tState);
+    }
+  }
+
+  async function waitForTunnelPorts(tState, waitReadyMs) {
+    const deadline = now() + Math.max(0, waitReadyMs);
+    const total = tState.config.forwards.length;
+    while (true) {
+      const open = await countOpenTunnelPorts(tState);
+      if (open === total) {
+        if (tState.child) tState.state = 'running';
+        tState.lastError = null;
+        resetBreakersForPorts(tState.config.forwards.map(f => f.localPort));
+        return true;
+      }
+      if (now() >= deadline) return false;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+
+  async function restartTunnels({ tunnelId = '', waitReadyMs = 8000 } = {}) {
+    reloadConfig();
+    const targetId = typeof tunnelId === 'string' ? tunnelId.trim() : '';
+    const targets = targetId
+      ? (tunnelStateById.has(targetId) ? [tunnelStateById.get(targetId)] : [])
+      : tunnelOrder.map(id => tunnelStateById.get(id)).filter(t => t && t.config.enabled);
+    if (targetId && targets.length === 0) {
+      return { ok: false, results: [{ id: sanitizeAuditString(targetId, 32), ok: false, error: 'tunnel_not_found' }] };
+    }
+    const results = await Promise.all(targets.map(async tState => {
+      if (!tState.config.enabled) {
+        return { id: tState.id, ok: false, state: 'disabled', portsOpen: 0, portsTotal: tState.config.forwards.length, error: 'tunnel_disabled' };
+      }
+      stopTunnelRuntime(tState);
+      tState.restartAttempts = 0;
+      tState.lastError = null;
+      await startTunnelSupervisor(tState, { force: true });
+      const ready = await waitForTunnelPorts(tState, waitReadyMs);
+      return {
+        id: tState.id,
+        ok: ready,
+        state: tState.state,
+        pid: tState.pid,
+        portsOpen: tState.portsOpen,
+        portsTotal: tState.config.forwards.length,
+        error: ready ? null : (tState.lastError || 'ports_not_ready'),
+      };
+    }));
+    return { ok: results.every(r => r.ok), results };
+  }
+
   async function probeUpstreams({ upstreamId = '' } = {}) {
     try {
       reloadConfig();
       if (configError) {
         return { ok: false, configError, results: [] };
+      }
+      const downTunnels = tunnelOrder
+        .map(id => tunnelStateById.get(id))
+        .filter(t => t && t.config.enabled && t.portsOpen < t.config.forwards.length && !t.child);
+      if (downTunnels.length > 0) {
+        await Promise.allSettled(downTunnels.map(async tState => {
+          await startTunnelSupervisor(tState, { force: true });
+          await waitForTunnelPorts(tState, 5000);
+        }));
       }
 
       const targetId = typeof upstreamId === 'string' ? upstreamId.trim() : '';
@@ -1719,14 +2217,39 @@ export function createUpstreamMcpFederation({
       });
     }
 
+    const sshTunnels = [];
+    for (const id of tunnelOrder) {
+      const tState = tunnelStateById.get(id);
+      if (!tState) continue;
+      const nextRetryInSec = tState.state === 'backing_off' && tState.nextRetryAt > now()
+        ? Math.ceil((tState.nextRetryAt - now()) / 1000)
+        : 0;
+      sshTunnels.push({
+        id: tState.id,
+        enabled: tState.config.enabled,
+        autoStart: tState.config.autoStart,
+        host: tState.config.host,
+        state: tState.state,
+        pid: tState.pid,
+        portsOpen: tState.portsOpen,
+        portsTotal: tState.config.forwards.length,
+        restartAttempts: tState.restartAttempts,
+        nextRetryInSec,
+        lastError: tState.lastError,
+        forwards: tState.config.forwards.map(f => ({ localPort: f.localPort, remoteHost: f.remoteHost, remotePort: f.remotePort })),
+      });
+    }
+
     return {
       enabled: enabledCount > 0 && !configError,
       configPresent,
       configError,
+      tunnelConfigError,
       upstreamCount: upstreams.length,
       enabledCount,
       totalTools,
       upstreams,
+      sshTunnels,
     };
   }
 
@@ -1736,6 +2259,9 @@ export function createUpstreamMcpFederation({
     listTools,
     callTool,
     probeUpstreams,
+    startTunnels,
+    stopTunnels,
+    restartTunnels,
     isFederatedTool,
     isReadOnlyTool,
     mayBeReadOnlyTool,

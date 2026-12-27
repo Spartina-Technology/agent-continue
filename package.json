@@ -1,6 +1,6 @@
 {
   "name": "agent-continue",
-  "version": "6.8.2",
+  "version": "6.8.3",
   "description": "Consent-gated CLI for Agent Continue device setup with the official OpenAI MCP tunnel",
   "license": "MIT",
   "type": "module",

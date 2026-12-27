@@ -53,7 +53,7 @@ import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 import { createBrowserResourceGovernor, createResourceCoordinator } from './continuity-diagnostics.mjs';
 
-const BRIDGE_VERSION = '6.8.2';
+const BRIDGE_VERSION = '6.8.3';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -3434,7 +3434,9 @@ export function createStreamableHttpBridge(options = {}) {
             <p class="kv" id="federationConfigNote" hidden></p>
             <div class="cta-row" style="margin-top:8px">
               <button id="probeFederationBtn" type="button" data-i18n="probeFederationBtn">Probe Upstreams</button>
+              <button id="restartTunnelsBtn" type="button" data-i18n="restartTunnelsBtn" hidden>Reconnect Tunnels &amp; Probe</button>
             </div>
+            <div id="federationTunnelList" class="doctor-grid"></div>
             <div id="federationList" class="doctor-grid"></div>
             <div id="federationProbeOut" class="doctor-grid" hidden></div>
           </div>
@@ -3606,10 +3608,12 @@ export function createStreamableHttpBridge(options = {}) {
         federationTitle: '本机 / 局域网外部 MCP 联邦（只读视图）',
         federationStateLabel: '状态:',
         federationDisabled: '已关闭（需本机显式启用 upstream-mcps.json）',
-        federationShareNote: '已启用的上游 MCP 会同时共享给 HTTP /mcp 与 OpenAI 官方隧道 stdio 两种入口。',
+        federationShareNote: '已启用的上游 MCP 会同时共享给 HTTP /mcp 与 OpenAI 官方隧道 stdio 两种入口；已配置的 sshTunnels 会随 Bridge 自动启动并自愈重连。',
         probeFederationBtn: '探测上游',
         probeFederationBusy: '正在探测上游 MCP…',
         probeFederationEmpty: '当前没有已启用的上游 MCP 可探测。',
+        restartTunnelsBtn: '重连 SSH 隧道并探测',
+        restartTunnelsBusy: '正在重连 SSH 隧道…',
         langNext: 'EN',
         themeToDark: '深色',
         themeToLight: '浅色',
@@ -3703,10 +3707,12 @@ export function createStreamableHttpBridge(options = {}) {
         federationTitle: 'Local / LAN Upstream MCP Federation (Read-Only View)',
         federationStateLabel: 'Status:',
         federationDisabled: 'Disabled (opt-in)',
-        federationShareNote: 'Enabled upstreams are shared across both HTTP /mcp and OpenAI Official Tunnel stdio.',
+        federationShareNote: 'Enabled upstreams are shared across both HTTP /mcp and OpenAI Official Tunnel stdio. Configured sshTunnels auto-start and self-heal inside the Bridge daemon.',
         probeFederationBtn: 'Probe Upstreams',
         probeFederationBusy: 'Probing upstream MCPs…',
         probeFederationEmpty: 'No enabled upstream MCPs to probe.',
+        restartTunnelsBtn: 'Reconnect Tunnels & Probe',
+        restartTunnelsBusy: 'Reconnecting SSH tunnels…',
         langNext: '中文',
         themeToDark: 'Dark',
         themeToLight: 'Light',
@@ -3796,9 +3802,28 @@ export function createStreamableHttpBridge(options = {}) {
       const summaryEl = document.getElementById('federationSummary');
       const noteEl = document.getElementById('federationConfigNote');
       const listEl = document.getElementById('federationList');
+      const tunnelListEl = document.getElementById('federationTunnelList');
+      const restartTunnelsBtn = document.getElementById('restartTunnelsBtn');
       if (!summaryEl || !listEl) return;
       const zh = lang === 'zh';
       listEl.replaceChildren();
+      if (tunnelListEl) tunnelListEl.replaceChildren();
+      const sshTunnels = Array.isArray(fed?.sshTunnels) ? fed.sshTunnels : [];
+      if (restartTunnelsBtn) restartTunnelsBtn.hidden = sshTunnels.length === 0;
+      if (tunnelListEl && sshTunnels.length > 0) {
+        for (const tun of sshTunnels) {
+          const pill = document.createElement('span');
+          const okState = tun.state === 'running' || tun.state === 'external_listening';
+          const badState = tun.state === 'backing_off' || tun.state === 'error' || tun.state === 'stopped';
+          pill.className = okState ? 'doc-pill doc-pass' : (badState ? 'doc-pill doc-fail' : 'doc-pill');
+          const retrySuffix = tun.nextRetryInSec ? (' · ' + (zh ? (tun.nextRetryInSec + 's后重试') : ('retry ' + tun.nextRetryInSec + 's'))) : '';
+          const pidSuffix = tun.pid ? (' · pid ' + String(tun.pid)) : '';
+          const errSuffix = tun.lastError ? (' · ' + String(tun.lastError)) : '';
+          pill.textContent = 'SSH ' + String(tun.id || '') + ': ' + String(tun.state || '') + ' (' + String(tun.portsOpen || 0) + '/' + String(tun.portsTotal || 0) + ' ports)' + pidSuffix + retrySuffix + errSuffix;
+          pill.title = String(tun.host || '');
+          tunnelListEl.append(pill);
+        }
+      }
       if (noteEl) {
         if (fed?.configError) {
           noteEl.hidden = false;
@@ -4410,6 +4435,34 @@ export function createStreamableHttpBridge(options = {}) {
         } finally {
           probeFederationBtn.disabled = false;
           probeFederationBtn.textContent = t('probeFederationBtn');
+        }
+      });
+    }
+    const restartTunnelsBtn = document.getElementById('restartTunnelsBtn');
+    if (restartTunnelsBtn) {
+      restartTunnelsBtn.addEventListener('click', async () => {
+        const outEl = document.getElementById('federationProbeOut');
+        restartTunnelsBtn.disabled = true;
+        restartTunnelsBtn.textContent = t('restartTunnelsBusy');
+        try {
+          const res = await api('POST', '/api/federation/tunnels/restart', {});
+          if (res && res.probe) renderFederationProbe(res.probe);
+          if (res && res.status) {
+            if (currentStatus) currentStatus.federation = res.status;
+            renderFederation(res.status);
+          }
+        } catch (err) {
+          if (outEl) {
+            outEl.hidden = false;
+            outEl.replaceChildren();
+            const failPill = document.createElement('span');
+            failPill.className = 'doc-pill doc-fail';
+            failPill.textContent = String(err?.message || 'tunnel_restart_failed');
+            outEl.append(failPill);
+          }
+        } finally {
+          restartTunnelsBtn.disabled = false;
+          restartTunnelsBtn.textContent = t('restartTunnelsBtn');
         }
       });
     }
@@ -5778,6 +5831,51 @@ export function createStreamableHttpBridge(options = {}) {
           });
           return sendJson(res, 200, { ...probe, status: upstreamFederation.getStatus() }, headers);
         }
+        if (req.method === 'POST' && pathname === '/api/federation/tunnels/restart') {
+          const headers = { 'Cache-Control': 'no-store' };
+          if (security.isPaused()) {
+            return sendJson(res, 423, { ok: false, error: 'bridge_paused', code: 'bridge_paused' }, headers);
+          }
+          let body = {};
+          try {
+            const raw = await readBody(req, 4096, { destroyOnLimit: false });
+            if (raw && raw.trim()) body = JSON.parse(raw);
+          } catch (err) {
+            if (err?.message === 'payload_too_large') {
+              return sendJson(res, 413, { ok: false, error: 'payload_too_large' }, { ...headers, Connection: 'close' });
+            }
+            return sendJson(res, 400, { ok: false, error: 'invalid_json_body' }, headers);
+          }
+          const rawTunnelId = body?.tunnelId;
+          let tunnelId = '';
+          if (rawTunnelId !== undefined && rawTunnelId !== null && rawTunnelId !== '') {
+            if (typeof rawTunnelId !== 'string' || !/^[a-z][a-z0-9_-]{1,31}$/.test(rawTunnelId)) {
+              return sendJson(res, 400, { ok: false, error: 'invalid_tunnel_id' }, headers);
+            }
+            tunnelId = rawTunnelId;
+          }
+          const started = now();
+          const tunnels = typeof upstreamFederation.restartTunnels === 'function'
+            ? await upstreamFederation.restartTunnels({ tunnelId })
+            : { ok: false, results: [] };
+          const probe = await upstreamFederation.probeUpstreams({});
+          const durationMs = Math.max(0, now() - started);
+          eventLog.record({
+            level: (tunnels.ok && probe.ok) ? 'info' : 'warn',
+            category: 'mcp',
+            code: 'federation.tunnels_restart',
+            message: `SSH tunnel restart ${tunnels.ok ? 'ready' : 'incomplete'} (${tunnelId || 'all'}); probe ${probe.ok ? 'ok' : 'partial'}.`,
+          });
+          security.recordAudit({
+            principal: 'local-ui',
+            toolName: 'federation_tunnels_restart',
+            args: { tunnelId: tunnelId || 'all' },
+            outcome: tunnels.ok ? 'ok' : 'error',
+            reason: tunnels.ok ? '' : (tunnels.results?.find(r => !r?.ok)?.error || 'tunnel_restart_failed'),
+            durationMs,
+          });
+          return sendJson(res, 200, { ok: Boolean(tunnels.ok && probe.ok), tunnels, probe, status: upstreamFederation.getStatus() }, headers);
+        }
         if (req.method === 'GET' && pathname === '/api/logs') {
           return sendJson(res, 200, {
             ...buildLogsPayload(url.searchParams.get('limit'), {
@@ -6501,6 +6599,7 @@ export function createStreamableHttpBridge(options = {}) {
         });
         if (bound) {
           startEventLoopLagTracker();
+          void upstreamFederation.startTunnels?.();
           if (deferLocalTokenWrite) {
             writeLocalControlTokenAtomic();
           }
@@ -6518,6 +6617,7 @@ export function createStreamableHttpBridge(options = {}) {
       expireIdleSessions();
       if (sessions.size) return false;
       await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await upstreamFederation.stopTunnels?.();
       stopEventLoopLagTracker();
       return true;
     },
@@ -6525,6 +6625,7 @@ export function createStreamableHttpBridge(options = {}) {
       stopEventLoopLagTracker();
       clientRead.cancel();
       closeAllSseStreams();
+      await upstreamFederation.stopTunnels?.();
       mcpRuntime.cleanupAllChildren();
       await new Promise(resolve => {
         server.close(() => resolve());

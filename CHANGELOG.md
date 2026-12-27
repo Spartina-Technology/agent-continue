@@ -1,5 +1,10 @@
 # Changelog
 
+## [6.8.3] - 2026-12-27
+
+### Added
+- **Integrated Auto-Starting, Self-Healing SSH Tunnel Supervisor (`bridge/upstream-mcp-federation.mjs`, `bridge/streamable-http-server.mjs`):** Optional `sshTunnels` entries inside local `%LOCALAPPDATA%\AgentContinueBridge\upstream-mcps.json` now start automatically with the Bridge daemon (`stdio: 'ignore'`, `windowsHide: true`, strict OpenSSH argv validation, loopback-only `-L 127.0.0.1:<localPort>:<remoteHost>:<remotePort>`), adopt already-listening external ports (`external_listening`) without conflicting, auto-reconnect with bounded exponential backoff (`2 s → 60 s`, reset after 60 s healthy uptime), and reset upstream circuit breakers the instant forwarded ports open so `tools/list` recovers immediately without manual scripts. Added `POST /api/federation/tunnels/restart` (guarded by `423 bridge_paused` and strict `tunnelId` validation), live `SSH` tunnel status pills + **Reconnect Tunnels & Probe** button in `/ui` (bilingual EN/ZH), automatic wake-on-probe inside `probeUpstreams()`, non-blocking wake on `listTools()` failures, and clean teardown on `stop()` / idle hot-upgrade. Zero new `bridge/*.mjs` files, zero private hostnames or secrets in git, `TOOLS.length === 26`, and seamless `v6.8.2 → v6.8.3` auto-update.
+
 ## [6.8.2] - 2026-12-27
 
 ### Added

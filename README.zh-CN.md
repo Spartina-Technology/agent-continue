@@ -20,7 +20,7 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
 
-[![Release version 6.8.2](https://img.shields.io/badge/Release_Version-v6.8.2-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Release version 6.8.3](https://img.shields.io/badge/Release_Version-v6.8.3-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 
@@ -82,7 +82,7 @@
 
 > [!NOTE]
 
-> **v6.8.2 发布边界：** 源码树、`manifest.json`、包元数据与 v6 发布清单统一锁定为 `6.8.2`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示的是最新公开 Release。
+> **v6.8.3 发布边界：** 源码树、`manifest.json`、包元数据与 v6 发布清单统一锁定为 `6.8.3`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示的是最新公开 Release。
 
 >
 
@@ -120,9 +120,10 @@
 
 
 
-## v6.8.2 更新要点
+## v6.8.3 更新要点
 
-- **Gemini 探测式批量输入、会话标签消歧、联邦熔断退避与 Grok OAuth 就绪（`adapter.js`、`popup.js`、`background.js`、`bridge/upstream-mcp-federation.mjs`、`bridge/oauth-server.mjs`）：** 为 Gemini Quill 编辑器开放现有 fail-closed `allowProbeFallback` `pre-html` 批量注入路径（保留首块同步 + 50 ms 异步 `DOMObserver` 校验，不匹配即自动回退 `insertText`），消除实机 `v6.8.2` Edge `159` 中 `batchSkipReason='not-dot'` 导致的逐行 IPC 延迟（此前 `8.8–13.5 s`、`chunks=80`）；在下拉框、绑定卡片标题与并行列表中将通用 `"Google Gemini"` 标题按路径明确显示为 `Gemini Agent`（`/agent`）、`Gemini Gem`（`/gem/<id>`）或 `Gemini Chat`（`/app/<id>`）；为上游 MCP 联邦熔断器增加有界指数退避（`30 s → 30 min`）并将连续半开失败告警从 `warn` 降级为 `info`（消除离线 SSH 隧道引发的每 15 分钟 `oauth:Google` 告警风暴）；并在 OAuth 2.1 回调白名单中加入 `.grok.com` / `.x.ai`，直接适配 xAI Grok Custom Remote MCP——维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、零新增安装期权限与 `v6.8.2 → v6.8.2` 无缝自动更新。
+- **内置全自动启动与自愈 SSH 隧道守护器（`bridge/upstream-mcp-federation.mjs`、`bridge/streamable-http-server.mjs`）：** 在本机 `upstream-mcps.json` 中可选配置 `sshTunnels` 后，Bridge 守护进程将自动隐藏拉起并维护 SSH 端口转发（强制仅绑定 `127.0.0.1`、严格参数校验、无需独立定时任务或手动脚本）；自动识别已监听端口（`external_listening`）避免冲突；掉线后按 `2 s → 60 s` 指数退避自动重连，端口恢复瞬间立即重置对应上游熔断器；并在 `/ui` 展示实时隧道状态徽章与一键 **重连 SSH 隧道并探测** 按钮（`POST /api/federation/tunnels/restart`），退出或热升级时干净回收子进程——维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、零新增 `bridge/*.mjs` 文件与 `v6.8.3 → v6.8.3` 无缝自动更新。
+- **Gemini 探测式批量输入、会话标签消歧、联邦熔断退避与 Grok OAuth 就绪（v6.8.2，`adapter.js`、`popup.js`、`background.js`、`bridge/upstream-mcp-federation.mjs`、`bridge/oauth-server.mjs`）：** 为 Gemini Quill 编辑器开放现有 fail-closed `allowProbeFallback` `pre-html` 批量注入路径（保留首块同步 + 50 ms 异步 `DOMObserver` 校验，不匹配即自动回退 `insertText`），消除实机 `v6.8.2` Edge `159` 中 `batchSkipReason='not-dot'` 导致的逐行 IPC 延迟（此前 `8.8–13.5 s`、`chunks=80`）；在下拉框、绑定卡片标题与并行列表中将通用 `"Google Gemini"` 标题按路径明确显示为 `Gemini Agent`（`/agent`）、`Gemini Gem`（`/gem/<id>`）或 `Gemini Chat`（`/app/<id>`）；为上游 MCP 联邦熔断器增加有界指数退避（`30 s → 30 min`）并将连续半开失败告警从 `warn` 降级为 `info`（消除离线 SSH 隧道引发的每 15 分钟 `oauth:Google` 告警风暴）；并在 OAuth 2.1 回调白名单中加入 `.grok.com` / `.x.ai`，直接适配 xAI Grok Custom Remote MCP——维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、零新增安装期权限与 `v6.8.2 → v6.8.2` 无缝自动更新。
 - **未打包扩展后台自动同步、实机 Gemini Agent（Vega）DOM 加固与 CI 回归修复（v6.8.1，`config.js`、`background.js`、`popup.*`、`adapter.js`、`editor-commit.js`、`bridge/Install-WindowsBridge.ps1`）：** 自动检测磁盘前端与内存中旧版 Service Worker 的版本不一致（`swVersion` 对比 `BUNDLE_VERSION`），如实展示徽标并在无发送任务时安全触发单次 `chrome.runtime.reload()`，彻底消除多浏览器未打包更新后的陈旧后台错配；针对真实 Google Gemini Agent（`vega-turn-list` `role="log" aria-live="polite"`、跨语言 `gem-icon-button.send-button` 发送按钮、存在 Grammarly 等第三方插件时的空输入框消歧、首次 `vega-monothread-onboarding` 明确提示）完成实机 DOM 加固；恢复 Dot `/dots/home` 切页 fail-closed 保护（`dot-adapter-tests.mjs` 129/129 全通过）并修复 `Get-NetTCPConnection` 管道过滤兼容性——保持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false` 与 `v6.8.0 → v6.8.1` 无缝自动更新。
 - **Gemini Agent 与多站点能力对齐、一键手势授权、SPA 路由晋升与 `WkuPressureGuard` 兼容（v6.8.0，`config.js`、`task-pool.js`、`popup.*`、`adapter.js`、`editor-commit.js`、`content.js`、`dialog-classifier.js`、`background.js`、`bridge/continuity-diagnostics.mjs`、`bridge/streamable-http-server.mjs`、`bridge/Install-WindowsBridge.ps1`）：** 完整识别 Google Gemini Agent（`/agent` 与 `/u/<idx>/agent`）、Gemini Gems（`/gem/<id>`）及 Claude / ChatGPT `/project/...` 项目会话；在点击绑定、检查、恢复或添加并行标签页的手势内一键请求可选 Gemini / Claude 站点权限；将全自动审批、结构化决策卡解阻、MCP `Run tool`/`Approve` 确认卡与三要素结构化 Feed 回执兜底扩展至 Gemini 与 Claude；原子跟踪发送中与空闲期的同标签 Gemini 工作区到会话 SPA 晋升（`/agent -> /agent/<id>`、`/gem/<g> -> /gem/<g>/<c>`）；浏览器资源治理器自动识别 `WkuPressureGuard` 并无损保留 5/5 Edge 900 秒休眠配置（`wku_pressure_guard_preserved`），同时补齐审计缓存 `ctimeMs` 与安装器 `BRIDGE_UPGRADE_RUNTIME_CHANGED` 脱敏诊断——维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、零新增安装期权限与 `v6.7.0 → v6.8.0` 无缝自动更新。
 - **跨浏览器统一资源协调器、压力感知 DOM 限流、安全重载与安装预检加固（v6.7.0，`bridge/continuity-diagnostics.mjs`、`bridge/streamable-http-server.mjs`、`bridge/Install-WindowsBridge.ps1`、`config.js`、`content.js`、`background.js`、`telemetry-store.js`、`popup.*`）：** 新增 `nextHostPressureLevel()`（`normal` / `constrained` / `severe` 滞回分级）、`createResourceCoordinator()`、鉴权 `/ext/status` 压力与调度计数（零原始 OS 字节）及绑定来源的 `POST /ext/resource-lease`（`critical` 始终放行，`recovery`/`heavy` 错峰避让）。主机内存紧张时后台隐藏页跳过次要 DOM 统计；新增可选 `maxDomNodesReload`、一键 `#safeReloadTabBtn`（`SAFE_RELOAD_TAB`）fail-closed 预检及主机压力徽章。新增无死锁遥测清理屏障，将磁盘 `audit.jsonl` 合并进 `/api/logs`（按 `at` 去重，上限 300），在 `browser-policy plan/apply` 强制返回 `403 workspace_read_only`，统一 `popup.js` `numbered_list_subkey` 差异展示，并加固 `Install-WindowsBridge.ps1`（保留 `bridge-config.json` 配置、识别 HTTP `423` `BRIDGE_UPGRADE_PAUSED`、空值安全 Node 路径校验与 5s 超时）——维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false` 与 `v6.6.1 → v6.7.0` 无缝自动更新。
@@ -165,7 +166,7 @@
 
 <p align="center">
 
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.2 — 全链路系统架构与统一安全决策树" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.3 — 全链路系统架构与统一安全决策树" width="100%"/>
 
 </p>
 
@@ -243,7 +244,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 | --- | :---: | :---: | :---: |
 
-| **交付产物** | `agent-continue-6.8.2-cws-store.zip` / `agent-continue-6.8.2-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.2.zip` |
+| **交付产物** | `agent-continue-6.8.3-cws-store.zip` / `agent-continue-6.8.3-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.3.zip` |
 
 | **ChatGPT / Your Dot / 按需 Gemini & Claude 定时续发** | ✅ | — *(系统后台服务)* | ✅ |
 
@@ -291,7 +292,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 ### 1. 安装定时续发扩展（Chrome / Edge / Firefox）
 
-- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。发布产物包括 `agent-continue-6.8.2.zip`、`agent-continue-6.8.2-firefox.zip`（Firefox 140.0+，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），以及 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`）；安装前需核对版本一致。
+- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。发布产物包括 `agent-continue-6.8.3.zip`、`agent-continue-6.8.3-firefox.zip`（Firefox 140.0+，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），以及 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`）；安装前需核对版本一致。
 
 - 打开任意 `chatgpt.com` 对话或 Your Dot 标签页（或绑定 Google Gemini `/app/<id>`、`/agent`、`/gem/<id>` 及 Claude `/chat/<id>` / `/project/<id>/chat/<id>` 标签页并在点击手势内一键授权），输入提示词或导入本地文档，绑定目标即可后台运行；随时按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd> 暂停。
 
@@ -633,7 +634,7 @@ Windows Bridge 运行受监督的自动更新运行时，且**默认开启**（�
 
 
 
-在受支持的 Dot、ChatGPT、Gemini 与 Claude 决策卡上，启用相应自动决策策略后，v6.8.2 按视觉从上到下顺序选择第一个通过安全判定的选项；并列时按从左到右与 DOM 顺序决胜。不再让“推荐”徽章优先于该顺序。自动点击成功后，调度器为每个决策指纹追加一条授权回复，并对同一未变化卡片的重复点击或回复去重。
+在受支持的 Dot、ChatGPT、Gemini 与 Claude 决策卡上，启用相应自动决策策略后，v6.8.3 按视觉从上到下顺序选择第一个通过安全判定的选项；并列时按从左到右与 DOM 顺序决胜。不再让“推荐”徽章优先于该顺序。自动点击成功后，调度器为每个决策指纹追加一条授权回复，并对同一未变化卡片的重复点击或回复去重。
 
 
 
@@ -717,7 +718,7 @@ python scripts/package.py --chatgpt-app-id <asdk_app_...> --output-dir <仓库�
 
 
 
-- **版本与发布边界**：v6.8.2 源码树、`manifest.json`、包元数据与发布清单统一锁定为 `6.8.2`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示最新公开 Release，不一定对应当前源码快照。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 8**。
+- **版本与发布边界**：v6.8.3 源码树、`manifest.json`、包元数据与发布清单统一锁定为 `6.8.3`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示最新公开 Release，不一定对应当前源码快照。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 8**。
 
 - **诊断导出（`schema 8`）**：手动导出的诊断 JSON 不含提示词正文、聊天内容、本地路径、密钥或原始异常，默认仅含相对毫秒时间（仅支持页面提供默认关闭的精确时间选项）。`timing-probe` 诊断可保留 `kind`、`status`、`durationMs`、`firstMs`、`hidden`、`ok`、`allowed`。导出绝不自动上传。
 
