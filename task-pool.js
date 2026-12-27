@@ -51,14 +51,14 @@ export function siteKindFromUrlPure(rawUrl) {
     if (url.protocol !== 'https:' || url.port) return 'unknown';
     if (url.hostname === 'chatgpt.com') {
       if (/^\/dots\/(?:home|[A-Za-z0-9_-]+(?:~[A-Za-z0-9_-]+)?)\/?$/.test(url.pathname)) return 'dot';
-      if (/^\/(?:g\/[^/]+\/)?c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) return 'chatgpt';
+      if (/^\/(?:(?:g|project)\/[^/]+\/)?c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) return 'chatgpt';
       return 'unknown';
     }
     if (url.hostname === 'gemini.google.com') {
-      return /^\/(?:u\/\d+\/)?app\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'gemini' : 'unknown';
+      return /^\/(?:u\/\d+\/)?(?:app\/[A-Za-z0-9_-]+|agent(?:\/[A-Za-z0-9_-]+)?|gem\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)?)\/?$/.test(url.pathname) ? 'gemini' : 'unknown';
     }
     if (url.hostname === 'claude.ai') {
-      return /^\/chat\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'claude' : 'unknown';
+      return /^\/(?:project\/[A-Za-z0-9_-]+\/)?chat\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'claude' : 'unknown';
     }
     return 'unknown';
   } catch {

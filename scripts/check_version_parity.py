@@ -154,10 +154,10 @@ def check_parity(expected: str | None = None) -> list[str]:
         else:
             index_html = site_builder["render_index"](version=site_version)
             privacy_html = site_builder["render_privacy"](read_text("PRIVACY.md"), version=site_version)
-            if f"V{target}" not in index_html:
-                errors.append(f"scripts/build-public-site.py: rendered index.html missing V{target}")
-            if f"V{target}" not in privacy_html:
-                errors.append(f"scripts/build-public-site.py: rendered privacy.html missing V{target}")
+            if not re.search(rf"\bv{re.escape(target)}\b", index_html, re.IGNORECASE):
+                errors.append(f"scripts/build-public-site.py: rendered index.html missing v{target}")
+            if not re.search(rf"\bv{re.escape(target)}\b", privacy_html, re.IGNORECASE):
+                errors.append(f"scripts/build-public-site.py: rendered privacy.html missing v{target}")
     except (OSError, ValueError, KeyError) as exc:
         errors.append(f"scripts/build-public-site.py: failed version verification ({exc})")
 

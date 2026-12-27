@@ -1053,7 +1053,7 @@ test('Goldfish regression: HTTP /ext/browser-policy/plan -> apply binds callerSc
       host: '127.0.0.1',
       dataDir,
       browserPolicyGovernor: gov,
-      version: '6.7.0',
+      version: '6.8.0',
     });
     const { port, localControlToken: localToken } = await bridge.start();
     const base = `http://127.0.0.1:${port}`;
@@ -1464,6 +1464,214 @@ test('WS-A regression: readBridgePausedFailClosed returns true on symlinked brid
       throw err;
     }
     assert.equal(readBridgePausedFailClosed(dataDir), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('WkuPressureGuard compatibility preserves Edge SleepingTabsTimeout=900 for unattended & balanced, stays TOCTOU-safe, and enforces strict/absent defaults', async () => {
+  const root = makeTempDir('ac-brp-wku-');
+  try {
+    const env = makeFakeEnv(root);
+    const dataDir = path.join(root, 'data');
+    const receiptDir = path.join(env.PROGRAMFILES, 'WkuPressureGuard');
+    const receiptPath = path.join(receiptDir, 'install.json');
+
+    const makeWkuRegistry = () => createFakeRegistry({
+      hkcu: {
+        edge: {
+          scalars: {
+            SleepingTabsEnabled: { present: true, type: 'DWord', value: 1 },
+            SleepingTabsTimeout: { present: true, type: 'DWord', value: 900 },
+          },
+        },
+      },
+    });
+
+    // 1. Receipt present -> unattended preserves 900, emits warning, and apply() stays TOCTOU-safe if receipt disappears after plan()
+    fs.mkdirSync(receiptDir, { recursive: true });
+    fs.writeFileSync(receiptPath, JSON.stringify({ installed: true }), 'utf8');
+
+    const regUnattended = makeWkuRegistry();
+    const govUnattended = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      runPowerShell: regUnattended.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000001000,
+    });
+    const unattendedPlan = await govUnattended.plan({ preset: 'unattended' });
+    assert.equal(unattendedPlan.ok, true);
+    assert.ok(unattendedPlan.warnings.includes('wku_pressure_guard_preserved'));
+    assert.equal(
+      unattendedPlan.changes.some(c => c.family === 'edge' && c.key === 'SleepingTabsTimeout'),
+      false,
+      'unattended plan must not overwrite Edge SleepingTabsTimeout=900 when WkuPressureGuard is installed',
+    );
+    assert.ok(
+      unattendedPlan.changes.some(c => c.family === 'edge' && c.key === 'TotalMemoryLimitMb' && c.after.value === 3072),
+    );
+    assertNoRawPathLeak(unattendedPlan, [receiptPath, env.PROGRAMFILES]);
+
+    // Remove receipt between plan() and apply() to verify TOCTOU safety against planRecord.desired
+    fs.unlinkSync(receiptPath);
+    const unattendedApply = await govUnattended.apply({ confirm: true, planToken: unattendedPlan.planToken });
+    assert.equal(unattendedApply.ok, true);
+    assert.equal(regUnattended.state.hkcu.edge.scalars.SleepingTabsTimeout.value, 900);
+    assert.equal(regUnattended.state.hkcu.edge.scalars.TotalMemoryLimitMb.value, 3072);
+    assert.equal(regUnattended.state.hkcu.edge.scalars.WindowOcclusionEnabled.value, 0);
+
+    // 2. Receipt present -> balanced preserves 900 and emits warning
+    fs.writeFileSync(receiptPath, JSON.stringify({ installed: true }), 'utf8');
+    const regBalanced = makeWkuRegistry();
+    const govBalanced = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      runPowerShell: regBalanced.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000002000,
+    });
+    const balancedPlan = await govBalanced.plan({ preset: 'balanced' });
+    assert.equal(balancedPlan.ok, true);
+    assert.ok(balancedPlan.warnings.includes('wku_pressure_guard_preserved'));
+    assert.equal(
+      balancedPlan.changes.some(c => c.family === 'edge' && c.key === 'SleepingTabsTimeout'),
+      false,
+    );
+    const balancedApply = await govBalanced.apply({ confirm: true, planToken: balancedPlan.planToken });
+    assert.equal(balancedApply.ok, true);
+    assert.equal(regBalanced.state.hkcu.edge.scalars.SleepingTabsTimeout.value, 900);
+    assert.equal(regBalanced.state.hkcu.edge.scalars.TotalMemoryLimitMb.value, 4096);
+
+    // 3. Receipt present -> strict still enforces 30 without warning
+    const regStrict = makeWkuRegistry();
+    const govStrict = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      runPowerShell: regStrict.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000003000,
+    });
+    const strictPlan = await govStrict.plan({ preset: 'strict' });
+    assert.equal(strictPlan.ok, true);
+    assert.equal(strictPlan.warnings.includes('wku_pressure_guard_preserved'), false);
+    assert.ok(
+      strictPlan.changes.some(c => c.family === 'edge' && c.key === 'SleepingTabsTimeout' && c.after.value === 30),
+    );
+    const strictApply = await govStrict.apply({ confirm: true, planToken: strictPlan.planToken });
+    assert.equal(strictApply.ok, true);
+    assert.equal(regStrict.state.hkcu.edge.scalars.SleepingTabsTimeout.value, 30);
+
+    // 4. Symlinked receipt is rejected via lstatSync -> writes 300
+    const symlinkFs = {
+      ...fs,
+      lstatSync(p, ...rest) {
+        const st = fs.lstatSync(p, ...rest);
+        if (path.resolve(String(p)) === path.resolve(receiptPath)) {
+          return { ...st, isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false };
+        }
+        return st;
+      },
+      realpathSync: fs.realpathSync,
+    };
+    const regSymlink = makeWkuRegistry();
+    const govSymlink = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      fsImpl: symlinkFs,
+      dataDir,
+      runPowerShell: regSymlink.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000004000,
+    });
+    const symlinkPlan = await govSymlink.plan({ preset: 'unattended' });
+    assert.equal(symlinkPlan.ok, true);
+    assert.equal(symlinkPlan.warnings.includes('wku_pressure_guard_preserved'), false);
+    assert.ok(
+      symlinkPlan.changes.some(c => c.family === 'edge' && c.key === 'SleepingTabsTimeout' && c.after.value === 300),
+    );
+
+    // 5. Explicit wkuGuardReceiptPath override and registry drift TOCTOU guard
+    const customReceipt = path.join(root, 'custom-wku.json');
+    fs.writeFileSync(customReceipt, '{}', 'utf8');
+    const regDrift = makeWkuRegistry();
+    const govCustom = createBrowserResourceGovernor({
+      platform: 'win32',
+      env,
+      dataDir,
+      wkuGuardReceiptPath: customReceipt,
+      runPowerShell: regDrift.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000005000,
+    });
+    const driftPlan = await govCustom.plan({ preset: 'unattended' });
+    assert.equal(driftPlan.ok, true);
+    assert.ok(driftPlan.warnings.includes('wku_pressure_guard_preserved'));
+    regDrift.state.hkcu.edge.scalars.SleepingTabsTimeout.value = 600;
+    const driftApply = await govCustom.apply({ confirm: true, planToken: driftPlan.planToken });
+    assert.deepEqual(driftApply, { ok: false, error: 'plan_stale', status: 409 });
+    assert.equal(regDrift.state.hkcu.edge.scalars.SleepingTabsTimeout.value, 600);
+
+    // 6. Receipt absent -> writes 300 for both unattended and balanced (isolated from live host ProgramFiles)
+    fs.unlinkSync(receiptPath);
+    for (const preset of ['unattended', 'balanced']) {
+      const regAbsent = makeWkuRegistry();
+      const govAbsent = createBrowserResourceGovernor({
+        platform: 'win32',
+        env,
+        dataDir,
+        runPowerShell: regAbsent.runPowerShell,
+        listRunningProcesses: async () => [],
+        now: () => 1700000006000,
+      });
+      const absentPlan = await govAbsent.plan({ preset });
+      assert.equal(absentPlan.ok, true);
+      assert.equal(absentPlan.warnings.includes('wku_pressure_guard_preserved'), false);
+      assert.ok(
+        absentPlan.changes.some(c => c.family === 'edge' && c.key === 'SleepingTabsTimeout' && c.after.value === 300),
+      );
+      const absentApply = await govAbsent.apply({ confirm: true, planToken: absentPlan.planToken });
+      assert.equal(absentApply.ok, true);
+      assert.equal(regAbsent.state.hkcu.edge.scalars.SleepingTabsTimeout.value, 300);
+    }
+
+    // 7. Empty injected env: {} never falls back to live C:\Program Files\WkuPressureGuard\install.json
+    const probedPaths = [];
+    const probeFs = {
+      ...fs,
+      lstatSync(p, ...rest) {
+        probedPaths.push(String(p));
+        if (/WkuPressureGuard/i.test(String(p))) {
+          return { isSymbolicLink: () => false, isFile: () => true, isDirectory: () => false, nlink: 1, size: 16 };
+        }
+        return fs.lstatSync(p, ...rest);
+      },
+      realpathSync: fs.realpathSync,
+    };
+    const regEmptyEnv = makeWkuRegistry();
+    const govEmptyEnv = createBrowserResourceGovernor({
+      platform: 'win32',
+      env: {},
+      fsImpl: probeFs,
+      dataDir,
+      runPowerShell: regEmptyEnv.runPowerShell,
+      listRunningProcesses: async () => [],
+      now: () => 1700000007000,
+    });
+    const emptyEnvPlan = await govEmptyEnv.plan({ preset: 'unattended' });
+    assert.equal(emptyEnvPlan.ok, true);
+    assert.equal(emptyEnvPlan.warnings.includes('wku_pressure_guard_preserved'), false);
+    assert.equal(
+      probedPaths.some(p => /WkuPressureGuard/i.test(p)),
+      false,
+      'empty injected env must never probe live C:\\Program Files\\WkuPressureGuard\\install.json',
+    );
+    assert.ok(
+      emptyEnvPlan.changes.some(c => c.family === 'edge' && c.key === 'SleepingTabsTimeout' && c.after.value === 300),
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

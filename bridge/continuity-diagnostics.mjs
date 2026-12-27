@@ -2813,10 +2813,30 @@ export function createBrowserResourceGovernor({
   pidAlive = isPidAlive,
   dataDir = null,
   eventLog = null,
+  wkuGuardReceiptPath = undefined,
 } = {}) {
   const isWindows = platform === 'win32';
+  const defaultWkuProgramFiles =
+    typeof env?.PROGRAMFILES === 'string' && env.PROGRAMFILES.trim()
+      ? env.PROGRAMFILES
+      : (typeof env?.ProgramFiles === 'string' && env.ProgramFiles.trim()
+        ? env.ProgramFiles
+        : (env === process.env ? 'C:\\Program Files' : null));
+  const resolvedWkuGuardReceiptPath = wkuGuardReceiptPath !== undefined
+    ? (typeof wkuGuardReceiptPath === 'string' && wkuGuardReceiptPath.trim() ? wkuGuardReceiptPath : null)
+    : (isWindows && defaultWkuProgramFiles ? path.join(defaultWkuProgramFiles, 'WkuPressureGuard', 'install.json') : null);
   const pendingPlans = new Map();
   const profileMap = new Map();
+
+  function hasWkuPressureGuardInstalled() {
+    if (!resolvedWkuGuardReceiptPath) return false;
+    try {
+      const st = fsImpl.lstatSync(resolvedWkuGuardReceiptPath);
+      return Boolean(st && !st.isSymbolicLink() && st.isFile());
+    } catch {
+      return false;
+    }
+  }
 
   function getBackupsDir() {
     return typeof dataDir === 'string' && dataDir.trim() ? path.join(dataDir, BACKUPS_DIR_NAME) : null;
@@ -3667,10 +3687,30 @@ export function createBrowserResourceGovernor({
     const regRead = await readRegistryState();
     if (!regRead.ok) return { ok: false, error: regRead.error, status: 500 };
 
+    const effectiveDesired = {
+      ...desired,
+      overrides: { ...desired.overrides },
+      edge: { ...desired.edge },
+      chrome: { ...desired.chrome },
+      firefox: { ...desired.firefox },
+      aiExclusions: [...desired.aiExclusions],
+    };
+    const extraWarnings = [];
+    if (
+      (effectiveDesired.preset === 'balanced' || effectiveDesired.preset === 'unattended') &&
+      hasWkuPressureGuardInstalled() &&
+      regRead.hkcu.edge.scalars.SleepingTabsEnabled?.value === 1 &&
+      regRead.hkcu.edge.scalars.SleepingTabsTimeout?.value === 900
+    ) {
+      effectiveDesired.edge.SleepingTabsTimeout = 900;
+      extraWarnings.push('wku_pressure_guard_preserved');
+    }
+
     const firefoxProfiles = discoverFirefoxProfiles();
     const conflicts = await inspectConflicts();
-    const built = buildChangesFromState(desired, regRead, firefoxProfiles);
+    const built = buildChangesFromState(effectiveDesired, regRead, firefoxProfiles);
     if (!built.ok) return built;
+    const warnings = [...built.warnings, ...extraWarnings];
 
     pruneExpiredPlans();
     while (pendingPlans.size >= PLAN_TOKEN_MAX_ENTRIES) {
@@ -3682,11 +3722,11 @@ export function createBrowserResourceGovernor({
     const expiresAt = createdAt + PLAN_TOKEN_TTL_MS;
     const planToken = crypto.randomBytes(32).toString('base64url');
     const planRecord = {
-      preset: desired.preset,
-      overrides: desired.overrides,
-      desired,
+      preset: effectiveDesired.preset,
+      overrides: effectiveDesired.overrides,
+      desired: effectiveDesired,
       changes: built.changes,
-      warnings: built.warnings,
+      warnings,
     };
     pendingPlans.set(planToken, {
       plan: planRecord,
@@ -3698,12 +3738,12 @@ export function createBrowserResourceGovernor({
     return {
       ok: true,
       supported: true,
-      preset: desired.preset,
-      overrides: desired.overrides,
+      preset: effectiveDesired.preset,
+      overrides: effectiveDesired.overrides,
       planToken,
       expiresAt: new Date(expiresAt).toISOString(),
       changes: built.changes,
-      warnings: built.warnings,
+      warnings,
       conflicts,
       caveats: [...POLICY_CAVEATS],
       changeCount: built.changes.length,
@@ -3798,6 +3838,9 @@ export function createBrowserResourceGovernor({
 
       const built = buildChangesFromState(entry.plan.desired, regRead, firefoxProfiles);
       if (!built.ok) return built;
+      if (!deepEqualJson(built.changes, entry.plan.changes)) {
+        return { ok: false, error: 'plan_stale', status: 409 };
+      }
 
       // Save atomic backup snapshot FIRST before any mutation.
       const ts = now();

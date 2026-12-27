@@ -322,7 +322,7 @@
 
     const composerEl = typeof document !== 'undefined'
       ? (document.getElementById?.('prompt-textarea')
-        || document.querySelector?.('[data-composer-markdown], [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]'))
+        || document.querySelector?.('[data-composer-markdown], [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], input-area-v2 [contenteditable="true"], rich-textarea textarea, input-area-v2 textarea, div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]'))
       : null;
     const hasComposer = Boolean(composerEl);
     const loginEl = (typeof document !== 'undefined' && (!composerEl || evidence.length > 0))
@@ -355,7 +355,7 @@
       ? hasComposerHint
       : Boolean(typeof document !== 'undefined'
         && (document.getElementById?.('prompt-textarea')
-          || document.querySelector?.('[data-composer-markdown], [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]')));
+          || document.querySelector?.('[data-composer-markdown], [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], input-area-v2 [contenteditable="true"], rich-textarea textarea, input-area-v2 textarea, div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]')));
 
     if (/(?:accounts\.google\.com|login\.microsoftonline\.com|github\.com|appleid\.apple\.com)$/i.test(hostname)) {
       evidence.push(`navigated-to-oauth-host:${hostname}`);
@@ -400,7 +400,7 @@
     const hasComposer = hasComposerHint !== undefined
       ? hasComposerHint
       : Boolean(document.getElementById?.('prompt-textarea')
-        || document.querySelector?.('[data-composer-markdown], [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]'));
+        || document.querySelector?.('[data-composer-markdown], [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], input-area-v2 [contenteditable="true"], rich-textarea textarea, input-area-v2 textarea, div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]'));
     const isDot = typeof window !== 'undefined'
       && !['gemini.google.com', 'claude.ai'].includes(String(window.location?.hostname || ''))
       && typeof window.location?.pathname === 'string' && window.location.pathname.startsWith('/dots/');
@@ -461,7 +461,7 @@
           continue;
         }
       }
-      if (dialog.querySelector?.('[data-composer-input], [data-composer-markdown], #prompt-textarea, [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]')
+      if (dialog.querySelector?.('[data-composer-input], [data-composer-markdown], #prompt-textarea, [role="textbox"][contenteditable="true"], rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], input-area-v2 [contenteditable="true"], rich-textarea textarea, input-area-v2 textarea, div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"]')
           && !/(?:sign\s*in|log\s*in|session\s*expired|oauth|recaptcha|hcaptcha|turnstile|captcha|verify\s+you\s+are\s+human|登录|会话已过期|人机验证)/i.test(dialog.textContent || '')) {
         firstSeenMap.delete(dialog);
         continue;

@@ -12,7 +12,7 @@ function t(key, ...values) {
 }
 await initializeLanguage();
 
-import { DEFAULT_CONFIG, normalizeUrl, readConfig, validateTarget } from './config.js';
+import { DEFAULT_CONFIG, isSupportedSiteOrigin, normalizeUrl, readConfig, siteKindFromUrl, validateTarget } from './config.js';
 import { reportedBridgeVersion } from './bridge-origin.mjs';
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { importPromptFile, SUPPORTED_ACCEPT } from './file-import.js';
@@ -208,6 +208,8 @@ let parallelTargetSignature = '';
 let parallelListSignature = '';
 let lastParallelSyncAt = 0;
 let optionalSites = { gemini: false, claude: false };
+let activePopupTab = null;
+let permissionRequestInFlight = false;
 let extUpdateState = null;
 let extUpdateDismissedVersion = '';
 let extUpdateBusy = false;
@@ -284,7 +286,7 @@ function safeFailure(error, fallback = t('操作未完成，请重试。')) {
   }
   return fallback;
 }
-function canEdit() { return loaded && !latestJob?.enabled && !pendingAction && !startPreparation && !importing; }
+function canEdit() { return loaded && !latestJob?.enabled && !pendingAction && !startPreparation && !importing && !permissionRequestInFlight; }
 function displayedConfig() { return latestJob?.enabled ? normalized(latestJob.config || latestJob) : draftConfig; }
 function setField(id, value) { if ($(id).value !== String(value ?? '')) $(id).value = String(value ?? ''); }
 function hidePrompt() {
@@ -478,6 +480,7 @@ function queueAction(action, index) {
 function fallbackTargetLabel(url) {
   const u = String(url || '');
   if (u.includes('/dots/')) return 'Your dot';
+  if (/^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?agent(?:\/|\?|#|$)/.test(u)) return 'Gemini Agent';
   if (u.includes('gemini.google.com/')) return 'Google Gemini';
   if (u.includes('claude.ai/')) return 'Claude';
   return t('ChatGPT 对话');
@@ -838,7 +841,7 @@ function renderParallelTargets() {
   if (!parallelAddOpen) return;
   const atLimit = parallelTasks.length >= maxParallelTasks;
   const available = getUnboundTargets();
-  const busy = !loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA';
+  const busy = !loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA' || permissionRequestInFlight;
   if (atLimit) {
     controls.hidden = true;
     empty.hidden = false;
@@ -886,7 +889,7 @@ function renderParallelTasks() {
   const enabledCount = parallelTasks.filter(task => task.enabled).length;
   const pausedCount = total - enabledCount;
   const multi = total >= 2;
-  const busy = !loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA';
+  const busy = !loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA' || permissionRequestInFlight;
   const atLimit = total >= maxParallelTasks;
   const resolvedActiveId = activeTaskId && parallelTasks.some(task => task.id === activeTaskId)
     ? activeTaskId
@@ -1011,7 +1014,7 @@ function renderParallelTasks() {
   syncSafeReloadButtonState();
 }
 async function runParallelAction(type, extras = {}) {
-  if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA') return;
+  if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA' || permissionRequestInFlight) return;
   parallelActionBusy = true;
   renderParallelTasks();
   try {
@@ -1048,8 +1051,22 @@ async function runParallelAction(type, extras = {}) {
     await refresh();
   }
 }
+function readParallelDraftConfig() {
+  // Clone draftConfig directly (NOT gatherConfig(), because form inputs reflect latestJob when running).
+  const draftClone = clone(draftConfig);
+  if (!isValidTaskId(draftClone.taskId ?? '')) {
+    throw new Error(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'));
+  }
+  if (draftClone.mode === 'repeat' && !String(draftClone.prompt || '').trim()) {
+    throw new Error(t('请先在“提示词”中输入或导入提示词，再添加并行标签页。'));
+  }
+  if (draftClone.mode !== 'repeat' && (!Array.isArray(draftClone.queue) || !draftClone.queue.some(item => String(item?.text || '').trim()))) {
+    throw new Error(t('请先在“提示词”中向队列添加至少一条提示词，再添加并行标签页。'));
+  }
+  return readConfig(draftClone);
+}
 async function addParallelTask() {
-  if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA') return;
+  if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA' || permissionRequestInFlight) return;
   if (parallelTasks.length >= maxParallelTasks) {
     setParallelFeedback(t`已达上限（${maxParallelTasks} / ${maxParallelTasks} 个标签页）。请先移除一个任务后再添加。`, true);
     return;
@@ -1057,28 +1074,41 @@ async function addParallelTask() {
   const rawId = $('parallelTargetSelect')?.value ?? '';
   const tabId = rawId === '' ? NaN : Number(rawId);
   const available = getUnboundTargets();
-  const target = Number.isInteger(tabId) && tabId >= 0 ? available.find(item => item.id === tabId) : null;
+  let target = Number.isInteger(tabId) && tabId >= 0 ? available.find(item => item.id === tabId) : null;
   if (!target || !validateTarget(target.url)) {
     setParallelFeedback(t('请选择一个未绑定的目标标签页。'), true);
     return;
   }
   let config;
   try {
-    // Clone draftConfig directly (NOT gatherConfig(), because form inputs reflect latestJob when running).
-    const draftClone = clone(draftConfig);
-    if (!isValidTaskId(draftClone.taskId ?? '')) {
-      throw new Error(t('任务 ID 仅支持 1-64 位字母、数字及 . _ : -。'));
-    }
-    if (draftClone.mode === 'repeat' && !String(draftClone.prompt || '').trim()) {
-      throw new Error(t('请先在“提示词”中输入或导入提示词，再添加并行标签页。'));
-    }
-    if (draftClone.mode !== 'repeat' && (!Array.isArray(draftClone.queue) || !draftClone.queue.some(item => String(item?.text || '').trim()))) {
-      throw new Error(t('请先在“提示词”中向队列添加至少一条提示词，再添加并行标签页。'));
-    }
-    config = readConfig(draftClone);
+    config = readParallelDraftConfig();
   } catch (error) {
     setParallelFeedback(safeFailure(error, t('无法添加并行标签页。')), true);
     return;
+  }
+  const candidateUrl = resolveGestureTargetCandidate('parallel');
+  if (needsOptionalSitePermission(candidateUrl)) {
+    const perm = await ensureOptionalSitePermissionInGesture(candidateUrl);
+    if (!perm.ok) {
+      if (perm.error) setParallelFeedback(perm.error, true);
+      return;
+    }
+    if (!loaded || parallelActionBusy || importing || pendingAction === 'CLEAR_DATA' || permissionRequestInFlight) return;
+    if (parallelTasks.length >= maxParallelTasks) {
+      setParallelFeedback(t`已达上限（${maxParallelTasks} / ${maxParallelTasks} 个标签页）。请先移除一个任务后再添加。`, true);
+      return;
+    }
+    target = getUnboundTargets().find(item => item.id === tabId) || null;
+    if (!target || !validateTarget(target.url) || normalizeUrl(target.url) !== normalizeUrl(candidateUrl)) {
+      setParallelFeedback(t('请选择一个未绑定的目标标签页。'), true);
+      return;
+    }
+    try {
+      config = readParallelDraftConfig();
+    } catch (error) {
+      setParallelFeedback(safeFailure(error, t('无法添加并行标签页。')), true);
+      return;
+    }
   }
   let powerUnavailable = false;
   if (config.keepAwake) {
@@ -1525,7 +1555,7 @@ function paint(job) {
   const policy = normalizeDecisionPolicy(config.decisionPolicy ?? DEFAULT_DECISION_POLICY_FALLBACK);
   const taskId = typeof config.taskId === 'string' ? config.taskId : '';
   const enabled = job?.enabled === true;
-  const busy = !!pendingAction || !!startPreparation || importing;
+  const busy = !!pendingAction || !!startPreparation || importing || permissionRequestInFlight;
   const activating = !!startPreparation || pendingAction === 'START' || pendingAction === 'RESUME';
   const blocked = job?.needsAttention || ['waiting', 'blocked', 'unknown'].includes(job?.phase);
   const agentStatus = resolveAgentStatus(job);
@@ -2244,11 +2274,70 @@ function selectedTarget() {
   if (fullView || latestJob?.enabled || explicitTargetSelection || selectedTabId !== null) throw new Error(t('请选择目标标签页'));
   return currentTarget();
 }
+function resolveGestureTargetCandidate(actionKind) {
+  if (actionKind === 'start' || actionKind === 'check') {
+    const id = Number($('targetSelect')?.value);
+    if (Number.isInteger(id) && id > 0) {
+      const target = targets.find(item => item.id === id);
+      return typeof target?.url === 'string' ? target.url : '';
+    }
+    if (!fullView && !latestJob?.enabled && !explicitTargetSelection && selectedTabId === null) {
+      return typeof activePopupTab?.url === 'string' ? activePopupTab.url : '';
+    }
+    return '';
+  }
+  if (actionKind === 'resume') {
+    return typeof latestJob?.url === 'string' ? latestJob.url : '';
+  }
+  if (actionKind === 'parallel') {
+    const rawId = $('parallelTargetSelect')?.value ?? '';
+    const tabId = rawId === '' ? NaN : Number(rawId);
+    if (!Number.isInteger(tabId) || tabId < 0) return '';
+    const target = getUnboundTargets().find(item => item.id === tabId);
+    return typeof target?.url === 'string' ? target.url : '';
+  }
+  return '';
+}
+function needsOptionalSitePermission(candidateUrl) {
+  const kind = siteKindFromUrl(candidateUrl);
+  return (kind === 'gemini' || kind === 'claude') && optionalSites[kind] !== true ? kind : null;
+}
+async function ensureOptionalSitePermissionInGesture(candidateUrl) {
+  const kind = siteKindFromUrl(candidateUrl);
+  if ((kind !== 'gemini' && kind !== 'claude') || optionalSites[kind] === true) {
+    return { ok: true, requested: false };
+  }
+  if (permissionRequestInFlight) return { ok: false, error: '' };
+  if (typeof chrome.permissions?.request !== 'function') {
+    return { ok: false, error: t('当前浏览器环境不支持请求扩展主机权限。') };
+  }
+  permissionRequestInFlight = true;
+  paint(latestJob);
+  try {
+    const granted = (await chrome.permissions.request({ origins: [optionalSiteOrigins[kind]] })) === true;
+    if (!granted) {
+      return { ok: false, error: t('未授予 Gemini / Claude 页面权限；请点击允许后再绑定或检查会话。') };
+    }
+    optionalSites[kind] = true;
+    await request({ type: 'SYNC_OPTIONAL_SITE_SCRIPTS' }).catch(() => null);
+    await refresh();
+    return { ok: true, requested: true };
+  } catch {
+    return { ok: false, error: t('无法申请站点权限，请检查扩展权限设置。') };
+  } finally {
+    permissionRequestInFlight = false;
+    paint(latestJob);
+  }
+}
 async function currentTarget() {
   // Capture from the popup, not from the worker after saving or a permission prompt.
   let tabs;
   try { tabs = await chrome.tabs.query({ active: true, currentWindow: true }); } catch {}
   const tab = tabs?.length === 1 ? tabs[0] : null;
+  if (Number.isInteger(tab?.id) && tab.id >= 0 && typeof tab.url === 'string'
+      && isSupportedSiteOrigin(tab.url) && !validateTarget(tab.url)) {
+    throw new Error(t('当前标签页是首页、设置或分享页；请先进入具体对话或 Agent 页面后再绑定。'));
+  }
   if (!Number.isInteger(tab?.id) || tab.id < 0 || !validateTarget(tab.url) ||
       (tab.pendingUrl && normalizeUrl(tab.pendingUrl) !== normalizeUrl(tab.url))) {
     throw new Error(t('无法确认当前标签页，请从列表明确选择目标对话。'));
@@ -2522,12 +2611,21 @@ $('targetSelect').addEventListener('change', () => {
 });
 $('start').addEventListener('click', async () => {
   if (!canEdit()) return;
+  const candidateUrl = resolveGestureTargetCandidate('start');
+  if (needsOptionalSitePermission(candidateUrl)) {
+    const perm = await ensureOptionalSitePermissionInGesture(candidateUrl);
+    if (!perm.ok) {
+      if (perm.error) tell(perm.error, true);
+      return;
+    }
+    if (!canEdit()) return;
+  }
   const preparation = {};
   startPreparation = preparation;
   paint(latestJob);
   const startEpoch = contentEpoch;
   const currentStart = () => startPreparation === preparation && startEpoch === contentEpoch
-    && loaded && !latestJob?.enabled && !pendingAction && !importing;
+    && loaded && !latestJob?.enabled && !pendingAction && !importing && !permissionRequestInFlight;
   let reservation, startIssued = false;
   draftConfig = gatherConfig();
   try {
@@ -2568,7 +2666,19 @@ $('start').addEventListener('click', async () => {
   }
 });
 $('pause').addEventListener('click', () => act('PAUSE'));
-$('resume').addEventListener('click', () => act('RESUME'));
+$('resume').addEventListener('click', async () => {
+  if (!loaded || pendingAction || startPreparation || importing || permissionRequestInFlight || !latestJob || latestJob.enabled) return;
+  const candidateUrl = resolveGestureTargetCandidate('resume');
+  if (needsOptionalSitePermission(candidateUrl)) {
+    const perm = await ensureOptionalSitePermissionInGesture(candidateUrl);
+    if (!perm.ok) {
+      if (perm.error) tell(perm.error, true);
+      return;
+    }
+    if (!loaded || pendingAction || startPreparation || importing || permissionRequestInFlight || !latestJob || latestJob.enabled) return;
+  }
+  await act('RESUME');
+});
 $('toggleParallelAddBtn')?.addEventListener('click', () => {
   parallelAddOpen = !parallelAddOpen;
   if (!parallelAddOpen) setParallelFeedback('');
@@ -2579,11 +2689,22 @@ $('addParallelTaskBtn')?.addEventListener('click', () => { void addParallelTask(
 $('pauseAllTasksBtn')?.addEventListener('click', () => { void runParallelAction('PAUSE_ALL'); });
 $('resumeAllTasksBtn')?.addEventListener('click', () => { void runParallelAction('RESUME_ALL'); });
 $('check').addEventListener('click', async () => {
+  if (!loaded || pendingAction || startPreparation || importing || permissionRequestInFlight) return;
+  const candidateUrl = resolveGestureTargetCandidate('check');
+  if (needsOptionalSitePermission(candidateUrl)) {
+    const perm = await ensureOptionalSitePermissionInGesture(candidateUrl);
+    if (!perm.ok) {
+      if (perm.error) tell(perm.error, true);
+      return;
+    }
+    if (!loaded || pendingAction || startPreparation || importing || permissionRequestInFlight) return;
+  }
   try { await act('CHECK_PAGE', await selectedTarget()); }
   catch (error) { tell(safeFailure(error), true); }
 });
 $('sendNow').addEventListener('click', () => act('SEND_NOW'));
 $('enableOptionalSites')?.addEventListener('click', async () => {
+  if (!loaded || pendingAction || startPreparation || importing || permissionRequestInFlight) return;
   const missingOrigins = [];
   if (optionalSites.gemini !== true) missingOrigins.push(optionalSiteOrigins.gemini);
   if (optionalSites.claude !== true) missingOrigins.push(optionalSiteOrigins.claude);
@@ -2595,6 +2716,8 @@ $('enableOptionalSites')?.addEventListener('click', async () => {
     tell(t('当前浏览器环境不支持请求扩展主机权限。'), true);
     return;
   }
+  permissionRequestInFlight = true;
+  paint(latestJob);
   try {
     const granted = (await chrome.permissions.request({ origins: missingOrigins })) === true;
     if (!granted) {
@@ -2613,6 +2736,9 @@ $('enableOptionalSites')?.addEventListener('click', async () => {
     await refresh();
   } catch {
     tell(t('无法申请站点权限，请检查扩展权限设置。'), true);
+  } finally {
+    permissionRequestInFlight = false;
+    paint(latestJob);
   }
 });
 for (const id of configFields) $(id).addEventListener('input', onConfigurationInput);
@@ -3191,7 +3317,13 @@ function renderBrowserPolicyDiff() {
       const text = typeof rawWarn === 'string' ? rawWarn : String(rawWarn?.code || rawWarn?.message || '');
       const shadow = /^hklm_policy_shadow:([^:]+):(.+)$/.exec(text);
       const li = document.createElement('li');
-      li.textContent = shadow ? t`HKLM 策略将覆盖 HKCU（只读提示）：${shadow[1]} · ${shadow[2]}` : text;
+      if (shadow) {
+        li.textContent = t`HKLM 策略将覆盖 HKCU（只读提示）：${shadow[1]} · ${shadow[2]}`;
+      } else if (text === 'wku_pressure_guard_preserved') {
+        li.textContent = t('已检测到 WkuPressureGuard，已保留 Edge 900 秒休眠与 Chrome 省内存配置，仅追加内存上限与保活策略。');
+      } else {
+        li.textContent = text;
+      }
       ul.append(li);
     }
     warnBox.append(ul);
@@ -3752,6 +3884,28 @@ if (fullView) {
   chrome.tabs.onReplaced?.addListener(refreshTargetList);
   chrome.permissions?.onAdded?.addListener(refreshTargetList);
   chrome.permissions?.onRemoved?.addListener(refreshTargetList);
+} else {
+  chrome.tabs?.onActivated?.addListener(({ tabId, windowId }) => {
+    if (!Number.isInteger(tabId) || tabId < 0) return;
+    if (Number.isInteger(activePopupTab?.windowId) && Number.isInteger(windowId) && windowId !== activePopupTab.windowId) return;
+    Promise.resolve(chrome.tabs?.get?.(tabId))
+      .then(tab => {
+        if (tab && Number.isInteger(tab.id)
+            && (!Number.isInteger(activePopupTab?.windowId) || !Number.isInteger(tab.windowId) || tab.windowId === activePopupTab.windowId)) {
+          activePopupTab = tab;
+        }
+      })
+      .catch(() => undefined);
+  });
+  chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+    if (tab?.active && Number.isInteger(tab.id)
+        && (!Number.isInteger(activePopupTab?.windowId) || !Number.isInteger(tab.windowId) || tab.windowId === activePopupTab.windowId)) {
+      activePopupTab = tab;
+    } else if (activePopupTab && activePopupTab.id === tabId) {
+      if (tab && Number.isInteger(tab.id)) activePopupTab = tab;
+      else if (typeof changeInfo?.url === 'string') activePopupTab = { ...activePopupTab, url: changeInfo.url };
+    }
+  });
 }
 window.addEventListener('pagehide', () => {
   if (loaded && !latestJob?.enabled && !importing && !pendingAction && saveTimer) {
@@ -3778,6 +3932,15 @@ const countdownTimer = setInterval(renderCountdown, 1000);
 paint(null);
 renderMaintenancePromptCard();
 void refresh();
+if (!fullView) {
+  Promise.resolve(chrome.tabs?.query?.({ active: true, currentWindow: true }))
+    .then(tabs => {
+      if (Array.isArray(tabs) && tabs.length === 1 && Number.isInteger(tabs[0]?.id)) {
+        activePopupTab = tabs[0];
+      }
+    })
+    .catch(() => undefined);
+}
 void refreshBridgeSummaryAndLogs();
 (async () => {
   const currentTemplateRevision = templateRevision;

@@ -354,7 +354,7 @@ export async function pageAction(args) {
   const isChatGptHost = !isGemini && !isClaude;
   const isDot = isChatGptHost && expectedParsed.pathname.startsWith('/dots/');
   const fullAuto = args.fullAutoApproval === true;
-  const isFullAutoHost = fullAuto && isChatGptHost;
+  const isFullAutoHost = fullAuto && (isChatGptHost || isGemini || isClaude);
   const expectedUrl = normalizeUrl(args.expectedUrl);
 
   // Auto prefers the scoped Send button. Without one, Dot uses Ctrl+Enter
@@ -364,38 +364,40 @@ export async function pageAction(args) {
 
   const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="停止生成"], button[aria-label="停止输出"], button[aria-label="停止流式传输"], button[aria-label*="Stop" i], button[aria-label*="停止" i], button.stop-button';
   const pauseSelector = 'button[aria-label*="Resume" i], button[aria-label*="Pause" i], button[aria-label*="继续" i], button[aria-label*="暂停" i], [data-testid*="resume" i], [data-testid*="pause" i], [data-testid*="paused" i]';
-  const busySelector = '.typing-indicator, ' + stopSelector + (isGemini ? ', .markdown.markdown-main-panel[aria-busy="true"], model-response [aria-busy="true"]' : isClaude ? ', [data-is-streaming="true"]' : '');
+  const busySelector = '.typing-indicator, ' + stopSelector + (isGemini ? ', .markdown.markdown-main-panel[aria-busy="true"], model-response [aria-busy="true"], agent-response [aria-busy="true"], [data-turn-role="model"] [aria-busy="true"]' : isClaude ? ', [data-is-streaming="true"]' : '');
   const editorSelector = isDot
     ? '[data-composer-input] [contenteditable="true"][role="textbox"][aria-label="Message"], [contenteditable="true"][role="textbox"][data-composer-markdown], [data-composer-input] [contenteditable="true"], [data-composer-markdown][contenteditable="true"]'
     : isGemini
-      ? 'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], div[contenteditable="true"][aria-label*="Gemini" i]'
+      ? 'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], rich-textarea [contenteditable="true"], input-area-v2 [contenteditable="true"], .input-area [contenteditable="true"], div[contenteditable="true"][aria-label*="Gemini" i], div[contenteditable="true"][role="textbox"], textarea[aria-label*="Gemini" i], rich-textarea textarea, input-area-v2 textarea'
       : isClaude
         ? 'div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], [contenteditable="true"][role="textbox"]'
         : '#prompt-textarea, form[data-chatgpt-composer] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]';
   const turnBoundarySelector = isGemini
-    ? 'user-query, user-query-content, model-response, model-response-content'
+    ? 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]'
     : isClaude
       ? '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]'
       : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
   const assistantTurnBoundarySelector = isGemini
-    ? 'model-response, model-response-content'
+    ? 'model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]'
     : isClaude
       ? '[data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"], [data-message-author-role="assistant"]'
       : 'article.message-row:not(.self), [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]';
-  const userExcludedSelector = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"]';
-  const excludedDialogTurnAncestorSelector = 'article.message-row, [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"], model-response, [data-is-streaming], .font-claude-response, .font-claude-message';
-  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
+  const userExcludedSelector = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, agent-user-query, [data-turn-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid="user-message"]';
+  const excludedDialogTurnAncestorSelector = 'article.message-row, [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"], model-response, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-is-streaming], .font-claude-response, .font-claude-message';
+  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, agent-user-query, agent-model-response, agent-response, [data-turn-role], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
   const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
   const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
-  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风)/i;
+  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风|shield|safety|double[- ]?check|verify[- ]?response|核对)/i;
   const isExcludedNonSendButton = btn => {
     if (!btn) return true;
     const aria = btn.getAttribute?.('aria-label') || '';
     const tid = btn.getAttribute?.('data-testid') || '';
+    const testId = btn.getAttribute?.('data-test-id') || '';
     const title = btn.getAttribute?.('title') || '';
-    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(btn.matches?.(stopSelector));
+    const tooltip = btn.getAttribute?.('mattooltip') || '';
+    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(testId) || nonSendButtonPattern.test(title) || nonSendButtonPattern.test(tooltip) || Boolean(btn.matches?.(stopSelector));
   };
-  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button';
+  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button, button[data-test-id*="send" i], button[mattooltip*="Send" i], button[mattooltip*="发送" i]';
   const hasVisibleSendOrStop = (scope, styleCache = null) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return false;
     if ([...scope.querySelectorAll(sendSelector)].some(btn => !isExcludedNonSendButton(btn) && visible(btn, styleCache))) return true;
@@ -582,14 +584,14 @@ export async function pageAction(args) {
   const userSelector = isDot
     ? '[data-message-author-role="user"], article.message-row.self .message-body, article.message-row.self, article.self .message-body, article.self'
     : isGemini
-      ? 'user-query, user-query-content'
+      ? 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i]'
       : isClaude
         ? '[data-testid="user-message"], [data-message-author-role="user"]'
         : `[data-message-author-role="user"], ${modernSelector('user')}, article[data-turn="user"]`;
   const assistantSelector = isDot
     ? '[data-message-author-role="assistant"], article.message-row:not(.self) .message-body'
     : isGemini
-      ? 'model-response, model-response-content'
+      ? 'model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]'
       : isClaude
         ? '[data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"], [data-message-author-role="assistant"]'
         : `[data-message-author-role="assistant"], ${modernSelector('assistant')}`;
@@ -797,8 +799,50 @@ export async function pageAction(args) {
     }
     return result('busy', '检测到仅限人工处理的请求（验证、登录、支付、签署或他人账号），已保持运行并等待人工处理。', 'hold-human-only', meta);
   };
+  const isSameSessionUrlPromotion = (fromUrl, toUrl) => {
+    try {
+      const from = new URL(fromUrl);
+      const to = new URL(toUrl);
+      if (from.protocol !== 'https:' || to.protocol !== 'https:' || from.port || to.port) return false;
+      if (from.origin !== to.origin) return false;
+      const fromPath = from.pathname.replace(/\/+$/, '');
+      const toPath = to.pathname.replace(/\/+$/, '');
+      if (fromPath === toPath) return false;
+      if (from.hostname === 'chatgpt.com') {
+        return fromPath === '/dots/home'
+          && toPath !== '/dots/home'
+          && /^\/dots\/[A-Za-z0-9_-]+(?:~[A-Za-z0-9_-]+)?$/.test(toPath);
+      }
+      if (from.hostname === 'gemini.google.com') {
+        const fm = /^(\/u\/\d+)?(\/.*)$/.exec(fromPath);
+        const tm = /^(\/u\/\d+)?(\/.*)$/.exec(toPath);
+        if (!fm || !tm) return false;
+        if ((fm[1] || '') !== (tm[1] || '')) return false;
+        const fromRest = fm[2];
+        const toRest = tm[2];
+        if (fromRest === '/agent') {
+          return /^\/agent\/[A-Za-z0-9_-]+$/.test(toRest);
+        }
+        const fromGem = /^\/gem\/([A-Za-z0-9_-]+)$/.exec(fromRest);
+        const toGem = /^\/gem\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+$/.exec(toRest);
+        return Boolean(fromGem && toGem && fromGem[1] === toGem[1]);
+      }
+      return false;
+    } catch { return false; }
+  };
+  let promotedUrl = null;
   const samePage = () => {
-    if (normalizeUrl(location.href) !== expectedUrl) { if (pageMatched) metrics.counters.documentChanges++; pageMatched = false; return false; }
+    const current = normalizeUrl(location.href);
+    let urlMatches = false;
+    if (current === expectedUrl) {
+      urlMatches = true;
+    } else if (promotedUrl !== null) {
+      urlMatches = current === promotedUrl;
+    } else if (isSameSessionUrlPromotion(expectedUrl, current)) {
+      promotedUrl = current;
+      urlMatches = true;
+    }
+    if (!urlMatches) { if (pageMatched) metrics.counters.documentChanges++; pageMatched = false; return false; }
     if (args.targetIdentity) {
       const currentId = identity();
       if (!currentId || currentId !== args.targetIdentity) { if (pageMatched) metrics.counters.documentChanges++; pageMatched = false; return false; }
@@ -1026,8 +1070,10 @@ export async function pageAction(args) {
     if ([
       'approve', 'confirm', 'accept', 'agree', 'i agree', 'continue', 'proceed', 'yes',
       'sign in', 'log in', 'login', 'connect', 'reconnect', 'enable', 'turn on', 'run', 'execute',
+      'run tool', 'run command', 'run action', 'confirm and run', 'confirm and execute',
       '批准', '确认', '接受', '同意', '我同意', '继续', '是', '是的', '确定',
       '登录', '连接', '重新连接', '启用', '开启', '运行', '执行',
+      '运行工具', '运行命令', '确认运行', '确认执行',
     ].includes(core)) {
       return { kind: 'allow', priority: 1, raw, core, hasBadge, hasLetterBadge, isRecommended, choiceOnly: false, highConfidence: hasLetterBadge };
     }
@@ -1044,6 +1090,11 @@ export async function pageAction(args) {
     }
     return null;
   };
+
+  const isExplicitMcpToolVerb = core => [
+    'run', 'run tool', 'run command', 'run action', 'execute', 'approve', 'confirm and run', 'confirm and execute',
+    '运行', '运行工具', '运行命令', '执行', '批准', '确认运行', '确认执行',
+  ].includes(String(core || '').trim().toLowerCase());
 
   const persistentConfirmationPattern = /\balways\s+allow\s+this\s+tool\b|\ballow\s+future\s+calls\s+to\s+this\s+tool\b|始终允许此工具|允许未来调用此工具/i;
   const bindingConsentPattern = /\b(?:legally binding|(?:electronic|digital) signature|signature required|(?:sign|e-sign) (?:this|the) (?:agreement|document|contract)|(?:accept|agree\s+to|agree\s+and|consent\s+to|review\s+and\s+accept)\b.{0,40}\b(?:terms\s*(?:of\s+service|(?:and|&)\s*conditions|of\s+use)|licen[cs]e\s+agreement|privacy\s+policy|eula))\b|电子签名|必须签署|具有法律约束力|签署(?:此|该)?(?:合同|协议|文件)|(?:同意|接受|签署)(?:.{0,12})(?:服务条款|许可协议|隐私政策|用户协议|使用条款)/i;
@@ -1532,7 +1583,7 @@ export async function pageAction(args) {
     const cache = styleCache || new WeakMap();
     const inOverlay = currentOverlayScope(cache);
     const lastUser = lastMessageNode('user', { styleCache: cache, isInOverlay: inOverlay });
-    const cards = document.querySelectorAll('action-card, remy-confirmation-card-v2, [data-testid="tool-use-approval"]');
+    const cards = document.querySelectorAll('action-card, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-testid="tool-use-approval"], [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]');
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
       if (!card?.isConnected || card.closest?.(inlineAuthExcludedSelector) || inOverlay(card) || !visible(card, cache)) continue;
@@ -2066,7 +2117,7 @@ export async function pageAction(args) {
   };
 
   const findStructuredDecisionCandidate = (externalScope = null) => {
-    if (!isChatGptHost || !document.body) return null;
+    if (!(isChatGptHost || isGemini || isClaude) || !document.body) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
@@ -2074,12 +2125,16 @@ export async function pageAction(args) {
     const isElementPointerNone = el => {
       try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
     };
+    const isMdcOrGem = el => isGemini && Boolean(el?.matches?.('.mdc-button, .mat-mdc-button, .mat-mdc-outlined-button, .mat-mdc-unelevated-button, .mat-mdc-raised-button, gem-button, gem-button button') || el?.closest?.('gem-button, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]'));
     const hasCheckSvg = pillEl => {
+      const allowTrailingHeuristic = isDot && !isMdcOrGem(pillEl);
       const svgs = pillEl.querySelectorAll?.('svg') || [];
       for (let s = 0; s < svgs.length; s++) {
         const svg = svgs[s];
         const meta = `${svg.getAttribute?.('class') || ''} ${svg.getAttribute?.('aria-label') || ''} ${svg.getAttribute?.('data-testid') || ''} ${svg.getAttribute?.('data-icon') || ''}`;
-        if (/check|tick|selected|done/i.test(meta) || !svg.children?.length) return true;
+        if (/check|tick|selected|done/i.test(meta)) return true;
+        if (!allowTrailingHeuristic) continue;
+        if (!svg.children?.length) return true;
         if (pillEl.firstElementChild !== svg && pillEl.firstChild && (pillEl.firstChild.compareDocumentPosition?.(svg) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
       }
       return false;
@@ -2224,7 +2279,12 @@ export async function pageAction(args) {
           };
         });
 
-        const hasOptionMix = tagged.some(t => t.isLocalFallback || t.isWaitDefer || t.isProductionRelease
+        if (!isChatGptHost && !hasPromptCue
+            && (grp.container.matches?.('action-card') || Boolean(grp.container.closest?.('action-card')))
+            && !toolDialogPattern.test(scopeText)) {
+          continue;
+        }
+        const hasOptionMix = tagged.some(t => t.isLocalFallback || (isChatGptHost && t.isWaitDefer) || t.isProductionRelease
           || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
         if (!hasPromptCue && !hasOptionMix) continue;
 
@@ -2257,7 +2317,7 @@ export async function pageAction(args) {
 
         const optionCount = grp.items.length;
         const fingerprint = fnv1a32Hex(`${turnKey}|${optionCount}|${grp.items.map(it => it.normLabel).join('|')}`);
-        const surface = grp.container?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message')
+        const surface = grp.container?.matches?.('article, [data-message-author-role], model-response, agent-model-response, agent-response, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i], [data-is-streaming], .font-claude-response, .font-claude-message')
           ? 'assistant-turn' : 'inline-card';
         return {
           container: grp.container,
@@ -2313,7 +2373,8 @@ export async function pageAction(args) {
   };
 
   const checkAndHandleStructuredDecision = (externalScope = null) => {
-    if (!isChatGptHost || args.isTakeoverReply === true) return null;
+    if (!(isChatGptHost || isGemini || isClaude) || args.isTakeoverReply === true) return null;
+    if (!isChatGptHost && !isFullAutoHost && args.decisionPolicy?.enabled !== true) return null;
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const scope = { styleCache, isInOverlay };
@@ -2626,7 +2687,7 @@ export async function pageAction(args) {
     }
     const noComposerRecovery = checkAndHandleGenerationRecovery(bootScope);
     if (noComposerRecovery) return noComposerRecovery;
-    if (isChatGptHost && args.isTakeoverReply !== true) {
+    if ((isChatGptHost || isGemini || isClaude) && args.isTakeoverReply !== true) {
       const noComposerDecision = checkAndHandleStructuredDecision(bootScope);
       if (noComposerDecision) return noComposerDecision;
     }
@@ -2779,7 +2840,7 @@ export async function pageAction(args) {
     const styleCache = externalScope?.styleCache || new WeakMap();
     const isInOverlay = externalScope?.isInOverlay || currentOverlayScope(styleCache);
     const approvalPromptPattern = /(?:allow|let)\s+(?:chatgpt|(?:your\s+)?dot|gemini|claude)\s+(?:to|use)\b|\b(?:allow|let|confirm|approve|permit|grant)\b[^.?!\n]{0,140}\busing\s+(?:[\w\s.-]{0,60}[\s._-])?mcp\b|wants\s+to\s+(?:use|call|run|access|search|read|write|execute|connect|open|view|edit|send|create|update|delete)\b|permission\s+to\s+(?:use|run|access|connect|read|write|execute)|authorize\s+.+\s+to\b|requires?\s+(?:authorization|authentication|permission|sign[\s-]?in|log[\s-]?in|account[\s-]?linking)|(?:connect|link|sign\s+in\s+to|log\s+in\s+to|authorize)\s+(?:your\s+)?[a-z0-9_.\s-]{1,40}\s*(?:account|workspace|integration|connector|app)?|to\s+continue,?\s+(?:please\s+)?(?:sign\s+in|log\s+in|connect|authorize|allow|confirm)|confirm\s+(?:this\s+)?(?:action|request|tool|command|operation)|always\s+allow\s+(?:this\s+(?:tool|action|command)|future\s+calls)|allow\s+future\s+calls\s+to\s+(?:this|the)\s+tool|\b(?:do\s+you\s+authorize\s+me|authorize\s+me\s+to|should\s+i\s+(?:merge|deploy|publish|release|proceed)|would\s+you\s+like\s+me\s+to)\b|是否(?:允许|授权)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude|我)|(?:允许|让)\s*(?:chatgpt|(?:你的\s*)?dot|gemini|claude)\s*(?:使用|访问|调用|搜索|读取|执行|连接|查看|修改)|(?:需要|请求|请先?)\s*(?:授权|登录|连接|确认权限|允许访问)|(?:连接|关联|绑定|登录|授权)\s*(?:你的|您的)?\s*[^\s，。！？]{1,30}\s*(?:账号|账户|工作区|应用|服务)?|始终允许(?:此|该)?(?:工具|操作)|允许未来调用(?:此|该)?工具/i;
-    const assistantOrDialogSelector = `${assistantTurnBoundarySelector}, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]${isGemini || isClaude ? ', remy-confirmation-card-v2, action-card, [data-testid="tool-use-approval"]' : ''}`;
+    const assistantOrDialogSelector = `${assistantTurnBoundarySelector}, [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]${isGemini || isClaude ? ', remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-preview-consent-card], action-card, [data-testid="tool-use-approval"], [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]' : ''}`;
     const resolveSafeTurnRoot = (node, modalEl = null) => {
       if (modalEl) return modalEl;
       const article = node?.closest?.(allTurnRootSelector);
@@ -3135,7 +3196,7 @@ export async function pageAction(args) {
           if (isElementPointerNone(el)) return true;
           return false;
         };
-        const isMdcOrGem = el => isGemini && Boolean(el?.matches?.('.mdc-button, .mat-mdc-button, .mat-mdc-outlined-button, .mat-mdc-unelevated-button, .mat-mdc-raised-button, gem-button, gem-button button') || el?.closest?.('gem-button, remy-confirmation-card-v2'));
+        const isMdcOrGem = el => isGemini && Boolean(el?.matches?.('.mdc-button, .mat-mdc-button, .mat-mdc-outlined-button, .mat-mdc-unelevated-button, .mat-mdc-raised-button, gem-button, gem-button button') || el?.closest?.('gem-button, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]'));
         const hasCheckmarkSvg = pillEl => {
           const allowTrailingHeuristic = isDot && !dialog && !isMdcOrGem(pillEl);
           const svgs = pillEl.querySelectorAll('svg');
@@ -3158,14 +3219,15 @@ export async function pageAction(args) {
         if (groupAll.some(isOptionDisabledOrBusy) || hasAsymmetricSvgCheckmark) continue;
         if (dialog && (!dialog.contains(groupContainer) || !groupAllows[0]?.isInteractive
           || groupAllows[0]?.info.priority === groupAllows[1]?.info.priority)) return null;
-        const standaloneDotPair = (isDot || isFullAutoHost) && (Boolean(pairedDeny) || (isToolContainer && groupOthers.length > 0))
+        const standaloneDotPair = (((isDot || isFullAutoHost) && (Boolean(pairedDeny) || (isToolContainer && groupOthers.length > 0)))
+          || ((isGemini || isClaude) && isToolContainer && Boolean(pairedDeny)))
           && !isInOverlay(groupContainer)
           && !groupContainer.closest?.(sidebarSelector)
           && !groupContainer.closest?.(excludedSelector)
           && groupContainer.querySelectorAll(allTurnRootSelector).length <= 1
           && extractOptionText(groupContainer, 4000).length > 0;
         if (groupContainer.closest?.(assistantOrDialogSelector) || standaloneDotPair) {
-          const isDotChoice = isDot && !dialog && !isToolContainer && groupAllows[0]?.info.priority === 1;
+          const isDotChoice = (isDot || ((isGemini || isClaude) && (isFullAutoHost || args.decisionPolicy?.enabled === true))) && !dialog && !isToolContainer && groupAllows[0]?.info.priority === 1;
           const matchObj = { groupAllows, groupDenies, groupOthers, groupContainer, isDotChoice, isToolContainer, hasRadioControl, confirmButton };
           if (!dialog && isCardInCooldownOrClicked(groupContainer, groupAllows[0]?.pillEl, isDotChoice)) {
             if (!deferredMatch) deferredMatch = { ...matchObj, isDeferred: true };
@@ -3250,7 +3312,7 @@ export async function pageAction(args) {
     const pageRoots = [...recentAssistantTurns];
     const standaloneRoots = [];
     if (isGemini || isClaude) {
-      const cardNodes = document.querySelectorAll('remy-confirmation-card-v2, action-card, [data-testid="tool-use-approval"]');
+      const cardNodes = document.querySelectorAll('remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-preview-consent-card], action-card, [data-testid="tool-use-approval"], [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]');
       for (let i = cardNodes.length - 1; i >= 0 && standaloneRoots.length < 6; i--) {
         const card = cardNodes[i];
         if (!card?.isConnected || isInOverlay(card) || card.closest?.(sidebarSelector) || card.closest?.(excludedSelector)) continue;
@@ -3260,7 +3322,7 @@ export async function pageAction(args) {
       }
       if (standaloneRoots.length) pageRoots.push(...standaloneRoots);
     }
-    if (isDot || isFullAutoHost) {
+    if (isDot || isFullAutoHost || isGemini || isClaude) {
       const feedNode = latestAssistantTurn?.parentElement?.closest?.('main')
         || latestAssistantTurn?.parentElement
         || document.querySelector?.('main')
@@ -3272,6 +3334,7 @@ export async function pageAction(args) {
         btn?.isConnected
         && !btn.disabled
         && !btn.matches?.(':disabled')
+        && !isMdcDisabled(btn)
         && !btn.closest?.('[inert], [aria-disabled="true"]')
         && btn.getAttribute?.('aria-busy') !== 'true'
         && btn.getAttribute?.('data-loading') !== 'true'
@@ -3339,7 +3402,9 @@ export async function pageAction(args) {
           }
         }
       }
-      if (standaloneRoots.length) pageRoots.push(...standaloneRoots);
+      for (const root of standaloneRoots) {
+        if (!pageRoots.includes(root)) pageRoots.push(root);
+      }
     }
 
     const findDotChoicePrompt = () => {
@@ -3515,7 +3580,7 @@ export async function pageAction(args) {
     if (!details) return null;
     const container = details.groupContainer;
     const surface = details.modalPending || container?.closest?.(overlaySelector) ? 'modal'
-      : container?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
+      : container?.matches?.('article, [data-message-author-role], model-response, agent-model-response, agent-response, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i], [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     metrics.observations.busy = true;
     return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', {
       surface, ...approvalCount(details), evidenceFlags: reason ? ['approval-card', reason] : ['approval-card'],
@@ -3531,7 +3596,7 @@ export async function pageAction(args) {
     const isInOverlay = scope?.isInOverlay || currentOverlayScope(styleCache);
     const localScope = { styleCache, isInOverlay };
     const excludedSel = userExcludedSelector + ', pre, code, blockquote, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
-    const routineTextOnlyToolPattern = /^(?:是否允许(?:我|dot|chatgpt)?(?:使用|调用|运行)(?:此|该)?工具|(?:may|can)\s+i\s+use\s+(?:the\s+)?tool)[?？]$/i;
+    const routineTextOnlyToolPattern = /^(?:是否允许(?:我|dot|chatgpt|gemini|claude)?(?:使用|调用|运行)(?:此|该)?工具|(?:may|can)\s+i\s+use\s+(?:the\s+)?tool)[?？]$/i;
     const fullAutoTextOnlyQuestionPattern = /是否(?:允许|授权|同意|确认)|请(?:你|您)?(?:授权|允许|确认)|(?:may|can)\s+i\s+(?:use|run|call|access|proceed)|(?:do\s+you\s+(?:allow|authorize|approve)|please\s+(?:allow|approve|authorize|confirm))\b/i;
     const clickableDecision = isFullAutoHost ? findStructuredDecisionCandidate(localScope) : null;
     const evaluateCandidate = (el, isModal) => {
@@ -3697,7 +3762,7 @@ export async function pageAction(args) {
       const keyBase = messageKey(turnEl) || fnv1a32Hex(fpKey);
       const takeoverAssistantToken = `unclickable:${keyBase}`;
       const surface = isModal ? 'modal'
-        : el.matches?.('article, [data-message-author-role], model-response') ? 'assistant-turn' : 'inline-card';
+        : el.matches?.('article, [data-message-author-role], model-response, agent-model-response, agent-response, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]') ? 'assistant-turn' : 'inline-card';
       if (takeoverAssistantToken === args.lastTakeoverToken) {
         return approvalWait(found || { groupContainer: el, modalPending: isModal }, 'approval-unclickable-sent');
       }
@@ -3769,6 +3834,12 @@ export async function pageAction(args) {
       return null;
     }
     if ((isGemini || isClaude) && detectInlineAuthCard(scope.styleCache)) {
+      if (isFullAutoHost) {
+        return humanOnlyHold('oauth-or-login', 'inline-card', 'oauth-text', {
+          fingerprintKey: detectHumanOnlyAuthKey(scope.styleCache),
+          evidenceFlags: ['oauth-text', 'inline-oauth'],
+        });
+      }
       metrics.observations.busy = true;
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'inline-card', evidenceFlags: ['oauth-text', 'inline-oauth'] });
     }
@@ -3776,7 +3847,7 @@ export async function pageAction(args) {
       const handover = tryReturnBrowserControl(scope);
       if (handover) return handover;
       const pendingApproval = findApprovalPrompt(scope);
-      if (pendingApproval?.isDotChoice && isChatGptHost && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
+      if (pendingApproval?.isDotChoice && (isChatGptHost || isGemini || isClaude) && args.isTakeoverReply !== true && args.decisionPolicy?.enabled === true) {
         const structured = findStructuredDecisionCandidate(scope);
         if (structured && (!pendingApproval.groupContainer || structured.container === pendingApproval.groupContainer || structured.container.contains?.(pendingApproval.groupContainer) || pendingApproval.groupContainer.contains?.(structured.container))) {
           return null;
@@ -3812,7 +3883,7 @@ export async function pageAction(args) {
       }
       return tryReturnBrowserControl(scope) || tryBuildUnclickableRoutineFallback(scope, null);
     }
-    if (found.isDotChoice && isChatGptHost && args.isTakeoverReply !== true && (args.decisionPolicy?.enabled === true || isFullAutoHost)) {
+    if (found.isDotChoice && (isChatGptHost || isGemini || isClaude) && args.isTakeoverReply !== true && (args.decisionPolicy?.enabled === true || isFullAutoHost)) {
       const structured = findStructuredDecisionCandidate(scope);
       if (structured && (!found.groupContainer || structured.container === found.groupContainer || structured.container.contains?.(found.groupContainer) || found.groupContainer.contains?.(structured.container))) {
         return null;
@@ -3843,7 +3914,7 @@ export async function pageAction(args) {
     const turnText = turnRoot && turnRoot !== (modal || groupContainer) ? extractOptionText(turnRoot, 4000) : containerText;
     const scopeText = `${containerText}\n${turnText}`;
     const surface = modal ? 'modal'
-      : groupContainer?.matches?.('article, [data-message-author-role], model-response, remy-confirmation-card-v2, [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
+      : groupContainer?.matches?.('article, [data-message-author-role], model-response, agent-model-response, agent-response, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i], [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     if (bindingConsentPattern.test(containerText) || bindingConsentPattern.test(turnText)) {
       if (isFullAutoHost) {
         return humanOnlyHold('tool-approval', modal ? 'modal' : surface, 'binding-consent', {
@@ -3906,7 +3977,12 @@ export async function pageAction(args) {
       return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: modal ? 'modal' : 'inline-card', evidenceFlags: ['oauth-text'] });
     }
     const isRoutineKind = ['always-allow', 'allow-once'].includes(target.info.kind)
-      || (target.info.kind === 'allow' && (target.info.highConfidence || (isDot && groupDenies.length > 0) || isDotChoice));
+      || (target.info.kind === 'allow' && (
+        target.info.highConfidence
+        || (isDot && groupDenies.length > 0)
+        || ((isGemini || isClaude) && found.isToolContainer && groupDenies.length > 0 && isExplicitMcpToolVerb(target.info.core))
+        || isDotChoice
+      ));
     const optionKind = /^allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in|during)\s+(?:the\s+rest\s+of\s+)?(?:this\s+)?(?:conversation|chat|session|thread)\b|^allow\s+this\s+(?:conversation|chat|session|thread)\b|^(?:在)?(?:本|此)(?:会话|对话|聊天|轮会话|次会话|次对话)(?:中)?允许|^允许(?:本|此)(?:会话|对话|聊天)/i.test(targetCore)
       ? 'allow-conversation' : (['always-allow', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in'].includes(target.info.kind) ? target.info.kind : 'other');
     if (!isFullAutoHost && modal && persistentConfirmationPattern.test(containerText) && optionKind !== 'always-allow') return approvalWait(found, 'non-routine');
@@ -4127,6 +4203,104 @@ export async function pageAction(args) {
   let needsRefill = false;
   let payloadWriteAttempts = 0;
   let preparedText = normalizeLineEndings(prompt);
+  const structuralReceiptSkipSelector = 'script, style, noscript, template, svg, textarea, [hidden], [inert], [aria-hidden="true"], [aria-live], [role="status"], .cdk-visually-hidden, .sr-only';
+  const structuralInlineTags = new Set(['A', 'ABBR', 'B', 'BDI', 'BDO', 'CITE', 'CODE', 'DATA', 'DEL', 'DFN', 'EM', 'FONT', 'I', 'INS', 'KBD', 'MARK', 'Q', 'S', 'SAMP', 'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'TIME', 'U', 'VAR']);
+  const stripFeedMarkdown = str => String(str ?? '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/^`{3,}[^\n]*$/gm, '')
+    .replace(/^\s*(?:[-*_]\s*){3,}$/gm, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/(?<!\w)__([^_\n]+)__(?!\w)/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/(?<!\w)_([^_\n]+)_(?!\w)/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^[\s]*[-*+]\s+/gm, '')
+    .replace(/^[\s]*\d+\.\s+/gm, '')
+    .replace(/^[\s]*>\s*/gm, '');
+  const normalizeFeedComparable = raw => clean(stripFeedMarkdown(normalizeLineEndings(String(raw ?? '')))).replace(/\s+/g, ' ').trim();
+  const resolveStructuralBlock = (el, root) => {
+    let cur = el;
+    while (cur && cur !== root && cur.parentElement && structuralInlineTags.has(String(cur.tagName || '').toUpperCase())) {
+      cur = cur.parentElement;
+    }
+    return cur || root;
+  };
+  const countMainFeedOccurrences = (needleRaw, scope = null) => {
+    const needle = normalizeFeedComparable(needleRaw);
+    if (!needle) return 0;
+    const root = document.querySelector?.('main') || document.body;
+    if (!root || typeof document.createTreeWalker !== 'function') return 0;
+    const cache = scope?.styleCache || new WeakMap();
+    const isInOverlay = scope?.isInOverlay || currentOverlayScope(cache);
+    const activeComposer = scope?.composer || null;
+    const activeEditor = scope?.editor || null;
+    const blockRuns = [];
+    try {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const val = node.nodeValue;
+        if (!val) continue;
+        const parentEl = node.parentElement;
+        if (!parentEl) continue;
+        if (composer && (parentEl === composer || composer.contains?.(parentEl))) continue;
+        if (editor && (parentEl === editor || editor.contains?.(parentEl))) continue;
+        if (activeComposer && (parentEl === activeComposer || activeComposer.contains?.(parentEl))) continue;
+        if (activeEditor && (parentEl === activeEditor || activeEditor.contains?.(parentEl))) continue;
+        if (parentEl.closest?.(sidebarSelector) || isInOverlay(parentEl) || parentEl.closest?.(structuralReceiptSkipSelector)) continue;
+        if (!visible(parentEl, cache)) continue;
+        const blockEl = resolveStructuralBlock(parentEl, root);
+        const lastRun = blockRuns.length ? blockRuns[blockRuns.length - 1] : null;
+        if (!val.trim()) {
+          if (lastRun && lastRun.blockEl === blockEl) lastRun.chunks.push(' ');
+          continue;
+        }
+        if (lastRun && lastRun.blockEl === blockEl) {
+          lastRun.chunks.push(val);
+        } else {
+          blockRuns.push({ blockEl, chunks: [val] });
+        }
+      }
+    } catch { return 0; }
+    const blocks = [];
+    for (let i = 0; i < blockRuns.length; i++) {
+      const normalizedBlock = normalizeFeedComparable(blockRuns[i].chunks.join(''));
+      if (normalizedBlock) blocks.push(normalizedBlock);
+    }
+    if (!blocks.length) return 0;
+    const requireStandaloneBlock = (needle.length < 6 && !/[\u4e00-\u9fff]{4}/.test(needle))
+      || (needle.length <= 12 && !/\s/.test(needle) && /^[A-Za-z0-9]+$/.test(needle));
+    if (requireStandaloneBlock) {
+      let exactCount = 0;
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i] === needle) exactCount++;
+      }
+      return exactCount;
+    }
+    const haystack = blocks.join('\n').replace(/\s+/g, ' ').trim();
+    if (!haystack) return 0;
+    let count = 0;
+    let pos = 0;
+    while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+      count++;
+      pos += needle.length;
+    }
+    return count;
+  };
+  let beforeMainFeedCount = null;
+  let beforeMainPromptCount = null;
+  const snapshotMainFeedBaseline = (scope = null) => {
+    if (!(isGemini || isClaude) || history.beforeUserCount !== 0) {
+      beforeMainFeedCount = null;
+      beforeMainPromptCount = null;
+      return;
+    }
+    beforeMainFeedCount = countMainFeedOccurrences(preparedText, scope);
+    beforeMainPromptCount = preparedText !== prompt ? countMainFeedOccurrences(prompt, scope) : null;
+  };
   const unstableComposer = {};
   const unconfirmedChunk = {};
   const chunkAttachment = {};
@@ -5259,6 +5433,7 @@ export async function pageAction(args) {
     let lastActiveSignalAt = receiptStartedAt;
     let mismatchStreak = 0;
     let mismatchCandidate = null;
+    let structuralReceiptStreak = 0;
     while (args.unlimitedReadiness === true || Date.now() < confirmDeadline) {
       metrics.counters.receiptChecks++;
       if (revoked) return result('cancelled', '已暂停，本次未提交。');
@@ -5314,7 +5489,42 @@ export async function pageAction(args) {
         mismatchCandidate = null;
       }
       const nowAfterCheck = Date.now();
-      const receiptActiveRow = Boolean(newReceipt && !isKeylessRemountOfPriorLast);
+      let structuralSignal = false;
+      if (!newReceipt && (isGemini || isClaude) && !manualPending && submitted === true
+          && history.beforeUserCount === 0 && (currentUserNodes?.length || 0) === 0
+          && beforeMainFeedCount !== null) {
+        const feedScopeCache = new WeakMap();
+        const feedScope = { styleCache: feedScopeCache, isInOverlay: currentOverlayScope(feedScopeCache) };
+        const curBinding = (!editor?.isConnected || !composer?.isConnected) ? findComposer(feedScopeCache) : null;
+        const curEditor = editor?.isConnected ? editor : (curBinding?.editor || null);
+        const curComposer = composer?.isConnected ? composer : (curBinding?.composer || null);
+        const draftText = !curEditor ? null
+          : (curEditor instanceof HTMLTextAreaElement || curEditor instanceof HTMLInputElement)
+            ? textOf(curEditor)
+            : (plainDraft(curEditor, true, curEditor) ?? textOf(curEditor));
+        const composerEmpty = Boolean(curEditor) && clean(draftText) === '';
+        const countScope = { ...feedScope, editor: curEditor, composer: curComposer };
+        const feedIncreased = composerEmpty && (
+          countMainFeedOccurrences(expectedText, countScope) > beforeMainFeedCount
+          || (beforeMainPromptCount !== null && countMainFeedOccurrences(prompt, countScope) > beforeMainPromptCount)
+        );
+        if (composerEmpty && feedIncreased) {
+          structuralReceiptStreak++;
+          structuralSignal = true;
+          if (structuralReceiptStreak >= 2) {
+            metrics.observations.receiptFound = true;
+            metrics.observations.receiptNew = true;
+            metrics.observations.receiptMatched = true;
+            metrics.observations.structuralFeedReceipt = true;
+            return result('sent', useKeyboardOnly ? '已通过 Ctrl+Enter 提交，并在会话中确认新消息。' : '已确认发送并在会话中确认新消息。');
+          }
+        } else {
+          structuralReceiptStreak = 0;
+        }
+      } else {
+        structuralReceiptStreak = 0;
+      }
+      const receiptActiveRow = Boolean((newReceipt && !isKeylessRemountOfPriorLast) || structuralSignal);
       if (receiptActiveRow) {
         lastActiveSignalAt = nowAfterCheck;
       } else if (args.isTakeoverReply !== true
@@ -5418,6 +5628,7 @@ export async function pageAction(args) {
           const current = plainDraft(editor, true) ?? textOf(editor);
           if (current && current.trim()) preparedText = normalizeLineEndings(current);
         }
+        snapshotMainFeedBaseline(boundaryScope);
         event.preventDefault();
       };
       document.addEventListener(receiptEvent, captureReceiptBoundary, true);
@@ -5539,9 +5750,11 @@ export async function pageAction(args) {
       if (matches.length > 0) {
         const preferred = matches.find(b => {
           const tid = (b.getAttribute('data-testid') || '').toLowerCase();
+          const testId = (b.getAttribute('data-test-id') || '').toLowerCase();
           const aria = (b.getAttribute('aria-label') || '').toLowerCase();
           const title = (b.getAttribute('title') || '').toLowerCase();
-          return b.classList?.contains?.('send-button') || tid.includes('send') || tid.includes('submit') || aria.includes('send') || aria.includes('submit') || aria.includes('发送') || aria.includes('提交') || title.includes('send') || title.includes('submit') || title.includes('发送') || title.includes('提交');
+          const tooltip = (b.getAttribute('mattooltip') || '').toLowerCase();
+          return b.classList?.contains?.('send-button') || tid.includes('send') || tid.includes('submit') || testId.includes('send') || testId.includes('submit') || aria.includes('send') || aria.includes('submit') || aria.includes('发送') || aria.includes('提交') || title.includes('send') || title.includes('submit') || title.includes('发送') || title.includes('提交') || tooltip.includes('send') || tooltip.includes('submit') || tooltip.includes('发送') || tooltip.includes('提交');
         });
         return preferred || matches[matches.length - 1];
       }
@@ -5787,6 +6000,7 @@ export async function pageAction(args) {
     beforeAssistant = assistantState(dispatchScope);
     mutable();
     rememberVisibleHistory(dispatchScope);
+    snapshotMainFeedBaseline(dispatchScope);
 
     const clickButton = btn => {
       mutable();

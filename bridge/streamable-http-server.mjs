@@ -53,7 +53,7 @@ import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 import { createBrowserResourceGovernor, createResourceCoordinator } from './continuity-diagnostics.mjs';
 
-const BRIDGE_VERSION = '6.7.0';
+const BRIDGE_VERSION = '6.8.0';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -407,7 +407,7 @@ export function createStreamableHttpBridge(options = {}) {
       try {
         const st = fs.lstatSync(filePath);
         if (!st.isFile() || st.isSymbolicLink()) return 'nonfile';
-        return `${st.size}:${st.mtimeMs}`;
+        return `${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
       } catch (err) {
         if (err?.code === 'ENOENT') return 'missing';
         return null;

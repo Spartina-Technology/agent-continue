@@ -3116,7 +3116,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.7.0-aaaaaaaaaaaa',
+    releaseId: '6.8.0-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3145,17 +3145,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.7.0-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.8.0-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.7.0');
-    assert.equal(extStatus.version, '6.7.0');
+    assert.equal(apiStatus.version, '6.8.0');
+    assert.equal(extStatus.version, '6.8.0');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.7.0');
+    assert.equal(extStatus.layers.L2_device.version, '6.8.0');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3205,7 +3205,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
 
     // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.7.0'));
+    assert.ok(uiHtml.includes('V6.8.0'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3745,7 +3745,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.7.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.8.0 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.7.0'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.8.0'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4062,7 +4062,7 @@ test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.7.0-test';
+    const releaseId = '6.8.0-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
@@ -4569,13 +4569,14 @@ test('Windows installer WS4 preflight hardening: AST, 423 paused, null nodeExe, 
     'function Assert-BridgeStartupPreflight { $script:preflightHits++; @{Task=$null;Shortcut=$null} };',
     'function Assert-BridgeImmutableStartupTarget { param($Current,$Selection) };',
     'function Select-BridgeInstallerStartup { param($Current) \'register\' };',
-    "$surfaceResults=@(foreach ($mode in 'updatePaused','updatePausedRecheck','updateUnverified','updateUnsafeReason','updateChangedUnverified','startPaused','startPausedRecheck','startUnverified') {",
+    "$surfaceResults=@(foreach ($mode in 'updatePaused','updatePausedRecheck','updateUnverified','updateUnsafeReason','updateChangedUnverified','startPaused','startPausedRecheck','startUnverified','startChangedUnverified','startChangedUnsafeReason') {",
     "  $script:preflightHits=0; $script:obsCalls=0;",
     "  function Get-BridgeDaemonObservation { param($DataDir,$RequestedPort,[Alias('ExpectedSupervisorPid')]$ExpectedPid);",
     "    $script:obsCalls++;",
     "    if ($mode -in 'updatePaused','startPaused') { return @{State='Paused';Reason='bridge_paused_423'} };",
     "    if ($mode -in 'updatePausedRecheck','startPausedRecheck') { return $(if ($script:obsCalls -ge 2) {@{State='Paused';Reason='bridge_paused_423'}} else {@{State='Absent'}}) };",
-    "    if ($mode -eq 'updateChangedUnverified') { return $(if ($script:obsCalls -ge 2) {@{State='Unverified';Reason='identity_http_503'}} else {@{State='Authenticated';Pid=8001;Port=39140;StartedAt=101;ReleaseId='fixture-rel';SupervisorPid=0;SupervisorStartedAt=0}}) };",
+    "    if ($mode -in 'updateChangedUnverified','startChangedUnverified') { return $(if ($script:obsCalls -ge 2) {@{State='Unverified';Reason='identity_http_503'}} else {@{State='Authenticated';Pid=8001;Port=39140;StartedAt=101;ReleaseId='fixture-rel';SupervisorPid=0;SupervisorStartedAt=0}}) };",
+    "    if ($mode -eq 'startChangedUnsafeReason') { return $(if ($script:obsCalls -ge 2) {@{State='Unverified';Reason='bad token?x=1'}} else {@{State='Authenticated';Pid=8001;Port=39140;StartedAt=101;ReleaseId='fixture-rel';SupervisorPid=0;SupervisorStartedAt=0}}) };",
     "    if ($mode -eq 'updateUnsafeReason') { return @{State='Unverified';Reason='bad token?x=1'} };",
     "    return @{State='Unverified';Reason='local_token_missing'}",
     '  };',
@@ -4619,6 +4620,8 @@ test('Windows installer WS4 preflight hardening: AST, 423 paused, null nodeExe, 
   assert.match(bySurf.startPaused, /^BRIDGE_UPGRADE_PAUSED:/);
   assert.match(bySurf.startPausedRecheck, /^BRIDGE_UPGRADE_PAUSED:/);
   assert.match(bySurf.startUnverified, /\(Reason=local_token_missing\)/);
+  assert.match(bySurf.startChangedUnverified, /BRIDGE_UPGRADE_RUNTIME_CHANGED:.*\(Reason=identity_http_503\)/);
+  assert.match(bySurf.startChangedUnsafeReason, /BRIDGE_UPGRADE_RUNTIME_CHANGED:.*\(Reason=unknown\)/);
 });
 
 test('Windows installer resolves unbound bridge-config.json defaults once at script scope', {skip: process.platform !== 'win32'}, () => {

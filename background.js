@@ -3,7 +3,7 @@ import runtimeCatalog from './i18n-runtime.js';
 
 const t = createTranslator(runtimeCatalog);
 
-import { DEFAULT_CONFIG, DEFAULT_MEMORY_POLICY, readMemoryPolicy, DEFAULT_DECISION_POLICY, DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES, AGENT_RUNTIME_STATES, readDecisionPolicy, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, normalizeUrl, validateTarget, siteKindFromUrl, isSupportedSiteOrigin, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, resolvedFullAutoApprovalPromptReply, resolvedFullAutoDecisionReply, currentPrompt, inQuietHours } from './config.js';
+import { DEFAULT_CONFIG, DEFAULT_MEMORY_POLICY, readMemoryPolicy, DEFAULT_DECISION_POLICY, DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES, AGENT_RUNTIME_STATES, readDecisionPolicy, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, normalizeUrl, validateTarget, siteKindFromUrl, isSupportedSiteOrigin, isSameSessionUrlPromotion, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, resolvedFullAutoApprovalPromptReply, resolvedFullAutoDecisionReply, currentPrompt, inQuietHours } from './config.js';
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { pageAction, pageInvocationState, translatePageResult } from './adapter.js';
 import { editorCommit } from './editor-commit.js';
@@ -166,7 +166,7 @@ const takeoverCapReached = job => job?.fullAutoApproval !== true && job?.unlimit
 const takeoverTargetAllowed = job => targetKindFromUrl(job?.url) === 'dot';
 const decisionTargetAllowed = job => {
   const kind = targetKindFromUrl(job?.url);
-  return kind === 'dot' || kind === 'chatgpt';
+  return ['dot', 'chatgpt', 'gemini', 'claude'].includes(kind);
 };
 const takeoverReplyTextForJob = (job, assistantLang = undefined) => {
   const jobWithLang = assistantLang !== undefined ? { ...job, pendingTakeoverLanguage: assistantLang ?? null } : job;
@@ -345,10 +345,45 @@ function recordVerifiedTopDocument(tabId, url, framesOrFrame) {
     : framesOrFrame;
   const documentId = typeof top?.documentId === 'string' && top.documentId ? top.documentId : null;
   if (!documentId) return;
+  const existing = verifiedTopDocuments.get(tabId);
+  const nextUrl = (existing && existing.documentId === documentId && isSameSessionUrlPromotion(url, existing.url))
+    ? existing.url
+    : url;
   verifiedTopDocuments.delete(tabId);
-  verifiedTopDocuments.set(tabId, { url, documentId });
+  verifiedTopDocuments.set(tabId, { url: nextUrl, documentId });
   while (verifiedTopDocuments.size > 20) verifiedTopDocuments.delete(verifiedTopDocuments.keys().next().value);
   persistVerifiedTopDocuments();
+}
+function promoteInFlightRunState(job, promotedUrl) {
+  if (!job || typeof promotedUrl !== 'string' || !promotedUrl) return;
+  if (job.runId) runPermitCache.delete(job.runId);
+  const seenDeliveries = new Set();
+  for (const pending of pendingPageResults.values()) {
+    const matchesRun = pending.runId === job.runId
+      || (pending.delivery && pending.delivery.runId === job.runId);
+    if (!matchesRun || pending.tabId !== job.tabId) continue;
+    if (pending.url === job.url || isSameSessionUrlPromotion(pending.url, promotedUrl)) {
+      pending.url = promotedUrl;
+      if (pending.runId) runPermitCache.delete(pending.runId);
+    }
+    if (pending.delivery && !seenDeliveries.has(pending.delivery)) {
+      seenDeliveries.add(pending.delivery);
+      if (Array.isArray(pending.delivery.retired)) {
+        for (const retired of pending.delivery.retired) {
+          if (retired && retired.tabId === job.tabId
+              && (retired.url === job.url || isSameSessionUrlPromotion(retired.url, promotedUrl))) {
+            retired.url = promotedUrl;
+            if (retired.runId) runPermitCache.delete(retired.runId);
+          }
+        }
+      }
+    }
+  }
+  const prevVerified = verifiedTopDocuments.get(job.tabId);
+  if (prevVerified && (prevVerified.url === job.url || isSameSessionUrlPromotion(prevVerified.url, promotedUrl))) {
+    verifiedTopDocuments.set(job.tabId, { url: promotedUrl, documentId: prevVerified.documentId });
+    persistVerifiedTopDocuments();
+  }
 }
 function clearVerifiedTopDocument(tabId) {
   if (verifiedTopDocuments.delete(tabId)) persistVerifiedTopDocuments();
@@ -370,19 +405,37 @@ function senderMatchesTarget(sender, expectedTabId, expectedUrl, expectedDocumen
   if (!sender || sender.id !== chrome.runtime.id || sender.frameId !== 0) return false;
   if (sender.tab?.id !== expectedTabId) return false;
   if (expectedDocumentId && sender.documentId !== expectedDocumentId) return false;
-  if (typeof sender.tab?.url === 'string' && sender.tab.url && normalizeUrl(sender.tab.url) !== expectedUrl) return false;
+  const docId = typeof sender.documentId === 'string' && sender.documentId ? sender.documentId : null;
+  const verified = docId ? verifiedTopDocuments.get(expectedTabId) : null;
+  const hasTabUrl = typeof sender.tab?.url === 'string' && Boolean(sender.tab.url);
+  const tabUrl = hasTabUrl ? normalizeUrl(sender.tab.url) : '';
+  const tabUrlPromoted = hasTabUrl && tabUrl !== expectedUrl && isSameSessionUrlPromotion(expectedUrl, tabUrl);
+  const tabUrlPrePromotion = hasTabUrl && tabUrl !== expectedUrl && isSameSessionUrlPromotion(tabUrl, expectedUrl);
+  if (hasTabUrl && tabUrl !== expectedUrl) {
+    if (!tabUrlPromoted && !tabUrlPrePromotion) return false;
+    if (!docId || !verified || verified.documentId !== docId) return false;
+    if (!sameOriginUrl(tabUrl, expectedUrl)) return false;
+    if (tabUrlPromoted) {
+      // Allow pre-onUpdated promoted sender.tab.url ONLY with matching verified
+      // documentId and same origin.
+      if (verified.url !== expectedUrl && verified.url !== tabUrl) return false;
+    } else {
+      // Allow frozen pre-promotion sender.tab.url (e.g. across waitRun/commitRun
+      // awaits) ONLY when verifiedTopDocuments already promoted to expectedUrl.
+      if (verified.url !== expectedUrl) return false;
+    }
+  }
   const senderUrl = typeof sender.url === 'string' && sender.url ? normalizeUrl(sender.url) : '';
-  if (!senderUrl) return typeof sender.tab?.url === 'string' && normalizeUrl(sender.tab.url) === expectedUrl;
+  if (!senderUrl) return hasTabUrl && (tabUrl === expectedUrl || tabUrlPromoted || tabUrlPrePromotion);
   if (senderUrl === expectedUrl) return true;
+  if (tabUrlPromoted && senderUrl === tabUrl) return true;
   // After client-side SPA pushState/replaceState, Chromium/Edge/Firefox keep
   // MessageSender.url at the initial document URL while tab.url and location
   // advance. Accept that same-origin mismatch only for an exact documentId
   // previously verified by top-frame scripting on this tab and target URL.
   if (!sameOriginUrl(senderUrl, expectedUrl)) return false;
-  const docId = typeof sender.documentId === 'string' && sender.documentId ? sender.documentId : null;
-  if (!docId) return false;
-  const verified = verifiedTopDocuments.get(expectedTabId);
-  return Boolean(verified && verified.url === expectedUrl && verified.documentId === docId);
+  if (!docId || !verified || verified.documentId !== docId) return false;
+  return verified.url === expectedUrl || (tabUrlPromoted && verified.url === tabUrl);
 }
 function wakeRunWaiters(runId) {
   const waiters = runWaiters.get(runId);
@@ -1722,7 +1775,13 @@ function targetKindFromUrl(url) {
 function defaultTargetTitle(url) {
   const kind = siteKindFromUrl(url);
   if (kind === 'dot') return 'Your dot';
-  if (kind === 'gemini') return 'Google Gemini';
+  if (kind === 'gemini') {
+    try {
+      const pathname = new URL(url).pathname;
+      if (/^\/(?:u\/\d+\/)?agent(?:\/|$)/.test(pathname)) return 'Gemini Agent';
+    } catch {}
+    return 'Google Gemini';
+  }
   if (kind === 'claude') return 'Claude';
   return 'ChatGPT';
 }
@@ -3221,7 +3280,7 @@ async function requestBridgeResourceLease({ kind = 'recovery', reason = '', ttlM
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
-      if (res.status === 401 || res.status === 403 || res.status === 404) {
+      if ((res.status === 401 || res.status === 403 || res.status === 404) && epoch === bridgeClearEpoch) {
         cachedLeaseBridgeOrigin = null;
         cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
       }
@@ -3229,18 +3288,24 @@ async function requestBridgeResourceLease({ kind = 'recovery', reason = '', ttlM
     }
     const data = await res.json().catch(() => null);
     if (!data || data.ok !== true || typeof data.granted !== 'boolean') {
-      cachedLeaseBridgeOrigin = null;
-      cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+      if (epoch === bridgeClearEpoch) {
+        cachedLeaseBridgeOrigin = null;
+        cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+      }
       return fallback;
     }
-    cachedLeaseBridgeFailUntil = 0;
+    if (epoch === bridgeClearEpoch) {
+      cachedLeaseBridgeFailUntil = 0;
+    }
     return { ...data, origin };
   } catch (err) {
     if (kind === 'critical' && (err?.name === 'AbortError' || err?.name === 'TimeoutError')) {
       return fallback;
     }
-    cachedLeaseBridgeOrigin = null;
-    cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+    if (epoch === bridgeClearEpoch) {
+      cachedLeaseBridgeOrigin = null;
+      cachedLeaseBridgeFailUntil = Date.now() + BRIDGE_LEASE_NEG_CACHE_MS;
+    }
     return fallback;
   } finally {
     if (timer !== null) clearTimeout(timer);
@@ -4023,6 +4088,12 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       if (!rejoin) deliveryProgress(pending, { reason: 'starting' });
     });
   }
+  const activeExpectedUrl = () => pending?.url || args.expectedUrl;
+  const matchesActiveExpectedUrl = candidateUrl => {
+    const expected = activeExpectedUrl();
+    const normalized = normalizeUrl(candidateUrl);
+    return Boolean(normalized && (normalized === expected || isSameSessionUrlPromotion(expected, normalized)));
+  };
   const executionDiagnostic = () => pending ? { stage: pending.stage, resultChannel, leaseRenewals: pending.leaseRenewals } : {};
   try {
     const executionTarget = () => ({ tabId, ...(pending?.documentId ? { documentIds: [pending.documentId] } : {}) });
@@ -4035,7 +4106,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
         func: pageAction,
         args: [args]
       });
-      recordVerifiedTopDocument(tabId, args.expectedUrl, res);
+      recordVerifiedTopDocument(tabId, activeExpectedUrl(), res);
       const topFrame = res?.find(frame => frame.frameId === 0) ?? res?.[0];
       if (pending && typeof topFrame?.documentId === 'string' && topFrame.documentId) {
         pending.documentId ??= topFrame.documentId;
@@ -4107,7 +4178,8 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
         let sawRunning = false;
         try {
           if (settled) return;
-          if (OPTIONAL_SITE_ORIGIN_MAP[siteKindFromUrl(args.expectedUrl)] && !(await hasOptionalSitePermissionForUrl(args.expectedUrl))) {
+          const expectedForPerm = activeExpectedUrl();
+          if (OPTIONAL_SITE_ORIGIN_MAP[siteKindFromUrl(expectedForPerm)] && !(await hasOptionalSitePermissionForUrl(expectedForPerm))) {
             resolveRevokedPermission();
             return;
           }
@@ -4116,13 +4188,15 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
             const tid = resolveTaskIdForRun(tasks, args.runId);
             return tid ? tasks[tid] : null;
           });
+          const expectedForCurrent = activeExpectedUrl();
           if (settled || !current?.enabled || current.phase !== 'sending' || current.runId !== args.runId
-            || current.tabId !== tabId || current.url !== args.expectedUrl) return;
+            || current.tabId !== tabId
+            || (current.url !== expectedForCurrent && !isSameSessionUrlPromotion(expectedForCurrent, current.url))) return;
           if (typeof chrome.tabs?.get === 'function') {
             const tab = await chrome.tabs.get(tabId).catch(() => null);
             if (settled || pending.closed || pending.confirmedReceipt) return;
             if (rejoin) {
-              if (!tab || tab.discarded || normalizeUrl(tab.url) !== args.expectedUrl) {
+              if (!tab || tab.discarded || !matchesActiveExpectedUrl(tab.url)) {
                 pending.resolve({ status: 'unknown', diagnosticCode: 'document-replaced' });
                 return;
               }
@@ -4156,8 +4230,10 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
                   try {
                     if (settled || pending.closed || pending.confirmedReceipt) return;
                     const latest = await getJob(current.id).catch(() => null);
+                    const expectedForWake = activeExpectedUrl();
                     if (settled || pending.closed || pending.confirmedReceipt || !latest?.enabled || latest.phase !== 'sending'
-                      || latest.runId !== args.runId || latest.tabId !== tabId || latest.url !== args.expectedUrl) return;
+                      || latest.runId !== args.runId || latest.tabId !== tabId
+                      || (latest.url !== expectedForWake && !isSameSessionUrlPromotion(expectedForWake, latest.url))) return;
                     if (isLocalRecoveryStaggered(Date.now())) {
                       resolvePreAdmissionBusy(t('目标标签已休眠，因资源错峰暂缓自动唤醒，稍后再检查。'));
                       return;
@@ -4183,7 +4259,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
                 resolvePreAdmissionBusy(t('目标标签已冻结或休眠，请设置网站始终保持活动。'), 'tab-frozen');
                 return;
               }
-              if (typeof tab.url === 'string' && tab.url && normalizeUrl(tab.url) !== args.expectedUrl) {
+              if (typeof tab.url === 'string' && tab.url && !matchesActiveExpectedUrl(tab.url)) {
                 pending.resolve(neverEnteredPage ? { status: 'cancelled' } : { status: 'unknown', diagnosticCode: 'document-replaced' });
                 return;
               }
@@ -4217,8 +4293,10 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
             const tid = resolveTaskIdForRun(tasks, args.runId);
             return tid ? tasks[tid] : null;
           });
+          const expectedForLatest = activeExpectedUrl();
           if (settled || !pendingRunAllowed(pending) || !latest?.enabled || latest.phase !== 'sending' || latest.runId !== args.runId
-            || latest.tabId !== tabId || latest.url !== args.expectedUrl) return;
+            || latest.tabId !== tabId
+            || (latest.url !== expectedForLatest && !isSameSessionUrlPromotion(expectedForLatest, latest.url))) return;
           if (pending.documentId && frame.documentId && pending.documentId !== frame.documentId) {
             deliveryCounter(pending, 'documentChanges');
             deliveryProgress(pending, { reason: 'document-replaced' });
@@ -4237,7 +4315,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
           }
           pending.documentId ??= frame.documentId;
           if (frame.result.state !== 'absent') everSawDocumentOrRunning = true;
-          recordVerifiedTopDocument(tabId, args.expectedUrl, frame);
+          recordVerifiedTopDocument(tabId, activeExpectedUrl(), frame);
           if (frame.result.state === 'running') sawRunning = true;
           if (frame.result.diagnosticProgress) pageProgress(pending, frame.result.diagnosticProgress, 'adapter', true);
           if (frame.result.state === 'settled' && RESULT_STATUSES.has(frame.result.result?.status)) {
@@ -4288,8 +4366,10 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               const tasks = await getTasks();
               const tid = resolveTaskIdForRun(tasks, args.runId);
               const current = tid ? tasks[tid] : null;
+              const expectedForLease = activeExpectedUrl();
               if (!current?.enabled || current.phase !== 'sending' || current.runId !== args.runId
-                || current.tabId !== tabId || current.url !== args.expectedUrl) return null;
+                || current.tabId !== tabId
+                || (current.url !== expectedForLease && !isSameSessionUrlPromotion(expectedForLease, current.url))) return null;
               if (OPTIONAL_SITE_ORIGIN_MAP[siteKindFromUrl(current.url)] && !(await hasOptionalSitePermissionForUrl(current.url))) {
                 return { revoked: true };
               }
@@ -4321,8 +4401,11 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               resolveRevokedPermission();
               return;
             }
+            const expectedAfterLease = activeExpectedUrl();
             if (!job?.abortUnreachable && job?.enabled && job.phase === 'sending' && job.runId === args.runId
-              && job.tabId === tabId && job.url === args.expectedUrl && job.runDeadline > Date.now()) {
+              && job.tabId === tabId
+              && (job.url === expectedAfterLease || isSameSessionUrlPromotion(expectedAfterLease, job.url))
+              && job.runDeadline > Date.now()) {
               timer = setTimeout(() => { inspectLease().catch(reject); }, job.runDeadline - Date.now());
               return;
             }
@@ -4911,9 +4994,19 @@ async function resumeTaskLocked(current, cap, { parallel = false } = {}) {
   if (Number.isInteger(current.tabId)) touchTabActivity(current.tabId, resumeNow);
   const resumeDesiredProtect = shouldProtectTabNow({ ...current, enabled: true, phase: 'idle', lastRunAt: resumeNow }, cachedMemoryPolicy, resumeNow);
   let protection = {};
+  let resumedUrl = current.url;
   try {
     const tab = await chrome.tabs.get(current.tabId);
-    if (normalizeUrl(tab.url) === current.url) {
+    const liveUrl = normalizeUrl(tab.url);
+    if (liveUrl === current.url || isSameSessionUrlPromotion(current.url, liveUrl)) {
+      if (liveUrl !== current.url) {
+        resumedUrl = liveUrl;
+        const prevVerified = verifiedTopDocuments.get(current.tabId);
+        if (prevVerified && (prevVerified.url === current.url || isSameSessionUrlPromotion(prevVerified.url, liveUrl))) {
+          verifiedTopDocuments.set(current.tabId, { url: liveUrl, documentId: prevVerified.documentId });
+          persistVerifiedTopDocuments();
+        }
+      }
       protection = await protectFromDiscard(tab, resumeDesiredProtect.preventDiscard);
       if (current.autoDiscardableChanged && protection.originalAutoDiscardable === false) {
         protection.originalAutoDiscardable = current.originalAutoDiscardable;
@@ -4921,7 +5014,7 @@ async function resumeTaskLocked(current, cap, { parallel = false } = {}) {
       }
     }
   } catch { /* Wait for original page. */ }
-  const job = { ...current, ...protection, enabled: true, runId: token(), runDeadline: null, phase: 'idle', pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, pendingRecovery: undefined, lastRecoveredDecision: undefined, lastHeldHumanKey: undefined, agentStatus: makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, resumeNow), manualSubmissionPending: false, consecutiveTakeoverReplies: 0, consecutiveErrorCount: 0, nextAt: resumeNow + current.intervalMinutes * 60_000, needsAttention: false, statusText: t`已继续原任务；约 ${current.intervalMinutes} 分钟后检查。` };
+  const job = { ...current, ...protection, url: resumedUrl, enabled: true, runId: token(), runDeadline: null, phase: 'idle', pendingTakeoverToken: undefined, pendingTakeoverLanguage: undefined, pendingTakeoverTrigger: undefined, pendingTakeoverKind: undefined, pendingRecovery: undefined, lastRecoveredDecision: undefined, lastHeldHumanKey: undefined, agentStatus: makeAgentStatus({ state: 'idle', requestType: 'none', policyOutcome: 'none', decisionFingerprint: null, recoveryStep: 0 }, current.agentStatus, resumeNow), manualSubmissionPending: false, consecutiveTakeoverReplies: 0, consecutiveErrorCount: 0, nextAt: resumeNow + current.intervalMinutes * 60_000, needsAttention: false, statusText: t`已继续原任务；约 ${current.intervalMinutes} 分钟后检查。` };
   job.systemAwake = await syncPower(job);
   try { await persistActivation(job, { makeActive: !parallel }); await syncAlarm(job); }
   catch {
@@ -5101,6 +5194,7 @@ async function commitRun(message, sender) {
       return checked.allowed && isTaskIntentCurrent(permit.taskId, permit.cap);
     };
     const pending = [...pendingPageResults.values()].find(item => item.runId === message.runId);
+    const currentExpectedUrl = () => pending?.url || permit.args.expectedUrl;
     let requireButton = false;
     let absentSendObserved = false;
     let grantRequest = null;
@@ -5211,10 +5305,11 @@ async function commitRun(message, sender) {
         }
         let value;
         try {
+          const expectedNow = currentExpectedUrl();
           const frames = await instrumentedExecuteScript({ target,
-            world: 'MAIN', func: editorCommit, args: [{ ...permit.args, phase, requireButton }] });
+            world: 'MAIN', func: editorCommit, args: [{ ...permit.args, expectedUrl: expectedNow, phase, requireButton }] });
           const topFrame = frames?.find(frame => frame.frameId === 0);
-          if (topFrame) recordVerifiedTopDocument(permit.tabId, permit.args.expectedUrl, topFrame);
+          if (topFrame) recordVerifiedTopDocument(permit.tabId, expectedNow, topFrame);
           value = topFrame?.result;
           if (pending?.delivery && phase === 'commit') pending.delivery.mainCommitNoDispatch = value?.dispatched === false;
           if (pending && phase === 'commit') pending.mainCommitPending = false;
@@ -5286,7 +5381,7 @@ async function commitRun(message, sender) {
       }
       return { ok: true, supported: false, dispatched: false };
     };
-    if (isUnsupportedEditorDocCached(permit.tabId, permit.documentId, permit.args.expectedUrl)) {
+    if (isUnsupportedEditorDocCached(permit.tabId, permit.documentId, currentExpectedUrl())) {
       const meta = ensureTelemetryMetaBuckets();
       meta.contention.editorCommitSkips = (meta.contention.editorCommitSkips || 0) + 1;
       markTelemetryDirty();
@@ -5297,7 +5392,7 @@ async function commitRun(message, sender) {
     if (prepared?.manualSubmission) return notDispatched(prepared);
     // Only an explicit, non-mutating unsupported view permits the legacy path.
     if (prepared?.supported === false && prepared.dispatched === false && prepared.code === 'unsupported-view') {
-      cacheUnsupportedEditorDoc(permit.tabId, permit.documentId, permit.args.expectedUrl, prepared);
+      cacheUnsupportedEditorDoc(permit.tabId, permit.documentId, currentExpectedUrl(), prepared);
       return await finishUnsupportedView();
     }
     if (prepared?.dispatched !== false) return { ok: false, code: 'unknown' };
@@ -5367,11 +5462,35 @@ async function resolveTarget(snapshot) {
   }
   let tab;
   try { tab = await chrome.tabs.get(snapshot.tabId); } catch { /* Re-resolve by exact URL below. */ }
-  if (!tab || normalizeUrl(tab.url) !== snapshot.url) {
+  const tabNormalizedUrl = tab ? normalizeUrl(tab.url) : '';
+  const tabMatchesSnapshot = Boolean(tab && (tabNormalizedUrl === snapshot.url || isSameSessionUrlPromotion(snapshot.url, tabNormalizedUrl)));
+  if (!tabMatchesSnapshot) {
     const allTabs = await queryGrantedTargetTabs();
     const matches = allTabs.filter(item => normalizeUrl(item.url) === snapshot.url);
     if (matches.length !== 1) return { status: 'busy', unboundTabRetry: true, message: matches.length ? t('找到多个相同目标页，等待只保留一个或重新绑定。') : t('等待原目标页面重新打开；任务仍保持启用。') };
     tab = matches[0];
+  } else if (tabNormalizedUrl !== snapshot.url) {
+    const outcome = await transact(async () => {
+      const current = await getJob(snapshot.id);
+      if (!current?.enabled || current.runId !== snapshot.runId) return { status: 'cancelled' };
+      if (current.tabId !== tab.id) return { status: 'mismatch', url: current.url };
+      if (current.url === tabNormalizedUrl) return { status: 'promoted', job: current };
+      if (!isSameSessionUrlPromotion(current.url, tabNormalizedUrl)) return { status: 'mismatch', url: current.url };
+      const nextJob = { ...current, url: tabNormalizedUrl };
+      await setJob(nextJob, nextJob.id);
+      promoteInFlightRunState(current, tabNormalizedUrl);
+      return { status: 'promoted', job: nextJob };
+    });
+    if (outcome.status === 'cancelled') return { status: 'cancelled', message: t('本次检查已取消。') };
+    if (outcome.status === 'mismatch') {
+      snapshot.url = outcome.url;
+      const allTabs = await queryGrantedTargetTabs();
+      const matches = allTabs.filter(item => normalizeUrl(item.url) === snapshot.url);
+      if (matches.length !== 1) return { status: 'busy', unboundTabRetry: true, message: matches.length ? t('找到多个相同目标页，等待只保留一个或重新绑定。') : t('等待原目标页面重新打开；任务仍保持启用。') };
+      tab = matches[0];
+    } else {
+      snapshot.url = outcome.job.url;
+    }
   }
   unboundTabRetries.delete(snapshot.id);
   if (snapshot.tabId !== tab.id) {
@@ -6006,7 +6125,25 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
         let sameUrl = true;
         if (wakeResp?.ok === true) {
           const refreshedTab = await chrome.tabs.get(resolved.tab.id).catch(() => resolved.tab);
-          sameUrl = Boolean(refreshedTab && normalizeUrl(refreshedTab.url) === snapshot.url);
+          const refreshedUrl = refreshedTab ? normalizeUrl(refreshedTab.url) : '';
+          sameUrl = Boolean(refreshedTab && (refreshedUrl === snapshot.url || isSameSessionUrlPromotion(snapshot.url, refreshedUrl)));
+          if (sameUrl && refreshedUrl && refreshedUrl !== snapshot.url) {
+            const promoted = await transact(async () => {
+              const current = await getJob(snapshot.id);
+              if (!current?.enabled || current.runId !== snapshot.runId || current.tabId !== resolved.tab.id) return null;
+              if (current.url === refreshedUrl) return current;
+              if (!isSameSessionUrlPromotion(current.url, refreshedUrl)) return null;
+              const nextJob = { ...current, url: refreshedUrl };
+              await setJob(nextJob, nextJob.id);
+              promoteInFlightRunState(current, refreshedUrl);
+              return nextJob;
+            });
+            if (!promoted) {
+              sameUrl = false;
+            } else {
+              snapshot.url = promoted.url;
+            }
+          }
           if (refreshedTab && !refreshedTab.frozen && !refreshedTab.discarded && sameUrl) {
             thawedTab = refreshedTab;
           }
@@ -6079,9 +6216,10 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
     await new Promise(resolve => setTimeout(resolve, 1000));
     const renewed = await transact(async () => {
       const current = await getJob(snapshot.id);
+      const urlCompatible = Boolean(current && (current.url === snapshot.url || isSameSessionUrlPromotion(snapshot.url, current.url)));
       if (!deliveryIntentCurrent(delivery) || hasDeliveryEvidence(delivery) || !current?.enabled || current.phase !== 'sending'
         || current.manualSubmissionPending || current.id !== snapshot.id || current.runId !== snapshot.runId
-        || current.url !== snapshot.url || current.tabId !== snapshot.tabId) return null;
+        || !urlCompatible || current.tabId !== snapshot.tabId) return null;
       const next = { ...current, runId: token(), preDispatch: !delivery.mainCommitAdmitted, editorCommitRunId: null, runDeadline: Date.now() + EXECUTION_MS,
         statusText: t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。') };
       // Register new runId while keeping old runId mapped for retired-document receipts.
@@ -7017,8 +7155,28 @@ async function handlePagePromptObserved(sender, mode, payload = null) {
     const tab = await chrome.tabs.get(claim.claimed.tabId);
     if (!isTaskIntentCurrent(claim.claimed.id, claim.cap)) throw fail(t('此操作已被较新的开始或暂停操作取消。'));
     if (revokedRuns.has(claim.claimed.runId)) throw fail(t('本次执行已取消。'));
-    if (normalizeUrl(tab.url) !== claim.claimed.url || (tab.pendingUrl && normalizeUrl(tab.pendingUrl) !== claim.claimed.url)) {
+    const liveUrl = normalizeUrl(tab.url);
+    const pendingLiveUrl = tab.pendingUrl ? normalizeUrl(tab.pendingUrl) : '';
+    const tabUrlOk = liveUrl === claim.claimed.url || isSameSessionUrlPromotion(claim.claimed.url, liveUrl);
+    const pendingUrlOk = !pendingLiveUrl
+      || pendingLiveUrl === liveUrl
+      || (liveUrl === claim.claimed.url && isSameSessionUrlPromotion(claim.claimed.url, pendingLiveUrl));
+    if (!tabUrlOk || !pendingUrlOk) {
       throw fail(t('目标标签页已关闭或切换，请重新选择目标对话。'));
+    }
+    if (liveUrl !== claim.claimed.url) {
+      const promoted = await transact(async () => {
+        const current = await getJob(claim.claimed.id);
+        if (!current?.enabled || current.runId !== claim.claimed.runId || current.tabId !== tab.id) return null;
+        if (current.url === liveUrl) return current;
+        if (!isSameSessionUrlPromotion(current.url, liveUrl)) return null;
+        const nextJob = { ...current, url: liveUrl };
+        await setJob(nextJob, nextJob.id);
+        promoteInFlightRunState(current, liveUrl);
+        return nextJob;
+      });
+      if (!promoted) throw fail(t('目标标签页已关闭或切换，请重新选择目标对话。'));
+      claim.claimed.url = promoted.url;
     }
     res = await probe(tab, claim.claimed, claim.claimed.targetIdentity,
       claim.claimed.autoAllow === true || claim.claimed.fullAutoApproval === true,
@@ -7494,11 +7652,32 @@ async function handleRecoveryVerifyAlarmForTask(taskId, cap) {
   let probeRes = null;
   try {
     const tab = await chrome.tabs.get(snapJob.tabId);
-    if (normalizeUrl(tab.url) === snapJob.url && (!tab.pendingUrl || normalizeUrl(tab.pendingUrl) === snapJob.url)
+    const liveUrl = normalizeUrl(tab.url);
+    const pendingLiveUrl = tab.pendingUrl ? normalizeUrl(tab.pendingUrl) : '';
+    const tabUrlOk = liveUrl === snapJob.url || isSameSessionUrlPromotion(snapJob.url, liveUrl);
+    const pendingUrlOk = !pendingLiveUrl
+      || pendingLiveUrl === liveUrl
+      || (liveUrl === snapJob.url && isSameSessionUrlPromotion(snapJob.url, pendingLiveUrl));
+    if (tabUrlOk && pendingUrlOk
         && (!OPTIONAL_SITE_ORIGIN_MAP[siteKindFromUrl(tab.url)] || await hasOptionalSitePermissionForUrl(tab.url))) {
+      let expectedUrl = snapJob.url;
+      if (liveUrl !== snapJob.url) {
+        const promoted = await transact(async () => {
+          const current = await getJob(snapJob.id);
+          if (!current?.enabled || current.tabId !== tab.id) return null;
+          if (current.url === liveUrl) return current;
+          if (!isSameSessionUrlPromotion(current.url, liveUrl)) return null;
+          const nextJob = { ...current, url: liveUrl };
+          await setJob(nextJob, nextJob.id);
+          promoteInFlightRunState(current, liveUrl);
+          return nextJob;
+        });
+        if (!promoted) throw fail('target-mismatch');
+        expectedUrl = promoted.url;
+      }
       probeRes = await executePage({
         mode: 'verify-recovery',
-        expectedUrl: snapJob.url,
+        expectedUrl,
         targetIdentity: snapJob.targetIdentity,
         verifyDecisionFingerprint: recSnap.decisionFingerprint,
         prevAssistantToken: recSnap.prevAssistantToken,
@@ -8183,11 +8362,24 @@ async function dispatch(message, sender, version, taskIntent = null) {
             if (revokedRuns.has(task.runId)) {
               throw fail(t('发送准备未完成；已暂停，请检查后再继续。'));
             }
+            let taskToResume = task;
             if (Number.isInteger(task.tabId)) {
               let liveTab = null;
               try { liveTab = await chrome.tabs.get(task.tabId); } catch { liveTab = null; }
               if (!liveTab) throw fail(t('未找到与该任务匹配的打开标签页。'));
-              if (normalizeUrl(liveTab.url) !== task.url) throw fail(t('目标任务标签页当前地址不匹配。'));
+              const liveUrl = normalizeUrl(liveTab.url);
+              if (liveUrl !== task.url && !isSameSessionUrlPromotion(task.url, liveUrl)) {
+                throw fail(t('目标任务标签页当前地址不匹配。'));
+              }
+              if (liveUrl !== task.url) {
+                taskToResume = { ...task, url: liveUrl };
+                await setJob(taskToResume, task.id);
+                const prevVerified = verifiedTopDocuments.get(task.tabId);
+                if (prevVerified && (prevVerified.url === task.url || isSameSessionUrlPromotion(prevVerified.url, liveUrl))) {
+                  verifiedTopDocuments.set(task.tabId, { url: liveUrl, documentId: prevVerified.documentId });
+                  persistVerifiedTopDocuments();
+                }
+              }
             } else {
               const allTabs = await queryGrantedTargetTabs();
               const matches = allTabs.filter(item => validateTarget(item.url) && normalizeUrl(item.url) === task.url);
@@ -8195,7 +8387,7 @@ async function dispatch(message, sender, version, taskIntent = null) {
             }
             bumpTaskVersion(id);
             failedStopVersionByTask.delete(id);
-            await resumeTaskLocked(task, captureTaskIntent(id), { parallel: true });
+            await resumeTaskLocked(taskToResume, captureTaskIntent(id), { parallel: true });
             resumed.push(id);
           } catch (error) {
             skipped.push({ id, reason: errorMessage(error) });
@@ -8529,11 +8721,18 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     tabDomBreachStreaks.delete(tabId);
     tabPerfPrevCounters.delete(tabId);
   } else if (changeInfo.url && verifiedTopDocuments.get(tabId)?.url !== normalizeUrl(changeInfo.url)) {
-    clearVerifiedTopDocument(tabId);
-    pruneUnsupportedEditorDocsForTab(tabId);
-    tabHeapBreachStreaks.delete(tabId);
-    tabDomBreachStreaks.delete(tabId);
-    tabPerfPrevCounters.delete(tabId);
+    const nextNormalizedUrl = normalizeUrl(changeInfo.url);
+    const prevVerified = verifiedTopDocuments.get(tabId);
+    if (prevVerified && isSameSessionUrlPromotion(prevVerified.url, nextNormalizedUrl)) {
+      verifiedTopDocuments.set(tabId, { url: nextNormalizedUrl, documentId: prevVerified.documentId });
+      persistVerifiedTopDocuments();
+    } else {
+      clearVerifiedTopDocument(tabId);
+      pruneUnsupportedEditorDocsForTab(tabId);
+      tabHeapBreachStreaks.delete(tabId);
+      tabDomBreachStreaks.delete(tabId);
+      tabPerfPrevCounters.delete(tabId);
+    }
   }
   const hasUrlChange = Boolean(changeInfo.url);
   const isComplete = changeInfo.status === 'complete';
@@ -8633,7 +8832,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         if (!job?.enabled || job.tabId !== tabId) return { done: false, leftTarget: false };
         let currentTab;
         try { currentTab = await chrome.tabs.get(tabId); } catch { return { done: true, leftTarget: true }; }
-        if (normalizeUrl(currentTab.url) === job.url) return { done: false, leftTarget: false };
+        const liveUrl = normalizeUrl(currentTab.url);
+        if (liveUrl === job.url) return { done: false, leftTarget: false };
+        if (isSameSessionUrlPromotion(job.url, liveUrl)) {
+          const promoted = { ...job, url: liveUrl };
+          await setJob(promoted, job.id);
+          promoteInFlightRunState(job, liveUrl);
+          return { done: false, leftTarget: false };
+        }
         const interrupted = hasInterruptedSubmission(job);
         if (!interrupted) {
           await restoreDiscard(job);
@@ -8690,7 +8896,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
           if (!current?.enabled || current.id !== jobId || current.tabId !== tabId) return false;
           let currentTab;
           try { currentTab = await chrome.tabs.get(tabId); } catch { return true; }
-          if (normalizeUrl(currentTab.url) === current.url) return false;
+          const liveUrl = normalizeUrl(currentTab.url);
+          if (liveUrl === current.url) return false;
+          if (isSameSessionUrlPromotion(current.url, liveUrl)) {
+            const promoted = { ...current, url: liveUrl };
+            await setJob(promoted, current.id);
+            promoteInFlightRunState(current, liveUrl);
+            return false;
+          }
           const stillInterrupted = current.runId === runId && hasInterruptedSubmission(current);
           if (stillInterrupted && provenZeroWrite && isTaskIntentCurrent(current.id, cap) && !hasRecordedSendMutation(current, pending)) {
             addRevokedRun(current.runId);

@@ -2277,7 +2277,6 @@ body.full .parallel-header-title h2 {
   gap: 6px;
   min-width: 0;
   max-width: 100%;
-  overflow-x: auto;
 }
 .bp-plan-warnings {
   padding: 6px 8px;

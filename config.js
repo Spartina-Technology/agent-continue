@@ -219,8 +219,8 @@ export const HOST_SUPPORT_MATRIX = deepFreeze({
     scheduledSend: true,
     autoAllow: true,
     takeoverDelegation: false,
-    decisionPolicy: 'unverified-manual-only',
-    decisionPolicyDomUnblock: false,
+    decisionPolicy: 'supported',
+    decisionPolicyDomUnblock: true,
     optionalHostPermission: true,
     originPattern: OPTIONAL_SITE_ORIGIN_MAP.gemini,
     mcpTransport: 'public-https-oauth21-pkce',
@@ -231,8 +231,8 @@ export const HOST_SUPPORT_MATRIX = deepFreeze({
     scheduledSend: true,
     autoAllow: true,
     takeoverDelegation: false,
-    decisionPolicy: 'unverified-manual-only',
-    decisionPolicyDomUnblock: false,
+    decisionPolicy: 'supported',
+    decisionPolicyDomUnblock: true,
     optionalHostPermission: true,
     originPattern: OPTIONAL_SITE_ORIGIN_MAP.claude,
     mcpTransport: 'public-https-oauth21-pkce',
@@ -263,17 +263,49 @@ export function siteKindFromUrl(value) {
     if (url.protocol !== 'https:' || url.port) return null;
     if (url.hostname === 'chatgpt.com') {
       if (/^\/dots\/(?:home|[A-Za-z0-9_-]+(?:~[A-Za-z0-9_-]+)?)\/?$/.test(url.pathname)) return 'dot';
-      if (/^\/(?:g\/[^/]+\/)?c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) return 'chatgpt';
+      if (/^\/(?:(?:g|project)\/[^/]+\/)?c\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) return 'chatgpt';
       return null;
     }
     if (url.hostname === 'gemini.google.com') {
-      return /^\/(?:u\/\d+\/)?app\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'gemini' : null;
+      return /^\/(?:u\/\d+\/)?(?:app\/[A-Za-z0-9_-]+|agent(?:\/[A-Za-z0-9_-]+)?|gem\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)?)\/?$/.test(url.pathname) ? 'gemini' : null;
     }
     if (url.hostname === 'claude.ai') {
-      return /^\/chat\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'claude' : null;
+      return /^\/(?:project\/[A-Za-z0-9_-]+\/)?chat\/[A-Za-z0-9_-]+\/?$/.test(url.pathname) ? 'claude' : null;
     }
     return null;
   } catch { return null; }
+}
+
+export function isSameSessionUrlPromotion(fromUrl, toUrl) {
+  try {
+    const from = new URL(fromUrl);
+    const to = new URL(toUrl);
+    if (from.protocol !== 'https:' || to.protocol !== 'https:' || from.port || to.port) return false;
+    if (from.origin !== to.origin) return false;
+    if (normalizeUrl(fromUrl) === normalizeUrl(toUrl)) return false;
+    const fromPath = from.pathname.replace(/\/+$/, '');
+    const toPath = to.pathname.replace(/\/+$/, '');
+    if (from.hostname === 'chatgpt.com') {
+      return fromPath === '/dots/home'
+        && toPath !== '/dots/home'
+        && /^\/dots\/[A-Za-z0-9_-]+(?:~[A-Za-z0-9_-]+)?$/.test(toPath);
+    }
+    if (from.hostname === 'gemini.google.com') {
+      const fromMatch = /^(\/u\/\d+)?(\/.*)$/.exec(fromPath);
+      const toMatch = /^(\/u\/\d+)?(\/.*)$/.exec(toPath);
+      if (!fromMatch || !toMatch) return false;
+      const fromAcct = fromMatch[1] || '';
+      const toAcct = toMatch[1] || '';
+      if (fromAcct !== toAcct) return false;
+      const fromRest = fromMatch[2];
+      const toRest = toMatch[2];
+      if (fromRest === '/agent' && /^\/agent\/[A-Za-z0-9_-]+$/.test(toRest)) return true;
+      const fromGem = /^\/gem\/([A-Za-z0-9_-]+)$/.exec(fromRest);
+      const toGem = /^\/gem\/([A-Za-z0-9_-]+)\/[A-Za-z0-9_-]+$/.exec(toRest);
+      return Boolean(fromGem && toGem && fromGem[1] === toGem[1]);
+    }
+    return false;
+  } catch { return false; }
 }
 
 export function isSupportedSiteOrigin(value) {

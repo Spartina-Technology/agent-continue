@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(process.env.EXTENSION_ROOT || path.dirname(here));
-const { HOST_SUPPORT_MATRIX, getHostSupportScope, siteKindFromUrl, isSupportedSiteOrigin, validateTarget } = await import(pathToFileURL(path.join(root, 'config.js')).href);
+const { HOST_SUPPORT_MATRIX, getHostSupportScope, siteKindFromUrl, isSameSessionUrlPromotion, isSupportedSiteOrigin, validateTarget } = await import(pathToFileURL(path.join(root, 'config.js')).href);
+const { siteKindFromUrlPure } = await import(pathToFileURL(path.join(root, 'task-pool.js')).href);
 const { buildActivityExport } = await import(pathToFileURL(path.join(root, 'activity-export.js')).href);
 const { pageAction } = await import(pathToFileURL(path.join(root, 'adapter.js')).href);
 const { editorCommit } = await import(pathToFileURL(path.join(root, 'editor-commit.js')).href);
@@ -27,18 +28,37 @@ function makeEvent() {
   };
 }
 
-test('config.js siteKindFromUrl, isSupportedSiteOrigin, and validateTarget enforce strict multi-site matrix', () => {
+test('config.js siteKindFromUrl, task-pool.js siteKindFromUrlPure, isSupportedSiteOrigin, validateTarget, and isSameSessionUrlPromotion enforce strict multi-site matrix', () => {
   const validCases = [
     ['https://chatgpt.com/c/67e12345-abcd', 'chatgpt'],
     ['https://chatgpt.com/g/g-custom/c/conv_123', 'chatgpt'],
+    ['https://chatgpt.com/project/proj-1/c/conv-3', 'chatgpt'],
+    ['https://chatgpt.com/project/proj-1/c/conv-3/', 'chatgpt'],
     ['https://chatgpt.com/dots/home', 'dot'],
+    ['https://chatgpt.com/dots/home/', 'dot'],
     ['https://chatgpt.com/dots/acct1~room_2', 'dot'],
     ['https://gemini.google.com/app/7ea8e20710d2c0df', 'gemini'],
     ['https://gemini.google.com/u/1/app/7ea8e20710d2c0df/', 'gemini'],
+    ['https://gemini.google.com/agent', 'gemini'],
+    ['https://gemini.google.com/agent/', 'gemini'],
+    ['https://gemini.google.com/u/6/agent', 'gemini'],
+    ['https://gemini.google.com/u/6/agent/', 'gemini'],
+    ['https://gemini.google.com/agent/abc_123', 'gemini'],
+    ['https://gemini.google.com/u/6/agent/abc_123', 'gemini'],
+    ['https://gemini.google.com/u/6/agent/abc_123/', 'gemini'],
+    ['https://gemini.google.com/gem/my-gem', 'gemini'],
+    ['https://gemini.google.com/gem/my-gem/', 'gemini'],
+    ['https://gemini.google.com/u/2/gem/my-gem', 'gemini'],
+    ['https://gemini.google.com/gem/my-gem/thread-9', 'gemini'],
+    ['https://gemini.google.com/u/2/gem/my-gem/thread-9', 'gemini'],
+    ['https://gemini.google.com/u/2/gem/my-gem/thread-9/', 'gemini'],
     ['https://claude.ai/chat/12345678-abcd-ef01', 'claude'],
+    ['https://claude.ai/project/proj-1/chat/conv-2', 'claude'],
+    ['https://claude.ai/project/proj-1/chat/conv-2/', 'claude'],
   ];
   for (const [url, kind] of validCases) {
     assert.equal(siteKindFromUrl(url), kind, `expected ${kind} for ${url}`);
+    assert.equal(siteKindFromUrlPure(url), kind, `expected siteKindFromUrlPure parity (${kind}) for ${url}`);
     assert.equal(validateTarget(url), true, `expected validateTarget true for ${url}`);
     assert.equal(isSupportedSiteOrigin(url), true, `expected origin supported for ${url}`);
   }
@@ -48,19 +68,86 @@ test('config.js siteKindFromUrl, isSupportedSiteOrigin, and validateTarget enfor
     'https://gemini.google.com/u/1/app',
     'https://gemini.google.com/customize/connectors',
     'https://gemini.google.com/gems/helper',
+    'https://gemini.google.com/u/1/gems/helper',
+    'https://gemini.google.com/gem',
+    'https://gemini.google.com/scheduled',
+    'https://gemini.google.com/u/1/scheduled',
+    'https://gemini.google.com/share/abc123',
     'https://gemini.google.com/dots/home',
+    'https://gemini.google.com/agent/a/b',
+    'https://gemini.google.com/gem/a/b/c',
+    'https://gemini.google.com/u/bad/agent',
     'https://claude.ai/new',
+    'https://claude.ai/projects',
+    'https://claude.ai/project/proj-1',
     'https://claude.ai/settings/connectors',
+    'https://claude.ai/share/abc123',
     'https://claude.ai/dots/home',
-    'http://gemini.google.com/app/7ea8e20710d2c0df',
-    'https://gemini.google.com:8443/app/7ea8e20710d2c0df',
+    'https://chatgpt.com/projects',
+    'https://chatgpt.com/project/proj-1',
     'https://chatgpt.com/share/abc123',
     'https://chatgpt.com/',
+    'http://gemini.google.com/app/7ea8e20710d2c0df',
+    'http://gemini.google.com/u/6/agent',
+    'https://gemini.google.com:8443/app/7ea8e20710d2c0df',
+    'https://gemini.google.com:8443/u/6/agent',
     'https://example.com/app/123',
+    'https://example.com/dots/home',
   ];
   for (const url of invalidTargets) {
     assert.equal(siteKindFromUrl(url), null, `expected null kind for ${url}`);
+    assert.equal(siteKindFromUrlPure(url), 'unknown', `expected unknown pure kind for ${url}`);
     assert.equal(validateTarget(url), false, `expected validateTarget false for ${url}`);
+  }
+
+  const validPromotions = [
+    ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/acct1~room_2'],
+    ['https://chatgpt.com/dots/home/', 'https://chatgpt.com/dots/room_2/'],
+    ['https://gemini.google.com/agent', 'https://gemini.google.com/agent/abc_123'],
+    ['https://gemini.google.com/agent/', 'https://gemini.google.com/agent/abc_123/'],
+    ['https://gemini.google.com/u/6/agent', 'https://gemini.google.com/u/6/agent/abc_123'],
+    ['https://gemini.google.com/gem/my-gem', 'https://gemini.google.com/gem/my-gem/thread-9'],
+    ['https://gemini.google.com/u/2/gem/my-gem', 'https://gemini.google.com/u/2/gem/my-gem/thread-9/'],
+  ];
+  for (const [fromUrl, toUrl] of validPromotions) {
+    assert.equal(isSameSessionUrlPromotion(fromUrl, toUrl), true, `expected promotion true: ${fromUrl} -> ${toUrl}`);
+  }
+
+  const invalidPromotions = [
+    // Identical normalized URLs
+    ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/home'],
+    ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/home/'],
+    ['https://gemini.google.com/u/6/agent', 'https://gemini.google.com/u/6/agent/'],
+    ['https://gemini.google.com/u/6/agent', 'https://gemini.google.com/u/6/agent?hl=en'],
+    // Cross-account Gemini
+    ['https://gemini.google.com/u/1/agent', 'https://gemini.google.com/u/2/agent/abc_123'],
+    ['https://gemini.google.com/agent', 'https://gemini.google.com/u/0/agent/abc_123'],
+    ['https://gemini.google.com/u/0/agent', 'https://gemini.google.com/agent/abc_123'],
+    ['https://gemini.google.com/u/1/gem/my-gem', 'https://gemini.google.com/u/2/gem/my-gem/thread-9'],
+    // Cross-Gem
+    ['https://gemini.google.com/gem/gem-a', 'https://gemini.google.com/gem/gem-b/thread-9'],
+    ['https://gemini.google.com/u/2/gem/gem-a', 'https://gemini.google.com/u/2/gem/gem-b/thread-9'],
+    // Thread-to-thread, reverse, or surface switches
+    ['https://chatgpt.com/dots/room_1', 'https://chatgpt.com/dots/room_2'],
+    ['https://chatgpt.com/dots/room_1', 'https://chatgpt.com/dots/home'],
+    ['https://gemini.google.com/u/6/agent/a', 'https://gemini.google.com/u/6/agent/b'],
+    ['https://gemini.google.com/u/6/agent/a', 'https://gemini.google.com/u/6/agent'],
+    ['https://gemini.google.com/gem/my-gem/t1', 'https://gemini.google.com/gem/my-gem/t2'],
+    ['https://gemini.google.com/u/6/agent', 'https://gemini.google.com/u/6/gem/my-gem/t1'],
+    ['https://chatgpt.com/dots/home', 'https://chatgpt.com/c/12345'],
+    ['https://chatgpt.com/c/1', 'https://chatgpt.com/c/2'],
+    ['https://claude.ai/new', 'https://claude.ai/chat/123'],
+    ['https://claude.ai/chat/1', 'https://claude.ai/chat/2'],
+    // Cross-origin, non-HTTPS, custom ports, malformed
+    ['https://chatgpt.com/dots/home', 'https://gemini.google.com/dots/room_2'],
+    ['http://gemini.google.com/agent', 'http://gemini.google.com/agent/abc_123'],
+    ['https://gemini.google.com:8443/agent', 'https://gemini.google.com:8443/agent/abc_123'],
+    ['not-a-url', 'https://gemini.google.com/agent/abc_123'],
+    ['', 'https://chatgpt.com/dots/room_1'],
+    [null, 'https://chatgpt.com/dots/room_1'],
+  ];
+  for (const [fromUrl, toUrl] of invalidPromotions) {
+    assert.equal(isSameSessionUrlPromotion(fromUrl, toUrl), false, `expected promotion false: ${String(fromUrl)} -> ${String(toUrl)}`);
   }
 });
 
@@ -829,7 +916,7 @@ test('config.js exports deep-frozen HOST_SUPPORT_MATRIX and getHostSupportScope 
   }
 
   assert.throws(() => { HOST_SUPPORT_MATRIX.dot.takeoverDelegation = false; }, TypeError);
-  assert.throws(() => { HOST_SUPPORT_MATRIX.gemini.decisionPolicy = 'supported'; }, TypeError);
+  assert.throws(() => { HOST_SUPPORT_MATRIX.gemini.decisionPolicy = 'mutated'; }, TypeError);
 
   assert.equal(HOST_SUPPORT_MATRIX.dot.takeoverDelegation, true);
   assert.equal(HOST_SUPPORT_MATRIX.chatgpt.takeoverDelegation, false);
@@ -841,10 +928,10 @@ test('config.js exports deep-frozen HOST_SUPPORT_MATRIX and getHostSupportScope 
   assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicy, 'supported');
   assert.equal(HOST_SUPPORT_MATRIX.chatgpt.decisionPolicyDomUnblock, true);
   assert.equal(HOST_SUPPORT_MATRIX.dot.decisionPolicyDomUnblock, true);
-  assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicy, 'unverified-manual-only');
-  assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicyDomUnblock, false);
-  assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicy, 'unverified-manual-only');
-  assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicyDomUnblock, false);
+  assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicy, 'supported');
+  assert.equal(HOST_SUPPORT_MATRIX.gemini.decisionPolicyDomUnblock, true);
+  assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicy, 'supported');
+  assert.equal(HOST_SUPPORT_MATRIX.claude.decisionPolicyDomUnblock, true);
   assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].decisionPolicy, 'not-applicable');
   assert.equal(HOST_SUPPORT_MATRIX['cli-mcp'].decisionPolicyDomUnblock, false);
 
@@ -1070,6 +1157,323 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
     assert.equal(msgs2.includes('ROUTINE_APPROVAL_OBSERVED'), true, 'Allow your dot + MCP dialog must wake ROUTINE_APPROVAL_OBSERVED: ' + JSON.stringify(msgs2));
     assert.equal(msgs2.includes('DIALOG_EXCEPTION'), false, 'Allow your dot + MCP dialog must never emit DIALOG_EXCEPTION');
     await ctx.close();
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Playwright popup.js v6.8.0: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
+  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
+  const popupResources = new Set([
+    'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
+    'static-locale.js', 'i18n.js', 'i18n-html.js', 'i18n-popup.js', 'i18n-runtime.js',
+    'telemetry-store.js', 'activity-export.js', 'delivery-diagnostics.js', 'native-bridge-diagnostics.js',
+    'popup-device-status.js',
+  ]);
+
+  async function openPopupFixture({ activeTab, availableTargets = [], optionalSites = { gemini: false, claude: false }, job = null, tasks = undefined, grantPermission = true, deferPermission = false, bpPlanWarnings = [] } = {}) {
+    const ctx = await browser.newContext({ viewport: { width: 650, height: 600 }, locale: 'en-US' });
+    await ctx.route('**/*', async route => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.origin === 'http://127.0.0.1:39140') {
+        if (reqUrl.pathname === '/ext/browser-policy') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              supported: true,
+              browsers: [{ id: 'edge', installed: true }],
+              hkcuSummary: { edge: { TotalMemoryLimitMb: 4096 }, chrome: {} },
+              firefoxProfiles: [],
+              snapshots: [],
+              conflicts: {},
+            }),
+          });
+        }
+        if (reqUrl.pathname === '/ext/browser-policy/plan') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              planToken: 'tok-wku-1',
+              warnings: bpPlanWarnings,
+              changes: [{ target: 'edge', key: 'TotalMemoryLimitMb', before: null, after: 4096, action: 'set' }],
+            }),
+          });
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false }) });
+      }
+      const name = reqUrl.pathname.slice(1);
+      if (!popupResources.has(name)) return route.abort();
+      const ct = name.endsWith('.html') ? 'text/html' : name.endsWith('.css') ? 'text/css' : 'application/javascript';
+      return route.fulfill({ status: 200, contentType: ct, body: fs.readFileSync(path.join(root, name)) });
+    });
+    await ctx.addInitScript(({ activeTab, availableTargets, optionalSites, job, tasks, grantPermission, deferPermission }) => {
+      const mock = {
+        activeTab: structuredClone(activeTab),
+        availableTargets: structuredClone(availableTargets),
+        optionalSites: structuredClone(optionalSites),
+        job: structuredClone(job),
+        tasks: tasks === undefined ? undefined : structuredClone(tasks),
+        grantPermission,
+        deferPermission,
+        resolvePermission: null,
+        events: [],
+        requests: [],
+        permissionRequests: [],
+        queryCount: 0,
+        tabEvents: {},
+        acExtToken: 'test-bridge-token',
+        config: {
+          intervalMinutes: 20,
+          prompt: 'SYNTHETIC V680 PROMPT',
+          mode: 'repeat',
+          queue: [],
+          scheduleMode: 'interval',
+          sendMethod: 'auto',
+          quietHours: { enabled: false, start: '23:00', end: '07:00' },
+        },
+        draftGeneration: 'gen-v680',
+        draftRevision: 0,
+      };
+      globalThis.__v680Mock = mock;
+      globalThis.chrome = {
+        runtime: {
+          id: 'ext-v680-popup',
+          getURL: r => 'https://v680-popup.invalid/' + r,
+          getManifest: () => ({ version: '6.8.0' }),
+          onMessage: { addListener() {} },
+          async sendMessage(msg) {
+            mock.events.push('MSG:' + msg.type);
+            mock.requests.push(structuredClone(msg));
+            if (msg.type === 'GET_STATE') {
+              const payload = {
+                ok: true,
+                configAvailable: true,
+                config: structuredClone(mock.config),
+                draftGeneration: mock.draftGeneration,
+                draftRevision: mock.draftRevision,
+                job: structuredClone(mock.job),
+                availableTargets: structuredClone(mock.availableTargets),
+                optionalSites: structuredClone(mock.optionalSites),
+                logs: [],
+                deliveryDiagnostics: [],
+              };
+              if (mock.tasks !== undefined) payload.tasks = structuredClone(mock.tasks);
+              return payload;
+            }
+            if (msg.type === 'SYNC_OPTIONAL_SITE_SCRIPTS') {
+              if (mock.activeTab && !mock.availableTargets.some(t => t.id === mock.activeTab.id)) {
+                mock.availableTargets.push(structuredClone(mock.activeTab));
+              }
+              return { ok: true, optionalSites: structuredClone(mock.optionalSites) };
+            }
+            if (msg.type === 'PREPARE_START') return { ok: true, startToken: 'tok-start-1' };
+            if (msg.type === 'CANCEL_START') return { ok: true };
+            if (msg.type === 'SAVE_DRAFT') {
+              mock.config = structuredClone(msg.config);
+              mock.draftRevision += 1;
+              return { ok: true, draftGeneration: mock.draftGeneration, draftRevision: mock.draftRevision };
+            }
+            if (msg.type === 'START') {
+              mock.job = { ...structuredClone(msg.config), id: 'job-started', enabled: true, tabId: msg.tabId, url: msg.targetUrl, title: 'Gemini Agent', phase: 'idle', nextAt: Date.now() + 60_000 };
+              return { ok: true, job: structuredClone(mock.job) };
+            }
+            if (msg.type === 'CHECK_PAGE') return { ok: true, result: { status: 'ready', message: 'Page ready' } };
+            if (msg.type === 'RESUME') {
+              if (mock.job) mock.job.enabled = true;
+              return { ok: true, job: structuredClone(mock.job) };
+            }
+            return { ok: true };
+          },
+        },
+        storage: {
+          onChanged: { addListener() {} },
+          session: { async get() { return { diagnosticsHealth: null }; } },
+          local: {
+            async get(keys) {
+              const out = {};
+              const arr = typeof keys === 'string' ? [keys] : (Array.isArray(keys) ? keys : []);
+              for (const k of arr) {
+                if (k === 'acExtToken') out[k] = mock.acExtToken;
+                else out[k] = undefined;
+              }
+              return out;
+            },
+            async set() {},
+          },
+        },
+        permissions: {
+          async contains(query) {
+            if (Array.isArray(query?.origins) && query.origins.some(o => o.startsWith('http://127.0.0.1:'))) return true;
+            return false;
+          },
+          async request(opts) {
+            mock.events.push('PERM:' + (opts?.origins || []).join(','));
+            mock.permissionRequests.push(structuredClone(opts));
+            const finish = granted => {
+              if (granted) {
+                for (const o of opts?.origins || []) {
+                  if (o === 'https://gemini.google.com/*') mock.optionalSites.gemini = true;
+                  if (o === 'https://claude.ai/*') mock.optionalSites.claude = true;
+                }
+              }
+              return granted;
+            };
+            if (mock.deferPermission) {
+              return new Promise(resolve => {
+                mock.resolvePermission = val => resolve(finish(val));
+              });
+            }
+            return finish(mock.grantPermission);
+          },
+        },
+        tabs: {
+          async query() {
+            mock.queryCount += 1;
+            return mock.activeTab ? [structuredClone(mock.activeTab)] : [];
+          },
+          async get(id) {
+            return mock.activeTab && mock.activeTab.id === id ? structuredClone(mock.activeTab) : null;
+          },
+          onActivated: { addListener(fn) { mock.tabEvents.onActivated = fn; } },
+          onUpdated: { addListener(fn) { mock.tabEvents.onUpdated = fn; } },
+          onCreated: { addListener(fn) { mock.tabEvents.onCreated = fn; } },
+          onRemoved: { addListener(fn) { mock.tabEvents.onRemoved = fn; } },
+          onReplaced: { addListener(fn) { mock.tabEvents.onReplaced = fn; } },
+        },
+      };
+    }, { activeTab, availableTargets, optionalSites, job, tasks, grantPermission, deferPermission });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    await page.goto('https://v680-popup.invalid/popup.html');
+    await page.waitForFunction(() =>
+      __v680Mock.requests.some(r => r.type === 'GET_STATE')
+      && __v680Mock.queryCount >= 1
+      && !document.querySelector('#check').disabled
+    );
+    return { ctx, page, errors };
+  }
+
+  try {
+    // 1. 1-click #start on unauthorized Gemini Agent tab: permission prompt is first await, buttons lock while in-flight, grant proceeds seamlessly, fallback label is 'Gemini Agent'
+    {
+      const { ctx, page, errors } = await openPopupFixture({
+        activeTab: { id: 77, url: 'https://gemini.google.com/u/6/agent', title: '', active: true },
+        availableTargets: [],
+        optionalSites: { gemini: false, claude: false },
+        deferPermission: true,
+      });
+      try {
+        const bootQueries = await page.evaluate(() => __v680Mock.queryCount);
+        assert.equal(bootQueries, 1, 'popup boot must query activePopupTab once and never inside refresh()');
+        await page.evaluate(() => { __v680Mock.events = []; });
+        await page.locator('#start').click();
+        await page.waitForFunction(() => __v680Mock.permissionRequests.length === 1);
+        assert.deepEqual(await page.evaluate(() => __v680Mock.permissionRequests[0]), { origins: ['https://gemini.google.com/*'] });
+        assert.equal(await page.evaluate(() => __v680Mock.events[0]), 'PERM:https://gemini.google.com/*', 'chrome.permissions.request must be the very first async call in #start');
+        assert.equal(await page.locator('#start').isDisabled(), true, '#start must be disabled while permissionRequestInFlight');
+        assert.equal(await page.locator('#check').isDisabled(), true, '#check must be disabled while permissionRequestInFlight');
+        assert.equal(await page.locator('#enableOptionalSites').isDisabled(), true, '#enableOptionalSites must be disabled while permissionRequestInFlight');
+
+        await page.evaluate(() => __v680Mock.resolvePermission(true));
+        await page.waitForFunction(() => __v680Mock.requests.some(r => r.type === 'START'));
+        const startReq = await page.evaluate(() => __v680Mock.requests.find(r => r.type === 'START'));
+        assert.equal(startReq.tabId, 77);
+        assert.equal(startReq.targetUrl, 'https://gemini.google.com/u/6/agent');
+        assert.equal(await page.evaluate(() => __v680Mock.events.includes('MSG:SYNC_OPTIONAL_SITE_SCRIPTS')), true);
+        const optText = await page.locator('#targetSelect option[value="77"]').textContent();
+        assert.equal(optText, 'Gemini Agent', 'fallbackTargetLabel must render Gemini Agent for /agent URLs');
+        assert.deepEqual(errors, []);
+      } finally { await ctx.close(); }
+    }
+
+    // 2. Denied permission on #check for Claude project chat shows error and never sends CHECK_PAGE
+    {
+      const { ctx, page, errors } = await openPopupFixture({
+        activeTab: { id: 88, url: 'https://claude.ai/project/p1/chat/c1', title: 'Claude Project', active: true },
+        availableTargets: [],
+        optionalSites: { gemini: false, claude: false },
+        grantPermission: false,
+      });
+      try {
+        await page.locator('#check').click();
+        await page.waitForFunction(() => __v680Mock.permissionRequests.length === 1);
+        assert.deepEqual(await page.evaluate(() => __v680Mock.permissionRequests[0]), { origins: ['https://claude.ai/*'] });
+        assert.match(await page.locator('#feedback').textContent(), /Click Allow to bind or check/);
+        assert.equal(await page.evaluate(() => __v680Mock.requests.some(r => r.type === 'CHECK_PAGE')), false);
+        assert.deepEqual(errors, []);
+      } finally { await ctx.close(); }
+    }
+
+    // 3. 1-click #resume on paused Gemini job requests permission first then sends RESUME
+    {
+      const { ctx, page, errors } = await openPopupFixture({
+        activeTab: { id: 10, url: 'https://chatgpt.com/c/other', title: 'Other', active: true },
+        availableTargets: [{ id: 10, url: 'https://chatgpt.com/c/other', title: 'Other' }],
+        optionalSites: { gemini: false, claude: false },
+        job: { id: 'paused-gem', enabled: false, tabId: 77, url: 'https://gemini.google.com/u/6/agent/thread_1', title: 'Gemini Agent', intervalMinutes: 20, mode: 'repeat', prompt: 'SYNTHETIC' },
+        grantPermission: true,
+      });
+      try {
+        await page.evaluate(() => { __v680Mock.events = []; });
+        await page.locator('#resume').click();
+        await page.waitForFunction(() => __v680Mock.requests.some(r => r.type === 'RESUME'));
+        assert.equal(await page.evaluate(() => __v680Mock.events[0]), 'PERM:https://gemini.google.com/*');
+        assert.deepEqual(errors, []);
+      } finally { await ctx.close(); }
+    }
+
+    // 4. 1-click addParallelTask on unbound Gemini tab requests permission first then sends START(parallel:true)
+    {
+      const runningJob = { id: 'cg-run', enabled: true, tabId: 10, url: 'https://chatgpt.com/c/one', title: 'ChatGPT 1', intervalMinutes: 20, mode: 'repeat', prompt: 'SYNTHETIC' };
+      const { ctx, page, errors } = await openPopupFixture({
+        activeTab: { id: 10, url: 'https://chatgpt.com/c/one', title: 'ChatGPT 1', active: true },
+        availableTargets: [
+          { id: 10, url: 'https://chatgpt.com/c/one', title: 'ChatGPT 1' },
+          { id: 78, url: 'https://gemini.google.com/gem/my-gem/thread-9', title: 'My Gem' },
+        ],
+        optionalSites: { gemini: false, claude: false },
+        job: runningJob,
+        tasks: [runningJob],
+        grantPermission: true,
+      });
+      try {
+        await page.locator('#toggleParallelAddBtn').click();
+        await page.evaluate(() => { __v680Mock.events = []; });
+        await page.locator('#addParallelTaskBtn').click();
+        await page.waitForFunction(() => __v680Mock.requests.some(r => r.type === 'START' && r.parallel === true));
+        assert.equal(await page.evaluate(() => __v680Mock.events[0]), 'PERM:https://gemini.google.com/*');
+        assert.deepEqual(errors, []);
+      } finally { await ctx.close(); }
+    }
+
+    // 5. currentTarget() on supported origin non-conversation page (/app) shows clear home/settings/shared error, and #bpPlanWarnings maps wku_pressure_guard_preserved
+    {
+      const { ctx, page, errors } = await openPopupFixture({
+        activeTab: { id: 91, url: 'https://gemini.google.com/app', title: 'Gemini Home', active: true },
+        availableTargets: [],
+        optionalSites: { gemini: true, claude: true },
+        bpPlanWarnings: ['wku_pressure_guard_preserved'],
+      });
+      try {
+        await page.locator('#check').click();
+        await page.waitForFunction(() => (document.querySelector('#feedback')?.textContent || '').includes('home, settings, or shared page'));
+        assert.equal(await page.evaluate(() => __v680Mock.permissionRequests.length), 0);
+
+        await page.locator('#tab-logs').click();
+        await page.locator('#browserPolicyDetails > summary').click();
+        await page.waitForFunction(() => !document.querySelector('#bpPreviewBtn').disabled);
+        await page.locator('#bpPreviewBtn').click();
+        await page.waitForFunction(() => !document.querySelector('#bpPlanWarnings').hidden);
+        const warnText = await page.locator('#bpPlanWarnings').textContent();
+        assert.match(warnText, /Detected WkuPressureGuard: kept Edge 900s sleeping tabs/);
+        assert.deepEqual(errors, []);
+      } finally { await ctx.close(); }
+    }
   } finally {
     await browser.close();
   }

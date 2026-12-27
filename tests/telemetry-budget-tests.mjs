@@ -270,7 +270,7 @@ function makeFullTelemetryMeta(baseAt) {
   return meta;
 }
 
-test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.7.0 contract', () => {
+test('constants, allowlists, and DEFAULT_CONFIG invariants match v6.8.0 contract', () => {
   assert.equal(LOG_LIMIT, 500);
   assert.equal(INCIDENT_LOG_LIMIT, 300);
   assert.equal(DELIVERY_LIMIT, 60);
@@ -608,7 +608,7 @@ test('worst-case storage telemetry and full v8 export stay strictly under 1.5 MB
         platform: 'Win32', browser: 'Chromium/136', language: 'en-US',
         browserFlavor: 'chrome', browserMajor: 136, viewportBucket: 'lg', dprBucket: '2',
       },
-      extensionVersion: '6.7.0',
+      extensionVersion: '6.8.0',
       now: baseAt + 80 * 3_600_000,
       includeTimestamps,
     });
@@ -716,7 +716,7 @@ test('privacy fuzzing blocks prompts, URLs, emails, titles, tabIds, and getter t
     memoryEvents: [poisonedMemEvt],
     telemetryMeta: poisonedMeta,
     environment: poisonedEnv,
-    extensionVersion: '6.7.0',
+    extensionVersion: '6.8.0',
     now: baseAt + 60_000,
     includeTimestamps: false,
   });
@@ -1054,7 +1054,7 @@ async function createBgHarness(seed = {}) {
     },
     runtime: {
       id: 'ext-tb-test',
-      getManifest: () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-tb-test/' + p,
       reload() {},
@@ -1358,7 +1358,7 @@ test('SAFE_RELOAD_TAB fails closed on unsafe states and TOCTOU, permits active t
         return null;
       },
     });
-    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    h.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     await h.chrome.storage.local.set({ acExtToken: 'tok-test' });
     await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Safe reload', intervalMinutes: 30, keepAwake: false } });
     const [taskId] = Object.keys(h.state.session.tasks);
@@ -1446,7 +1446,7 @@ test('resource-lease defers under pressure, fails open when offline/ungranted, a
         ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
         : { ok: true, keepWarm: true },
     });
-    hNoPerm.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    hNoPerm.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     await hNoPerm.chrome.storage.local.set({ acExtToken: 'tok-no-perm' });
     await hNoPerm.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'No perm', intervalMinutes: 30, keepAwake: false } });
     assert.deepEqual(await hNoPerm.message({ type: 'SAFE_RELOAD_TAB', tabId: 1 }), { ok: true });
@@ -1460,7 +1460,7 @@ test('resource-lease defers under pressure, fails open when offline/ungranted, a
         ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
         : { ok: true, keepWarm: true },
     });
-    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    h.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     await h.chrome.storage.local.set({ acExtToken: 'tok-granted' });
     await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Defer', intervalMinutes: 30, keepAwake: false } });
 
@@ -1515,7 +1515,7 @@ test('releaseBridgeResourceLease uses acquired origin even after cache cleared a
         }
       },
     });
-    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    h.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     await h.chrome.storage.local.set({ acExtToken: 'tok-release-origin' });
     await h.message({ type: 'START', tabId: 1, targetUrl: 'https://chatgpt.com/c/alpha', config: { prompt: 'Release origin', intervalMinutes: 30, keepAwake: false } });
 
@@ -1555,7 +1555,7 @@ test('critical AbortError and HTTP 400 do not poison lease cache; multi-port cri
         ? { ok: true, sample: { heapUsedMb: 300, heapLimitMb: 4096, domNodes: 20_000, composerHasDraft: false, assistantBusy: false, modalOpen: false, longTasks: 0, maxLongTaskMs: 0, scanCount: 1, scanMsMax: 5, scanMsP95: 5 } }
         : { ok: true, keepWarm: true },
     });
-    h.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    h.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     await h.chrome.storage.local.set({
       acExtToken: 'tok-cache-guard',
       acBridgeHealth: { state: 'ok', checkedAt: Date.now(), memoryConstrained: true, pressureLevel: 'constrained' },
@@ -1584,7 +1584,7 @@ test('critical AbortError and HTTP 400 do not poison lease cache; multi-port cri
       grantedOrigins: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
       tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: true, discarded: true, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
     });
-    hMulti.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    hMulti.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     await hMulti.chrome.storage.local.set({
       acExtToken: 'tok-multi',
       acBridgeHealth: { state: 'ok', checkedAt: Date.now(), memoryConstrained: true, pressureLevel: 'constrained' },
@@ -1618,7 +1618,7 @@ test('recoverAdmission handles sync throw on reload cleanly and reports deferral
       grantedOrigins: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'],
       tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
     });
-    hA.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    hA.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     hA.chrome.scripting.executeScript = async details => {
       if (Array.isArray(details.files)) return [{ frameId: 0, documentId: 'doc-1' }];
       if (details.args?.[0]?.mode === 'send') {
@@ -1650,7 +1650,7 @@ test('recoverAdmission handles sync throw on reload cleanly and reports deferral
       tabs: [{ id: 1, url: 'https://chatgpt.com/c/alpha', title: 'Alpha', active: false, discarded: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true }],
       onTabReload: async () => { reloadCallsB += 1; },
     });
-    hB.chrome.runtime.getManifest = () => ({ version: '6.7.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
+    hB.chrome.runtime.getManifest = () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] });
     hB.chrome.scripting.executeScript = async details => {
       if (Array.isArray(details.files)) return [{ frameId: 0, documentId: 'doc-1' }];
       if (details.args?.[0]?.mode === 'send') {

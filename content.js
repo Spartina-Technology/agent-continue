@@ -341,14 +341,14 @@
   const highRiskActionOptionPattern = /\b(?:merge(?:\s+(?:and|&|pr\b|branch\b|to\b|into\b)|$)|deploy(?:\s+(?:and|&|to\b|now\b)|$)|push(?:\s+(?:and|&|to\b)|$)|publish(?:\s+(?:and|&|to\b|release\b)|$)|delete(?:\s+(?:and|&|this\b|all\b)|$)|ship\s+(?:and|&)\b)\b|(?:合并|部署|推送|发布|删除)\s*(?:并|&|\+|以及)|(?:^(?:授权|批准|准许|允许|确认|继续|直接|立即|马上|开始)(?:\s*并)?|修复再)\s*(?:合并|发布|上线|部署|推送|删除)/i;
   const OUTER_GUARD_WORDS = /\b(?:copy(?:\s+(?:code|response))?|good\s+response|bad\s+response|thumbs?\s+(?:up|down)|regenerate(?:\s+response)?|try\s+again|modify\s+response|double[- ]check\s+response|export\s+to\s+(?:docs|sheets)|draft\s+in\s+gmail|listen|read\s+aloud|share(?:\s+chat)?|more\s+options|show\s+drafts|hide\s+drafts)\b|好回复|坏回复|赞|踩|复制(?:代码|回答)?|分享|重新生成|重试|修改回复|核对回答|导出到|朗读|更多选项/i;
   const FORBIDDEN_HIDE_TAGS = new Set(['HTML', 'BODY', 'MAIN', 'HEADER', 'NAV', 'ASIDE', 'FOOTER', 'FORM', 'TEXTAREA', 'RICH-TEXTAREA', 'MODEL-RESPONSE', 'USER-QUERY', 'ARTICLE', 'PRE', 'CODE']);
-  const GEMINI_CARD_ONLY_SELECTOR = 'remy-confirmation-card, remy-confirmation-card-v2, section.gem-banner-container, .gem-banner-container, gem-banner, [data-preview-consent-card]';
+  const GEMINI_CARD_ONLY_SELECTOR = 'remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], section.gem-banner-container, .gem-banner-container, gem-banner, [data-preview-consent-card]';
   const GEMINI_BANNER_SLOT_SELECTOR = '[data-test-id="gem-banner-title-slot"], [data-test-id="gem-banner-description-slot"]';
-  const GEMINI_CONSENT_CARD_SELECTOR = `${GEMINI_CARD_ONLY_SELECTOR}, action-card, [data-testid="tool-use-approval"]`;
+  const GEMINI_CONSENT_CARD_SELECTOR = `${GEMINI_CARD_ONLY_SELECTOR}, action-card, [data-testid="tool-use-approval"], [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]`;
   const containerDestructiveOrPaymentPattern = /\b(?:permanently\s+delete\s+(?:your|this|the)\s+(?:account|workspace|database|repository|project|data|branch|deployment|secret)|delete\s+(?:your|this|the)\s+(?:account|repository|repo|branch|database)|drop\s+(?:database|production\s+table)|force[\s-]?push|pay\s+now\b|place\s+(?:your\s+)?order\b|charge\s+[$€£¥₹]\d|subscribe\s+(?:for|at)\s+[$€£¥₹]\d|confirm\s+(?:your\s+)?(?:payment|purchase|transfer|order|deletion)\b|total\s+(?:due|amount|charge)\s*[:=]\s*[$€£¥₹]|complete\s+(?:your\s+)?purchase|wire\s+transfer\s+of\s+[$€£¥₹])\b|永久删除(?:您的|此|该)?(?:账号|账户|数据库|仓库|分支|全部数据)|删除(?:您的|此|该)?(?:账号|账户|仓库|分支|部署|项目|数据库|全部数据)|确认删除|确认(?:本次)?(?:支付|付款|购买|转账|下单)|应付金额|立即支付/i;
   const recommendationSuffixPattern = /(?:\s*[（(\[【]\s*(?:推荐|强烈推荐|建议|首选|recommended|preferred|default)\s*[）)\]】]|\s+recommended)\s*$/i;
   const denyOptionRegex = /^(?:deny|decline|reject|don't\s+allow|do\s+not\s+allow|never\s+allow|cancel|dismiss|skip|not\s+now|no|nope|no,?\s+thanks|disagree|block|abort|hold(?:\s+(?:off|for\s+now|release|deployment|merge))?|defer|wait|later|stop|keep\s+(?:as\s+is|current|existing|pr\s+open|draft|locked|without|unchanged)|leave\s+(?:it|as\s+is|unchanged)|stay\s+on|do\s+nothing)\b|^(?:yes|是(?:的)?|好(?:的)?|可以)[，,\s]+(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t|do\s+not|hold|keep\s+(?:current|as\s+is|unchanged)|暂不|先不|不要|不(?:发布|合并|上线|部署|执行)|保留(?:现状|当前|原有)|维持(?:现状|原状)|取消|跳过|放弃|暂停)\b|(?:,\s*(?:not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed|release|apply)|skip\b|abort\b|reject\b|decline\b|deny\b|defer\b|wait\b|stop\b|keep\s+(?:pr|as\s+is|current|unchanged)|hold\s+(?:off|release|for\s+now)|cancel\b)|\bwithout\s+(?:deploying|publishing|merging|releasing|pushing)\b)|^(?:拒绝|不允许|取消|驳回|跳过|暂不|先不|不要|暂缓|别|勿|先别|稍后|不用|否(?:$|[\s，,、])|不同意|阻止|忽略|放弃|维持(?:原状|现状)|保持(?:原状|现状|不变)|先保留|仅保留|只保留|保留(?:当前|现有|旧|原有|课程|已验证|现状)|不(?:发布|合并|上线|部署|提交|推送|执行|授权|允许|继续|操作|修改|更新|升级)|暂停|停止)|[，,、;；]\s*(?:暂不|先不|不要|暂缓|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|更新|升级)|跳过|取消|稍后|维持(?:现状|原状)|保持不变|保留(?:现状|当前|原有)|放弃|暂停)|(?:并|后)(?:取消|放弃|跳过|停止|中止)$/i;
   const negGuardInsideAffirmativePattern = /\b(?:skip|abort|reject|decline|deny|defer|wait|stop|cancel|not\s+now|don'?t\s+(?:deploy|publish|merge|push|run|proceed)|do\s+not\s+(?:deploy|publish|merge|push|run|proceed)|keep\s+(?:current|existing|as\s+is|unchanged|draft)|unchanged)\b|不要|先别|暂不|先不|不(?:发布|合并|上线|部署|提交|推送|执行|授权|继续|操作|修改)|保留(?:现状|当前|原有|课程|已验证)|维持(?:现状|原状)|放弃|取消|跳过|稍后/i;
-  const allowOptionRegex = /^(?:(?:yes,?\s+)?always\s+(?:allow|approve|permit|accept|continue)(?:\s+\S.*)?|allow\s+(?:once|this\s+(?:time|action)|always|all(?:\s+tools)?|tool|action|access)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|always\s+allow\s+for\s+this\s+site|always\s+allow\s+this\s+tool|allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)|just\s+once|only\s+this\s+time|permit\s+once|approve\s+once|yes,?\s+(?:allow(?:\s+once)?|approve|confirm|continue)|(?:yes,?\s+)?(?:allow|approve|authorize)\s+(?:(?:and|&|to)\s+)?[a-z0-9_#-]\S.*|confirm\s+(?:and|&)\s+(?:allow|continue)|agree\s+(?:and|&)\s+continue|accept\s+(?:and|&)\s+continue|grant\s+(?:access|permission)|allow|approve(?:\s+tool)?|confirm|accept|agree|i\s+agree|continue|proceed|yes|enable|turn\s+on|run|execute|始终允许.*|总是允许.*|一直允许.*|允许此网站|始终允许此网站|始终允许此工具|永久允许|允许一次|本次允许|仅允许一次|仅此一次|这次允许|允许(?:访问|工具|此工具)?|批准|确认(?:允许|并允许|并继续|授权)?|同意(?:并继续|授权)?|授权(?:并继续|(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|访问|工具|此工具)\S*)?|接受|我同意|继续|是|是的|确定|启用|开启|运行|执行|(?:批准|准许)(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|访问|工具|此工具|并)\S*|(?:同意|确认|允许)(?:并(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|授权|允许)|(?:合并|发布|上线|部署|执行|提交|推送|授权)\S*)|本(?:会话|对话)允许.*|此(?:对话|会话|聊天)允许.*)$/i;
+  const allowOptionRegex = /^(?:(?:yes,?\s+)?always\s+(?:allow|approve|permit|accept|continue)(?:\s+\S.*)?|allow\s+(?:once|this\s+(?:time|action)|always|all(?:\s+tools)?|tool|action|access)|allow\s+for\s+(?:this|all)\s+(?:site|domain)s?|always\s+allow\s+for\s+this\s+site|always\s+allow\s+this\s+tool|allow\s+(?:this\s+(?:tool|action)\s+)?(?:for|in)\s+(?:this\s+)?(?:conversation|chat|session|thread)|just\s+once|only\s+this\s+time|permit\s+once|approve\s+once|yes,?\s+(?:allow(?:\s+once)?|approve|confirm|continue)|(?:yes,?\s+)?(?:allow|approve|authorize)\s+(?:(?:and|&|to)\s+)?[a-z0-9_#-]\S.*|confirm\s+(?:and|&)\s+(?:allow|continue|run|execute)|agree\s+(?:and|&)\s+continue|accept\s+(?:and|&)\s+continue|grant\s+(?:access|permission)|allow|approve(?:\s+tool)?|confirm|accept|agree|i\s+agree|continue|proceed|yes|enable|turn\s+on|run(?:\s+(?:tool|command|action))?|execute|始终允许.*|总是允许.*|一直允许.*|允许此网站|始终允许此网站|始终允许此工具|永久允许|允许一次|本次允许|仅允许一次|仅此一次|这次允许|允许(?:访问|工具|此工具)?|批准|确认(?:允许|并允许|并继续|授权|运行|执行)?|同意(?:并继续|授权)?|授权(?:并继续|(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|访问|工具|此工具)\S*)?|接受|我同意|继续|是|是的|确定|启用|开启|运行(?:工具|命令)?|执行|(?:批准|准许)(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|访问|工具|此工具|并)\S*|(?:同意|确认|允许)(?:并(?:合并|发布|上线|部署|执行|继续|提交|推送|处理|运行|修改|更新|修复|授权|允许)|(?:合并|发布|上线|部署|执行|提交|推送|授权)\S*)|本(?:会话|对话)允许.*|此(?:对话|会话|聊天)允许.*)$/i;
   const affirmativeChoiceRegex = /^(?:继续(?:并|执行|推进|处理|合并|发布|上线|部署|完成)|直接(?:执行|合并|发布|上线|部署|提交|推送|修复|继续|应用)|立即(?:执行|合并|发布|上线|部署|提交|推送|修复|应用)|马上(?:执行|发布|上线)|开始(?:执行|部署|发布|修复|验证)|合并并|发布并|修复并|先修复.*再|应用并|提交并|推送并|部署并|运行并|执行并|确认(?:并|更改|修改|执行|发布|上线|合并|提交)|是(?:的)?[，,、\s]|好(?:的)?[，,、\s]|可以[，,、\s]|yes,\s+|go\s+ahead\b|proceed\b|continue\s+(?:and|with)\b|merge\s+(?:and|pr)\b|deploy\s+and\b|publish\s+and\b|fix\s+and\b|first\s+fix\b|apply\s+and\b|ship\s+and\b|run\s+and\b|confirm\s+(?:and|changes|merge|deploy|publish)\b)/i;
   const closedSignInCardPattern = /\bsign[\s-]?in\s+request\s+(?:closed|completed|canceled|cancelled|dismissed|done)\b|登录请求\s*(?:已关闭|已完成|已取消|已结束)/i;
   const stripClosedSignInLines = value => String(value ?? '').split(/\r?\n/).filter(line => !closedSignInCardPattern.test(line)).join('\n');
@@ -360,15 +360,17 @@
   const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
   const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
   const stopControlSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="停止生成"], button[aria-label="停止输出"], button[aria-label="停止流式传输"], button[aria-label*="Stop" i], button[aria-label*="停止" i], button.stop-button';
-  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风)/i;
+  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风|shield|safety|double[- ]?check|verify[- ]?response|核对)/i;
   const isExcludedNonSendButton = btn => {
     if (!btn) return true;
     const aria = btn.getAttribute?.('aria-label') || '';
     const tid = btn.getAttribute?.('data-testid') || '';
+    const testId = btn.getAttribute?.('data-test-id') || '';
     const title = btn.getAttribute?.('title') || '';
-    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(title) || Boolean(btn.matches?.(stopControlSelector));
+    const tooltip = btn.getAttribute?.('mattooltip') || '';
+    return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(testId) || nonSendButtonPattern.test(title) || nonSendButtonPattern.test(tooltip) || Boolean(btn.matches?.(stopControlSelector));
   };
-  const composerSendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button';
+  const composerSendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button, button[data-test-id*="send" i], button[mattooltip*="Send" i], button[mattooltip*="发送" i]';
   const pauseControlSelector = 'button[aria-label*="Resume" i], button[aria-label*="Pause" i], button[aria-label*="继续" i], button[aria-label*="暂停" i], [data-testid*="resume" i], [data-testid*="pause" i], [data-testid*="paused" i]';
   const takeoverIdleSendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="fruitjuice-send-button"], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="发送"], button[type="submit"]:not([aria-label*="feedback" i]):not([aria-label*="反馈"])';
   const isGeminiSite = () => typeof window !== 'undefined' && window.location?.hostname === 'gemini.google.com';
@@ -379,12 +381,12 @@
     && typeof window.location?.pathname === 'string' && window.location.pathname.startsWith('/dots/');
   const getEditorSelector = () => {
     if (isDotPage()) return '[data-composer-input] [contenteditable="true"][role="textbox"][aria-label="Message"], [contenteditable="true"][role="textbox"][data-composer-markdown], [data-composer-input] [contenteditable="true"], [data-composer-markdown][contenteditable="true"]';
-    if (isGeminiSite()) return 'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], div[contenteditable="true"][aria-label*="Gemini" i]';
+    if (isGeminiSite()) return 'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], rich-textarea [contenteditable="true"], input-area-v2 [contenteditable="true"], .input-area [contenteditable="true"], div[contenteditable="true"][aria-label*="Gemini" i], div[contenteditable="true"][role="textbox"], textarea[aria-label*="Gemini" i], rich-textarea textarea, input-area-v2 textarea';
     if (isClaudeSite()) return 'div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], [contenteditable="true"][role="textbox"]';
     return '#prompt-textarea, form[data-chatgpt-composer] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]';
   };
   const getTurnBoundarySelector = () => {
-    if (isGeminiSite()) return 'user-query, user-query-content, model-response, model-response-content';
+    if (isGeminiSite()) return 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]';
     if (isClaudeSite()) return '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]';
     return 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
   };
@@ -433,9 +435,9 @@
     return body.id || turnEl.id || '';
   }
 
-  const userTurnSelector = 'article.message-row.self, [data-message-author-role="user"], article.self, [data-chatgpt-search-unit-key$=":user"], article[data-turn="user"], user-query, user-query-content, [data-testid="user-message"]';
-  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
-  const assistantTurnScanSelector = 'article.message-row:not(.self), [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids], model-response, model-response-content, [data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"]';
+  const userTurnSelector = 'article.message-row.self, [data-message-author-role="user"], article.self, [data-chatgpt-search-unit-key$=":user"], article[data-turn="user"], user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid="user-message"]';
+  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, agent-user-query, agent-model-response, agent-response, [data-turn-role], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
+  const assistantTurnScanSelector = 'article.message-row:not(.self), [data-message-author-role="assistant"], [data-message-author-role="model"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"]';
 
   function getCachedStyle(node, styleCache) {
     if (!node || typeof getComputedStyle !== 'function') return null;
@@ -1055,7 +1057,7 @@
     const latestTurn = recentTurns.at(-1) || null;
     const inlineRoots = [];
     const controlSel = allControlsSelector;
-    const excludedRoot = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
+    const excludedRoot = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, agent-user-query, [data-turn-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
     const allButtons = getAllControlNodes(scanCache);
     const isMdcDisabled = el => {
       if (!el) return false;
@@ -1111,7 +1113,8 @@
         if (!card?.isConnected || card.closest?.(excludedRoot) || !isVisibleNonOverlay(card, { overlayRoots, styleCache })) continue;
         if (FORBIDDEN_HIDE_TAGS.has(String(card.tagName || '').toUpperCase()) && !card.matches?.(GEMINI_CARD_ONLY_SELECTOR)) continue;
         if (lastUserTurn && isStrictlyBefore(card, lastUserTurn)) continue;
-        if (!recentTurns.some(r => r === card || r.contains?.(card)) && !inlineRoots.some(r => r === card || r.contains?.(card))) {
+        const shadowedByScannableTurn = !isGeminiSite() && recentTurns.some(r => r === card || r.contains?.(card));
+        if (!shadowedByScannableTurn && !inlineRoots.some(r => r === card || r.contains?.(card))) {
           inlineRoots.push(card);
         }
       }
@@ -1276,7 +1279,8 @@
           }
           if (pairedSiblings) break;
         }
-        if (sawDeny && sawAllow && pairedSiblings && !sawOuterGuardCount) {
+        if (sawDeny && sawAllow && pairedSiblings && !sawOuterGuardCount
+            && (isGeminiConsentCard || hasToolText || root.matches?.('[data-test-id*="tool-approval" i], [data-test-id*="confirmation" i], [data-testid="tool-use-approval"]'))) {
           return { found: true };
         }
         if (rootInCooldown) {
@@ -1625,9 +1629,9 @@
   }
 
   function observeStructuredDecisionCard(overlayCtx, styleCache, scanCache = null) {
-    if (!document.body || !isChatGptHostPage()) return null;
+    if (!document.body || !(isChatGptHostPage() || isGeminiSite() || isClaudeSite())) return null;
     const { overlayRoots, mainEditor } = overlayCtx;
-    const rawComposer = mainEditor?.closest?.('[data-composer-root], form[data-chatgpt-composer], form, [data-composer-body]') || mainEditor?.parentElement || null;
+    const rawComposer = mainEditor?.closest?.('[data-composer-root], input-area-v2, .input-area, fieldset, form[data-chatgpt-composer], form, [data-composer-body]') || mainEditor?.parentElement || null;
     const mainComposer = rawComposer && rawComposer !== document.body && rawComposer !== document.documentElement && rawComposer.tagName !== 'MAIN' ? rawComposer : null;
     const rawTurns = getAssistantScanNodes(scanCache);
     let latestTurn = null;
@@ -1644,7 +1648,7 @@
     }
 
     const controlSel = 'button, [role="button"], [role="option"], [role="radio"]';
-    const excludedRoot = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
+    const excludedRoot = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, agent-user-query, [data-turn-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid="user-message"], pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"], message-actions, .response-footer, .message-footer';
     const isMdcDisabled = el => {
       if (!el) return false;
       if (el.classList?.contains?.('mat-mdc-button-disabled') || el.classList?.contains?.('gem-button-disabled')) return true;
@@ -1654,12 +1658,17 @@
     const isElementPointerNone = el => {
       try { return getCachedStyle(el, styleCache)?.pointerEvents === 'none'; } catch { return false; }
     };
+    const dotPage = isDotPage();
+    const isMdcOrGem = el => isGeminiSite() && Boolean(el?.matches?.('.mdc-button, .mat-mdc-button, .mat-mdc-outlined-button, .mat-mdc-unelevated-button, .mat-mdc-raised-button, gem-button, gem-button button') || el?.closest?.('gem-button, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i]'));
     const hasCheckSvg = pillEl => {
+      const allowTrailingHeuristic = dotPage && !isMdcOrGem(pillEl);
       const svgs = pillEl.querySelectorAll?.('svg') || [];
       for (let s = 0; s < svgs.length; s++) {
         const svg = svgs[s];
         const meta = `${svg.getAttribute?.('class') || ''} ${svg.getAttribute?.('aria-label') || ''} ${svg.getAttribute?.('data-testid') || ''} ${svg.getAttribute?.('data-icon') || ''}`;
-        if (/check|tick|selected|done/i.test(meta) || !svg.children?.length) return true;
+        if (/check|tick|selected|done/i.test(meta)) return true;
+        if (!allowTrailingHeuristic) continue;
+        if (!svg.children?.length) return true;
         if (pillEl.firstElementChild !== svg && pillEl.firstChild && (pillEl.firstChild.compareDocumentPosition?.(svg) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
       }
       return false;
@@ -1779,7 +1788,13 @@
           };
         });
 
-        const hasOptionMix = tagged.some(t => t.isLocalFallback || t.isWaitDefer || t.isProductionRelease
+        const onChatGptHost = isChatGptHostPage();
+        if (!onChatGptHost && !hasPromptCue
+            && (grp.container.matches?.('action-card') || Boolean(grp.container.closest?.('action-card')))
+            && !toolPromptPattern.test(scopeText)) {
+          continue;
+        }
+        const hasOptionMix = tagged.some(t => t.isLocalFallback || (onChatGptHost && t.isWaitDefer) || t.isProductionRelease
           || t.isOtherAccountSubmit || t.isContinueInvestigation || t.isContinueDev || t.isTestFixRetry || t.isAuthBtn);
         if (!hasPromptCue && !hasOptionMix) continue;
 
@@ -2014,7 +2029,7 @@
               scheduleDialogCheck(routineCard.recheckAfterMs);
             }
           }
-          if (isChatGptHostPage() && activeDecisionObs) {
+          if ((isChatGptHostPage() || isGeminiSite() || isClaudeSite()) && activeDecisionObs) {
             const currentDecision = observeStructuredDecisionCard(overlayCtx, styleCache, scanCache);
             const snap = getAssistantSnapshot(overlayCtx, styleCache, scanCache);
             const cardDismissed = !currentDecision || currentDecision.fingerprint !== activeDecisionObs.fingerprint;
@@ -2055,7 +2070,7 @@
             }
           }
           let decisionHandledThisTick = false;
-          if (isChatGptHostPage() && notBlockedByAuth && !routineHandledThisTick) {
+          if ((isChatGptHostPage() || isGeminiSite() || isClaudeSite()) && notBlockedByAuth && !routineHandledThisTick) {
             const decisionObs = observeStructuredDecisionCard(overlayCtx, styleCache, scanCache);
             if (decisionObs && !observedDecisionFingerprints.has(decisionObs.fingerprint)) {
               const decElapsed = Date.now() - lastDecisionObservedAt;
