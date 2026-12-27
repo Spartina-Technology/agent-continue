@@ -1146,7 +1146,7 @@ function Publish-BridgeImmutableRelease {
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '6.8.1',
+    [string]$Version = '6.8.2',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
     [scriptblock]$ObserveDaemon = $null,
@@ -1516,7 +1516,7 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.8.1' -ObserveDaemon {
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.8.2' -ObserveDaemon {
   Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 }
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."

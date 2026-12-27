@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.1', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.2', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},
@@ -272,7 +272,7 @@ test('background.js defaultTargetTitle returns Gemini Agent for /agent and decis
   const listed = await h.message({ type: 'GET_STATE' });
   assert.equal(listed.ok, true);
   assert.equal(listed.availableTargets.find(t => t.id === 1)?.title, 'Gemini Agent');
-  assert.equal(listed.availableTargets.find(t => t.id === 2)?.title, 'Google Gemini');
+  assert.equal(listed.availableTargets.find(t => t.id === 2)?.title, 'Gemini Chat');
   assert.equal(listed.availableTargets.find(t => t.id === 3)?.title, 'Claude');
 
   // Start a Gemini Agent task with decisionPolicy enabled
@@ -1327,4 +1327,32 @@ test('background.js GET_STATE reports swVersion matching config.js BUNDLE_VERSIO
   const state = await h.message({ type: 'GET_STATE' });
   assert.equal(state.ok, true);
   assert.equal(state.swVersion, BUNDLE_VERSION);
+});
+
+test('popup formatDisplayTargetLabel and background defaultTargetTitle disambiguate Gemini Agent, Gem, and Chat', async () => {
+  const popupSrc = readFile('popup.js');
+  const fbMatch = popupSrc.match(/function fallbackTargetLabel\([\s\S]*?\n\}/);
+  const fmtMatch = popupSrc.match(/function formatDisplayTargetLabel\([\s\S]*?\n\}/);
+  assert.ok(fbMatch && fmtMatch, 'popup.js label helpers must exist');
+  const fn = new Function('t', `${fbMatch[0]}\n${fmtMatch[0]}\nreturn formatDisplayTargetLabel;`)(s => s);
+  assert.equal(fn('https://gemini.google.com/u/6/agent', 'Google Gemini'), 'Gemini Agent');
+  assert.equal(fn('https://gemini.google.com/u/6/agent', ''), 'Gemini Agent');
+  assert.equal(fn('https://gemini.google.com/u/6/agent/abc123', 'Gemini'), 'Gemini Agent');
+  assert.equal(fn('https://gemini.google.com/u/6/gem/abc', 'Google Gemini'), 'Gemini Gem');
+  assert.equal(fn('https://gemini.google.com/u/6/app/xyz', 'Google Gemini'), 'Gemini Chat');
+  assert.equal(fn('https://gemini.google.com/u/6/app/xyz', 'My Research Chat'), 'My Research Chat');
+  assert.equal(fn('https://gemini.google.com/u/6/agent/abc123', 'Custom Agent Thread'), 'Custom Agent Thread');
+
+  const h = await createBgHarness({
+    tabs: [
+      { id: 1, url: 'https://gemini.google.com/u/6/agent', title: '', active: true, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+      { id: 2, url: 'https://gemini.google.com/u/6/gem/gem_1', title: '', active: false, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+      { id: 3, url: 'https://gemini.google.com/u/6/app/chat_1', title: '', active: false, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+    ],
+  });
+  const res = await h.message({ type: 'GET_STATE' });
+  const byId = new Map((res.availableTargets || []).map(x => [x.id, x.title]));
+  assert.equal(byId.get(1), 'Gemini Agent');
+  assert.equal(byId.get(2), 'Gemini Gem');
+  assert.equal(byId.get(3), 'Gemini Chat');
 });

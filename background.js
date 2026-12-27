@@ -1779,6 +1779,8 @@ function defaultTargetTitle(url) {
     try {
       const pathname = new URL(url).pathname;
       if (/^\/(?:u\/\d+\/)?agent(?:\/|$)/.test(pathname)) return 'Gemini Agent';
+      if (/^\/(?:u\/\d+\/)?gem\/[^/?#]+/.test(pathname)) return 'Gemini Gem';
+      if (/^\/(?:u\/\d+\/)?app\/[^/?#]+/.test(pathname)) return 'Gemini Chat';
     } catch {}
     return 'Google Gemini';
   }

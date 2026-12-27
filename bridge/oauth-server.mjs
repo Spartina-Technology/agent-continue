@@ -33,6 +33,8 @@ const ALLOWED_REDIRECT_SUFFIXES = [
   '.anthropic.com',
   '.claude.ai',
   '.claude.com',
+  '.grok.com',
+  '.x.ai',
 ];
 
 const REDIRECT_HOSTS_FILENAME = 'allowed-redirect-hosts.json';

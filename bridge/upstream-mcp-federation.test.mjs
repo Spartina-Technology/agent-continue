@@ -1517,9 +1517,9 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 6.8.1
+  // Confirm upstream received clientInfo version 6.8.2
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.1');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.2');
 
   // 4b. Oversized probe body returns 413 payload_too_large (v6.1.0 M3)
   const bigRes = await fetch(`${base}/api/federation/probe`, {
@@ -1627,4 +1627,53 @@ test('v6.1.0: federation listTools honors toolApprovalMode auto vs strict withou
   assert.equal(httpStrictFed.annotations.readOnlyHint, false);
   assert.equal(httpStrictFed.annotations.destructiveHint, true);
   assert.equal(httpStrictFed.annotations.openWorldHint, true);
-});
+});
+
+test('Upstream circuit breaker applies bounded exponential backoff and deduplicates repeated warn logs', async t => {
+  const srv = http.createServer((req, res) => {
+    res.writeHead(500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'offline' }));
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => srv.close(resolve)));
+
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeUpstreamConfig(dataDir, {
+    upstreams: [
+      { id: 'dead_tunnel', enabled: true, url: `http://127.0.0.1:${srv.address().port}/mcp`, failureThreshold: 1, cooldownMs: 5000, maxConcurrent: 1 },
+    ],
+  });
+
+  const events = [];
+  let clock = 1_000_000;
+  const fed = createUpstreamMcpFederation({
+    dataDir,
+    now: () => clock,
+    eventLog: { record: ev => events.push(ev) },
+  });
+
+  await assert.rejects(() => fed.callTool('dead_tunnel__ping', {}));
+  assert.equal(fed.getStatus().upstreams[0].state, 'open');
+  assert.equal(events.filter(e => e.level === 'warn' && e.code === 'federation.circuit_open').length, 1);
+
+  clock += 5000;
+  assert.equal(fed.getStatus().upstreams[0].state, 'half_open');
+  await assert.rejects(() => fed.callTool('dead_tunnel__ping', {}));
+  assert.equal(fed.getStatus().upstreams[0].state, 'open');
+  assert.equal(events.filter(e => e.level === 'warn' && e.code === 'federation.circuit_open').length, 2);
+
+  clock += 5000;
+  assert.equal(fed.getStatus().upstreams[0].state, 'open');
+  clock += 5000;
+  assert.equal(fed.getStatus().upstreams[0].state, 'half_open');
+  await assert.rejects(() => fed.callTool('dead_tunnel__ping', {}));
+  assert.equal(events.filter(e => e.level === 'warn' && e.code === 'federation.circuit_open').length, 2);
+  assert.equal(events.filter(e => e.level === 'info' && e.code === 'federation.circuit_open').length, 1);
+  assert.match(events[events.length - 1].message, /20s/);
+
+  clock += 19000;
+  assert.equal(fed.getStatus().upstreams[0].state, 'open');
+  clock += 1000;
+  assert.equal(fed.getStatus().upstreams[0].state, 'half_open');
+});

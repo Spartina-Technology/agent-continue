@@ -503,9 +503,20 @@ function fallbackTargetLabel(url) {
   const u = String(url || '');
   if (u.includes('/dots/')) return 'Your dot';
   if (/^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?agent(?:\/|\?|#|$)/.test(u)) return 'Gemini Agent';
+  if (/^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?gem\/[^/?#]+/.test(u)) return 'Gemini Gem';
+  if (/^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app\/[^/?#]+/.test(u)) return 'Gemini Chat';
   if (u.includes('gemini.google.com/')) return 'Google Gemini';
   if (u.includes('claude.ai/')) return 'Claude';
   return t('ChatGPT 对话');
+}
+function formatDisplayTargetLabel(url, title) {
+  const raw = typeof title === 'string' ? title.trim() : '';
+  const u = String(url || '');
+  const isGenericGemini = !raw || /^(?:google\s+)?gemini$/i.test(raw);
+  if (isGenericGemini && /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?(?:agent(?:\/|\?|#|$)|gem\/[^/?#]+|app\/[^/?#]+)/.test(u)) {
+    return fallbackTargetLabel(u);
+  }
+  return raw || fallbackTargetLabel(u);
 }
 function renderTargets() {
   // Tab IDs can disappear or be reused after Chrome reloads. Resolve an
@@ -525,7 +536,7 @@ function renderTargets() {
     $('targetSelect').append(current);
     for (const target of targets) {
       const option = document.createElement('option'); option.value = String(target.id);
-      option.textContent = target.title || fallbackTargetLabel(target.url);
+      option.textContent = formatDisplayTargetLabel(target.url, target.title);
       $('targetSelect').append(option);
     }
   }
@@ -888,7 +899,7 @@ function renderParallelTargets() {
     for (const target of available) {
       const option = document.createElement('option');
       option.value = String(target.id);
-      option.textContent = target.title || fallbackTargetLabel(target.url);
+      option.textContent = formatDisplayTargetLabel(target.url, target.title);
       select.append(option);
     }
     if (available.some(item => String(item.id) === previous)) select.value = previous;
@@ -962,7 +973,7 @@ function renderParallelTasks() {
       const [tone, statusLabel] = parallelTaskStatus(task);
       const isSelected = resolvedActiveId === task.id;
       const siteKind = inferSiteKind(task);
-      const displayTitle = task.title || fallbackTargetLabel(task.url);
+      const displayTitle = formatDisplayTargetLabel(task.url, task.title);
 
       const li = document.createElement('li');
       li.className = `parallel-task-row ${tone}${isSelected ? ' active' : ''}`;
@@ -1061,7 +1072,7 @@ async function runParallelAction(type, extras = {}) {
       setParallelFeedback(skipped > 0 ? t`已继续 ${resumed} 个，跳过 ${skipped} 个。` : t`已继续 ${resumed} 个标签页任务。`);
     } else if (type === 'SELECT_ACTIVE_TASK') {
       const matched = parallelTasks.find(item => item.id === extras.taskId);
-      const label = matched?.title || (matched ? fallbackTargetLabel(matched.url) : extras.taskId);
+      const label = matched ? formatDisplayTargetLabel(matched.url, matched.title) : extras.taskId;
       setParallelFeedback(t`已切换到：${label}`);
     } else {
       setParallelFeedback('');
@@ -1601,7 +1612,7 @@ function paint(job) {
   $('badge').classList.toggle('on', enabled && !badgeAttention);
   $('badge').classList.toggle('attention', badgeAttention);
   renderDualStatus(job, agentStatus);
-  $('target').textContent = job?.title || t('选择你希望持续推进的页面');
+  $('target').textContent = job ? formatDisplayTargetLabel(job.url, job.title) : t('选择你希望持续推进的页面');
   $('targetState').textContent = enabled ? t('已绑定') : job ? t('已暂停') : t('尚未绑定');
   $('statusText').textContent = job?.statusText || t('先设置提示词，再绑定你的 dot、ChatGPT、Gemini 或 Claude 会话。');
   const automaticSent = job?.sentCount || 0;

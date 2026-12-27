@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.8.2] - 2026-12-27
+
+### Added
+- **Grok (`grok.com` / `x.ai`) Custom Remote MCP OAuth Readiness (`bridge/oauth-server.mjs`, `bridge/bridge.test.mjs`):** Added `.grok.com` and `.x.ai` to `ALLOWED_REDIRECT_SUFFIXES` so xAI Grok Custom Remote MCP connectors using OAuth 2.1 + PKCE over the existing Cloudflare Worker relay register cleanly while spoofed hosts (e.g., `evil-grok.com`, `evil-x.ai`) remain strictly rejected. Browser-side `grok.com` DOM auto-continue remains queued pending live signed-in DOM inspection (zero new install-time permissions).
+
+### Changed
+- **Gemini Chat & Gemini Agent Probe-Based `pre-html` Batching (`adapter.js`):** Opened the existing fail-closed `allowProbeFallback` `pre-html` batch path to `isGemini` (Quill `.ql-editor` stays excluded from `isPlainPreMarkdownRoot`, running chunk-0 synchronous + 50 ms async `DOMObserver` verification with automatic rollback to `insertText` on mismatch), eliminating per-newline `insertText` IPC stalls (`batchSkipReason='not-dot'`, previously `8.8–13.5 s` across `80` chunks in live Edge `159` `v6.8.1` telemetry).
+- **Disambiguated `Gemini Agent`, `Gemini Gem` & `Gemini Chat` Target Labels (`popup.js`, `background.js`):** Added `formatDisplayTargetLabel(url, title)` and extended `defaultTargetTitle(url)` so tabs whose HTML `<title>` is blank or generic `"Google Gemini"` / `"Gemini"` display `Gemini Agent` (`/agent`), `Gemini Gem` (`/gem/<id>`), or `Gemini Chat` (`/app/<id>`) across the selector, bound card header, and parallel tab list.
+
+### Fixed
+- **Federation Circuit-Breaker Exponential Backoff & Warning-Storm Deduplication (`bridge/upstream-mcp-federation.mjs`):** Added bounded exponential backoff on consecutive `half_open -> open` probe failures (`cooldownMs * 2^reopenCount`, capped at `30 min`, reset on recovery) and downgraded duplicate reopen events after the first reopen from `warn` to `info` with the next retry interval — eliminating repeated 15-minute `oauth:Google` `tools/list` warning storms against offline local SSH tunnel ports (`18030`/`18020`/`18420`/`18892`). Seamless `v6.8.1 → v6.8.2` auto-update (`TOOLS.length === 26`, `requiresInstallerUpgrade: false`, zero new `bridge/*.mjs` files).
+
 ## [6.8.1] - 2026-12-27
 
 ### Added

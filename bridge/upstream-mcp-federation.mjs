@@ -37,7 +37,7 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.1' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.2' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 
 function redactSecret(raw, secretToken) {
@@ -811,6 +811,7 @@ export function createUpstreamMcpFederation({
       circuitState: 'closed',
       consecutiveFailures: 0,
       openedAt: 0,
+      reopenCount: 0,
       halfOpenProbeInFlight: false,
       lastError: cfg.configInvalidReason ? sanitizeAuditString(cfg.configInvalidReason, 160) : null,
     };
@@ -922,7 +923,11 @@ export function createUpstreamMcpFederation({
     if (!upState.config.enabled) return 'disabled';
     if (upState.config.configInvalidReason) return 'invalid';
     if (upState.circuitState === 'open') {
-      if (now() - upState.openedAt >= upState.config.cooldownMs) {
+      const effectiveCooldownMs = Math.min(
+        30 * 60_000,
+        upState.config.cooldownMs * (2 ** Math.min(upState.reopenCount || 0, 6)),
+      );
+      if (now() - upState.openedAt >= effectiveCooldownMs) {
         return 'half_open';
       }
       return 'open';
@@ -951,6 +956,7 @@ export function createUpstreamMcpFederation({
 
   function recordBreakerSuccess(upState) {
     upState.consecutiveFailures = 0;
+    upState.reopenCount = 0;
     upState.circuitState = 'closed';
     upState.halfOpenProbeInFlight = false;
     upState.lastError = null;
@@ -964,12 +970,17 @@ export function createUpstreamMcpFederation({
     if (upState.circuitState === 'half_open') {
       upState.circuitState = 'open';
       upState.openedAt = now();
+      upState.reopenCount = Math.min((upState.reopenCount || 0) + 1, 6);
       upState.halfOpenProbeInFlight = false;
+      const nextRetryMs = Math.min(
+        30 * 60_000,
+        upState.config.cooldownMs * (2 ** upState.reopenCount),
+      );
       eventLog?.record?.({
-        level: 'warn',
+        level: upState.reopenCount === 1 ? 'warn' : 'info',
         category: 'mcp',
         code: 'federation.circuit_open',
-        message: `Upstream '${upState.id}' circuit breaker reopened after half-open probe failure.`,
+        message: `Upstream '${upState.id}' circuit breaker reopened after half-open probe failure (next retry in ${Math.round(nextRetryMs / 1000)}s).`,
       });
       return;
     }

@@ -4696,7 +4696,7 @@ export async function pageAction(args) {
       let batchMode = 'none';
       let isPlainPreMarkdownRoot = false;
       if (!batchUnavailable) {
-        if (!isDot) {
+        if (!isDot && !isGemini) {
           metrics.observations.batchSkipReason = 'not-dot';
         } else if (!logicalValue.includes('\n')) {
           metrics.observations.batchSkipReason = 'no-newlines';
