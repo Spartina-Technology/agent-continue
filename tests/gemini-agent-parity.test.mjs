@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.0', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.1', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},
@@ -364,16 +364,16 @@ test('background.js idle SPA promotion promotes job.url & verifiedTopDocuments i
   await waitUntil(() => h.state.session.tasks[gemTaskId]?.url === 'https://gemini.google.com/u/1/gem/my-gem/conv_7', 'gem promoted');
   assert.equal(h.state.session.tasks[gemTaskId].tabId, 2);
 
-  // Dot promotion: /dots/home -> /dots/acct~conv1 succeeds
+  // Dot /dots/home is a persistent single-conversation route; navigating to /dots/acct~conv1 MUST unbind (not promote)
   const startDot = await h.message({
     type: 'START', tabId: 3, targetUrl: 'https://chatgpt.com/dots/home', parallel: true,
-    config: { prompt: 'Dot promo', intervalMinutes: 20 },
+    config: { prompt: 'Dot route guard', intervalMinutes: 20 },
   });
   assert.equal(startDot.ok, true);
   const dotTaskId = startDot.job.id;
   h.fireTabUpdated(3, { url: 'https://chatgpt.com/dots/acct~conv1' });
-  await waitUntil(() => h.state.session.tasks[dotTaskId]?.url === 'https://chatgpt.com/dots/acct~conv1', 'dot promoted');
-  assert.equal(h.state.session.tasks[dotTaskId].tabId, 3);
+  await waitUntil(() => h.state.session.tasks[dotTaskId]?.tabId === null, 'dot route change unbinds');
+  assert.equal(h.state.session.tasks[dotTaskId].url, 'https://chatgpt.com/dots/home');
 
   // Cross-account promotion /u/1/agent -> /u/2/agent/abc MUST unbind
   h.state.tabs.push({ id: 4, url: 'https://gemini.google.com/u/1/agent', title: 'Gemini Agent', active: false, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true });
@@ -1319,4 +1319,12 @@ test('background.js fails closed when concurrent promotion rejects thread_1 -> t
   }
   assert.equal(pageActionInjections.filter(x => x.tabId === 2 && x.mode === 'verify-recovery').length, 0, `handleRecoveryVerifyAlarmForTask must perform 0 verify-recovery injections on rejected thread_2 (got ${JSON.stringify(pageActionInjections)})`);
   assert.equal(h.state.session.tasks[taskId2].url, 'https://gemini.google.com/u/6/agent/thread_1');
+});
+
+test('background.js GET_STATE reports swVersion matching config.js BUNDLE_VERSION', async () => {
+  const { BUNDLE_VERSION } = await import('../config.js');
+  const h = await createBgHarness();
+  const state = await h.message({ type: 'GET_STATE' });
+  assert.equal(state.ok, true);
+  assert.equal(state.swVersion, BUNDLE_VERSION);
 });

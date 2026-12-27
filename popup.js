@@ -12,7 +12,7 @@ function t(key, ...values) {
 }
 await initializeLanguage();
 
-import { DEFAULT_CONFIG, isSupportedSiteOrigin, normalizeUrl, readConfig, siteKindFromUrl, validateTarget } from './config.js';
+import { BUNDLE_VERSION, DEFAULT_CONFIG, isSupportedSiteOrigin, normalizeUrl, readConfig, siteKindFromUrl, validateTarget } from './config.js';
 import { reportedBridgeVersion } from './bridge-origin.mjs';
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { importPromptFile, SUPPORTED_ACCEPT } from './file-import.js';
@@ -213,6 +213,28 @@ let permissionRequestInFlight = false;
 let extUpdateState = null;
 let extUpdateDismissedVersion = '';
 let extUpdateBusy = false;
+let lastObservedSwOutdated = false;
+let lastObservedAnySending = false;
+function detectSwSplitBrain(state) {
+  const proto = typeof location?.protocol === 'string' ? location.protocol : '';
+  if (proto !== 'chrome-extension:' && proto !== 'moz-extension:') {
+    return { swOutdated: false, liveSwVersion: BUNDLE_VERSION, anySending: false };
+  }
+  const manifestObj = typeof chrome.runtime?.getManifest === 'function' ? chrome.runtime.getManifest() : null;
+  if (manifestObj?.update_url || typeof chrome.runtime?.reload !== 'function') {
+    return { swOutdated: false, liveSwVersion: manifestObj?.version || BUNDLE_VERSION, anySending: false };
+  }
+  const liveSwVersion = typeof state?.swVersion === 'string' && state.swVersion
+    ? state.swVersion
+    : (typeof manifestObj?.version === 'string' ? manifestObj.version : '');
+  const anySending = state?.job?.phase === 'sending'
+    || (Array.isArray(state?.tasks) && state.tasks.some(item => item?.phase === 'sending'));
+  return {
+    swOutdated: state?.swVersion !== BUNDLE_VERSION,
+    liveSwVersion,
+    anySending,
+  };
+}
 const EXT_RELEASE_URL_RE_POPUP = /^https:\/\/github\.com\/Spartina-Technology\/agent-continue\/releases(?:\/tag\/v\d+\.\d+\.\d+|\/latest)?\/?$/i;
 const optionalSiteOrigins = {
   gemini: 'https://gemini.google.com/*',
@@ -1689,6 +1711,43 @@ async function refresh() {
     if (!state?.ok) throw new Error(state?.error || t('无法读取扩展状态。'));
     if (requestId < appliedStateRequest) return;
     appliedStateRequest = requestId;
+    const split = detectSwSplitBrain(state);
+    lastObservedSwOutdated = split.swOutdated;
+    lastObservedAnySending = split.anySending;
+    if ($('heroVersionTag')) {
+      $('heroVersionTag').textContent = split.swOutdated
+        ? `V${split.liveSwVersion || '?'}→${BUNDLE_VERSION}`
+        : `V${BUNDLE_VERSION}`;
+    }
+    if (split.swOutdated) {
+      if (!split.anySending) {
+        const guard = await chrome.storage?.local?.get?.(['acSwAutoReloadVer', 'acSwAutoReloadAt']).catch(() => null);
+        const triedRecently = guard?.acSwAutoReloadVer === BUNDLE_VERSION
+          && Number.isFinite(guard?.acSwAutoReloadAt)
+          && (Date.now() - guard.acSwAutoReloadAt < 60_000);
+        if (!triedRecently) {
+          await chrome.storage?.local?.set?.({ acSwAutoReloadVer: BUNDLE_VERSION, acSwAutoReloadAt: Date.now() }).catch(() => undefined);
+          tell(t('检测到扩展已更新至新版本，正在自动重载后台服务…'));
+          setTimeout(() => { try { chrome.runtime.reload(); } catch {} }, 60);
+          return;
+        }
+      }
+      extUpdateState = {
+        ...(extUpdateState || {}),
+        currentVersion: split.liveSwVersion || 'old',
+        appliedVersion: BUNDLE_VERSION,
+        latestVersion: BUNDLE_VERSION,
+        reloadRequired: true,
+        storeManaged: false,
+      };
+      renderExtUpdateBanner();
+      tell(
+        split.anySending
+          ? t('扩展文件已更新；当前有消息正在发送，完成后请点击“立即重新加载”。')
+          : t('后台服务仍是旧版本，请点击“立即重新加载”同步新版本。'),
+        true,
+      );
+    }
     if (state.configAvailable !== false && currentContentEpoch === contentEpoch
         && typeof state.draftGeneration === 'string' && Number.isSafeInteger(state.draftRevision)) {
       if (!loaded) { draftConfig = normalized(state.config); loaded = true; }
@@ -2610,6 +2669,11 @@ $('targetSelect').addEventListener('change', () => {
   selectedTabUrl = target ? normalizeUrl(target.url) : null;
 });
 $('start').addEventListener('click', async () => {
+  if (lastObservedSwOutdated && !lastObservedAnySending && typeof chrome.runtime?.reload === 'function') {
+    tell(t('检测到扩展已更新至新版本，正在自动重载后台服务…'));
+    setTimeout(() => { try { chrome.runtime.reload(); } catch {} }, 60);
+    return;
+  }
   if (!canEdit()) return;
   const candidateUrl = resolveGestureTargetCandidate('start');
   if (needsOptionalSitePermission(candidateUrl)) {
@@ -2689,6 +2753,11 @@ $('addParallelTaskBtn')?.addEventListener('click', () => { void addParallelTask(
 $('pauseAllTasksBtn')?.addEventListener('click', () => { void runParallelAction('PAUSE_ALL'); });
 $('resumeAllTasksBtn')?.addEventListener('click', () => { void runParallelAction('RESUME_ALL'); });
 $('check').addEventListener('click', async () => {
+  if (lastObservedSwOutdated && !lastObservedAnySending && typeof chrome.runtime?.reload === 'function') {
+    tell(t('检测到扩展已更新至新版本，正在自动重载后台服务…'));
+    setTimeout(() => { try { chrome.runtime.reload(); } catch {} }, 60);
+    return;
+  }
   if (!loaded || pendingAction || startPreparation || importing || permissionRequestInFlight) return;
   const candidateUrl = resolveGestureTargetCandidate('check');
   if (needsOptionalSitePermission(candidateUrl)) {

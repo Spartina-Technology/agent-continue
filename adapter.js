@@ -373,21 +373,21 @@ export async function pageAction(args) {
         ? 'div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], [contenteditable="true"][role="textbox"]'
         : '#prompt-textarea, form[data-chatgpt-composer] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]';
   const turnBoundarySelector = isGemini
-    ? 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]'
+    ? 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid*="user-query" i], [data-testid*="user-message" i], [data-testid*="vega-user" i], [data-testid*="vega-query" i], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-testid*="model-response" i], [data-testid*="agent-response" i], [data-testid*="vega-response" i], [data-testid*="vega-model" i], [data-testid*="vega-agent" i]'
     : isClaude
       ? '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]'
       : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
   const assistantTurnBoundarySelector = isGemini
-    ? 'model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]'
+    ? 'model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-testid*="model-response" i], [data-testid*="agent-response" i], [data-testid*="vega-response" i], [data-testid*="vega-model" i], [data-testid*="vega-agent" i]'
     : isClaude
       ? '[data-is-streaming], .font-claude-response, .font-claude-message, [data-testid="assistant-message"], [data-message-author-role="assistant"]'
       : 'article.message-row:not(.self), [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]';
-  const userExcludedSelector = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, agent-user-query, [data-turn-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid="user-message"]';
-  const excludedDialogTurnAncestorSelector = 'article.message-row, [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"], model-response, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-is-streaming], .font-claude-response, .font-claude-message';
-  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, agent-user-query, agent-model-response, agent-response, [data-turn-role], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
+  const userExcludedSelector = '[data-message-author-role="user"], article[data-turn="user"], article.message-row.self, article.self, user-query, agent-user-query, [data-turn-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid*="user-query" i], [data-testid*="user-message" i], [data-testid*="vega-user" i], [data-testid*="vega-query" i], [data-testid="user-message"]';
+  const excludedDialogTurnAncestorSelector = 'article.message-row, [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"], model-response, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-testid*="vega-response" i], [data-testid*="vega-model" i], [data-testid*="vega-agent" i], [data-is-streaming], .font-claude-response, .font-claude-message';
+  const allTurnRootSelector = 'article.message-row, [data-message-author-role], article[data-turn], model-response, user-query, agent-user-query, agent-model-response, agent-response, [data-turn-role], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-testid*="user-query" i], [data-testid*="user-message" i], [data-testid*="vega-user" i], [data-testid*="vega-query" i], [data-testid*="model-response" i], [data-testid*="agent-response" i], [data-testid*="vega-response" i], [data-testid*="vega-model" i], [data-testid*="vega-agent" i], [data-is-streaming], .font-claude-response, [data-testid="user-message"], [data-testid="assistant-message"]';
   const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
   const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
-  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|voice|mic|dictat|speech|语音|麦克风|shield|safety|double[- ]?check|verify[- ]?response|核对)/i;
+  const nonSendButtonPattern = /(?:feedback|反馈|stop|停止|attach|附件|upload|上传|mode[- ]?picker|bard-mode-menu|切换模式|voice|mic|dictat|speech|语音|麦克风|shield|safety|double[- ]?check|verify[- ]?response|核对)/i;
   const isExcludedNonSendButton = btn => {
     if (!btn) return true;
     const aria = btn.getAttribute?.('aria-label') || '';
@@ -397,7 +397,7 @@ export async function pageAction(args) {
     const tooltip = btn.getAttribute?.('mattooltip') || '';
     return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(testId) || nonSendButtonPattern.test(title) || nonSendButtonPattern.test(tooltip) || Boolean(btn.matches?.(stopSelector));
   };
-  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button, button[data-test-id*="send" i], button[mattooltip*="Send" i], button[mattooltip*="发送" i]';
+  const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="发送提示"], button[aria-label="发送消息"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="发送"], button[aria-label="提交"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="发送" i], button[aria-label*="提交" i], button[title*="Send" i], button[title*="Submit" i], button[title*="发送" i], button[title*="提交" i], button[type="submit"], button.send-button, button[data-test-id*="send" i], button[mattooltip*="Send" i], button[mattooltip*="发送" i], [data-test-id="send-button-container"] button, gem-icon-button.send-button button, gem-icon-button.submit button, .send-button-container button';
   const hasVisibleSendOrStop = (scope, styleCache = null) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return false;
     if ([...scope.querySelectorAll(sendSelector)].some(btn => !isExcludedNonSendButton(btn) && visible(btn, styleCache))) return true;
@@ -406,7 +406,7 @@ export async function pageAction(args) {
   const hasPrimaryComposerSignal = (el, styleCache = null) => {
     if (!el) return false;
     if (el.id === 'prompt-textarea' || el.matches?.('#prompt-textarea')) return true;
-    if (el.closest?.('[data-composer-root], form[data-chatgpt-composer]')) return true;
+    if (el.closest?.('[data-composer-root], form[data-chatgpt-composer], rich-textarea, input-area-v2, [data-node-type="input-area"], [data-test-id="textarea-wrapper"]')) return true;
     let node = el.parentElement;
     for (let depth = 0; depth < 6 && node; depth++, node = node.parentElement) {
       const tag = node.tagName?.toUpperCase?.() || '';
@@ -808,11 +808,6 @@ export async function pageAction(args) {
       const fromPath = from.pathname.replace(/\/+$/, '');
       const toPath = to.pathname.replace(/\/+$/, '');
       if (fromPath === toPath) return false;
-      if (from.hostname === 'chatgpt.com') {
-        return fromPath === '/dots/home'
-          && toPath !== '/dots/home'
-          && /^\/dots\/[A-Za-z0-9_-]+(?:~[A-Za-z0-9_-]+)?$/.test(toPath);
-      }
       if (from.hostname === 'gemini.google.com') {
         const fm = /^(\/u\/\d+)?(\/.*)$/.exec(fromPath);
         const tm = /^(\/u\/\d+)?(\/.*)$/.exec(toPath);
@@ -2704,6 +2699,9 @@ export async function pageAction(args) {
         return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface: 'page', optionKind: handback.optionKind });
       }
     }
+    if (isGemini && visibleEditorsCount === 0 && document.querySelector?.('[data-testid="vega-monothread-onboarding"]')) {
+      return result('blocked', '请先在 Gemini Agent 页面点击 Continue 完成首次启用，待输入框出现后再绑定。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer', 'vega-onboarding'] });
+    }
     return result('blocked', '未识别到唯一输入框。页面可能尚未加载、已退出登录，或界面结构已变化。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer'] });
   }
   {
@@ -4203,7 +4201,7 @@ export async function pageAction(args) {
   let needsRefill = false;
   let payloadWriteAttempts = 0;
   let preparedText = normalizeLineEndings(prompt);
-  const structuralReceiptSkipSelector = 'script, style, noscript, template, svg, textarea, [hidden], [inert], [aria-hidden="true"], [aria-live], [role="status"], .cdk-visually-hidden, .sr-only';
+  const structuralReceiptSkipSelector = 'script, style, noscript, template, svg, textarea, [hidden], [inert], [aria-hidden="true"], [aria-live]:not([role="log"]):not([data-testid="vega-turn-list"]), [role="status"], [role="alert"], .cdk-visually-hidden, .sr-only';
   const structuralInlineTags = new Set(['A', 'ABBR', 'B', 'BDI', 'BDO', 'CITE', 'CODE', 'DATA', 'DEL', 'DFN', 'EM', 'FONT', 'I', 'INS', 'KBD', 'MARK', 'Q', 'S', 'SAMP', 'SMALL', 'SPAN', 'STRONG', 'SUB', 'SUP', 'TIME', 'U', 'VAR']);
   const stripFeedMarkdown = str => String(str ?? '')
     .replace(/\u00a0/g, ' ')
@@ -4231,7 +4229,7 @@ export async function pageAction(args) {
   const countMainFeedOccurrences = (needleRaw, scope = null) => {
     const needle = normalizeFeedComparable(needleRaw);
     if (!needle) return 0;
-    const root = document.querySelector?.('main') || document.body;
+    const root = document.querySelector?.('[data-testid="vega-turn-list"], main') || document.body;
     if (!root || typeof document.createTreeWalker !== 'function') return 0;
     const cache = scope?.styleCache || new WeakMap();
     const isInOverlay = scope?.isInOverlay || currentOverlayScope(cache);

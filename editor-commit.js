@@ -98,11 +98,6 @@ export function editorCommit(args) {
         const fromPath = from.pathname.replace(/\/+$/, '');
         const toPath = to.pathname.replace(/\/+$/, '');
         if (fromPath === toPath) return false;
-        if (from.hostname === 'chatgpt.com') {
-          return fromPath === '/dots/home'
-            && toPath !== '/dots/home'
-            && /^\/dots\/[A-Za-z0-9_-]+(?:~[A-Za-z0-9_-]+)?$/.test(toPath);
-        }
         if (from.hostname === 'gemini.google.com') {
           const fm = /^(\/u\/\d+)?(\/.*)$/.exec(fromPath);
           const tm = /^(\/u\/\d+)?(\/.*)$/.exec(toPath);
@@ -243,14 +238,14 @@ export function editorCommit(args) {
           ? 'div.ProseMirror[contenteditable="true"], [data-testid="chat-input"][contenteditable="true"], [contenteditable="true"][role="textbox"]'
           : '#prompt-textarea, form[data-chatgpt-composer] .ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]';
     const turnBoundarySelector = isGemini
-      ? 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i]'
+      ? 'user-query, user-query-content, agent-user-query, [data-turn-role="user"], [data-message-author-role="user"], [data-test-id*="user-query" i], [data-test-id*="user-message" i], [data-testid*="user-query" i], [data-testid*="user-message" i], [data-testid*="vega-user" i], [data-testid*="vega-query" i], model-response, model-response-content, agent-model-response, agent-response, [data-turn-role="model"], [data-turn-role="assistant"], [data-message-author-role="assistant"], [data-message-author-role="model"], [data-test-id*="model-response" i], [data-test-id*="agent-response" i], [data-testid*="model-response" i], [data-testid*="agent-response" i], [data-testid*="vega-response" i], [data-testid*="vega-model" i], [data-testid*="vega-agent" i]'
       : isClaude
         ? '[data-testid="user-message"], [data-is-streaming], .font-claude-response, [data-testid="assistant-message"]'
         : 'article.message-row, [data-message-author-role], article[data-testid^="conversation-turn-"], article[data-turn]';
     const overlaySelector = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
     const sidebarSelector = 'nav, aside, [role="navigation"], [data-testid*="sidebar"]';
     const stopSelector = 'button[data-testid="stop-button"], button[aria-label="Stop streaming"], button[aria-label="Stop generating"], button[aria-label="Stop response"], button[aria-label="\u505c\u6b62\u751f\u6210"], button[aria-label="\u505c\u6b62\u8f93\u51fa"], button[aria-label="\u505c\u6b62\u6d41\u5f0f\u4f20\u8f93"], button[aria-label*="Stop" i], button[aria-label*="\u505c\u6b62" i], button.stop-button';
-    const nonSendButtonPattern = /(?:feedback|\u53cd\u9988|stop|\u505c\u6b62|attach|\u9644\u4ef6|voice|mic|dictat|speech|\u8bed\u97f3|\u9ea6\u514b\u98ce|shield|safety|double[- ]?check|verify[- ]?response|\u6838\u5bf9)/i;
+    const nonSendButtonPattern = /(?:feedback|\u53cd\u9988|stop|\u505c\u6b62|attach|\u9644\u4ef6|upload|\u4e0a\u4f20|mode[- ]?picker|bard-mode-menu|\u5207\u6362\u6a21\u5f0f|voice|mic|dictat|speech|\u8bed\u97f3|\u9ea6\u514b\u98ce|shield|safety|double[- ]?check|verify[- ]?response|\u6838\u5bf9)/i;
     const isExcludedNonSendButton = button => {
       if (!button) return true;
       const aria = button.getAttribute?.('aria-label') || '';
@@ -260,7 +255,7 @@ export function editorCommit(args) {
       const tooltip = button.getAttribute?.('mattooltip') || '';
       return nonSendButtonPattern.test(aria) || nonSendButtonPattern.test(tid) || nonSendButtonPattern.test(testId) || nonSendButtonPattern.test(title) || nonSendButtonPattern.test(tooltip) || Boolean(button.matches?.(stopSelector));
     };
-    const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="\u53d1\u9001\u63d0\u793a"], button[aria-label="\u53d1\u9001\u6d88\u606f"], button[aria-label="\u53d1\u9001"], button[aria-label="\u63d0\u4ea4"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="\u53d1\u9001" i], button[aria-label*="\u63d0\u4ea4" i], button[title*="Send" i], button[title*="Submit" i], button[title*="\u53d1\u9001" i], button[title*="\u63d0\u4ea4" i], button[type="submit"], button.send-button, button[data-test-id*="send" i], button[mattooltip*="Send" i], button[mattooltip*="\u53d1\u9001" i]';
+    const sendSelector = 'button[data-testid="send-button"], button[data-testid="composer-submit-button"], button[data-testid="composer-send-button"], button[data-testid="fruitjuice-send-button"], button[data-testid*="send" i], button[data-testid*="submit" i], button[aria-label="Send prompt"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Submit"], button[aria-label="\u53d1\u9001\u63d0\u793a"], button[aria-label="\u53d1\u9001\u6d88\u606f"], button[aria-label="\u53d1\u9001"], button[aria-label="\u63d0\u4ea4"], button[aria-label*="Send" i], button[aria-label*="Submit" i], button[aria-label*="\u53d1\u9001" i], button[aria-label*="\u63d0\u4ea4" i], button[title*="Send" i], button[title*="Submit" i], button[title*="\u53d1\u9001" i], button[title*="\u63d0\u4ea4" i], button[type="submit"], button.send-button, button[data-test-id*="send" i], button[mattooltip*="Send" i], button[mattooltip*="\u53d1\u9001" i], [data-test-id="send-button-container"] button, gem-icon-button.send-button button, gem-icon-button.submit button, .send-button-container button';
     const hasVisibleSendOrStop = scope => {
       if (!scope || typeof scope.querySelectorAll !== 'function') return false;
       if ([...scope.querySelectorAll(sendSelector)].some(btn => !isExcludedNonSendButton(btn) && visible(btn))) return true;
@@ -269,7 +264,7 @@ export function editorCommit(args) {
     const hasPrimaryComposerSignal = el => {
       if (!el) return false;
       if (el.id === 'prompt-textarea' || el.matches?.('#prompt-textarea')) return true;
-      if (el.closest?.('[data-composer-root], form[data-chatgpt-composer]')) return true;
+      if (el.closest?.('[data-composer-root], form[data-chatgpt-composer], rich-textarea, input-area-v2, [data-node-type="input-area"], [data-test-id="textarea-wrapper"]')) return true;
       let node = el.parentElement;
       for (let depth = 0; depth < 6 && node; depth++, node = node.parentElement) {
         const tag = node.tagName?.toUpperCase?.() || '';

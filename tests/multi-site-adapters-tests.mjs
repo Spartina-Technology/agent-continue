@@ -101,8 +101,6 @@ test('config.js siteKindFromUrl, task-pool.js siteKindFromUrlPure, isSupportedSi
   }
 
   const validPromotions = [
-    ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/acct1~room_2'],
-    ['https://chatgpt.com/dots/home/', 'https://chatgpt.com/dots/room_2/'],
     ['https://gemini.google.com/agent', 'https://gemini.google.com/agent/abc_123'],
     ['https://gemini.google.com/agent/', 'https://gemini.google.com/agent/abc_123/'],
     ['https://gemini.google.com/u/6/agent', 'https://gemini.google.com/u/6/agent/abc_123'],
@@ -114,6 +112,9 @@ test('config.js siteKindFromUrl, task-pool.js siteKindFromUrlPure, isSupportedSi
   }
 
   const invalidPromotions = [
+    // Dot /dots/home is a persistent single-conversation route; switching to /dots/<id> is a route change
+    ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/acct1~room_2'],
+    ['https://chatgpt.com/dots/home/', 'https://chatgpt.com/dots/room_2/'],
     // Identical normalized URLs
     ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/home'],
     ['https://chatgpt.com/dots/home', 'https://chatgpt.com/dots/home/'],
@@ -1162,7 +1163,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
   }
 });
 
-test('Playwright popup.js v6.8.0: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
+test('Playwright popup.js v6.8.1: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
   const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
   const popupResources = new Set([
     'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
@@ -1243,7 +1244,7 @@ test('Playwright popup.js v6.8.0: 1-click gesture optional-site permission (#sta
         runtime: {
           id: 'ext-v680-popup',
           getURL: r => 'https://v680-popup.invalid/' + r,
-          getManifest: () => ({ version: '6.8.0' }),
+          getManifest: () => ({ version: '6.8.1' }),
           onMessage: { addListener() {} },
           async sendMessage(msg) {
             mock.events.push('MSG:' + msg.type);
@@ -1472,6 +1473,109 @@ test('Playwright popup.js v6.8.0: 1-click gesture optional-site permission (#sta
         const warnText = await page.locator('#bpPlanWarnings').textContent();
         assert.match(warnText, /Detected WkuPressureGuard: kept Edge 900s sleeping tabs/);
         assert.deepEqual(errors, []);
+      } finally { await ctx.close(); }
+    }
+
+    // 6. Real Gemini Vega monothread DOM: role="log" aria-live="polite" vega-turn-list + dynamic gem-icon-button.send-button.submit + Grammarly secondary editor + vega-monothread-onboarding message
+    {
+      const ctx = await browser.newContext();
+      try {
+        const page = await ctx.newPage();
+        await page.addInitScript(() => {
+          globalThis.chrome = {
+            runtime: {
+              id: 'test-ext',
+              onMessage: { addListener() {}, removeListener() {} },
+              async sendMessage(msg) {
+                if (msg?.type === 'CHECK_RUN' || msg?.type === 'WAIT_RUN') {
+                  return { ok: true, allowed: true, runDeadline: Date.now() + 30_000 };
+                }
+                return { ok: true };
+              },
+            },
+          };
+        });
+        await page.route('https://gemini.google.com/**', route => route.fulfill({
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: `<!doctype html><html><body>
+            <main>
+              <div data-testid="vega-turn-list" role="log" aria-live="polite">
+                <div data-testid="vega-model-turn"><p>Ready on Windows MCP.</p></div>
+              </div>
+              <input-area-v2>
+                <div class="input-area" data-node-type="input-area">
+                  <div data-test-id="textarea-wrapper">
+                    <rich-textarea enterkeyhint="send">
+                      <div class="ql-editor ql-blank" contenteditable="true" role="textbox" aria-label="Enter a prompt for Gemini"></div>
+                    </rich-textarea>
+                  </div>
+                  <div class="leading-actions-wrapper">
+                    <button type="button" aria-label="Upload &amp; tools">+</button>
+                  </div>
+                  <div class="trailing-actions-wrapper">
+                    <button type="button" data-test-id="bard-mode-menu-button" aria-label="Open mode picker, currently Auto">Auto</button>
+                    <button type="button" aria-label="Dictate">Mic</button>
+                    <div class="send-button-container" data-test-id="send-button-container" hidden>
+                      <gem-icon-button class="send-button submit">
+                        <button type="button" class="mdc-icon-button" aria-label="傳送訊息">↑</button>
+                      </gem-icon-button>
+                    </div>
+                  </div>
+                </div>
+              </input-area-v2>
+              <div class="grammarly-extension-host" contenteditable="true" role="textbox" style="width:20px;height:20px;"></div>
+            </main>
+            <script>
+              const ed = document.querySelector('.ql-editor');
+              const sendWrap = document.querySelector('.send-button-container');
+              const sendBtn = sendWrap.querySelector('button');
+              const feed = document.querySelector('[data-testid="vega-turn-list"]');
+              ed.addEventListener('input', () => {
+                sendWrap.hidden = !ed.innerText.trim();
+              });
+              sendBtn.addEventListener('click', () => {
+                const txt = ed.innerText.trim();
+                if (!txt) return;
+                const row = document.createElement('div');
+                row.innerHTML = '<p>' + txt + '</p>';
+                feed.appendChild(row);
+                ed.innerHTML = '';
+                sendWrap.hidden = true;
+              });
+            </script>
+          </body></html>`,
+        }));
+        await page.goto('https://gemini.google.com/u/6/agent');
+        const sentRes = await page.evaluate(pageAction, {
+          mode: 'send',
+          expectedUrl: 'https://gemini.google.com/u/6/agent',
+          prompt: 'Vega monothread live check 681',
+          sendMethod: 'auto',
+          runId: 'vega-681-run',
+          runDeadline: Date.now() + 15_000,
+          stopMarkers: [],
+        });
+        assert.equal(sentRes.status, 'sent', `Expected sent on aria-live vega-turn-list, got ${JSON.stringify(sentRes)}`);
+
+        // Onboarding unaccepted state returns clear Continue onboarding message
+        await page.setContent(`<!doctype html><html><body><main>
+          <div data-testid="vega-turn-list" role="log" aria-live="polite">
+            <div data-testid="vega-monothread-onboarding">
+              <div data-testid="vega-onboarding-intro-bubble"><p>Hand off tasks to Gemini</p></div>
+            </div>
+          </div>
+        </main></body></html>`);
+        const onboardingRes = await page.evaluate(pageAction, {
+          mode: 'check',
+          expectedUrl: 'https://gemini.google.com/u/6/agent',
+          prompt: '',
+          sendMethod: 'auto',
+          stopMarkers: [],
+        });
+        assert.equal(onboardingRes.status, 'blocked');
+        assert.equal(onboardingRes.diagnosticCode, 'composer-unavailable');
+        assert.match(onboardingRes.message, /Continue/);
       } finally { await ctx.close(); }
     }
   } finally {

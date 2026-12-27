@@ -3,7 +3,7 @@ import runtimeCatalog from './i18n-runtime.js';
 
 const t = createTranslator(runtimeCatalog);
 
-import { DEFAULT_CONFIG, DEFAULT_MEMORY_POLICY, readMemoryPolicy, DEFAULT_DECISION_POLICY, DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES, AGENT_RUNTIME_STATES, readDecisionPolicy, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, normalizeUrl, validateTarget, siteKindFromUrl, isSupportedSiteOrigin, isSameSessionUrlPromotion, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, resolvedFullAutoApprovalPromptReply, resolvedFullAutoDecisionReply, currentPrompt, inQuietHours } from './config.js';
+import { BUNDLE_VERSION, DEFAULT_CONFIG, DEFAULT_MEMORY_POLICY, readMemoryPolicy, DEFAULT_DECISION_POLICY, DECISION_REQUEST_TYPES, DECISION_POLICY_OUTCOMES, AGENT_RUNTIME_STATES, readDecisionPolicy, DELIVERY_BEHAVIOR_VERSION, OPTIONAL_SITE_ORIGIN_MAP, normalizeUrl, validateTarget, siteKindFromUrl, isSupportedSiteOrigin, isSameSessionUrlPromotion, readConfig, inferPromptLanguage, resolvedTakeoverPrompt, resolvedApprovalPromptReply, resolvedFullAutoApprovalPromptReply, resolvedFullAutoDecisionReply, currentPrompt, inQuietHours } from './config.js';
 import { DEFAULT_BRIDGE_ORIGIN, discoverBridgeOrigin, getDeclaredBridgeHostPattern, getDeclaredBridgeHostPatterns, getSupportedBridgePorts } from './bridge-origin.mjs';
 import { pageAction, pageInvocationState, translatePageResult } from './adapter.js';
 import { editorCommit } from './editor-commit.js';
@@ -8141,6 +8141,7 @@ async function dispatch(message, sender, version, taskIntent = null) {
       const agg = computeAggregateBadge(state.tasks);
       return {
         ok: true,
+        swVersion: BUNDLE_VERSION,
         job: state.job,
         tasks: taskSummaries,
         activeTaskId: state.activeTaskId,

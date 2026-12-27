@@ -301,4 +301,5 @@ export default {
   '已按内存策略安全重载空闲高内存标签页以释放内存。': 'Safely reloaded an idle high-memory tab per memory policy to free memory.',
   '目标标签页已被浏览器休眠释放内存。': 'The target tab was discarded by the browser to free memory.',
   '目标标签页已被浏览器冻结。': 'The target tab was frozen by the browser.',
+  '请先在 Gemini Agent 页面点击 Continue 完成首次启用，待输入框出现后再绑定。': 'Click Continue on the Gemini Agent onboarding card first so the message box appears, then bind.',
 };

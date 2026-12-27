@@ -80,6 +80,11 @@ def check_parity(expected: str | None = None) -> list[str]:
 
     constant_checks = [
         (
+            "config.js",
+            r"export\s+const\s+BUNDLE_VERSION\s*=\s*['\"]([^'\"]+)['\"]",
+            "BUNDLE_VERSION",
+        ),
+        (
             "bridge/streamable-http-server.mjs",
             r"const\s+BRIDGE_VERSION\s*=\s*['\"]([^'\"]+)['\"]",
             "BRIDGE_VERSION",
@@ -134,6 +139,7 @@ def check_parity(expected: str | None = None) -> list[str]:
         ("README.zh-CN.md", f"Version-v{target}", f"badge Version-v{target}"),
         ("LOAD-UNPACKED.md", f"agent-continue-{target}.zip", f"Chrome/Edge ZIP agent-continue-{target}.zip"),
         ("LOAD-UNPACKED.md", f"agent-continue-{target}-firefox.zip", f"Firefox ZIP agent-continue-{target}-firefox.zip"),
+        ("popup.html", f"V{target}", f"popup hero badge V{target}"),
         ("docs/assets/hero-light.svg", f"V{target}", f"hero badge V{target}"),
         ("docs/assets/hero-dark.svg", f"V{target}", f"hero badge V{target}"),
         ("docs/figures/agent-continue-architecture.drawio", f"v{target}", f"diagram title v{target}"),

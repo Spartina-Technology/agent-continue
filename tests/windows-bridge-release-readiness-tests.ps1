@@ -69,7 +69,7 @@ function Read-BridgeRuntimeFile([string]$Path) {
   return (@{ port=$Port; pid=12345; supervisorPid=12346; updatedAt=$script:receiptAt } | ConvertTo-Json -Compress)
 }
 function Get-NetTCPConnection {
-  [CmdletBinding()] param()
+  [CmdletBinding()] param([string]$State)
   [pscustomobject]@{ State='Listen'; LocalAddress='127.0.0.1'; LocalPort=$Port; OwningProcess=12345 }
 }
 function Get-Process {

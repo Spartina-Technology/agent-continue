@@ -458,5 +458,8 @@ export default {
   "需要显式确认后才能执行此操作。": "Explicit confirmation is required for this action.",
   "部分应用失败，已保留备份快照（{0}），可点击回滚恢复。": "Partial apply failed. Backup snapshot kept ({0}); click Rollback to restore.",
   "操作失败（{0}）。": "Action failed ({0}).",
-  "浏览器策略操作未完成，请稍后重试。": "Browser policy action did not complete. Please try again."
+  "浏览器策略操作未完成，请稍后重试。": "Browser policy action did not complete. Please try again.",
+  "检测到扩展已更新至新版本，正在自动重载后台服务…": "Extension files updated on disk; reloading background service automatically…",
+  "扩展文件已更新；当前有消息正在发送，完成后请点击“立即重新加载”。": "Extension files updated on disk; a send is in progress — click Reload now once it finishes.",
+  "后台服务仍是旧版本，请点击“立即重新加载”同步新版本。": "Background service is still on an older version; click Reload now to sync."
 };

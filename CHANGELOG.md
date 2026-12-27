@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.8.1] - 2026-12-27
+
+### Added
+- **Automatic Unpacked MV3 Split-Brain Sync & Honest Hero Version Tag (`config.js`, `background.js`, `popup.html`, `popup.js`, `i18n-popup.js`, `scripts/check_version_parity.py`):** Exported `BUNDLE_VERSION` from `config.js` and returned `swVersion` from `GET_STATE`. When disk extension files are updated while a browser's unpacked Service Worker is still running an older version in memory, the popup now displays `V<live>→6.8.1` honestly and triggers a loop-guarded, single-shot `chrome.runtime.reload()` (strictly deferred while any send is in flight, and strictly gated on `chrome-extension:`/`moz-extension:` unpacked runtimes), eliminating disk-popup vs stale-SW mismatches across multi-browser unpacked installs.
+
+### Fixed
+- **Live Gemini Agent ("Vega Monothread") DOM & `aria-live` Feed Receipt Hardening (`adapter.js`, `editor-commit.js`, `i18n-runtime.js`):** Added locale-independent Gemini Send button selectors (`[data-test-id="send-button-container"] button`, `gem-icon-button.send-button button`, `gem-icon-button.submit button`, `.send-button-container button`), excluded `"Upload & tools"` and `"Open mode picker"` (`bard-mode-menu-button`) from send candidates, widened `hasPrimaryComposerSignal` with `rich-textarea`/`input-area-v2`/`[data-node-type="input-area"]`/`[data-test-id="textarea-wrapper"]` for empty-state composer disambiguation alongside third-party extensions (e.g., Grammarly), added one-hyphen `data-testid` Vega monothread selectors, removed bare `[aria-live]` from `structuralReceiptSkipSelector` so `div[data-testid="vega-turn-list"][role="log"][aria-live="polite"]` feeds are never skipped, and surfaced a clear actionable diagnostic when first-time `[data-testid="vega-monothread-onboarding"]` awaits clicking Continue.
+- **Dot `/dots/home` Route Guard & Windows Release-Readiness Fixture Parity (`config.js`, `adapter.js`, `editor-commit.js`, `bridge/Install-WindowsBridge.ps1`):** Removed `/dots/home -> /dots/<id>` from `isSameSessionUrlPromotion` so navigating away from Dot's persistent `/dots/home` route to another `/dots/<id>` remains fail-closed (restoring 129/129 `dot-adapter-tests.mjs` and `mv3-integration-tests.mjs`), while keeping Gemini same-account `/agent -> /agent/<id>` and `/gem/<g> -> /gem/<g>/<c>` promotion intact. Filtered `Get-NetTCPConnection` `Listen` state in the `Where-Object` pipeline in `bridge/Install-WindowsBridge.ps1` for full PowerShell 5.1 fixture compatibility (`tests/windows-bridge-release-readiness-tests.ps1`). Seamless `v6.8.0 → v6.8.1` auto-update (`TOOLS.length === 26`, `requiresInstallerUpgrade: false`, zero new `bridge/*.mjs` files).
+
 ## [6.8.0] - 2026-12-27
 
 ### Added
