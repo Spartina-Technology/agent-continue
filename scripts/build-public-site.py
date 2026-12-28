@@ -126,6 +126,9 @@ code {
 }
 .comparison p, .guarantees p { font-size: 1rem; line-height: 1.58; margin: .45rem 0 0; }
 .comparison code, .guarantees code { background: var(--paper); }
+.diagram-card { margin: 1.25rem 0; padding: .95rem 1.05rem; border: 1px solid var(--line); border-radius: .38rem; background: var(--paper); }
+.diagram-card svg { display: block; width: 100%; height: auto; }
+.diagram-card figcaption { margin-top: .55rem; font-size: .9rem; color: var(--muted); line-height: 1.45; }
 .checks { margin-block: 1.2rem; }
 .checks div { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .3rem 1rem; padding-block: .85rem; border-block-start: 1px solid var(--line); }
 .checks div:last-child { border-block-end: 1px solid var(--line); }
@@ -426,6 +429,7 @@ def render_page(title: str, content: str, active_page: str = "index.html") -> st
 <a href="index.html"{home_current}>Agent Continue</a>
 <a href="privacy.html"{privacy_current}>Privacy</a>
 <a href="{PORTFOLIO_SHOWCASE}">Project case</a>
+<a href="{PORTFOLIO}">Portfolio →</a>
 </nav>
 </div>
 </header>
@@ -445,6 +449,73 @@ def render_page(title: str, content: str, active_page: str = "index.html") -> st
 
 
 BRUSH = '<svg class="brush-underline" viewBox="0 0 290 20" preserveAspectRatio="none" aria-hidden="true"><path d="M3 15Q131 -4 286 7 M46 16Q185 2 264 11"/></svg>'
+
+SCHEDULER_SVG = """<figure class="diagram-card">
+<svg viewBox="0 0 760 212" role="img" aria-label="Five ready chats entering three concurrent dispatch slots with a 1.2 second per-origin guard">
+  <rect x="0" y="0" width="760" height="212" rx="6" fill="#fffefa"/>
+  <text x="16" y="24" font-size="12" font-weight="700" fill="#56534e">ACTIVE DISPATCH SLOTS (MAX 3 CONCURRENT · UP TO 8 BOUND TABS)</text>
+  <rect x="16" y="36" width="232" height="62" rx="6" fill="#edf6f3" stroke="#155e4a" stroke-width="1.5"/>
+  <text x="28" y="57" font-size="12" font-weight="700" fill="#155e4a">Slot 1 · Dispatched (t = 0.0s)</text>
+  <text x="28" y="79" font-size="14" font-weight="600" fill="#1b1a18">ChatGPT A · chatgpt.com</text>
+  <rect x="264" y="36" width="232" height="62" rx="6" fill="#edf6f3" stroke="#155e4a" stroke-width="1.5"/>
+  <text x="276" y="57" font-size="12" font-weight="700" fill="#155e4a">Slot 2 · Dispatched (t = 0.0s)</text>
+  <text x="276" y="79" font-size="14" font-weight="600" fill="#1b1a18">Gemini · gemini.google.com</text>
+  <rect x="512" y="36" width="232" height="62" rx="6" fill="#edf6f3" stroke="#155e4a" stroke-width="1.5"/>
+  <text x="524" y="57" font-size="12" font-weight="700" fill="#155e4a">Slot 3 · Dispatched (t = 0.0s)</text>
+  <text x="524" y="79" font-size="14" font-weight="600" fill="#1b1a18">Claude · claude.ai</text>
+  <line x1="16" y1="116" x2="744" y2="116" stroke="#d4d0c8" stroke-dasharray="4 4"/>
+  <text x="16" y="138" font-size="12" font-weight="700" fill="#7d5612">QUEUED BEHIND 1.2s SAME-ORIGIN COOLDOWN (chatgpt.com)</text>
+  <rect x="16" y="150" width="350" height="48" rx="6" fill="#fbf5e8" stroke="#c9a66b" stroke-width="1.4"/>
+  <text x="28" y="171" font-size="13" font-weight="600" fill="#1b1a18">ChatGPT B (chatgpt.com)</text>
+  <text x="28" y="189" font-size="12" fill="#7d5612">Waits ≥ 1.2s + next free slot</text>
+  <rect x="394" y="150" width="350" height="48" rx="6" fill="#fbf5e8" stroke="#c9a66b" stroke-width="1.4"/>
+  <text x="406" y="171" font-size="13" font-weight="600" fill="#1b1a18">OpenAI Your Dot (chatgpt.com)</text>
+  <text x="406" y="189" font-size="12" fill="#7d5612">Shares origin with ChatGPT A &amp; B</text>
+</svg>
+<figcaption>Distinct origins start together; tabs sharing <code>chatgpt.com</code> queue cleanly behind the 1.2-second spacing guard.</figcaption>
+</figure>"""
+
+BRIDGE_SVG = """<figure class="diagram-card">
+<svg viewBox="0 0 760 176" role="img" aria-label="Request path from Browser through Windows Bridge L1 to L6 checks to Local Tools and Self-Healing SSH Linux route">
+  <rect x="0" y="0" width="760" height="176" rx="6" fill="#fffefa"/>
+  <rect x="14" y="40" width="154" height="96" rx="6" fill="#eef2fc" stroke="#002fa7" stroke-width="1.6"/>
+  <text x="26" y="66" font-size="12" font-weight="700" fill="#002fa7">L1 · BROWSER / WEB</text>
+  <text x="26" y="88" font-size="13" font-weight="600" fill="#1b1a18">ChatGPT · Dot</text>
+  <text x="26" y="106" font-size="13" font-weight="600" fill="#1b1a18">Gemini · Claude</text>
+  <text x="26" y="124" font-size="11" fill="#56534e">Tunnel or HTTPS relay</text>
+  <polyline points="168,88 206,88" fill="none" stroke="#002fa7" stroke-width="2"/>
+  <polygon points="199,83 208,88 199,93" fill="#002fa7"/>
+  <rect x="210" y="24" width="214" height="128" rx="6" fill="#fffefa" stroke="#1b1a18" stroke-width="1.6"/>
+  <text x="224" y="48" font-size="12" font-weight="700" fill="#1b1a18">L2–L6 · WINDOWS BRIDGE</text>
+  <text x="224" y="70" font-size="12" fill="#155e4a">L2 /readyz → 200 (ports 39140..50)</text>
+  <text x="224" y="90" font-size="12" fill="#9e3b28">L4 /ext/status → 403 if key stale</text>
+  <text x="224" y="110" font-size="12" fill="#7d5612">L6 Kill Switch → 423 when paused</text>
+  <text x="224" y="132" font-size="11" fill="#56534e">DPAPI key custody + workspace gate</text>
+  <polyline points="424,62 472,62" fill="none" stroke="#155e4a" stroke-width="2"/>
+  <polygon points="465,57 474,62 465,67" fill="#155e4a"/>
+  <polyline points="424,118 472,118" fill="none" stroke="#002fa7" stroke-width="2"/>
+  <polygon points="465,113 474,118 465,123" fill="#002fa7"/>
+  <rect x="476" y="26" width="270" height="58" rx="6" fill="#edf6f3" stroke="#155e4a" stroke-width="1.5"/>
+  <text x="490" y="49" font-size="12" font-weight="700" fill="#155e4a">LOCAL WINDOWS MCP HOST</text>
+  <text x="490" y="69" font-size="12" fill="#1b1a18">File · Shell · PTY · Optional UIA</text>
+  <rect x="476" y="94" width="270" height="60" rx="6" fill="#eef2fc" stroke="#002fa7" stroke-width="1.5"/>
+  <text x="490" y="117" font-size="12" font-weight="700" fill="#002fa7">SELF-HEALING SSH SUPERVISOR</text>
+  <text x="490" y="137" font-size="12" fill="#1b1a18">Auto-reconnecting jump to Linux GPU</text>
+</svg>
+<figcaption>A local <code>200</code> on <code>/readyz</code> only proves L2 is listening; identity (<code>403</code>), operator pause (<code>423</code>), and remote SSH stay separate boundaries.</figcaption>
+</figure>"""
+
+TOOLS_SVG = """<figure class="diagram-card">
+<svg viewBox="0 0 760 96" role="img" aria-label="26 Windows Bridge tools split into 18 core background-capable tools and 8 opt-in unlocked-desktop tools">
+  <rect x="0" y="0" width="760" height="96" rx="6" fill="#fffefa"/>
+  <rect x="14" y="16" width="500" height="64" rx="6" fill="#edf6f3" stroke="#155e4a" stroke-width="1.5"/>
+  <text x="28" y="41" font-size="13" font-weight="700" fill="#155e4a">18 Core Tools (69%) · Works While Screen Is Locked</text>
+  <text x="28" y="63" font-size="12" fill="#1b1a18">File read/write · PowerShell · PTY sessions · Self-healing OpenSSH (PC awake)</text>
+  <rect x="526" y="16" width="220" height="64" rx="6" fill="#fbf5e8" stroke="#7d5612" stroke-width="1.5"/>
+  <text x="538" y="41" font-size="13" font-weight="700" fill="#7d5612">8 Desktop Tools (31%)</text>
+  <text x="538" y="63" font-size="12" fill="#1b1a18">Screen &amp; clicks · Unlocked + opt-in</text>
+</svg>
+</figure>"""
 
 
 def render_index(version: str | None = None) -> str:
@@ -475,21 +546,16 @@ If your assistant also needs to read a file or run a command on your PC, add the
 <div class="guide">
 <section aria-labelledby="ac-sub-title">
 <h2 id="ac-sub-title">Why do two of five chats wait?</h2>
-<p>The browser extension can schedule prompts in up to eight chat tabs in one profile.
-It supports Chrome, Edge and Firefox, with controls in English and Simplified Chinese.
-Choose a conversation and start its queue. Scheduling alone needs no Windows software.</p>
-<p>Suppose five chats are due at once. The scheduler allows three scheduled dispatches at a time.
-It spaces attempts on the same web origin by at least 1.2 seconds.
-In this example all three slots are free and no site has a recent attempt.</p>
+<p>The browser extension schedules prompts across up to eight chat tabs in Chrome, Edge and Firefox (English and Simplified Chinese) with no Windows software required. At most three scheduled dispatches run concurrently, and attempts on the same web origin stay at least 1.2 seconds apart.</p>
+{SCHEDULER_SVG}
 <div class="comparison">
 <div><h3>Three can start</h3>
-<p>ChatGPT A, Gemini and Claude each use a different web address. The scheduler picks one chat from each.</p></div>
+<p>ChatGPT A, Gemini and Claude use distinct origins, so the scheduler starts all three immediately.</p></div>
 <div><h3>Two wait</h3>
 <p>ChatGPT B and Your Dot share <code>chatgpt.com</code> with A.
-Only one can go next, once the interval has passed and a slot is free.</p></div>
+Only one advances after the 1.2-second interval and a free slot.</p></div>
 </div>
-<p>A sleeping browser can delay the next check. To confirm delivery, look for your message in the selected chat.
-If the result is unclear, check there before sending it again.</p>
+<p>A sleeping browser can delay the next check; verify delivery inside the chat before resending.</p>
 <div class="actions">
 <a href="{REPOSITORY}/blob/main/tests/task-pool-tests.mjs">Scheduler test</a>
 <a href="{REPOSITORY}/blob/main/docs/ENGINEERING-BLOG.md">Worked example</a>
@@ -497,20 +563,14 @@ If the result is unclear, check there before sending it again.</p>
 </section>
 <section aria-labelledby="ac-arch-title">
 <h2 id="ac-arch-title">How does a file request reach Windows?</h2>
-<p>Suppose you ask your assistant to read a log. The browser sends your prompt to the service you chose.
-To read the file, the assistant also needs a connection to your PC and permission to use the file tool.</p>
+<p>Reading a local log or reaching a private Linux host adds a separate Windows Bridge daemon paired to your browser:</p>
+{BRIDGE_SVG}
 <ol>
-<li><strong>Install the Windows Bridge.</strong> This separate app runs the tools on your PC.
-Use a pairing code to connect the extension to the local app.</li>
-<li><strong>Choose a route.</strong> ChatGPT and Your Dot can use the OpenAI tunnel.
-A client such as Claude can use a persistent HTTPS relay.</li>
-<li><strong>Authorize the client.</strong> Grant access to the intended workspace.
-A local read ends on Windows. If the log lives on a private Linux host,
-Windows needs a separate Secure Shell (SSH) connection to that host.</li>
+<li><strong>Pair the Windows Bridge.</strong> Enter a one-time pairing code to link the extension to the local daemon.</li>
+<li><strong>Select a transport.</strong> ChatGPT and Your Dot can use the OpenAI tunnel, while clients such as Claude can use a persistent HTTPS relay.</li>
+<li><strong>Scope workspace &amp; SSH access.</strong> Local reads stop on Windows; logs on a private Linux host travel over a separate Secure Shell (SSH) connection supervised by the Bridge.</li>
 </ol>
-<p><a href="{DIAGRAM}.html">Trace a request in the interactive diagram</a>.
-Select the tunnel or relay to see where the routes meet.
-The diagram shows an example, independent of the status of your PC.</p>
+<p><a href="{DIAGRAM}.html">Trace a request in the interactive diagram</a> (independent of your PC’s live status).</p>
 <div class="actions" role="group" aria-label="Diagram files">
 <a href="{DIAGRAM}.excalidraw">Excalidraw source</a>
 <a href="{DIAGRAM}.drawio">Draw.io source</a>
@@ -547,14 +607,13 @@ Test ChatGPT and Dot separately with fresh files. Check a remote SSH connection 
 </section>
 <section aria-labelledby="ac-tools-title">
 <h2 id="ac-tools-title">What works when Windows is locked?</h2>
-<p>The full Bridge includes 26 tools. Your settings determine which tools the client can use.</p>
+<p>The full Bridge exposes 26 tools partitioned by desktop session state and your explicit policy:</p>
+{TOOLS_SVG}
 <div class="comparison">
 <div><h3>18 core tools</h3>
-<p>An authorized shell command can keep running with the screen locked while the PC stays awake.
-File access, terminal output and SSH depend on the connection and your permissions.</p></div>
+<p>Authorized shell, file, terminal and SSH calls keep running with the screen locked while the PC stays awake.</p></div>
 <div><h3>8 optional desktop tools</h3>
-<p>For a screenshot or a click, use an unlocked desktop.
-You can turn these controls off and still use an authorized file tool.</p></div>
+<p>Screenshots and UI clicks require an unlocked desktop. You can turn these controls off while keeping file and SSH tools active.</p></div>
 </div>
 <p>Before granting access, review <a href="privacy.html">what the extension and Bridge store and send</a>.</p>
 </section>
