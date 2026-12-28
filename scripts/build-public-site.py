@@ -128,7 +128,16 @@ code {
 .comparison code, .guarantees code { background: var(--paper); }
 .diagram-card { margin: 1.25rem 0; padding: .95rem 1.05rem; border: 1px solid var(--line); border-radius: .38rem; background: var(--paper); }
 .diagram-card svg { display: block; width: 100%; height: auto; }
+.diagram-card dl { display: none; }
 .diagram-card figcaption { margin-top: .55rem; font-size: .9rem; color: var(--muted); line-height: 1.45; }
+/* Below the diagram's native width, let the steps wrap instead of shrinking its labels. */
+@media (max-width: 56rem) {
+  .diagram-card svg { display: none; }
+  .diagram-card dl { display: grid; gap: .65rem; margin: 0; font-size: 1rem; line-height: 1.5; }
+  .diagram-card dl div { border-left: 3px solid var(--blue); background: var(--tint); padding: .55rem .75rem; }
+  .diagram-card dl .ready { border-color: #155e4a; background: #edf6f3; }
+  .diagram-card dl .wait { border-color: #7d5612; background: #fbf5e8; }
+}
 .checks { margin-block: 1.2rem; }
 .checks div { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .3rem 1rem; padding-block: .85rem; border-block-start: 1px solid var(--line); }
 .checks div:last-child { border-block-end: 1px solid var(--line); }
@@ -472,6 +481,12 @@ SCHEDULER_SVG = """<figure class="diagram-card">
   <text x="406" y="171" font-size="13" font-weight="600" fill="#1b1a18">OpenAI Your Dot (chatgpt.com)</text>
   <text x="406" y="189" font-size="12" fill="#7d5612">Shares origin with ChatGPT A &amp; B</text>
 </svg>
+<dl>
+  <div class="ready"><dt>3 slots in use · 0.0 s</dt>
+    <dd>ChatGPT A, Gemini and Claude start together on three different sites.</dd></div>
+  <div class="wait"><dt>2 tabs waiting · at least 1.2 s</dt>
+    <dd>ChatGPT B and Your Dot share A’s origin. The next dispatch needs both a free slot and the end of the cooldown.</dd></div>
+</dl>
 <figcaption>Distinct origins start together; tabs sharing <code>chatgpt.com</code> queue cleanly behind the 1.2-second spacing guard.</figcaption>
 </figure>"""
 
@@ -502,6 +517,12 @@ BRIDGE_SVG = """<figure class="diagram-card">
   <text x="490" y="117" font-size="12" font-weight="700" fill="#002fa7">SELF-HEALING SSH SUPERVISOR</text>
   <text x="490" y="137" font-size="12" fill="#1b1a18">Auto-reconnecting jump to Linux GPU</text>
 </svg>
+<dl>
+  <div><dt>L1 · Browser</dt><dd>ChatGPT, Your Dot, Gemini or Claude connects through a tunnel or HTTPS relay.</dd></div>
+  <div><dt>L2–L6 · Windows Bridge</dt><dd>Check the listener (200), stale key (403) and pause state (423). The Bridge protects keys with DPAPI and checks workspace access.</dd></div>
+  <div class="ready"><dt>Local route · Windows</dt><dd>Use files, a shell, a PTY or optional desktop automation.</dd></div>
+  <div><dt>Remote route · Linux</dt><dd>The SSH supervisor reconnects to the GPU host.</dd></div>
+</dl>
 <figcaption>A local <code>200</code> on <code>/readyz</code> only proves L2 is listening; identity (<code>403</code>), operator pause (<code>423</code>), and remote SSH stay separate boundaries.</figcaption>
 </figure>"""
 
@@ -515,6 +536,10 @@ TOOLS_SVG = """<figure class="diagram-card">
   <text x="538" y="41" font-size="13" font-weight="700" fill="#7d5612">8 Desktop Tools (31%)</text>
   <text x="538" y="63" font-size="12" fill="#1b1a18">Screen &amp; clicks · Unlocked + opt-in</text>
 </svg>
+<dl>
+  <div class="ready"><dt>18 core tools · 69%</dt><dd>Files, PowerShell, PTY sessions and OpenSSH work while the PC is awake and locked.</dd></div>
+  <div class="wait"><dt>8 desktop tools · 31%</dt><dd>Screen access and clicks require an unlocked desktop and explicit opt-in.</dd></div>
+</dl>
 </figure>"""
 
 
