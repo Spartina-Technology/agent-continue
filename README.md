@@ -57,7 +57,7 @@ In [`tests/task-pool-tests.mjs`](https://github.com/Spartina-Technology/agent-co
   <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.3 — End-to-End Architecture & Unified Security Gate" width="100%"/>
 </p>
 
-*Editable diagrams: [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.svg`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.svg) · [`agent-continue-l1-l6-selftest.svg`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.svg) · Engineering notes: [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`Handbook Note`](https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html).*
+*Editable diagrams: [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.drawio) ([`SVG`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.svg)) · [`agent-continue-l1-l6-selftest.svg`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.svg) · Engineering notes: [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`Interactive Web Edition`](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html) · [`L1–L6 Recovery Note`](https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html).*
 
 | Layer | Boundary | Live Probe & Fail-Closed Guarantee |
 | :---: | :--- | :--- |
@@ -68,7 +68,7 @@ In [`tests/task-pool-tests.mjs`](https://github.com/Spartina-Technology/agent-co
 | **`L5`** | **26-Tool MCP Round-Trip** | `POST /ext/self-test` verifies `initialize` → `echo` nonce + `windows_status`, unauthenticated `401`, and unknown `Mcp-Session-Id` `404`. |
 | **`L6`** | **Kill Switch & Audit** | System Tray or `/ui` Pause immediately returns `HTTP 423` (`bridge_paused`) and logs redacted security events to `bridge-events.jsonl` and `audit.jsonl`. |
 
-### Key `v6.6`–`v6.8.3` Runtime Additions (Full history in [`CHANGELOG.md`](CHANGELOG.md))
+### Key `v6.6`–`v6.8.3` Runtime Additions (Full history in [`CHANGELOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/CHANGELOG.md))
 
 | Version | Shipped Mechanism |
 | :--- | :--- |
@@ -83,7 +83,7 @@ In [`tests/task-pool-tests.mjs`](https://github.com/Spartina-Technology/agent-co
 
 | Edition | Release Artifact | Best Fit |
 | :--- | :--- | :--- |
-| **Product A · CWS Pure / Firefox** | `agent-continue-6.8.3-cws-store.zip` / `agent-continue-6.8.3-firefox.zip` | Browser-only prompt scheduling (`0` `nativeMessaging`, install from [Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga) or [`LOAD-UNPACKED.md`](LOAD-UNPACKED.md)). |
+| **Product A · CWS Pure / Firefox** | `agent-continue-6.8.3-cws-store.zip` / `agent-continue-6.8.3-firefox.zip` | Browser-only prompt scheduling (`0` `nativeMessaging`, install from [Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga) or [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)). |
 | **Product B · Windows Bridge** | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | Reboot-persistent `26`-tool Windows + OpenSSH MCP daemon (`AtLogOn`/`AtStartup` Task Scheduler, System Tray Kill Switch). |
 | **GitHub Full Edition** | `agent-continue-6.8.3.zip` | Unpacked extension + local Bridge lifecycle pairing. |
 
@@ -129,11 +129,11 @@ The installer verifies Node.js `>= 22.13.0` and `ssh.exe`, downloads and SHA-256
 </details>
 
 <details>
-<summary><strong>Scheduler Composer Rules, Decision Cards, Local File Import & Schema 8 Privacy</strong></summary>
+<summary><strong>Scheduler Composer Rules, Decision Cards, Local File Import &amp; Schema 8 Privacy</strong></summary>
 
-- **Deterministic composer & non-replay policy:** Narrows to non-overlay editors, replaces unsent text on scheduled start, and requires a matching new user-message marker for confirmation. Terminal unknown results are never replayed; in `queue-loop`, an item reaching the receipt stage advances once and logs `unconfirmed` without incrementing confirmed sends.
-- **Decision cards & ChatGPT connector setup:** Auto-decision clicks the first safety-qualified option in top-to-bottom visual order (once per card fingerprint) while leaving login, 2FA, CAPTCHA, payment, and destructive prompts human-only. On authorized full-access installs, `toolApprovalMode: 'auto'` sets explicit read-only MCP annotations; pair with ChatGPT **Settings → Plugins / Connectors → Permissions → Allow all actions** (global + connector) where workspace policy permits. When tool schemas change, click **Refresh** on the existing ChatGPT plugin entry rather than registering a duplicate server.
-- **Offline file import & Schema 8 diagnostics:** Bundles PDF.js locally for `.txt`, `.md`, `.html`, `.docx` (`<= 5 MiB`), and text `.pdf` (`<= 100` pages, `20s` cap). Manual Schema 8 diagnostic exports use relative millisecond timings and omit prompts, chat text, file paths, and keys (`telemetryEnabled: false`). Full details: [`PRIVACY.md`](PRIVACY.md), [`SECURITY.md`](SECURITY.md), [`docs/README.md`](docs/README.md), [`docs/ASSISTANTS.md`](docs/ASSISTANTS.md).
+- **Deterministic composer &amp; non-replay policy:** Narrows to non-overlay editors, replaces unsent text on scheduled start, and during persistent delivery allows nonempty readable prepared composer text to be adopted after normalization rather than refilling repeatedly; confirmation requires a matching new user-message marker using approximate and partial text matching. Terminal unknown results are never replayed; in `queue-loop`, an item reaching the receipt stage advances once and logs `unconfirmed` without incrementing confirmed sends.
+- **Decision cards &amp; ChatGPT connector refresh:** Auto-decision clicks the first safety-qualified option in top-to-bottom visual order (once per card fingerprint) while leaving login, 2FA, CAPTCHA, payment, and destructive prompts human-only. On authorized full-access installs, `toolApprovalMode: 'auto'` sets explicit read-only MCP annotations; pair with ChatGPT **Settings → Plugins / Connectors → Permissions → Allow all actions** (global + connector) where workspace policy permits. When tool schemas change, restart the local MCP host, open Plugins in ChatGPT, select **Refresh** on the existing connection, and verify the updated tools in a new conversation; do not add a duplicate custom MCP server.
+- **Offline file import &amp; Schema 8 diagnostics:** Bundles PDF.js locally for `.txt`, `.md`, `.html`, `.docx` (`<= 5 MiB`), and text `.pdf` (`<= 100` pages, `20s` cap). Manual Schema 8 diagnostic exports (replacing historical v2.2.1 schema 3) use relative millisecond timings and omit prompts, chat text, file paths, and keys (`telemetryEnabled: false`); a `timing-probe` entry retains `kind`, `status`, numeric `durationMs` / `firstMs`, and boolean `hidden`, `ok`, and `allowed` flags. Full details: [`PRIVACY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/PRIVACY.md), [`SECURITY.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/SECURITY.md), [`docs/README.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/README.md), [`docs/ASSISTANTS.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ASSISTANTS.md).
 
 </details>
 
@@ -155,4 +155,4 @@ Check the installed Agent Continue Windows Bridge without installing software or
 ## Maintainer & License
 
 Maintained by **Zhentong (Tony) Ye** ([Portfolio](https://1235357.github.io/) · [LinkedIn](https://www.linkedin.com/in/tony-zhentong-ye/) · [zhentongye2028@u.northwestern.edu](mailto:zhentongye2028@u.northwestern.edu)).  
-Issues: [GitHub Issues](https://github.com/Spartina-Technology/agent-continue/issues/new/choose) · Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md) · License: [MIT](LICENSE).
+Issues: [GitHub Issues](https://github.com/Spartina-Technology/agent-continue/issues/new/choose) · Contributing: [`CONTRIBUTING.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/CONTRIBUTING.md) · License: [MIT](LICENSE).
