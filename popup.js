@@ -510,7 +510,9 @@ function fallbackTargetLabel(url) {
   return t('ChatGPT 对话');
 }
 function formatDisplayTargetLabel(url, title) {
-  const raw = typeof title === 'string' ? title.trim() : '';
+  const raw = typeof title === 'string'
+    ? title.replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').replace(/\s+/g, ' ').trim()
+    : '';
   const u = String(url || '');
   const isGenericGemini = !raw || /^(?:google\s+)?gemini$/i.test(raw);
   if (isGenericGemini && /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?(?:agent(?:\/|\?|#|$)|gem\/[^/?#]+|app\/[^/?#]+)/.test(u)) {

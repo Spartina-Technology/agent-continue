@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.3', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.4', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},
@@ -1355,4 +1355,261 @@ test('popup formatDisplayTargetLabel and background defaultTargetTitle disambigu
   assert.equal(byId.get(1), 'Gemini Agent');
   assert.equal(byId.get(2), 'Gemini Gem');
   assert.equal(byId.get(3), 'Gemini Chat');
+});
+
+test('Gemini 1840-min deadlock regression: normal send clears lastTakeoverToken while approval-unclickable-sent is preserved in logs', async () => {
+  let sentSeq = 0;
+  let unclickableToken = 'unclickable:deadbeef';
+  let phase = 'unclickable-1';
+  const h = await createBgHarness({
+    tabs: [
+      { id: 1, url: 'https://gemini.google.com/u/6/agent', title: '\u200eGoogle\u00a0Gemini', active: true, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+    ],
+    onExecuteScript: async details => {
+      if (details.func?.name === 'pageInvocationState') {
+        return [{ frameId: 0, documentId: 'doc-1', result: { state: 'absent' } }];
+      }
+      const args = details.args?.[0];
+      if (args?.mode === 'check') {
+        return [{ frameId: 0, documentId: 'doc-1', result: { status: 'ready', identity: null } }];
+      }
+      if (args?.isTakeoverReply === true) {
+        return [{ frameId: 0, documentId: 'doc-1', result: { status: 'sent', assistantToken: 'takeover-reply-turn-' + (++sentSeq), assistantCount: sentSeq } }];
+      }
+      if (phase === 'unclickable-1') {
+        return [{
+          frameId: 0,
+          documentId: 'doc-1',
+          result: {
+            status: 'blocked',
+            diagnosticCode: 'approval-unclickable',
+            surface: 'inline-card',
+            takeoverAssistantToken: unclickableToken,
+            takeoverLanguage: 'en',
+            evidenceFlags: ['approval-card', 'unclickable-routine'],
+            diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } },
+          },
+        }];
+      }
+      if (phase === 'same-card-dedup') {
+        assert.equal(args.lastTakeoverToken, unclickableToken, 'same-turn unclickable card keeps lastTakeoverToken before any normal send');
+        return [{
+          frameId: 0,
+          documentId: 'doc-1',
+          result: {
+            status: 'busy',
+            diagnosticCode: 'approval-required',
+            surface: 'inline-card',
+            evidenceFlags: ['approval-card', 'approval-unclickable-sent'],
+            diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } },
+          },
+        }];
+      }
+      if (phase === 'normal-send') {
+        return [{ frameId: 0, documentId: 'doc-1', result: { status: 'sent', assistantToken: 'normal-turn-' + (++sentSeq), assistantCount: sentSeq } }];
+      }
+      if (phase === 'unclickable-2-after-normal-sends') {
+        assert.equal(args.lastTakeoverToken, null, 'normal sends must clear stale lastTakeoverToken so identical routine card hashes cannot deadlock');
+        return [{
+          frameId: 0,
+          documentId: 'doc-1',
+          result: {
+            status: 'blocked',
+            diagnosticCode: 'approval-unclickable',
+            surface: 'inline-card',
+            takeoverAssistantToken: unclickableToken,
+            takeoverLanguage: 'en',
+            evidenceFlags: ['approval-card', 'unclickable-routine'],
+            diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0 } },
+          },
+        }];
+      }
+      return undefined;
+    },
+  });
+
+  // Also verify invisible/NBSP "Google Gemini" title is normalized in GET_STATE.
+  const stateBefore = await h.message({ type: 'GET_STATE' });
+  assert.equal(stateBefore.availableTargets[0].title, 'Gemini Agent');
+
+  const startRes = await h.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://gemini.google.com/u/6/agent',
+    config: {
+      prompt: 'Keep working',
+      intervalMinutes: 1,
+      startImmediately: false,
+      keepAwake: false,
+      autoAllow: true,
+      autoAllowPromptFallback: true,
+      autoAuthorizeTakeover: true,
+      fullAutoApproval: true,
+    },
+  });
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.job.title, 'Gemini Agent');
+
+  // #482 -> #483: unclickable triggers auto approval-prompt-replied and stores lastTakeoverToken.
+  await h.message({ type: 'SEND_NOW' });
+  assert.equal(h.state.session.job.lastTakeoverToken, unclickableToken);
+
+  // Before any normal send succeeds, repeating the same card deduplicates and preserves 'approval-unclickable-sent' in logs.
+  phase = 'same-card-dedup';
+  await h.message({ type: 'SEND_NOW' });
+  const dedupLog = (h.state.local.logs || []).findLast(entry => entry.diagnostic?.code === 'approval-required');
+  assert.ok(dedupLog, 'expected approval-required log entry');
+  assert.deepEqual(dedupLog.diagnostic.evidence, ['approval-card', 'approval-unclickable-sent']);
+
+  // #484-#492: confirmed normal sends advance the conversation and clear lastTakeoverToken.
+  phase = 'normal-send';
+  await h.message({ type: 'SEND_NOW' });
+  assert.equal(h.state.session.job.lastTakeoverToken, null);
+  assert.equal(h.state.session.job.sentCount, 1);
+
+  // #493: a new unclickable card with the exact same text hash recovers via approval-prompt-replied instead of deadlocking.
+  phase = 'unclickable-2-after-normal-sends';
+  await h.message({ type: 'SEND_NOW' });
+  assert.equal(h.state.session.job.lastTakeoverToken, unclickableToken);
+  const repliedLogs = (h.state.local.logs || []).filter(entry => entry.diagnostic?.code === 'approval-prompt-replied');
+  assert.equal(repliedLogs.length, 2, 'expected second approval-prompt-replied after normal send cleared stale token');
+});
+
+test('keepWarmAcquired persists active tabs in session storage across MV3 SW restarts and releases cleanly', async () => {
+  const sharedLocal = {};
+  const sharedSession = {};
+  const tabs = [
+    { id: 7, url: 'https://gemini.google.com/u/6/agent', title: 'Google Gemini', active: true, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+  ];
+  const h1 = await createBgHarness({
+    local: sharedLocal,
+    session: sharedSession,
+    tabs,
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: msg.active === true } : { ok: true }),
+  });
+  const start = await h1.message({
+    type: 'START',
+    tabId: 7,
+    targetUrl: 'https://gemini.google.com/u/6/agent',
+    config: { prompt: 'Keep warm SW test', intervalMinutes: 10, startImmediately: false, keepAwake: false },
+  });
+  assert.equal(start.ok, true);
+  await waitUntil(() => h1.state.session.activeKeepWarmTabs?.includes(7), 'tab 7 persisted in session activeKeepWarmTabs');
+  await h1.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h1.state.local.telemetryMeta.tabLifecycle.keepWarmAcquired, 1);
+  assert.equal(h1.state.local.telemetryMeta.tabLifecycle.keepWarmReleased, 0);
+
+  // Simulate MV3 Service Worker idle restart with the same storage state.
+  const h2 = await createBgHarness({
+    local: h1.state.local,
+    session: h1.state.session,
+    tabs,
+    onTabMessage: (_tabId, msg) => (msg?.type === 'AC_KEEP_WARM' ? { ok: true, keepWarm: msg.active === true } : { ok: true }),
+  });
+  h2.fireTabUpdated(7, { status: 'complete' });
+  await delay(40);
+  await h2.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h2.state.local.telemetryMeta.tabLifecycle.keepWarmAcquired, 1, 'SW restart must not double-count keepWarmAcquired');
+  assert.equal(h2.state.local.telemetryMeta.tabLifecycle.keepWarmReleased, 0);
+
+  // Pausing after SW restart must still send AC_KEEP_WARM(false) and increment keepWarmReleased.
+  await h2.message({ type: 'PAUSE' });
+  await waitUntil(
+    () => h2.state.tabMessages.some(m => m.tabId === 7 && m.msg?.type === 'AC_KEEP_WARM' && m.msg?.active === false),
+    'AC_KEEP_WARM false sent after SW restart',
+  );
+  await h2.message({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.equal(h2.state.local.telemetryMeta.tabLifecycle.keepWarmReleased, 1);
+  assert.deepEqual(h2.state.session.activeKeepWarmTabs, []);
+});
+
+test('onRemoved during cold SW startup before session hydration releases persisted tab without zombie entry', async () => {
+  // Boot a fresh SW instance whose session.get('activeKeepWarmTabs') resolves slowly so onRemoved fires before hydration.
+  const state = {
+    local: {
+      telemetryMeta: {
+        schema: 8,
+        swUptimeMs: 0,
+        swBootCount: 1,
+        swBootReason: 'startup',
+        tabLifecycle: { keepWarmAcquired: 1, keepWarmReleased: 0, discarded: 0, frozen: 0, memWarns: 0, memReloads: 0, memReloadSkipped: 0 },
+      },
+    },
+    session: { activeKeepWarmTabs: [42, 99] },
+    tabs: [
+      { id: 42, url: 'https://gemini.google.com/u/6/agent', title: 'Gemini Agent', active: true, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+      { id: 99, url: 'https://chatgpt.com/c/abc', title: 'ChatGPT', active: false, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+    ],
+    alarms: new Map(),
+  };
+  let releaseHydration;
+  const hydrationGate = new Promise(resolve => { releaseHydration = resolve; });
+  let hydrationRequested;
+  const hydrationRequestedPromise = new Promise(resolve => { hydrationRequested = resolve; });
+  const listeners = { onMessage: [], onAlarm: [], onRemoved: [], onUpdated: [], onChanged: [], onStartup: [], onInstalled: [], onCommand: [], onPermAdded: [], onPermRemoved: [] };
+  const makeArea = name => ({
+    async get(keys) {
+      if (name === 'session' && keys === 'activeKeepWarmTabs') {
+        hydrationRequested();
+        await hydrationGate;
+      }
+      if (keys === null || keys === undefined) return copy(state[name]);
+      const list = Array.isArray(keys) ? keys : typeof keys === 'string' ? [keys] : Object.keys(keys);
+      const out = {};
+      for (const k of list) {
+        if (Object.hasOwn(state[name], k)) out[k] = copy(state[name][k]);
+      }
+      return out;
+    },
+    async set(value) { Object.assign(state[name], copy(value)); },
+    async remove(key) { for (const k of Array.isArray(key) ? key : [key]) delete state[name][k]; },
+    async setAccessLevel() {},
+  });
+  globalThis.chrome = {
+    storage: { session: makeArea('session'), local: makeArea('local'), onChanged: { addListener: fn => listeners.onChanged.push(fn) } },
+    action: { async setBadgeText() {}, async setBadgeBackgroundColor() {}, async setTitle() {} },
+    alarms: { async get() { return null; }, async clear() {}, async create() {}, onAlarm: { addListener: fn => listeners.onAlarm.push(fn) } },
+    permissions: { async contains() { return true; }, onAdded: { addListener: fn => listeners.onPermAdded.push(fn) }, onRemoved: { addListener: fn => listeners.onPermRemoved.push(fn) } },
+    power: { requestKeepAwake() {}, releaseKeepAwake() {} },
+    windows: { async update(id) { return { id }; } },
+    tabs: {
+      async query() { return state.tabs.map(copy); },
+      async get(id) { return copy(state.tabs.find(t => t.id === id)); },
+      async update(id, upd) { return { id, ...upd }; },
+      async reload() {},
+      async sendMessage() { return { ok: true }; },
+      onRemoved: { addListener: fn => listeners.onRemoved.push(fn) },
+      onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
+    },
+    scripting: { async getRegisteredContentScripts() { return []; }, async registerContentScripts() {}, async unregisterContentScripts() {}, async executeScript() { return []; } },
+    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.4' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
+    commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
+  };
+  await import(`${bgUrl}?gap-cold-remove=${++bgSeq}`);
+  await hydrationRequestedPromise;
+
+  // Close tab 42 while hydrateActiveKeepWarmTabs() is still awaiting session.get('activeKeepWarmTabs').
+  state.tabs = state.tabs.filter(t => t.id !== 42);
+  for (const fn of listeners.onRemoved) fn(42);
+  releaseHydration();
+
+  await waitUntil(
+    () => Array.isArray(state.session.activeKeepWarmTabs) && !state.session.activeKeepWarmTabs.includes(42),
+    'dead tab 42 purged from session activeKeepWarmTabs',
+  );
+  await delay(30);
+  const sendMsg = (msg) => new Promise(resolve => listeners.onMessage[0](msg, { id: 'ext-gap-test', url: 'chrome-extension://ext-gap-test/popup.html' }, resolve));
+  await sendMsg({ type: 'GET_TELEMETRY_SUMMARY' });
+  assert.deepEqual(state.session.activeKeepWarmTabs, [99], 'live tab 99 preserved and dead tab 42 must not resurrect');
+  assert.equal(state.local.telemetryMeta.tabLifecycle.keepWarmReleased, 1, 'cold-SW onRemoved must increment keepWarmReleased exactly once');
+});
+
+test('popup formatDisplayTargetLabel strips invisible/NBSP characters from generic Google Gemini title', () => {
+  const popupSrc = readFile('popup.js');
+  const fbMatch = popupSrc.match(/function fallbackTargetLabel\([\s\S]*?\n\}/);
+  const fmtMatch = popupSrc.match(/function formatDisplayTargetLabel\([\s\S]*?\n\}/);
+  assert.ok(fbMatch && fmtMatch);
+  const fn = new Function('t', `${fbMatch[0]}\n${fmtMatch[0]}\nreturn formatDisplayTargetLabel;`)(s => s);
+  assert.equal(fn('https://gemini.google.com/u/6/agent', '\u200eGoogle\u00a0Gemini\u200b'), 'Gemini Agent');
+  assert.equal(fn('https://gemini.google.com/u/6/gem/g1', '\ufeffGemini'), 'Gemini Gem');
 });

@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.8.4] - 2026-12-29
+
+### Fixed
+- **Gemini Agent Approval-Deadlock & Diagnostic Flag Fixes (`adapter.js`, `background.js`):** Added `'approval-unclickable-sent'`, `'approval-handback'`, and `'approval-wait-unspecified'` to the `evidenceFlags` allowlist (preventing bare `['approval-card']` masking), cleared stale `job.lastTakeoverToken` after confirmed normal `sent` / `manual-sent` deliveries so repeated unclickable routine cards cannot collide forever with an earlier takeover token, and filtered `isGemini || isClaude` `recentAssistantTurns` against `lastUserTurn` while keeping all human-only holds (`CAPTCHA`, `2FA`, password, `OAuth`, payment, binding consent, other-account) strictly fail-closed.
+- **MV3 Cold-SW `keepWarm` Session Persistence (`background.js`):** Persisted `activeKeepWarmTabs` to `chrome.storage.session` (`ACTIVE_KEEP_WARM_TABS_KEY`) with race-free hydration and removal tombstones (`keepWarmHydrated`), fixing `keepWarmAcquired > 0` with `keepWarmReleased = 0` across Service Worker restarts.
+- **Gemini Title Normalization & Fallback `insertText` Chunk Ramp (`popup.js`, `background.js`, `adapter.js`):** Stripped zero-width/bidi/NBSP characters before mapping generic `"Google Gemini"` / `"Gemini"` labels on `/agent` and `/gem` routes (including persisted `availableTargets`/`job.title`), and added a Gemini-only fallback `insertText` ramp (`chunkSize * 2` up to `16000` chars when `!usedBatch` with zero slow/rejected/restart/diff chunks and `chunkElapsed < 150`).
+- **Async Federation MCP Handshake (`bridge/one-click-engine.mjs`):** Replaced `spawnSync` immediate-`stdin`-close inside `runOneClickSetupAndHeal` Step 6 with `verifyMcpToolsHandshakeAsync` (holds `stdin` open until JSON-RPC `id=2` arrives, 3 s drain grace, 15 s timeout, fail-closed on pause/non-zero/RPC error/duplicate or missing `id=2`/>8 MiB/timeout), eliminating `watchdog.heal_incomplete` (`failed=mcp`) timeouts during 4-upstream SSH federation `tools/list` (`~3.6–4.6 s`).
+- **Sanitized SSH Tunnel `stderr` Capture & Strict HTTP `400` Expired-Session Recovery (`bridge/upstream-mcp-federation.mjs`):** Switched `startTunnelSupervisor` to `stdio: ['ignore', 'ignore', 'pipe']`, preserving leading 4,096 chars per oversized line, redacting ANSI/OSC/control chars, key blocks, credentials, usernames, and paths to `<= 256` UTF-8 bytes in `lastError` (`/api/status` & `/ui`); and added strict one-shot re-init for `HTTP 400` expired-session replies (`-32000`/`-32001`/absent with explicit session-expired/not-found/invalid phrases only when `Mcp-Session-Id` was sent and `expectResponse`), fixing strict Streamable HTTP servers while failing closed on generic/stateless 400s. Zero new `bridge/*.mjs` files, `TOOLS.length === 26`, `requiresInstallerUpgrade: false`, `host_permissions` strictly `["https://chatgpt.com/*"]`, and seamless `v6.8.3 → v6.8.4` auto-update.
+
 ## [6.8.3] - 2026-12-27
 
 ### Added

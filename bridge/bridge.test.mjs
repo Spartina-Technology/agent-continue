@@ -3126,7 +3126,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.8.3-aaaaaaaaaaaa',
+    releaseId: '6.8.4-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3155,17 +3155,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.8.3-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.8.4-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.8.3');
-    assert.equal(extStatus.version, '6.8.3');
+    assert.equal(apiStatus.version, '6.8.4');
+    assert.equal(extStatus.version, '6.8.4');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.8.3');
+    assert.equal(extStatus.layers.L2_device.version, '6.8.4');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3215,7 +3215,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
 
     // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.8.3'));
+    assert.ok(uiHtml.includes('V6.8.4'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.8.3 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.8.4 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3765,7 +3765,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.8.3'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.8.4'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4072,7 +4072,7 @@ test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.8.3-test';
+    const releaseId = '6.8.4-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
@@ -4676,4 +4676,125 @@ test('Windows installer resolves unbound bridge-config.json defaults once at scr
   } finally {
     fs.rmSync(dir, {recursive: true, force: true});
   }
+});
+
+test('verifyMcpToolsHandshakeAsync keeps stdin open until tools/list replies and fails closed on errors/timeout/pause', async t => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const { fileURLToPath } = await import('node:url');
+  const { verifyMcpToolsHandshakeAsync } = await import('./one-click-engine.mjs');
+
+  const dataDir = makeTempDir('ac-mcp-hs-async-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dataDir, 'bridge-config.json'), JSON.stringify({ fullAccess: true }));
+  const mcpScriptPath = fileURLToPath(new URL('../native/desktop-commander/windows-full-mcp.mjs', import.meta.url));
+  const toolListPayload = (count) => JSON.stringify({
+    jsonrpc: '2.0',
+    id: 2,
+    result: { tools: Array.from({ length: count }, (_, i) => ({ name: `tool_${i}` })) },
+  });
+
+  // 1. Simulates windows-full-mcp.mjs drainTimer: fails with exit 1 if stdin closes before id=2 replies
+  const okRes = await verifyMcpToolsHandshakeAsync({
+    dataDir,
+    mcpScriptPath,
+    timeoutMs: 5000,
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      let stdinEndedBeforeReply = false;
+      let replied = false;
+      child.kill = () => { child.emit('close', 1); };
+      child.stdin.on('finish', () => {
+        if (!replied) {
+          stdinEndedBeforeReply = true;
+          child.stdout.end();
+          child.emit('close', 1);
+        } else {
+          child.stdout.end();
+          child.emit('close', 0);
+        }
+      });
+      child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-11-25' } }) + '\n');
+      setTimeout(() => {
+        if (stdinEndedBeforeReply) return;
+        replied = true;
+        child.stdout.write(toolListPayload(26) + '\n');
+      }, 60);
+      return child;
+    },
+  });
+  assert.equal(okRes.ok, true, okRes.detail);
+  assert.equal(okRes.tools, 26);
+
+  // 2. Non-zero exit even after emitting 26 tools must fail closed
+  const nonZeroRes = await verifyMcpToolsHandshakeAsync({
+    dataDir,
+    mcpScriptPath,
+    timeoutMs: 5000,
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => { child.emit('close', 1); };
+      child.stdin.on('finish', () => { child.stdout.end(); child.emit('close', 1); });
+      setImmediate(() => { child.stdout.write(toolListPayload(26) + '\n'); });
+      return child;
+    },
+  });
+  assert.equal(nonZeroRes.ok, false);
+
+  // 3. JSON-RPC error on id=2 must fail closed
+  const rpcErrRes = await verifyMcpToolsHandshakeAsync({
+    dataDir,
+    mcpScriptPath,
+    timeoutMs: 5000,
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => { child.emit('close', 1); };
+      child.stdin.on('finish', () => { child.stdout.end(); child.emit('close', 0); });
+      setImmediate(() => {
+        child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'boom' } }) + '\n');
+      });
+      return child;
+    },
+  });
+  assert.equal(rpcErrRes.ok, false);
+  assert.match(rpcErrRes.detail, /jsonrpc_error/);
+
+  // 4. Timeout kills child and fails closed
+  let killed = false;
+  const timeoutRes = await verifyMcpToolsHandshakeAsync({
+    dataDir,
+    mcpScriptPath,
+    timeoutMs: 1000,
+    spawn: () => {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = () => { killed = true; child.stdout.end(); child.emit('close', null); };
+      return child;
+    },
+  });
+  assert.equal(killed, true);
+  assert.equal(timeoutRes.ok, false);
+  assert.match(timeoutRes.detail, /timed out/i);
+
+  // 5. Kill Switch paused fails closed without spawning
+  fs.writeFileSync(path.join(dataDir, 'bridge-policy.json'), JSON.stringify({ paused: true }));
+  let spawnedWhilePaused = false;
+  const pausedRes = await verifyMcpToolsHandshakeAsync({
+    dataDir,
+    mcpScriptPath,
+    spawn: () => { spawnedWhilePaused = true; throw new Error('must not spawn'); },
+  });
+  assert.equal(spawnedWhilePaused, false);
+  assert.equal(pausedRes.ok, false);
 });

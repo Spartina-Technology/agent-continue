@@ -38,7 +38,7 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.3' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.4' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const SSH_TUNNEL_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const SSH_HOST_RE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -47,6 +47,129 @@ const MAX_SSH_TUNNELS = 8;
 const MAX_SSH_FORWARDS = 16;
 const TUNNEL_EXTERNAL_POLL_MS = 30_000;
 const TUNNEL_HEALTHY_RESET_MS = 60_000;
+const MAX_SSH_STDERR_BYTES = 256;
+const MAX_SSH_STDERR_TAIL_CHARS = 4096;
+const MAX_HTTP_ERROR_BODY_BYTES = 8192;
+const SESSION_EXPIRED_400_RE = /\b(?:session\s+not\s+found|no\s+valid\s+session\s+id|invalid\s+session(?:\s+id)?|session\s+(?:has\s+)?expired|unknown\s+session(?:\s+id)?)\b/i;
+const SESSION_EXPIRED_400_TEXT_RE = /^(?:bad request:\s*)?(?:session\s+not\s+found|no\s+valid\s+session\s+id(?:\s+provided)?|invalid\s+session(?:\s+id)?|session\s+(?:has\s+)?expired|unknown\s+session(?:\s+id)?)\.?$/i;
+
+function truncateUtf8Bytes(text, maxBytes = MAX_SSH_STDERR_BYTES) {
+  const s = String(text ?? '');
+  if (maxBytes <= 0 || !s) return '';
+  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+  let bytes = 0;
+  let out = '';
+  for (const ch of s) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
+function redactCredentialPatterns(text) {
+  return String(text ?? '')
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/gi, '[REDACTED]')
+    .replace(/\b(?:authorization\s*:\s*)?bearer\s+\S+/gi, '[REDACTED]')
+    .replace(/\b(token|password|passphrase|secret|api[_-]?key)(\s*[:=]\s*)\S+/gi, '$1$2[REDACTED]');
+}
+
+export function sanitizeSshStderrLine(raw, { maxBytes = MAX_SSH_STDERR_BYTES } = {}) {
+  if (raw === null || raw === undefined) return '';
+  const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
+  if (!text) return '';
+  const noAnsi = text
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ');
+  const lines = noAnsi.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return '';
+  let line = redactCredentialPatterns(lines[lines.length - 1])
+    .replace(/(^|\s)-l\s+\S+/g, '$1-l [USER]')
+    .replace(/\b[A-Za-z0-9._-]+@([A-Za-z0-9._-]+)/g, '[USER]@$1')
+    .replace(/\\\\[^\s"'<>|,;)]+/g, '[PATH]')
+    .replace(/\b[A-Za-z]:[\\/][^\s"'<>|,;)]*/g, '[PATH]')
+    .replace(/(^|[\s"'=(:,])\/(?:Users|home|root|etc|var|tmp|opt|mnt|private|proc|sys)\/[^\s"'<>|,;)]+/gi, '$1[PATH]')
+    .replace(/(^|[\s"'=(:,])~\/[^\s"'<>|,;)]+/g, '$1[PATH]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const sanitized = sanitizeAuditString(line, maxBytes);
+  return truncateUtf8Bytes(sanitized, maxBytes);
+}
+
+function isSessionExpiredHttp400(rawText) {
+  if (typeof rawText !== 'string') return false;
+  const trimmed = rawText.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isPlainObject(parsed) && isPlainObject(parsed.error)) {
+        const code = parsed.error.code;
+        const msg = parsed.error.message;
+        const codeOk = code === undefined || code === -32000 || code === -32001;
+        return codeOk && typeof msg === 'string' && SESSION_EXPIRED_400_RE.test(msg);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  return trimmed.length <= 256 && SESSION_EXPIRED_400_TEXT_RE.test(trimmed);
+}
+
+async function readBoundedErrorText(res, maxBytes = MAX_HTTP_ERROR_BODY_BYTES) {
+  try {
+    if (res?.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (total < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+          const remaining = maxBytes - total;
+          if (buf.byteLength > remaining) {
+            chunks.push(buf.subarray(0, remaining));
+            total += remaining;
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          chunks.push(buf);
+          total += buf.byteLength;
+        }
+      } finally {
+        try { reader.releaseLock?.(); } catch { /* ignore */ }
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    }
+    if (typeof res?.text === 'function') {
+      return (await res.text()).slice(0, maxBytes);
+    }
+  } catch { /* ignore */ }
+  return '';
+}
+
+function extractSanitizedHttpErrorDetail(rawText, secretToken) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return '';
+  const trimmed = rawText.trim();
+  let message = '';
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isPlainObject(parsed) && isPlainObject(parsed.error) && typeof parsed.error.message === 'string') {
+        message = parsed.error.message;
+      }
+    } catch { /* fallback below */ }
+  }
+  if (!message && trimmed.length <= 256 && !trimmed.startsWith('<')) {
+    message = trimmed;
+  }
+  return message ? sanitizeAuditString(redactCredentialPatterns(redactSecret(message, secretToken)), 120) : '';
+}
 
 function resolveDefaultSshExe() {
   if (process.platform === 'win32') {
@@ -1030,7 +1153,7 @@ export function createUpstreamMcpFederation({
     tState.restartAttempts = Math.min(tState.restartAttempts + 1, 8);
     tState.state = 'backing_off';
     tState.nextRetryAt = now() + delayMs;
-    tState.lastError = sanitizeAuditString(reason || 'tunnel_exited', 120);
+    tState.lastError = truncateUtf8Bytes(sanitizeAuditString(reason || 'tunnel_exited', MAX_SSH_STDERR_BYTES), MAX_SSH_STDERR_BYTES);
     eventLog?.record?.({
       level: tState.restartAttempts === 1 ? 'warn' : 'info',
       category: 'mcp',
@@ -1086,7 +1209,7 @@ export function createUpstreamMcpFederation({
       const args = buildSshTunnelArgs(tState.config);
       let child;
       try {
-        child = spawnImpl(resolvedSshExe, args, { stdio: 'ignore', windowsHide: true });
+        child = spawnImpl(resolvedSshExe, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
       } catch (err) {
         tState.inFlightStart = false;
         scheduleTunnelRetry(tState, err?.code || err?.message || 'spawn_failed');
@@ -1098,8 +1221,58 @@ export function createUpstreamMcpFederation({
       tState.state = 'starting';
       tState.nextRetryAt = 0;
 
-      const onFinished = (reason) => {
+      let stderrTail = '';
+      let stderrTailOverflow = false;
+      let lastStderrLine = '';
+      let stderrEnded = !child?.stderr || typeof child.stderr.on !== 'function';
+      let finalized = false;
+      let finishTimer = null;
+      let pendingReason = '';
+
+      const appendStderr = chunk => {
+        if (tState.child !== child || finalized) return;
+        const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk ?? '');
+        if (!text) return;
+        const lines = text.split(/\r?\n/);
+        if (lines.length === 1) {
+          // Keep the leading prefix of oversized single lines so secret headers (e.g. token=, BEGIN KEY) are never dropped.
+          if (!stderrTailOverflow) {
+            const remaining = MAX_SSH_STDERR_TAIL_CHARS - stderrTail.length;
+            if (remaining > 0) {
+              stderrTail += lines[0].slice(0, remaining);
+              if (lines[0].length > remaining) stderrTailOverflow = true;
+            } else {
+              stderrTailOverflow = true;
+            }
+          }
+          return;
+        }
+        const firstLine = stderrTailOverflow
+          ? stderrTail
+          : `${stderrTail}${lines[0]}`.slice(0, MAX_SSH_STDERR_TAIL_CHARS);
+        const firstTrimmed = firstLine.trim();
+        if (firstTrimmed) lastStderrLine = firstTrimmed;
+        for (let i = 1; i < lines.length - 1; i++) {
+          const midTrimmed = lines[i].slice(0, MAX_SSH_STDERR_TAIL_CHARS).trim();
+          if (midTrimmed) lastStderrLine = midTrimmed;
+        }
+        const lastRaw = lines[lines.length - 1];
+        stderrTail = lastRaw.slice(0, MAX_SSH_STDERR_TAIL_CHARS);
+        stderrTailOverflow = lastRaw.length > MAX_SSH_STDERR_TAIL_CHARS;
+      };
+
+      const finalize = reason => {
+        if (finalized) return;
+        finalized = true;
+        if (finishTimer) { clearTimeout(finishTimer); finishTimer = null; }
         if (tState.child !== child) return;
+        const trailing = stderrTail.trim();
+        if (trailing) lastStderrLine = trailing;
+        const sanitizedStderr = sanitizeSshStderrLine(lastStderrLine, { maxBytes: MAX_SSH_STDERR_BYTES });
+        const baseReason = sanitizeAuditString(reason || 'tunnel_exited', 64) || 'tunnel_exited';
+        const combinedReason = sanitizedStderr
+          ? truncateUtf8Bytes(`${baseReason}: ${sanitizedStderr}`, MAX_SSH_STDERR_BYTES)
+          : truncateUtf8Bytes(baseReason, MAX_SSH_STDERR_BYTES);
         const livedMs = Math.max(0, now() - tState.startedAt);
         tState.child = null;
         tState.pid = null;
@@ -1111,11 +1284,40 @@ export function createUpstreamMcpFederation({
         if (livedMs >= TUNNEL_HEALTHY_RESET_MS) {
           tState.restartAttempts = 0;
         }
-        scheduleTunnelRetry(tState, reason);
+        scheduleTunnelRetry(tState, combinedReason);
       };
 
-      child?.once?.('error', err => onFinished(err?.code || err?.message || 'ssh_error'));
+      const onFinished = (reason, { fromClose = false } = {}) => {
+        if (finalized || tState.child !== child) return;
+        if (!pendingReason) pendingReason = reason;
+        if (tState.stopping || !tunnelsStarted || fromClose || stderrEnded) {
+          finalize(pendingReason);
+          return;
+        }
+        if (!finishTimer) {
+          finishTimer = setTimeout(() => {
+            finishTimer = null;
+            finalize(pendingReason);
+          }, 100);
+          finishTimer.unref?.();
+        }
+      };
+
+      if (!stderrEnded) {
+        child.stderr.on('data', appendStderr);
+        child.stderr.once?.('end', () => {
+          stderrEnded = true;
+          if (pendingReason) finalize(pendingReason);
+        });
+        child.stderr.once?.('error', () => {
+          stderrEnded = true;
+          if (pendingReason) finalize(pendingReason);
+        });
+      }
+
+      child?.once?.('error', err => onFinished(err?.code || err?.message || 'ssh_error', { fromClose: true }));
       child?.once?.('exit', (code, signal) => onFinished(signal ? `signal_${signal}` : `exit_${code ?? 'unknown'}`));
+      child?.once?.('close', (code, signal) => onFinished(signal ? `signal_${signal}` : `exit_${code ?? 'unknown'}`, { fromClose: true }));
 
       eventLog?.record?.({
         level: 'info',
@@ -1631,6 +1833,20 @@ export function createUpstreamMcpFederation({
     // Stateless services have no expired session. Replaying their 404 may duplicate work.
     if (res.status === 404 && headers['Mcp-Session-Id'] && expectResponse) {
       return { status: 404, sessionExpired: true, reply: null };
+    }
+    if (res.status === 400) {
+      const errText = await readBoundedErrorText(res, MAX_HTTP_ERROR_BODY_BYTES);
+      // Strict MCP servers (e.g. TypeScript SDK / FastMCP) return HTTP 400 with
+      // JSON-RPC code -32000 "Session not found" instead of 404 when a session expires.
+      // Only treat explicit session-rejected responses as recoverable when we sent a session ID.
+      if (headers['Mcp-Session-Id'] && expectResponse && isSessionExpiredHttp400(errText)) {
+        return { status: 400, sessionExpired: true, reply: null };
+      }
+      const detail = extractSanitizedHttpErrorDetail(errText, token);
+      throw createFedError(
+        'upstream_http_400',
+        detail ? `Upstream returned HTTP 400: ${detail}` : 'Upstream returned HTTP 400.',
+      );
     }
     if (!res.ok) {
       throw createFedError(`upstream_http_${res.status}`, `Upstream returned HTTP ${res.status}.`);

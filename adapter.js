@@ -2696,7 +2696,7 @@ export async function pageAction(args) {
       // Old assistant text can describe verification that the user already completed.
       if (handback && !detectAuthOrLoginBlock(bootStyleCache) && !hasLiveHandbackChallenge(bootStyleCache)) {
         metrics.observations.busy = true;
-        return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface: 'page', optionKind: handback.optionKind });
+        return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface: 'page', optionKind: handback.optionKind, evidenceFlags: ['approval-card', 'approval-handback'] });
       }
     }
     if (isGemini && visibleEditorsCount === 0 && document.querySelector?.('[data-testid="vega-monothread-onboarding"]')) {
@@ -3293,8 +3293,9 @@ export async function pageAction(args) {
       // so benign Radix popovers/side drawers never stall sending under autoAllow.
     }
 
+    const lastUserTurn = lastMessageNode('user', { styleCache, isInOverlay });
     const rawAssistantTurns = isGemini || isClaude
-      ? messageNodes('assistant', { styleCache, isInOverlay })
+      ? messageNodes('assistant', { styleCache, isInOverlay }).filter(el => !lastUserTurn || !isNodeStrictlyBefore(el, lastUserTurn))
       : document.querySelectorAll('article.message-row:not(.self), [data-message-author-role="assistant"], [data-chatgpt-search-unit-key$=":assistant"][data-chatgpt-search-message-ids]');
     const recentAssistantTurns = isGemini || isClaude ? rawAssistantTurns.slice(-2) : [];
     if (!isGemini && !isClaude) {
@@ -3305,7 +3306,6 @@ export async function pageAction(args) {
         }
       }
     }
-    const lastUserTurn = lastMessageNode('user', { styleCache, isInOverlay });
     const latestAssistantTurn = recentAssistantTurns.at(-1) || null;
     const pageRoots = [...recentAssistantTurns];
     const standaloneRoots = [];
@@ -3581,7 +3581,7 @@ export async function pageAction(args) {
       : container?.matches?.('article, [data-message-author-role], model-response, agent-model-response, agent-response, remy-confirmation-card, remy-confirmation-card-v2, [class*="remy-confirmation-card" i], gem-banner, [data-test-id*="tool-approval" i], [data-test-id*="confirmation" i], [data-is-streaming], .font-claude-response, .font-claude-message') ? 'assistant-turn' : 'inline-card';
     metrics.observations.busy = true;
     return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', {
-      surface, ...approvalCount(details), evidenceFlags: reason ? ['approval-card', reason] : ['approval-card'],
+      surface, ...approvalCount(details), evidenceFlags: ['approval-card', reason || 'approval-wait-unspecified'],
     });
   };
   const detectLang = text => (/[\u4e00-\u9fff\u3400-\u4dbf]/u.test(String(text ?? '')) ? 'zh_CN'
@@ -5020,6 +5020,13 @@ export async function pageAction(args) {
             && !metrics.counters.chunkDifferences && chunkElapsed < 200
             && chunkSize >= 12000 && chunkSize < 32000) {
           chunkSize = Math.min(32000, chunkSize + 12000);
+        } else if (isGemini && !usedBatch && !metrics.counters.slowChunks
+            && !metrics.counters.rejectedChunks && !metrics.counters.chunkRestarts
+            && !metrics.counters.chunkDifferences && chunkElapsed < 150
+            && chunk.length >= Math.floor(chunkSize * 0.5)
+            && chunkSize >= 1000 && chunkSize < 16000) {
+          // Healthy Gemini fallback insertText writes ramp above 1k to avoid O(N^2) serializations on 64k-100k prompts.
+          chunkSize = Math.min(16000, chunkSize * 2);
         }
         // Probe once after an isolated stall, never after rejection or a rewrite.
         const isolatedStall = prevSlowRate > 0 && chunkSize === 250 && metrics.counters.slowChunks === 1;

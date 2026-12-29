@@ -1661,8 +1661,52 @@ const activityEvents = [];
 let incidentStatsDraining = false;
 let incidentStatsStorageWrite = Promise.resolve();
 const incidentStatsEvents = [];
+const ACTIVE_KEEP_WARM_TABS_KEY = 'activeKeepWarmTabs';
 const activeKeepWarmTabs = new Set();
 const desiredKeepWarmTabs = new Set();
+let keepWarmHydrated = false;
+let preHydrationKeepWarmDirty = false;
+let preHydrationKeepWarmCleared = false;
+const preHydrationKeepWarmRemoved = new Set();
+const preHydrationKeepWarmPersisted = new Set();
+function persistActiveKeepWarmTabs() {
+  if (!keepWarmHydrated) {
+    preHydrationKeepWarmDirty = true;
+    return;
+  }
+  try {
+    chrome.storage?.session?.set?.({ [ACTIVE_KEEP_WARM_TABS_KEY]: [...activeKeepWarmTabs] })?.catch?.(() => undefined);
+  } catch {}
+}
+async function hydrateActiveKeepWarmTabs() {
+  let hadTombstoned = false;
+  try {
+    const res = await chrome.storage?.session?.get?.(ACTIVE_KEEP_WARM_TABS_KEY);
+    const list = res?.[ACTIVE_KEEP_WARM_TABS_KEY];
+    if (Array.isArray(list) && !preHydrationKeepWarmCleared) {
+      // Merge persisted IDs without clearing live pre-hydration adds or resurrecting tombstoned removals.
+      for (const id of list) {
+        if (!Number.isInteger(id)) continue;
+        if (preHydrationKeepWarmRemoved.has(id)) {
+          preHydrationKeepWarmPersisted.add(id);
+          hadTombstoned = true;
+          continue;
+        }
+        if (!activeKeepWarmTabs.has(id) && activeKeepWarmTabs.size < 64) {
+          activeKeepWarmTabs.add(id);
+        }
+      }
+    }
+  } catch {}
+  finally {
+    keepWarmHydrated = true;
+    preHydrationKeepWarmRemoved.clear();
+    if (preHydrationKeepWarmDirty || hadTombstoned) {
+      preHydrationKeepWarmDirty = false;
+      if (!preHydrationKeepWarmCleared) persistActiveKeepWarmTabs();
+    }
+  }
+}
 const autoDiscardProtectAt = new Map();
 const AUTO_DISCARD_PROTECT_COOLDOWN_MS = 10_000;
 const pendingDiscardWakeTabIds = new Map();
@@ -1786,6 +1830,17 @@ function defaultTargetTitle(url) {
   }
   if (kind === 'claude') return 'Claude';
   return 'ChatGPT';
+}
+function formatTargetTitle(url, title) {
+  const raw = typeof title === 'string'
+    ? title.replace(/[\u200b-\u200f\u202a-\u202e\ufeff]/g, '').replace(/\s+/g, ' ').trim()
+    : '';
+  const fallback = defaultTargetTitle(url);
+  if (!raw) return fallback;
+  if (/^(?:google\s+)?gemini$/i.test(raw) && ['Gemini Agent', 'Gemini Gem', 'Gemini Chat'].includes(fallback)) {
+    return fallback;
+  }
+  return raw;
 }
 const OPTIONAL_CONTENT_SCRIPT_ID = 'ac-optional-sites';
 let optionalScriptSyncQueue = Promise.resolve();
@@ -2566,7 +2621,7 @@ function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
   const surfaces = ['modal', 'inline-card', 'assistant-turn', 'page', 'composer'];
   const optionKinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other'];
-  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine'];
+  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified'];
   const requestTypes = ['none', 'tool-approval', 'takeover-handover', 'alternative-choice', 'fallback-tool', 'continue-investigation', 'continue-dev', 'test-fix-retry', 'release-decision', 'account-mismatch', 'ambiguous-decision', 'oauth-or-login', 'captcha-or-2fa'];
   const policyOutcomes = ['none', 'matched-click', 'blocked-policy-disabled', 'blocked-release-bundled', 'blocked-other-account', 'blocked-safety-guard', 'blocked-ambiguous', 'blocked-no-rule-match', 'still-blocked'];
   const detail = diagnostic && codes.includes(diagnostic.code)
@@ -3705,7 +3760,10 @@ function syncTabKeepWarm(tabId, active) {
               recordMemoryEvent('keepwarm-acquired', tabId, 'acquire');
             }
             activeKeepWarmTabs.add(tabId);
+            preHydrationKeepWarmRemoved.delete(tabId);
+            preHydrationKeepWarmPersisted.delete(tabId);
             while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
+            persistActiveKeepWarmTabs();
           }
         }, () => undefined);
     } catch {}
@@ -3713,6 +3771,7 @@ function syncTabKeepWarm(tabId, active) {
   }
   desiredKeepWarmTabs.delete(tabId);
   if (!activeKeepWarmTabs.delete(tabId)) return;
+  persistActiveKeepWarmTabs();
   {
     const meta = ensureTelemetryMetaBuckets();
     meta.tabLifecycle.keepWarmReleased = (meta.tabLifecycle.keepWarmReleased || 0) + 1;
@@ -4664,7 +4723,7 @@ async function availableTargets() {
     const valid = tabs.filter(tab => validateTarget(tab.url));
     const allowed = [];
     for (const tab of valid) {
-      if (await hasOptionalSitePermissionForUrl(tab.url)) allowed.push({ id: tab.id, title: tab.title || defaultTargetTitle(tab.url), url: tab.url });
+      if (await hasOptionalSitePermissionForUrl(tab.url)) allowed.push({ id: tab.id, title: formatTargetTitle(tab.url, tab.title), url: tab.url });
     }
     return allowed;
   }
@@ -4861,7 +4920,7 @@ async function start(configInput, version, tabId, expectedUrl, options = {}) {
           : result.diagnosticCode === 'hold-human-only'
             ? makeAgentStatus({ state: 'waiting-human', requestType: DECISION_REQUEST_TYPES.includes(result.requestType) ? result.requestType : 'ambiguous-decision', policyOutcome: 'blocked-safety-guard', decisionFingerprint: result.decisionFingerprint || null }, null, now)
             : makeAgentStatus({ state: result.status === 'busy' ? 'working' : 'idle', requestType: 'none', policyOutcome: 'none' }, null, now);
-    const job = { ...config, id: token(), runId: token(), createdAt: now, enabled: true, tabId: latestTab.id, url: normalizeUrl(latestTab.url), title: latestTab.title || defaultTargetTitle(latestTab.url), targetIdentity: result.identity, sentCount: 0, unknownCount: 0, consecutiveErrorCount: 0, queueIndex: 0, unknownRecoveryVersion: UNKNOWN_RECOVERY_VERSION, nextAt, lastRunAt: null, runDeadline: null, phase: 'idle', awaitingReply: false, assistantToken: null, assistantCount: 0, pendingRecovery: undefined, lastRecoveredDecision: undefined, agentStatus: initialAgentStatus, needsAttention, statusText, ...protection };
+    const job = { ...config, id: token(), runId: token(), createdAt: now, enabled: true, tabId: latestTab.id, url: normalizeUrl(latestTab.url), title: formatTargetTitle(latestTab.url, latestTab.title), targetIdentity: result.identity, sentCount: 0, unknownCount: 0, consecutiveErrorCount: 0, queueIndex: 0, unknownRecoveryVersion: UNKNOWN_RECOVERY_VERSION, nextAt, lastRunAt: null, runDeadline: null, phase: 'idle', awaitingReply: false, assistantToken: null, assistantCount: 0, pendingRecovery: undefined, lastRecoveredDecision: undefined, agentStatus: initialAgentStatus, needsAttention, statusText, ...protection };
     const latestTasksAfterPause = await getTasks();
     const upserted = upsertParallelTask(latestTasksAfterPause, job, { replaceAll: !parallel, maxTasks: MAX_PARALLEL_TASKS });
     if (!upserted.ok) {
@@ -4916,9 +4975,12 @@ async function start(configInput, version, tabId, expectedUrl, options = {}) {
     unboundTabRetries.delete(job.id);
     chunkFailureStreaks.delete(job.id);
     if (awaitingApproval && !immediateApprovalHandoff) {
-      const preflightEvidence = Array.isArray(result.evidenceFlags)
+      const filteredPreflight = Array.isArray(result.evidenceFlags)
         ? (autoHandleEnabled ? result.evidenceFlags.filter(flag => flag !== 'auto-allow-off') : result.evidenceFlags)
         : undefined;
+      const preflightEvidence = filteredPreflight?.length === 1 && filteredPreflight[0] === 'approval-card'
+        ? ['approval-card', 'approval-wait-unspecified']
+        : filteredPreflight;
       await recordActivityEvent('busy', t('目标页面请求权限确认；请在页面中决定。'),
         jobLogContext(job, null, {
           code: 'approval-required', trigger: 'user',
@@ -5742,6 +5804,9 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       else job.manualSentCount = (job.manualSentCount || 0) + 1;
       job.promptDelivery = null;
       job.consecutiveTakeoverReplies = 0;
+      // Clear stale takeover dedup once a confirmed normal send advances the conversation,
+      // preventing identical routine prompt hashes/testids later from deadlocking forever.
+      job.lastTakeoverToken = null;
       if (job.mode !== 'repeat') job.queueIndex += 1;
       // Count the confirmed delivery even when this round immediately pauses.
       await recordActivityEvent(result.status, result.status === 'manual-sent' ? t('已确认手动提交本轮提示词；停止重复填写，按原间隔继续。') : t('已在目标会话确认新消息。'),
@@ -6113,8 +6178,11 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
             } else {
               const newlyAcquired = !activeKeepWarmTabs.has(wakePingTabId);
               activeKeepWarmTabs.add(wakePingTabId);
+              preHydrationKeepWarmRemoved.delete(wakePingTabId);
+              preHydrationKeepWarmPersisted.delete(wakePingTabId);
               while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
               if (newlyAcquired) {
+                persistActiveKeepWarmTabs();
                 ensureTelemetryMetaBuckets();
                 telemetryMeta.tabLifecycle.keepWarmAcquired = (telemetryMeta.tabLifecycle.keepWarmAcquired || 0) + 1;
                 recordMemoryEvent('keepwarm-acquired', wakePingTabId, 'acquire');
@@ -6161,8 +6229,11 @@ async function executeActiveSendLifecycle(initialSnapshot, version, delivery, tr
             while (desiredKeepWarmTabs.size > 64) desiredKeepWarmTabs.delete(desiredKeepWarmTabs.values().next().value);
             const newlyAcquired = !activeKeepWarmTabs.has(resolved.tab.id);
             activeKeepWarmTabs.add(resolved.tab.id);
+            preHydrationKeepWarmRemoved.delete(resolved.tab.id);
+            preHydrationKeepWarmPersisted.delete(resolved.tab.id);
             while (activeKeepWarmTabs.size > 64) activeKeepWarmTabs.delete(activeKeepWarmTabs.values().next().value);
             if (newlyAcquired) {
+              persistActiveKeepWarmTabs();
               ensureTelemetryMetaBuckets();
               telemetryMeta.tabLifecycle.keepWarmAcquired = (telemetryMeta.tabLifecycle.keepWarmAcquired || 0) + 1;
               recordMemoryEvent('keepwarm-acquired', resolved.tab.id, 'acquire');
@@ -6615,6 +6686,7 @@ async function initialize() {
   await initializeLanguage();
   await initializeDraftVersion();
   await hydrateTelemetryAndPolicy(swBootReason);
+  await hydrateActiveKeepWarmTabs();
   try { await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }); } catch { /* Old browser. */ }
   try { draftClearFailed = (await chrome.storage.local.get(DRAFT_CLEAR_MARKER))[DRAFT_CLEAR_MARKER] === true; }
   catch { draftClearFailed = true; }
@@ -8466,6 +8538,11 @@ async function dispatch(message, sender, version, taskIntent = null) {
         for (const id of [...activeKeepWarmTabs]) syncTabKeepWarm(id, false);
         activeKeepWarmTabs.clear();
         desiredKeepWarmTabs.clear();
+        preHydrationKeepWarmCleared = true;
+        preHydrationKeepWarmDirty = false;
+        preHydrationKeepWarmRemoved.clear();
+        preHydrationKeepWarmPersisted.clear();
+        persistActiveKeepWarmTabs();
         autoDiscardProtectAt.clear();
         pendingDiscardWakeTabIds.clear();
         orphanWakeAttempts.clear();
@@ -8475,7 +8552,7 @@ async function dispatch(message, sender, version, taskIntent = null) {
         /* @cws-device-start */
         nativeBridgeDiagnosticTimes.clear();
         /* @cws-device-end */
-        await chrome.storage?.session?.remove?.([VERIFIED_TOP_DOCS_KEY, BROWSER_RESTORED_IDS_KEY, 'browserRestoredLoggedJobId']).catch(() => undefined);
+        await chrome.storage?.session?.remove?.([VERIFIED_TOP_DOCS_KEY, BROWSER_RESTORED_IDS_KEY, 'browserRestoredLoggedJobId', ACTIVE_KEEP_WARM_TABS_KEY]).catch(() => undefined);
         clearing = clearDeliveryDiagnostics();
         activityClearing = clearActivityLog();
         await clearTelemetryData({ clearPolicy: true });
@@ -8664,12 +8741,16 @@ chrome.alarms.onAlarm.addListener(alarm => {
 chrome.tabs.onRemoved.addListener(tabId => {
   clearVerifiedTopDocument(tabId);
   lastDialogPingAt.delete(tabId);
-  const wasActive = activeKeepWarmTabs.delete(tabId);
+  const wasHydrated = keepWarmHydrated;
+  let wasActive = activeKeepWarmTabs.delete(tabId);
   desiredKeepWarmTabs.delete(tabId);
   if (wasActive) {
+    persistActiveKeepWarmTabs();
     ensureTelemetryMetaBuckets();
     telemetryMeta.tabLifecycle.keepWarmReleased = (telemetryMeta.tabLifecycle.keepWarmReleased || 0) + 1;
     recordMemoryEvent('keepwarm-released', tabId, 'release');
+  } else if (!wasHydrated) {
+    preHydrationKeepWarmRemoved.add(tabId);
   }
   autoDiscardProtectAt.delete(tabId);
   pendingDiscardWakeTabIds.delete(tabId);
@@ -8677,6 +8758,13 @@ chrome.tabs.onRemoved.addListener(tabId => {
   clearSpaRebindTimer(tabId);
   clearTabMemoryTracking(tabId);
   ensureInitialized().then(async () => {
+    if (!wasActive && !wasHydrated && preHydrationKeepWarmPersisted.delete(tabId)) {
+      wasActive = true;
+      persistActiveKeepWarmTabs();
+      ensureTelemetryMetaBuckets();
+      telemetryMeta.tabLifecycle.keepWarmReleased = (telemetryMeta.tabLifecycle.keepWarmReleased || 0) + 1;
+      recordMemoryEvent('keepwarm-released', tabId, 'release');
+    }
     let shouldForceFlush = wasActive && activeKeepWarmTabs.size === 0;
     await transact(async () => {
       const tasks = await getTasks();

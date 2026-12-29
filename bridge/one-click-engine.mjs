@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { detectAvailableTransports } from './tunnel-supervisor.mjs';
@@ -2176,47 +2176,56 @@ export async function checkSetupControlPlane(health, fetchImpl = globalThis.fetc
   return health;
 }
 
-export function verifyMcpToolsHandshake(options = {}) {
-  const dataDir = options.dataDir;
-  // Listing tools can succeed while execution is paused. Re-read after the child exits.
-  const held = () => dataDir && createSecurityGuard({
-    policyFilePath: path.join(dataDir, 'bridge-policy.json'),
-  }).isPaused();
-  const unavailable = { ok:false, tools:0, detail:'Bridge paused or local policy unreadable.' };
-  if (held()) return unavailable;
-  const mcpScript = options.mcpScriptPath || defaultWindowsMcpScriptPath(dataDir);
-  const runSpawnSync = options.spawnSync ?? spawnSync;
-  if (!fs.existsSync(mcpScript)) {
-    return { ok: false, tools: 0, detail: 'windows-full-mcp.mjs not found.' };
-  }
-  const input = [
-    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'one-click-doctor', version: '6.8.3' } } }),
+const MCP_HANDSHAKE_TIMEOUT_MS = 15000;
+const MCP_HANDSHAKE_MAX_STDOUT_BYTES = 8 * 1024 * 1024;
+const MCP_HANDSHAKE_DRAIN_GRACE_MS = 3000;
+
+function buildMcpHandshakeInput() {
+  return [
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'one-click-doctor', version: '6.8.4' } } }),
     JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
     JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
   ].join('\n') + '\n';
+}
 
-  const r = runSpawnSync(process.execPath, [mcpScript], {
-    input,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 12000,
-    env: {
-      ...process.env,
-      ...(dataDir ? {
-        AC_BRIDGE_POLICY_FILE: path.join(dataDir, 'bridge-policy.json'),
-        AC_BRIDGE_AUDIT_LOG: path.join(dataDir, 'audit.jsonl'),
-      } : {}),
-    },
-  });
-  if (held()) return unavailable;
-  const lines = String(r.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+function buildMcpHandshakeEnv(dataDir) {
+  return {
+    ...process.env,
+    ...(dataDir ? {
+      AC_BRIDGE_POLICY_FILE: path.join(dataDir, 'bridge-policy.json'),
+      AC_BRIDGE_AUDIT_LOG: path.join(dataDir, 'audit.jsonl'),
+    } : {}),
+  };
+}
+
+function evaluateMcpHandshakeOutput({
+  stdout = '',
+  status = null,
+  error = null,
+  dataDir,
+  requireCleanExit = false,
+  timedOut = false,
+  timeoutMs = MCP_HANDSHAKE_TIMEOUT_MS,
+}) {
+  if (timedOut) {
+    return {
+      ok: false,
+      tools: 0,
+      detail: `MCP handshake timed out after ${timeoutMs}ms.`,
+    };
+  }
+  const lines = String(stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   let toolCount = 0;
   let names = [];
   let replies = 0;
+  let replyHasError = false;
   for (const line of lines) {
     try {
       const msg = JSON.parse(line);
-      if (msg.id === 2) replies++;
+      if (msg.id === 2) {
+        replies++;
+        if (msg.error) replyHasError = true;
+      }
       if (msg.id === 2 && Array.isArray(msg.result?.tools)) {
         toolCount = msg.result.tools.length;
         if (!msg.error && !msg.result.nextCursor) names = msg.result.tools.map(tool => tool?.name);
@@ -2230,12 +2239,25 @@ export function verifyMcpToolsHandshake(options = {}) {
     } catch { /* No verified workspace configuration. */ }
     const scope = resolveWorkspaceScope(config, dataDir);
     if (scope) {
-      const ok = scope.active.length > 0 && r.status === 0 && !r.error && replies === 1 &&
+      const ok = scope.active.length > 0 && status === 0 && !error && replies === 1 && !replyHasError &&
         names.length === scope.active.length && scope.active.every(name => names.includes(name));
-      return { ok, tools: toolCount, restricted: true,
+      return {
+        ok,
+        tools: toolCount,
+        restricted: true,
         detail: ok ? (config.workspaceReadOnly ? 'Workspace MCP read-only tool list verified.' :
-          'Workspace MCP read/write tool list verified.') : 'Workspace MCP scope or tool list unverified.' };
+          'Workspace MCP read/write tool list verified.') : 'Workspace MCP scope or tool list unverified.',
+      };
     }
+  }
+  if (requireCleanExit && (error || status !== 0 || replies !== 1 || replyHasError)) {
+    const why = error ? (error.code || error.message || 'spawn_error')
+      : (replyHasError ? 'jsonrpc_error' : (status !== 0 ? `exit ${status ?? 'unknown'}` : `unexpected reply count ${replies}`));
+    return {
+      ok: false,
+      tools: toolCount,
+      detail: sanitizeAuditString(`MCP handshake failed (${why}); returned ${toolCount} tool(s).`, 180),
+    };
   }
   return {
     ok: toolCount >= 18,
@@ -2246,6 +2268,187 @@ export function verifyMcpToolsHandshake(options = {}) {
         ? `Windows + OpenSSH MCP handshake verified (${toolCount} tools active).`
         : `MCP handshake returned ${toolCount} tool(s).`),
   };
+}
+
+export function verifyMcpToolsHandshake(options = {}) {
+  const dataDir = options.dataDir;
+  // Listing tools can succeed while execution is paused. Re-read after the child exits.
+  const held = () => dataDir && createSecurityGuard({
+    policyFilePath: path.join(dataDir, 'bridge-policy.json'),
+  }).isPaused();
+  const unavailable = { ok:false, tools:0, detail:'Bridge paused or local policy unreadable.' };
+  if (held()) return unavailable;
+  const mcpScript = options.mcpScriptPath || defaultWindowsMcpScriptPath(dataDir);
+  const runSpawnSync = options.spawnSync ?? spawnSync;
+  if (!fs.existsSync(mcpScript)) {
+    return { ok: false, tools: 0, detail: 'windows-full-mcp.mjs not found.' };
+  }
+  const timeoutMs = Number.isFinite(options.timeoutMs)
+    ? Math.max(1000, Math.min(60000, Math.floor(options.timeoutMs)))
+    : 12000;
+  const r = runSpawnSync(process.execPath, [mcpScript], {
+    input: buildMcpHandshakeInput(),
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: timeoutMs,
+    env: buildMcpHandshakeEnv(dataDir),
+  });
+  if (held()) return unavailable;
+  return evaluateMcpHandshakeOutput({
+    stdout: r.stdout,
+    status: r.status,
+    error: r.error,
+    dataDir,
+    requireCleanExit: false,
+    timedOut: r.error?.code === 'ETIMEDOUT',
+    timeoutMs,
+  });
+}
+
+export async function verifyMcpToolsHandshakeAsync(options = {}) {
+  const dataDir = options.dataDir;
+  const held = () => dataDir && createSecurityGuard({
+    policyFilePath: path.join(dataDir, 'bridge-policy.json'),
+  }).isPaused();
+  const unavailable = { ok:false, tools:0, detail:'Bridge paused or local policy unreadable.' };
+  if (held()) return unavailable;
+  if (typeof options.spawnSync === 'function') {
+    return verifyMcpToolsHandshake(options);
+  }
+  const mcpScript = options.mcpScriptPath || defaultWindowsMcpScriptPath(dataDir);
+  if (!fs.existsSync(mcpScript)) {
+    return { ok: false, tools: 0, detail: 'windows-full-mcp.mjs not found.' };
+  }
+  const runSpawn = typeof options.spawn === 'function' ? options.spawn : spawn;
+  const timeoutMs = Number.isFinite(options.timeoutMs)
+    ? Math.max(1000, Math.min(60000, Math.floor(options.timeoutMs)))
+    : MCP_HANDSHAKE_TIMEOUT_MS;
+
+  // Keep stdin open until tools/list (id=2) replies so stdio servers with a short
+  // EOF drain timer (e.g. windows-full-mcp.mjs 2s drainTimer) can complete federation
+  // fan-out under RAM pressure instead of self-terminating with exit 1.
+  const outcome = await new Promise(resolve => {
+    let settled = false;
+    let timedOut = false;
+    let overflowed = false;
+    let spawnError = null;
+    let stdinEnded = false;
+    let stdoutBytes = 0;
+    const chunks = [];
+    let scanTail = '';
+    let closeGraceTimer = null;
+    let exitFallbackTimer = null;
+
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      if (closeGraceTimer) clearTimeout(closeGraceTimer);
+      if (exitFallbackTimer) clearTimeout(exitFallbackTimer);
+      const stdout = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '';
+      resolve({ stdout, status, error: spawnError, timedOut, overflowed });
+    };
+
+    let child;
+    try {
+      child = runSpawn(process.execPath, [mcpScript], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: buildMcpHandshakeEnv(dataDir),
+      });
+    } catch (err) {
+      spawnError = err;
+      finish(null);
+      return;
+    }
+
+    const endStdin = () => {
+      if (stdinEnded) return;
+      stdinEnded = true;
+      try { child.stdin?.end?.(); } catch { /* ignore */ }
+      closeGraceTimer = setTimeout(() => {
+        try { child.kill?.(); } catch { /* ignore */ }
+      }, MCP_HANDSHAKE_DRAIN_GRACE_MS);
+      closeGraceTimer.unref?.();
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill?.(); } catch { /* ignore */ }
+      const forceResolve = setTimeout(() => finish(null), 500);
+      forceResolve.unref?.();
+    }, timeoutMs);
+    timeoutTimer.unref?.();
+
+    child.stdin?.on?.('error', () => { /* EPIPE if child exits early */ });
+    child.stderr?.on?.('error', () => { /* ignore */ });
+    child.stderr?.on?.('data', () => { /* drain so stderr pipe never blocks */ });
+
+    child.stdout?.on?.('error', () => { /* ignore */ });
+    child.stdout?.on?.('data', rawChunk => {
+      const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(String(rawChunk ?? ''), 'utf8');
+      stdoutBytes += buf.byteLength;
+      if (stdoutBytes > MCP_HANDSHAKE_MAX_STDOUT_BYTES) {
+        overflowed = true;
+        try { child.kill?.(); } catch { /* ignore */ }
+        finish(null);
+        return;
+      }
+      chunks.push(buf);
+      if (!stdinEnded) {
+        scanTail += buf.toString('utf8');
+        const lines = scanTail.split(/\r?\n/);
+        scanTail = lines.pop() ?? '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const msg = JSON.parse(trimmed);
+            if (msg && msg.id === 2) {
+              endStdin();
+              break;
+            }
+          } catch { /* ignore partial/non-JSON line */ }
+        }
+      }
+    });
+
+    child.once?.('error', err => {
+      spawnError = err;
+      finish(null);
+    });
+    child.once?.('close', code => {
+      finish(typeof code === 'number' ? code : null);
+    });
+    child.once?.('exit', code => {
+      if (!settled && !exitFallbackTimer) {
+        exitFallbackTimer = setTimeout(() => finish(typeof code === 'number' ? code : null), 100);
+        exitFallbackTimer.unref?.();
+      }
+    });
+
+    try {
+      child.stdin?.write?.(buildMcpHandshakeInput());
+    } catch (err) {
+      spawnError = err;
+      try { child.kill?.(); } catch { /* ignore */ }
+      finish(null);
+    }
+  });
+
+  if (held()) return unavailable;
+  if (outcome.overflowed) {
+    return { ok: false, tools: 0, detail: 'MCP handshake stdout exceeded 8 MB limit.' };
+  }
+  return evaluateMcpHandshakeOutput({
+    stdout: outcome.stdout,
+    status: outcome.status,
+    error: outcome.error,
+    dataDir,
+    requireCleanExit: true,
+    timedOut: outcome.timedOut,
+    timeoutMs,
+  });
 }
 
 export const verifyMcp18ToolsHandshake = verifyMcpToolsHandshake;
@@ -2803,7 +3006,7 @@ export async function runOneClickSetupAndHeal(options = {}) {
   });
 
   // Step 6: Check the tool set for the configured scope independently of tunnel health.
-  const mcpCheck = verifyMcpToolsHandshake({ ...options, dataDir });
+  const mcpCheck = await verifyMcpToolsHandshakeAsync({ ...options, dataDir });
   steps.push({
     id: 'mcp',
     title: mcpCheck.restricted ? 'Workspace MCP Self-Test' : 'Windows + SSH + Computer Use MCP Self-Test',

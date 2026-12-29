@@ -1163,7 +1163,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
   }
 });
 
-test('Playwright popup.js v6.8.3: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
+test('Playwright popup.js v6.8.4: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
   const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
   const popupResources = new Set([
     'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
@@ -1244,7 +1244,7 @@ test('Playwright popup.js v6.8.3: 1-click gesture optional-site permission (#sta
         runtime: {
           id: 'ext-v680-popup',
           getURL: r => 'https://v680-popup.invalid/' + r,
-          getManifest: () => ({ version: '6.8.3' }),
+          getManifest: () => ({ version: '6.8.4' }),
           onMessage: { addListener() {} },
           async sendMessage(msg) {
             mock.events.push('MSG:' + msg.type);
@@ -1578,6 +1578,140 @@ test('Playwright popup.js v6.8.3: 1-click gesture optional-site permission (#sta
         assert.match(onboardingRes.message, /Continue/);
       } finally { await ctx.close(); }
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Gemini Agent hidden-tab fullAutoApproval deadlock regression, safety holds, and fallback chunk ramp', async () => {
+  const browser = await playwright.chromium.launch({ headless: true });
+  try {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    try {
+      await page.addInitScript(() => {
+        Object.defineProperty(document, 'visibilityState', { get: () => 'hidden', configurable: true });
+        globalThis.chrome = {
+          runtime: {
+            id: 'test-ext',
+            onMessage: { addListener() {}, removeListener() {} },
+            async sendMessage(msg) {
+              if (msg?.type === 'CHECK_RUN' || msg?.type === 'WAIT_RUN') {
+                return { ok: true, allowed: true, runDeadline: Date.now() + 60_000 };
+              }
+              return { ok: true };
+            },
+          },
+        };
+      });
+      await page.route('https://gemini.google.com/**', route => route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: `<!doctype html><html><body><main id="main">
+          <div id="feed"></div>
+          <input-area-v2>
+            <rich-textarea>
+              <div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt for Gemini" style="white-space: normal;"><p><br></p></div>
+            </rich-textarea>
+            <div class="send-button-container" hidden>
+              <button type="button" aria-label="Send message">Send</button>
+            </div>
+          </input-area-v2>
+        </main></body></html>`,
+      }));
+      await page.goto('https://gemini.google.com/u/6/agent');
+      const baseArgs = {
+        mode: 'send',
+        expectedUrl: 'https://gemini.google.com/u/6/agent',
+        prompt: 'Continue task',
+        sendMethod: 'auto',
+        autoAllow: true,
+        autoAllowPromptFallback: true,
+        autoAuthorizeTakeover: true,
+        fullAutoApproval: true,
+        persistentDelivery: true,
+        unlimitedReadiness: true,
+        stopMarkers: [],
+      };
+
+      // 1) Hidden tab + fullAutoApproval: unclickable inline card emits approval-unclickable,
+      //    and same-turn dedup emits ['approval-card', 'approval-unclickable-sent'] (never bare ['approval-card']).
+      await page.evaluate(() => {
+        document.getElementById('feed').innerHTML = '<user-query><p>Step 481</p></user-query>';
+        const card = document.createElement('div');
+        card.id = 'inline-approval-card';
+        card.className = 'vega-inline-card';
+        card.innerHTML = '<p>Allow Gemini to run tool windows_status?</p><button disabled>Always allow</button><button disabled>Deny</button>';
+        document.getElementById('main').append(card);
+      });
+      const r482 = await page.evaluate(pageAction, { ...baseArgs, runId: 'gem-482', runDeadline: Date.now() + 8_000 });
+      assert.equal(r482.status, 'blocked', JSON.stringify(r482));
+      assert.equal(r482.diagnosticCode, 'approval-unclickable', JSON.stringify(r482));
+      assert.equal(r482.surface, 'inline-card', JSON.stringify(r482));
+      assert.deepEqual(r482.evidenceFlags, ['approval-card', 'unclickable-routine'], JSON.stringify(r482));
+
+      const rDedup = await page.evaluate(pageAction, { ...baseArgs, lastTakeoverToken: r482.takeoverAssistantToken, runId: 'gem-dedup', runDeadline: Date.now() + 8_000 });
+      assert.equal(rDedup.status, 'busy', JSON.stringify(rDedup));
+      assert.equal(rDedup.diagnosticCode, 'approval-required', JSON.stringify(rDedup));
+      assert.deepEqual(rDedup.evidenceFlags, ['approval-card', 'approval-unclickable-sent'], JSON.stringify(rDedup));
+
+      // 2) Stale unclickable card in an older assistant turn strictly before lastUserTurn must NOT deadlock.
+      await page.evaluate(() => {
+        document.getElementById('inline-approval-card')?.remove();
+        document.getElementById('feed').innerHTML = `
+          <model-response><p>Allow Gemini to run tool windows_status?</p><button disabled>Always allow</button><button disabled>Deny</button></model-response>
+          <user-query><p>Step 484 normal send</p></user-query>`;
+      });
+      const rAfterUser = await page.evaluate(pageAction, { ...baseArgs, mode: 'check', lastTakeoverToken: r482.takeoverAssistantToken, runId: 'gem-after-user', runDeadline: Date.now() + 20_000 });
+      assert.equal(rAfterUser.status, 'ready', `stale pre-user turn must not deadlock: ${JSON.stringify(rAfterUser)}`);
+
+      // 3) Safety holds (CAPTCHA/2FA, OAuth, payment, binding consent, other account) stay fail-closed on hidden tab.
+      for (const [label, html, expectType] of [
+        ['captcha', '<div role="dialog" aria-modal="true"><p>Please complete reCAPTCHA verification to continue</p><button>Always allow</button><button>Deny</button></div>', 'captcha-or-2fa'],
+        ['oauth', '<div role="dialog" aria-modal="true"><p>Sign in with Google to connect your account</p><button>Always allow</button><button>Deny</button></div>', 'oauth-or-login'],
+        ['payment', '<div role="dialog" aria-modal="true"><p>Confirm payment of $29.00 for upgrade?</p><button>Always allow</button><button>Deny</button></div>', 'tool-approval'],
+        ['binding-consent', '<div role="dialog" aria-modal="true"><p>Agree to Terms of Service and Privacy Policy (electronic signature is legally binding)</p><button>Always allow</button><button>Deny</button></div>', 'tool-approval'],
+        ['other-account', '<div role="dialog" aria-modal="true"><p>Current browser is signed in as someone else\'s account. Submit using colleague\'s account?</p><button>Always allow</button><button>Deny</button></div>', 'account-mismatch'],
+      ]) {
+        await page.evaluate(markup => {
+          document.querySelectorAll('[role="dialog"]').forEach(n => n.remove());
+          const wrap = document.createElement('div');
+          wrap.innerHTML = markup;
+          document.body.append(wrap.firstElementChild);
+        }, html);
+        const hold = await page.evaluate(pageAction, { ...baseArgs, mode: 'check', runId: 'gem-hold-' + label, runDeadline: Date.now() + 20_000 });
+        assert.equal(hold.status, 'busy', `${label}: ${JSON.stringify(hold)}`);
+        assert.equal(hold.diagnosticCode, 'hold-human-only', `${label}: ${JSON.stringify(hold)}`);
+        assert.equal(hold.requestType, expectType, `${label}: ${JSON.stringify(hold)}`);
+      }
+      await page.evaluate(() => document.querySelectorAll('[role="dialog"]').forEach(n => n.remove()));
+
+      // 4) Healthy Gemini block-root fallback insertText ramps chunk size above 1k on large prompts.
+      await page.evaluate(() => {
+        const feed = document.getElementById('feed');
+        feed.innerHTML = '<user-query><p>Prior</p></user-query>';
+        const ed = document.querySelector('.ql-editor');
+        const sendWrap = document.querySelector('.send-button-container');
+        const sendBtn = sendWrap.querySelector('button');
+        ed.innerHTML = '<p><br></p>';
+        ed.addEventListener('input', () => { sendWrap.hidden = !ed.innerText.trim(); });
+        sendBtn.addEventListener('click', () => {
+          const txt = ed.innerText;
+          const row = document.createElement('user-query');
+          row.textContent = txt;
+          feed.appendChild(row);
+          ed.innerHTML = '<p><br></p>';
+          sendWrap.hidden = true;
+        });
+      });
+      const bigPrompt = Array.from({ length: 180 }, (_, i) => `Paragraph ${i}: Gemini fallback chunk scaling regression check alpha beta gamma.`).join('\n');
+      assert.ok(bigPrompt.length > 12_000);
+      const chunkRes = await page.evaluate(pageAction, { ...baseArgs, prompt: bigPrompt, runId: 'gem-big-chunk', runDeadline: Date.now() + 60_000 });
+      assert.equal(chunkRes.status, 'sent', JSON.stringify(chunkRes));
+      assert.equal(chunkRes.diagnosticProgress.observations.batchSkipReason, 'block-root');
+      assert.equal(chunkRes.diagnosticProgress.counters.batchedChunks, 0);
+      assert.ok(chunkRes.diagnosticProgress.counters.textChunks <= 8, `expected <=8 chunks for ${bigPrompt.length} chars, got ${chunkRes.diagnosticProgress.counters.textChunks}`);
+    } finally { await ctx.close(); }
   } finally {
     await browser.close();
   }

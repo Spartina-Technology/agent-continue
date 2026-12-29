@@ -1,4 +1,4 @@
-import { normalizeSshTunnelConfig, buildSshTunnelArgs } from './upstream-mcp-federation.mjs';
+import { normalizeSshTunnelConfig, buildSshTunnelArgs, sanitizeSshStderrLine } from './upstream-mcp-federation.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1512,9 +1512,9 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 6.8.3
+  // Confirm upstream received clientInfo version 6.8.4
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.3');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.4');
 
   // 4b. Oversized probe body returns 413 payload_too_large (v6.1.0 M3)
   const bigRes = await fetch(`${base}/api/federation/probe`, {
@@ -1712,7 +1712,7 @@ test('SSH tunnel supervisor validates strict argv, rejects injection, auto-start
   await fed.startTunnels();
   assert.equal(spawns.length, 1);
   assert.equal(spawns[0].opts.windowsHide, true);
-  assert.equal(spawns[0].opts.stdio, 'ignore');
+  assert.deepEqual(spawns[0].opts.stdio, ['ignore', 'ignore', 'pipe']);
   await new Promise(r => setTimeout(r, 400));
   let st = fed.getStatus();
   assert.equal(st.sshTunnels[0].state, 'running');
@@ -1748,4 +1748,272 @@ test('SSH tunnel supervisor validates strict argv, rejects injection, auto-start
     method: 'POST', headers, body: JSON.stringify({}),
   });
   assert.equal(pausedRes.status, 423);
+});
+
+test('SSH tunnel supervisor captures and sanitizes piped stderr bounded to 256 UTF-8 bytes', async t => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+
+  // Direct sanitizer checks
+  assert.equal(
+    sanitizeSshStderrLine('\x1b[31mbanner exchange: Connection to UNKNOWN port -1: Connection refused\x1b[0m\r\n'),
+    'banner exchange: Connection to UNKNOWN port -1: Connection refused',
+  );
+  assert.equal(
+    sanitizeSshStderrLine('Warning: Permanently added\n\nalice@192.0.2.18: Permission denied (publickey).\n'),
+    '[USER]@192.0.2.18: Permission denied (publickey).',
+  );
+  const redacted = sanitizeSshStderrLine(
+    'Load key "C:\\Users\\alice\\.ssh\\id_ed25519" -l alice token=supersecret123 Bearer abc.def.ghi /home/alice/.ssh/config ~/.ssh/id_rsa',
+  );
+  assert.equal(redacted.includes('alice'), false, redacted);
+  assert.equal(redacted.includes('supersecret123'), false, redacted);
+  assert.equal(redacted.includes('abc.def.ghi'), false, redacted);
+  assert.equal(redacted.includes('[PATH]'), true, redacted);
+  assert.equal(redacted.includes('[USER]'), true, redacted);
+  assert.equal(redacted.includes('[REDACTED]'), true, redacted);
+
+  const keyLeak = sanitizeSshStderrLine('-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjE=');
+  assert.equal(keyLeak, '[REDACTED]');
+
+  const longCjk = sanitizeSshStderrLine('错误'.repeat(200));
+  assert.ok(Buffer.byteLength(longCjk, 'utf8') <= 256);
+  const longAscii = sanitizeSshStderrLine('X'.repeat(600));
+  assert.ok(Buffer.byteLength(longAscii, 'utf8') <= 256);
+
+  // Supervisor end-to-end stderr capture (including chunk after exit before close, no trailing newline)
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeUpstreamConfig(dataDir, {
+    sshTunnels: [{
+      id: 'cluster_err',
+      enabled: true,
+      autoStart: true,
+      host: 'example-host',
+      forwards: [{ localPort: 18992, remoteHost: '127.0.0.1', remotePort: 8992 }],
+      restartMinMs: 60000,
+      restartMaxMs: 60000,
+    }],
+    upstreams: [],
+  });
+
+  const events = [];
+  const children = [];
+  let portOpen = false;
+  const fed = createUpstreamMcpFederation({
+    dataDir,
+    eventLog: { record: ev => events.push(ev) },
+    portProbeImpl: async () => portOpen,
+    spawnImpl: (_cmd, _args, opts) => {
+      assert.deepEqual(opts.stdio, ['ignore', 'ignore', 'pipe']);
+      const child = new EventEmitter();
+      child.pid = 51000 + children.length;
+      child.killed = false;
+      child.stderr = new PassThrough();
+      child.kill = () => { child.killed = true; child.stderr.end(); child.emit('close', 0, 'SIGTERM'); };
+      children.push(child);
+      return child;
+    },
+  });
+
+  await fed.startTunnels();
+  assert.equal(children.length, 1);
+  const c0 = children[0];
+  c0.stderr.write('Pseudo-terminal will not be allocated.\n');
+  c0.emit('exit', 255, null);
+  // Simulate trailing stderr flush with ANSI + secret + path after 'exit' and before 'close'
+  c0.stderr.write('\x1b[33malice@example-host C:\\Users\\alice\\.ssh\\id_ed25519 token=topsecret99 banner exchange: Connection to UNKNOWN port -1: Connection refused');
+  c0.stderr.end();
+  c0.emit('close', 255, null);
+
+  const st = fed.getStatus().sshTunnels[0];
+  assert.equal(st.state, 'backing_off');
+  assert.ok(st.lastError.includes('exit_255'), st.lastError);
+  assert.ok(st.lastError.includes('Connection refused'), st.lastError);
+  assert.equal(st.lastError.includes('alice'), false, st.lastError);
+  assert.equal(st.lastError.includes('topsecret99'), false, st.lastError);
+  assert.equal(st.lastError.includes('id_ed25519'), false, st.lastError);
+  assert.ok(Buffer.byteLength(st.lastError, 'utf8') <= 256);
+
+  const retryEv = events.find(e => e.code === 'federation.tunnel_retry');
+  assert.ok(retryEv && retryEv.message.includes('Connection refused'), retryEv?.message);
+
+  // Oversized single line (>4 KiB) with no trailing newline keeps leading secret prefix for redaction
+  const longDir = makeTempDir();
+  t.after(() => fs.rmSync(longDir, { recursive: true, force: true }));
+  writeUpstreamConfig(longDir, {
+    sshTunnels: [{
+      id: 'cluster_long',
+      enabled: true,
+      autoStart: true,
+      host: 'example-host',
+      forwards: [{ localPort: 18993, remoteHost: '127.0.0.1', remotePort: 8993 }],
+      restartMinMs: 60000,
+      restartMaxMs: 60000,
+    }],
+    upstreams: [],
+  });
+  const longChildren = [];
+  const longFed = createUpstreamMcpFederation({
+    dataDir: longDir,
+    portProbeImpl: async () => false,
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.pid = 52000;
+      child.killed = false;
+      child.stderr = new PassThrough();
+      child.kill = () => { child.killed = true; child.stderr.end(); child.emit('close', 0, 'SIGTERM'); };
+      longChildren.push(child);
+      return child;
+    },
+  });
+  await longFed.startTunnels();
+  longChildren[0].stderr.write('token=oversizedsecretprefix ' + 'Z'.repeat(6000));
+  longChildren[0].stderr.end();
+  longChildren[0].emit('close', 255, null);
+  const longErr = longFed.getStatus().sshTunnels[0].lastError;
+  assert.equal(longErr.includes('oversizedsecretprefix'), false, longErr);
+  assert.ok(longErr.includes('[REDACTED]'), longErr);
+  assert.ok(Buffer.byteLength(longErr, 'utf8') <= 256);
+  await longFed.stopTunnels();
+  await fed.stopTunnels();
+});
+
+test('HTTP 400 session-expired recovers once for strict servers while non-session and stateless 400 fail closed', async t => {
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const secretToken = 'pub-secret-fixture-xyz';
+  process.env.FED_PUB400_TEST_TOKEN = secretToken;
+  t.after(() => { delete process.env.FED_PUB400_TEST_TOKEN; });
+
+  // 1. Strict server returning HTTP 400 "Bad Request: Session not found" on stale session
+  const sessions = new Set();
+  let seq = 0;
+  let initCalls = 0;
+  let toolCalls = 0;
+  let failMode = 'none';
+  const strictSrv = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.method === 'initialize') {
+      initCalls += 1;
+      const sid = `strict-s-${++seq}`;
+      sessions.add(sid);
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Mcp-Session-Id': sid });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { protocolVersion: '2025-11-25', capabilities: { tools: {} }, serverInfo: { name: 'strict', version: '1.0' } },
+      }));
+      return;
+    }
+    const sid = req.headers['mcp-session-id'];
+    if (!sid || !sessions.has(sid)) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Bad Request: Session not found' }, id: null }));
+      return;
+    }
+    if (body.method === 'notifications/initialized') {
+      res.writeHead(202);
+      res.end();
+      return;
+    }
+    if (body.method === 'tools/list') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        jsonrpc: '2.0',
+        id: body.id,
+        result: { tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }] },
+      }));
+      return;
+    }
+    if (body.method === 'tools/call') {
+      toolCalls += 1;
+      if (failMode === 'bad_params') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32602, message: `Invalid params echoing ${secretToken} and Bearer other-echo-999 api_key=abc123` }, id: body.id }));
+        return;
+      }
+      if (failMode === 'param_mentions_session') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Missing required argument: session_token' }, id: body.id }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: 'pong' }] } }));
+    }
+  });
+  await new Promise(resolve => strictSrv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => strictSrv.close(resolve)));
+
+  writeUpstreamConfig(dataDir, {
+    upstreams: [{
+      id: 'strict_pub',
+      enabled: true,
+      url: `http://127.0.0.1:${strictSrv.address().port}/mcp`,
+      auth: { type: 'bearer_env', envVar: 'FED_PUB400_TEST_TOKEN' },
+      readOnlyTools: ['ping'],
+      failureThreshold: 5,
+    }],
+  });
+
+  const fed = createUpstreamMcpFederation({ dataDir });
+  assert.equal((await fed.listTools()).length, 1);
+  assert.equal(initCalls, 1);
+
+  // Drop sessions (simulating server restart) -> HTTP 400 "Session not found" recovers transparently
+  sessions.clear();
+  const callRes = await fed.callTool('strict_pub__ping', {});
+  assert.equal(callRes.content[0].text, 'pong');
+  assert.equal(initCalls, 2);
+  assert.equal(toolCalls, 1);
+
+  // Non-session HTTP 400 must NOT retry and must redact both configured and arbitrary echoed secrets
+  failMode = 'bad_params';
+  await assert.rejects(
+    () => fed.callTool('strict_pub__ping', {}),
+    err => err.code === 'upstream_http_400'
+      && !err.message.includes(secretToken)
+      && !err.message.includes('other-echo-999')
+      && !err.message.includes('abc123')
+      && err.message.includes('[REDACTED]')
+      && err.message.includes('Invalid params'),
+  );
+  assert.equal(initCalls, 2);
+  assert.equal(toolCalls, 2);
+
+  // Code -32000 mentioning session_token (not session rejected) must NOT retry
+  failMode = 'param_mentions_session';
+  await assert.rejects(
+    () => fed.callTool('strict_pub__ping', {}),
+    { code: 'upstream_http_400' },
+  );
+  assert.equal(initCalls, 2);
+  assert.equal(toolCalls, 3);
+
+  // 2. Stateless HTTP 400 (no Mcp-Session-Id sent) must NEVER replay
+  const statelessDir = makeTempDir();
+  t.after(() => fs.rmSync(statelessDir, { recursive: true, force: true }));
+  writeUpstreamConfig(statelessDir, {
+    upstreams: [{ id: 'stateless_pub', url: 'https://service.example/mcp', enabled: true, allowPublicHttps: true }],
+  });
+  let statelessCalls = 0;
+  const statelessFed = createUpstreamMcpFederation({
+    dataDir: statelessDir,
+    lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+    fetchImpl: async (_url, init) => {
+      const { id, method } = JSON.parse(init.body);
+      if (method === 'initialize') return Response.json({ jsonrpc: '2.0', id, result: { protocolVersion: '2025-11-25', capabilities: {} } });
+      if (method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (method === 'tools/list') return Response.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'submit' }] } });
+      statelessCalls += 1;
+      return new Response(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Bad Request: Session not found' }, id: null }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  await assert.rejects(() => statelessFed.callTool('stateless_pub__submit', {}), { code: 'upstream_http_400' });
+  assert.equal(statelessCalls, 1);
 });
