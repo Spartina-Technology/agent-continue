@@ -4618,7 +4618,9 @@ export async function pageAction(args) {
       return handledInput().then(handled => handled || (forceReplacement && replace()));
     };
     let chunkSize = 1000;
+    let lastChunkRejected = false;
     const insertChunkedPass = async () => {
+      lastChunkRejected = false;
       if (!mayWrite()) return false;
       selectContents();
       let previousPlainText = plainDraft(editor, true);
@@ -4929,7 +4931,7 @@ export async function pageAction(args) {
           }
         }
         if (savedChunkSize !== null) { chunkSize = savedChunkSize; savedChunkSize = null; }
-        if (!accepted || !inputObserved) { metrics.counters.rejectedChunks++; throw unconfirmedChunk; }
+        if (!accepted || !inputObserved) { lastChunkRejected = !accepted; metrics.counters.rejectedChunks++; throw unconfirmedChunk; }
         metrics.counters.textChunks++;
         telemetryChunkCount++;
         if (chunk.length > telemetryMaxChunkSize) telemetryMaxChunkSize = chunk.length;
@@ -5273,7 +5275,7 @@ export async function pageAction(args) {
           }
           if (batchFallbackUsed || metrics.counters.batchedChunks || batchUnconfirmed) throw error;
           if (![chunkMismatch, unconfirmedChunk].includes(error) || args.persistentDelivery !== true || args.unlimitedReadiness !== true) throw error;
-          if (++restartCount > 2 && error !== unconfirmedChunk) {
+          if (++restartCount > 2 && (error !== unconfirmedChunk || lastChunkRejected)) {
             if (args.persistentDelivery === true && metrics.counters.textChunks > 0) {
               const currentDraft = plainDraft(editor, true) ?? clean(textOf(editor));
               if (currentDraft && currentDraft.trim()) {
