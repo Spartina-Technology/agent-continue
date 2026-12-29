@@ -32,18 +32,19 @@
 
 </div>
 
-Agent Continue ships two decoupled tools that work standalone or paired over `127.0.0.1:39140..39150`:
-1. **Browser Extension (Product A):** Manifest V3 background prompt scheduler for ChatGPT, OpenAI Your Dot, Gemini, and Claude across Chrome, Edge, and Firefox (`0` focus stealing, `0` `nativeMessaging` in CWS Pure).
-2. **Windows MCP Bridge (Product B):** Supervised local daemon exposing `26` MCP tools (`18` lock-screen-safe core tools + `8` opt-in desktop tools), DPAPI key custody, a physical System Tray Kill Switch (`HTTP 423`), and a self-healing OpenSSH tunnel supervisor.
+**Schedule prompts across several chats, or let a client read a file on your Windows PC.** The browser extension handles scheduling on its own. Pair the Windows Bridge when you need a local tool.
 
-> [!NOTE]
-> **v6.8.3 verification boundary:** Local health (`/readyz -> 200`) and `POST /ext/self-test` confirm the Bridge daemon is running on your PC, not that a remote chat client can read your files. On `connect.html`, use **Verify client read** to write a one-time marker inside one authorized directory and confirm ChatGPT and Your Dot read it separately. See [`bridge/README.md#workspace-read-check`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check).
-
----
+[Choose a setup](https://spartina-technology.github.io/agent-continue/) · [Follow a failed request](https://1235357.github.io/projects/agent-continue.html)
 
 ## 1. Five chats are due. Which three can start?
 
-In [`tests/task-pool-tests.mjs`](https://github.com/Spartina-Technology/agent-continue/blob/main/tests/task-pool-tests.mjs), one browser profile tracks up to **8 bound tabs** with **`MAX_CONCURRENT_DISPATCH = 3`** and a **`1.2s` per-origin spacing guard**. ChatGPT A, Gemini, and Claude use distinct origins and start immediately; ChatGPT B and Your Dot share `chatgpt.com` with A and wait for both the `1.2s` cooldown and a free slot.
+Run the [scheduler tests](https://github.com/Spartina-Technology/agent-continue/blob/main/tests/task-pool-tests.mjs) from the source checkout with Node.js 22.13 or newer. No browser session is needed.
+
+```sh
+node --test tests/task-pool-tests.mjs
+```
+
+The first batch picks ChatGPT A, Gemini and Claude. ChatGPT B and Your Dot share `chatgpt.com` with A, so each waits for a free slot and at least **1.2 seconds** between starts on that site. One profile can track **8 tabs** and dispatch up to **3** at once. [Quiet hours](https://github.com/Spartina-Technology/agent-continue/blob/main/background.js#L6391-L6405) can still stop a selected prompt before it reaches the chat.
 
 ![ChatGPT A, Gemini and Claude are selected. ChatGPT B and Your Dot wait because they share an origin with A.](https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-scheduler.svg)
 
@@ -51,7 +52,9 @@ In [`tests/task-pool-tests.mjs`](https://github.com/Spartina-Technology/agent-co
 
 ---
 
-## 2. End-to-End Architecture & `L1–L6` Diagnostics
+## 2. Can the client read my file?
+
+A local `/readyz` reply and `POST /ext/self-test` cover the Bridge on the PC. To check the path from the chat, choose **Verify client read**. Give the client the temporary file path, then compare its reply with the local marker. Repeat with a fresh file for each client. [Read-check steps](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check) · [L1–L6 diagnostics](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.3 — End-to-End Architecture & Unified Security Gate" width="100%"/>

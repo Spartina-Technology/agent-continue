@@ -148,6 +148,14 @@
 
 ## 五个对话同时到期，哪些会先运行？
 
+在源码根目录用 Node.js 22.13 或更新版本运行下面的命令。这个例子按原测试里的时间安排任务，无需登录聊天账号。
+
+```sh
+node --test tests/task-pool-tests.mjs
+```
+
+第一批选中 ChatGPT A、Gemini 和 Claude。即使拿到了名额，任务也可能因为[还在静默时段](https://github.com/Spartina-Technology/agent-continue/blob/main/background.js#L6391-L6405)而延后。要判断能否重发，先看原对话里有没有这条消息。
+
 下图复现[调度器单元测试](https://github.com/Spartina-Technology/agent-continue/blob/main/tests/task-pool-tests.mjs)的一组输入。三个并发位置都空着，各站点近期也没有调度记录。第一个 ChatGPT 对话、Gemini 和 Claude 进入首批。第二个 ChatGPT 对话和 Your Dot 同属 `chatgpt.com`，需要等待。距上一次同源调度至少 1.2 秒且有空位时，调度器才能再选一个。浏览器休眠可能延长等待时间。
 
 ![首批选中 ChatGPT A、Gemini 和 Claude，同源的 ChatGPT B 和 Your Dot 等待](https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-scheduler.svg)

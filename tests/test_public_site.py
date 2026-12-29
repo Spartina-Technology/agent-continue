@@ -182,6 +182,12 @@ class PublicSiteTests(unittest.TestCase):
         self.assertIn("Privacy and data", privacy_source)
         self.assertIn(f"Applies to Agent Continue v{self.version}", privacy_source)
         self.assertIn("L1–L6", source)
+        routes = source.split('<ol class="route-picks"', 1)[1].split("</ol>", 1)[0]
+        for target, label in (("ac-sub-title", "Browser only"), ("ac-arch-title", "Windows Bridge"),
+                              ("ac-steps-title", "Match the marker")):
+            self.assertIn(f'href="#{target}"', routes)
+            self.assertIn(label, routes)
+        self.assertEqual(routes.count('<svg '), 3)
         self.assertIn("18 core tools", source)
         self.assertIn("8 optional desktop tools", source)
         privacy_links = {attrs.get("href") for tag, attrs in

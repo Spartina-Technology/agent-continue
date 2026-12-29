@@ -108,6 +108,20 @@ code {
 }
 .version { margin: 0; font-size: .95rem; color: var(--muted); }
 .lead { max-width: 54ch; font-size: clamp(1.12rem, 1.7vw, 1.3rem); line-height: 1.55; }
+.route-picks {
+  display: grid; grid-template-columns: repeat(3, minmax(0,1fr));
+  margin: 1.15rem 0; padding: 0; gap: .7rem; list-style: none;
+}
+.route-picks li { margin: 0; }
+.route-picks a {
+  display: grid; grid-template-rows: auto auto 1fr; gap: .18rem;
+  padding: .8rem; height: 100%; text-decoration: none; border-top: 2px solid var(--blue);
+  background: var(--paper); font-size: .97rem; line-height: 1.4;
+}
+.route-picks svg { width: 2.75rem; height: 2.1rem; margin-bottom: .3rem; }
+.route-picks span { color: var(--muted); font-size: .9rem; }
+.route-picks a:is(:hover,:focus-visible) { background: var(--tint); }
+.route-picks a:is(:hover,:focus-visible) b { text-decoration: underline; }
 .actions { margin-top: 1.1rem; }
 .actions .primary { padding: .7rem 1.1rem; background: var(--blue); color: white; border-radius: .28rem; text-decoration: none; }
 .actions .primary:hover { text-decoration: underline; }
@@ -167,7 +181,15 @@ tbody th { width: 30%; }
 }
 @media (max-width: 40rem) {
   body { font-size: 1rem; }
-  .header-inner nav { gap: .1rem 1rem; }
+  .header-inner nav { width: 100%; justify-content: space-between; gap: .1rem .65rem; }
+  .header-inner nav a { font-size: clamp(.8rem, 3.62vw, .95rem); }
+  .intro { padding-block: 1.3rem; gap: 1rem; }
+  .route-picks { gap: .32rem; }
+  .route-picks a { padding: .55rem .28rem; font-size: .9rem; }
+  .route-picks span { font-size: .84rem; }
+  .route-picks b { text-wrap: balance; }
+  .actions { gap: .12rem .7rem; }
+  .actions .primary { padding-inline: .65rem; }
   .header-inner a, .actions a, .index a, .page-footer a { font-size: .95rem; }
   .comparison, .guarantees, .checks div { grid-template-columns: minmax(0, 1fr); }
   .comparison > div + div, .guarantees > div + div { border-top: 1px solid #c5cfe9; padding-top: 1rem; }
@@ -175,6 +197,12 @@ tbody th { width: 30%; }
   thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   tbody th { padding: .7rem .85rem; background: var(--tint); border: 0; }
   tbody td { padding: .7rem .85rem 1.1rem; border: 0; }
+}
+@media (max-width: 23rem) {
+  .header-inner nav { display: grid; grid-template-columns: 1fr 1fr; }
+  .route-picks { grid-template-columns: 1fr; }
+  .route-picks a { grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: .7rem; }
+  .route-picks svg { grid-row: 1 / 3; align-self: center; margin: 0; }
 }
 @media print {
   .skip-link, .site-header, .index, .page-footer { display: none; }
@@ -549,8 +577,12 @@ def render_index(version: str | None = None) -> str:
 <div>
 <p class="version">Open source · v{escape(release_version)}</p>
 <h1 id="ac-hero-title">Agent <em class="brush-accent">Continue{BRUSH}</em></h1>
-<p class="lead">Schedule prompts in ChatGPT (including OpenAI Your Dot), Gemini and Claude.
-If your assistant also needs to read a file or run a command on your PC, add the Windows Bridge.</p>
+<p class="lead">Schedule prompts in ChatGPT (including OpenAI Your Dot), Gemini and Claude. Add the Windows Bridge for local files and commands.</p>
+<ol class="route-picks" aria-label="Choose a task">
+  <li><a href="#ac-sub-title"><svg viewBox="0 0 52 38" fill="none" aria-hidden="true"><path d="M20 4h28v20M12 10h29v20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="4" y="16" width="30" height="19" rx="3" fill="var(--tint)" stroke="currentColor" stroke-width="2"/><path d="M9 23h18M9 28h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><b>Queue a prompt</b><span>Browser only</span></a></li>
+  <li><a href="#ac-arch-title"><svg viewBox="0 0 52 38" fill="none" aria-hidden="true"><rect x="5" y="4" width="42" height="30" rx="3" fill="var(--tint)" stroke="currentColor" stroke-width="2"/><path d="M6 11h40M12 17l5 5-5 5m10 0h10" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Run a command</b><span>Windows Bridge</span></a></li>
+  <li><a href="#ac-steps-title"><svg viewBox="0 0 52 38" fill="none" aria-hidden="true"><path d="M9 3h22l9 9v22H9ZM31 3v10h9M15 13h9M15 20h9" fill="var(--tint)" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="38" cy="26" r="11" fill="#edf6f3" stroke="#155e4a" stroke-width="2"/><path d="m33 26 4 4 6-8" stroke="#155e4a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Verify a read</b><span>Match the marker</span></a></li>
+</ol>
 <div class="actions">
 <a class="primary" href="{REPOSITORY}/blob/main/README.md">Installation guide</a>
 <a lang="zh-Hans" href="{REPOSITORY}/blob/main/README.zh-CN.md">中文指南</a>
@@ -575,12 +607,12 @@ If your assistant also needs to read a file or run a command on your PC, add the
 {SCHEDULER_SVG}
 <div class="comparison">
 <div><h3>Three can start</h3>
-<p>ChatGPT A, Gemini and Claude use distinct origins, so the scheduler starts all three immediately.</p></div>
+<p>In this example, ChatGPT A, Gemini and Claude each get a slot. They run on three different sites.</p></div>
 <div><h3>Two wait</h3>
 <p>ChatGPT B and Your Dot share <code>chatgpt.com</code> with A.
 Only one advances after the 1.2-second interval and a free slot.</p></div>
 </div>
-<p>A sleeping browser can delay the next check; verify delivery inside the chat before resending.</p>
+<p>A slot records a scheduling decision. Quiet hours can still delay the prompt. Check the chat before you send it again.</p>
 <div class="actions">
 <a href="{REPOSITORY}/blob/main/tests/task-pool-tests.mjs">Scheduler test</a>
 <a href="{REPOSITORY}/blob/main/docs/ENGINEERING-BLOG.md">Worked example</a>
@@ -588,12 +620,12 @@ Only one advances after the 1.2-second interval and a free slot.</p></div>
 </section>
 <section aria-labelledby="ac-arch-title">
 <h2 id="ac-arch-title">How does a file request reach Windows?</h2>
-<p>Reading a local log or reaching a private Linux host adds a separate Windows Bridge daemon paired to your browser:</p>
+<p>For a local log, the request stops at the Windows PC. For a log on Linux, the Bridge opens a separate Secure Shell (SSH) connection.</p>
 {BRIDGE_SVG}
 <ol>
 <li><strong>Pair the Windows Bridge.</strong> Enter a one-time pairing code to link the extension to the local daemon.</li>
 <li><strong>Select a transport.</strong> ChatGPT and Your Dot can use the OpenAI tunnel, while clients such as Claude can use a persistent HTTPS relay.</li>
-<li><strong>Scope workspace &amp; SSH access.</strong> Local reads stop on Windows; logs on a private Linux host travel over a separate Secure Shell (SSH) connection supervised by the Bridge.</li>
+<li><strong>Scope workspace &amp; SSH access.</strong> Grant access to the directory you need. For a remote log, check the selected Linux host as well.</li>
 </ol>
 <p><a href="{DIAGRAM}.html">Trace a request in the interactive diagram</a> (independent of your PC’s live status).</p>
 <div class="actions" role="group" aria-label="Diagram files">
@@ -632,7 +664,7 @@ Test ChatGPT and Dot separately with fresh files. Check a remote SSH connection 
 </section>
 <section aria-labelledby="ac-tools-title">
 <h2 id="ac-tools-title">What works when Windows is locked?</h2>
-<p>The full Bridge exposes 26 tools partitioned by desktop session state and your explicit policy:</p>
+<p>Your policy controls all 26 tools. Locking the screen changes which ones can run.</p>
 {TOOLS_SVG}
 <div class="comparison">
 <div><h3>18 core tools</h3>
