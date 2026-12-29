@@ -5273,8 +5273,8 @@ export async function pageAction(args) {
           }
           if (batchFallbackUsed || metrics.counters.batchedChunks || batchUnconfirmed) throw error;
           if (![chunkMismatch, unconfirmedChunk].includes(error) || args.persistentDelivery !== true || args.unlimitedReadiness !== true) throw error;
-          if (++restartCount > 2) {
-            if (args.persistentDelivery === true) {
+          if (++restartCount > 2 && error !== unconfirmedChunk) {
+            if (args.persistentDelivery === true && metrics.counters.textChunks > 0) {
               const currentDraft = plainDraft(editor, true) ?? clean(textOf(editor));
               if (currentDraft && currentDraft.trim()) {
                 preparedText = normalizeLineEndings(currentDraft);
@@ -5324,7 +5324,7 @@ export async function pageAction(args) {
     if (value && (editor.classList.contains('ProseMirror') || editor.classList.contains('ql-editor') || isDot || isGemini) && (value.length > 1000 || manyLines)) {
       return insertChunkedText().then(chunked => {
         if (chunked === 'mismatch') {
-          if (args.persistentDelivery === true) {
+          if (args.persistentDelivery === true && metrics.counters.textChunks > 0) {
             const currentDraft = plainDraft(editor, true) ?? clean(textOf(editor));
             if (currentDraft && currentDraft.trim()) {
               preparedText = normalizeLineEndings(currentDraft);
