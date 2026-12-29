@@ -120,6 +120,19 @@
 
 
 
+<details>
+<summary>服务器最后回了 400，为什么桥接程序却报 404？</summary>
+
+一次工具调用收到 404。桥接程序重新建立会话，再试一次，服务器这次回了 400，注明“Session not found”。要找第二次失败的原因，应该在日志里查 **400**。v6.8.4 在两次会话都被拒绝后固定报告 404。当前源码改为报告最后一次响应，仍然只重试一次。
+
+在仓库根目录用 Node 22.13+ 运行下面的测试。它在本地模拟上游，把 400 和 404 的四种先后组合都跑一遍，其中两种在 v6.8.4 会报错号码。
+
+```sh
+node --test --test-name-pattern="a second session rejection" bridge/upstream-mcp-federation.test.mjs
+```
+
+</details>
+
 ## v6.8.4 更新要点
 
 - **Gemini 审批死锁与诊断标记修复（`adapter.js`、`background.js`）：** 在 `evidenceFlags` 白名单补齐 `'approval-unclickable-sent'` / `'approval-handback'` / `'approval-wait-unspecified'`；普通发送确认成功后清除遗留 `job.lastTakeoverToken`（防止后续常规不可点击卡片与旧接管令牌永久碰撞）；对 `isGemini || isClaude` 的 `recentAssistantTurns` 先按 `lastUserTurn` 过滤；同时严格保持人工专属拦截（`CAPTCHA`、`2FA`、密码、`OAuth`、支付、绑定同意、他账号）fail-closed。

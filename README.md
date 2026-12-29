@@ -76,6 +76,19 @@ A local `/readyz` reply and `POST /ext/self-test` cover the Bridge on the PC. To
 | **`L5`** | **26-Tool MCP Round-Trip** | `POST /ext/self-test` verifies `initialize` → `echo` nonce + `windows_status`, unauthenticated `401`, and unknown `Mcp-Session-Id` `404`. |
 | **`L6`** | **Kill Switch & Audit** | System Tray or `/ui` Pause immediately returns `HTTP 423` (`bridge_paused`) and logs redacted security events to `bridge-events.jsonl` and `audit.jsonl`. |
 
+<details>
+<summary>Why did the Bridge report 404 when the server logged 400?</summary>
+
+In v6.8.4, a second session rejection always appeared as 404. The current source reports the last response. If a tool call gets 404 and the fresh session gets 400 with “Session not found”, look for **400** in the server log. The Bridge stops after one retry.
+
+From the repository root, run this local test with Node 22.13+. It checks all four pairs of 400 and 404 against a simulated upstream, including the two that v6.8.4 misreported.
+
+```sh
+node --test --test-name-pattern="a second session rejection" bridge/upstream-mcp-federation.test.mjs
+```
+
+</details>
+
 ### Key `v6.6`–`v6.8.4` Runtime Additions (Full history in [`CHANGELOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/CHANGELOG.md))
 
 | Version | Shipped Mechanism |

@@ -2000,7 +2000,10 @@ export function createUpstreamMcpFederation({
         continue;
       }
       if (out.sessionExpired) {
-        throw createFedError('upstream_session_404', `Upstream '${upState.id}' returned HTTP 404 after session re-initialization.`);
+        throw createFedError(
+          `upstream_session_${out.status}`,
+          `Upstream '${upState.id}' returned HTTP ${out.status} after session re-initialization.`,
+        );
       }
       return out.reply;
     }

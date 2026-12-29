@@ -2017,3 +2017,48 @@ test('HTTP 400 session-expired recovers once for strict servers while non-sessio
   await assert.rejects(() => statelessFed.callTool('stateless_pub__submit', {}), { code: 'upstream_http_400' });
   assert.equal(statelessCalls, 1);
 });
+
+// A server can report an expired session a second time. The last response
+// is the one the operator needs to find in the server log.
+test('a second session rejection reports its own HTTP status and stops', async t => {
+  for (const [first, last] of [[400, 400], [400, 404], [404, 400], [404, 404]]) {
+    await t.test(`${first} then ${last}`, async t => {
+      const dataDir = makeTempDir();
+      t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+      writeUpstreamConfig(dataDir, {
+        upstreams: [{ id: 'probe', url: 'https://service.example/mcp', enabled: true, allowPublicHttps: true }],
+      });
+      let initialized = 0;
+      const attempts = [];
+      const fed = createUpstreamMcpFederation({
+        dataDir,
+        lookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+        fetchImpl: async (_url, init) => {
+          const { id, method } = JSON.parse(init.body);
+          if (method === 'initialize') {
+            return Response.json({
+              jsonrpc: '2.0', id, result: { protocolVersion: '2025-11-25', capabilities: {} },
+            }, { headers: { 'Mcp-Session-Id': `s-${++initialized}` } });
+          }
+          if (method === 'notifications/initialized') return new Response(null, { status: 202 });
+          if (method === 'tools/list') {
+            return Response.json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'ping' }] } });
+          }
+          assert.equal(method, 'tools/call');
+          attempts.push(new Headers(init.headers).get('Mcp-Session-Id'));
+          const status = attempts.length === 1 ? first : last;
+          return Response.json({
+            jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Session not found' },
+          }, { status });
+        },
+      });
+      await assert.rejects(() => fed.callTool('probe__ping', {}), error => {
+        assert.equal(error.code, `upstream_session_${last}`);
+        assert.ok(error.message.includes(`HTTP ${last}`));
+        return true;
+      });
+      assert.equal(initialized, 2);
+      assert.deepEqual(attempts, ['s-1', 's-2']);
+    });
+  }
+});
