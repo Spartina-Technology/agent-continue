@@ -20,7 +20,7 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
 
-[![Release version 6.8.4](https://img.shields.io/badge/Release_Version-v6.8.4-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Release version 6.8.5](https://img.shields.io/badge/Release_Version-v6.8.5-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 
@@ -82,7 +82,7 @@
 
 > [!NOTE]
 
-> **v6.8.4 发布边界：** 源码树、`manifest.json`、包元数据与 v6 发布清单统一锁定为 `6.8.4`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示的是最新公开 Release。
+> **v6.8.5 发布边界：** 源码树、`manifest.json`、包元数据与 v6 发布清单统一锁定为 `6.8.5`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示的是最新公开 Release。
 
 >
 
@@ -132,6 +132,12 @@ node --test --test-name-pattern="a second session rejection" bridge/upstream-mcp
 ```
 
 </details>
+
+## v6.8.5 更新要点
+
+- **写前 `unknown` 风暴修复、深层 DOM 防爆栈与导出标记对齐（`adapter.js`、`background.js`、`activity-export.js`）：** `extractOptionText()` 改为迭代栈（免疫 5,000+ 层嵌套栈溢出）；在全部写操作/点击/派发与 `removeAttachments`、`beforeInput()` 入口前标记 `sideEffectOccurred = true`，仅在零副作用且 `attachmentsRemoved === 0` 时返回可重试的 `blocked/composer-unavailable/prewrite-exception`（1 分钟重试），任何副作用后的异常仍严格 fail-closed 为 `status: 'unknown'`；并在 `activity-export.js` 补齐 `prewrite-exception` 及 3 个 v6.8.4 遗漏标记。
+- **`recoverAdmission` 空 URL 退避、内存告警持久化与租约镜像减负（`background.js`）：** 对 `neverEnteredPage && tab.url === ''` 跳过注定失败的 `executeScript` 探测并对连续错误执行 `2s → 15s` 退避；将 `lastMemWarnAt`/`lastReloadSkippedAt`（上限 `64`）持久化进 `acTelemetryState`，消除 SW 重启后的 `memory-threshold-warn` 刷屏；为 `sending` 期间仅续期 `runDeadline` 的租约写入增加 `skipLocalMirror: true`。
+- **自动更新代际持久化、SSH 抖动去重与 `/ui` 浏览器资源治理卡片（`bridge/bridge-launcher.mjs`、`bridge/upstream-mcp-federation.mjs`、`bridge/streamable-http-server.mjs`）：** 启动及每轮前从 `auto-update-state.json` 播种 `currentGeneration`（根治重启后 `generation-stale`）；SSH 隧道新增 5 分钟滚动抖动去重（仅首次 `warn`，后续降为 `info` 并附 `4s/8s` 退避下限）；在 `/ui` 新增紧凑中英双语、严格显式确认（零 `innerHTML`、默认不勾选、暂停态仍允许回滚、380px 零溢出）的 **Browser Resource Governor** 卡片；同时实测确认全部 `110/110` 工具（`26` 原生 + `84` 联邦）在 `auto` 模式下均输出无恐吓标注（`destructiveHint: false, openWorldHint: false`）。维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、零新增 `bridge/*.mjs` 文件与 `v6.8.4 → v6.8.5` 无缝自动更新。
 
 ## v6.8.4 更新要点
 
@@ -190,7 +196,7 @@ node --test tests/task-pool-tests.mjs
 
 <p align="center">
 
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.4 — 全链路系统架构与统一安全决策树" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.5 — 全链路系统架构与统一安全决策树" width="100%"/>
 
 </p>
 
@@ -268,7 +274,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 | --- | :---: | :---: | :---: |
 
-| **交付产物** | `agent-continue-6.8.4-cws-store.zip` / `agent-continue-6.8.4-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.4.zip` |
+| **交付产物** | `agent-continue-6.8.5-cws-store.zip` / `agent-continue-6.8.5-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.5.zip` |
 
 | **ChatGPT / Your Dot / 按需 Gemini & Claude 定时续发** | ✅ | — *(系统后台服务)* | ✅ |
 
@@ -316,7 +322,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 ### 1. 安装定时续发扩展（Chrome / Edge / Firefox）
 
-- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。发布产物包括 `agent-continue-6.8.4.zip`、`agent-continue-6.8.4-firefox.zip`（Firefox 140.0+，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），以及 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`）；安装前需核对版本一致。
+- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。发布产物包括 `agent-continue-6.8.5.zip`、`agent-continue-6.8.5-firefox.zip`（Firefox 140.0+，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），以及 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`）；安装前需核对版本一致。
 
 - 打开任意 `chatgpt.com` 对话或 Your Dot 标签页（或绑定 Google Gemini `/app/<id>`、`/agent`、`/gem/<id>` 及 Claude `/chat/<id>` / `/project/<id>/chat/<id>` 标签页并在点击手势内一键授权），输入提示词或导入本地文档，绑定目标即可后台运行；随时按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd> 暂停。
 
@@ -658,7 +664,7 @@ Windows Bridge 运行受监督的自动更新运行时，且**默认开启**（�
 
 
 
-在受支持的 Dot、ChatGPT、Gemini 与 Claude 决策卡上，启用相应自动决策策略后，v6.8.4 按视觉从上到下顺序选择第一个通过安全判定的选项；并列时按从左到右与 DOM 顺序决胜。不再让“推荐”徽章优先于该顺序。自动点击成功后，调度器为每个决策指纹追加一条授权回复，并对同一未变化卡片的重复点击或回复去重。
+在受支持的 Dot、ChatGPT、Gemini 与 Claude 决策卡上，启用相应自动决策策略后，v6.8.5 按视觉从上到下顺序选择第一个通过安全判定的选项；并列时按从左到右与 DOM 顺序决胜。不再让“推荐”徽章优先于该顺序。自动点击成功后，调度器为每个决策指纹追加一条授权回复，并对同一未变化卡片的重复点击或回复去重。
 
 
 
@@ -742,7 +748,7 @@ python scripts/package.py --chatgpt-app-id <asdk_app_...> --output-dir <仓库�
 
 
 
-- **版本与发布边界**：v6.8.4 源码树、`manifest.json`、包元数据与发布清单统一锁定为 `6.8.4`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示最新公开 Release，不一定对应当前源码快照。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 8**。
+- **版本与发布边界**：v6.8.5 源码树、`manifest.json`、包元数据与发布清单统一锁定为 `6.8.5`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示最新公开 Release，不一定对应当前源码快照。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 8**。
 
 - **诊断导出（`schema 8`）**：手动导出的诊断 JSON 不含提示词正文、聊天内容、本地路径、密钥或原始异常，默认仅含相对毫秒时间（仅支持页面提供默认关闭的精确时间选项）。`timing-probe` 诊断可保留 `kind`、`status`、`durationMs`、`firstMs`、`hidden`、`ok`、`allowed`。导出绝不自动上传。
 

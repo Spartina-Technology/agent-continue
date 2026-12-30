@@ -322,6 +322,17 @@ function launchPinned(launcher, args, to, port, mode) {
   });
 }
 
+export function resolveNextAutoUpdateGeneration(inMemoryGeneration, persistedState) {
+  const mem = Number.isSafeInteger(inMemoryGeneration) && inMemoryGeneration >= 1 && inMemoryGeneration < Number.MAX_SAFE_INTEGER
+    ? inMemoryGeneration
+    : 1;
+  const rawPersisted = persistedState?.generation;
+  const persisted = Number.isSafeInteger(rawPersisted) && rawPersisted >= 0 && rawPersisted < Number.MAX_SAFE_INTEGER
+    ? rawPersisted
+    : 0;
+  return Math.max(mem, persisted) + 1;
+}
+
 // 5.6.0 defaults fullAccess to true even when it loads saved workspace roots.
 export function legacyStartArgs(argv, releaseId, installDir) {
   if (argv[0] !== 'start' || !releaseId?.startsWith('5.6.0-')) return argv;
@@ -440,7 +451,10 @@ async function runSupervisor(argv, installDir) {
       const updater = await import(pathToFileURL(updaterPath).href);
       const manager = await import(pathToFileURL(managerPath).href);
       const priorTarget = activeTarget;
-      const generation = ++currentGeneration;
+      let persistedState = null;
+      try { persistedState = updater.readAutoUpdateState(installDir); } catch { persistedState = null; }
+      const generation = resolveNextAutoUpdateGeneration(currentGeneration, persistedState);
+      currentGeneration = generation;
       const control = updater.readAutoUpdateControl(installDir);
       if (control.disabled) return;
       const result = await updater.runAutoUpdateCycle({
@@ -497,6 +511,12 @@ async function runSupervisor(argv, installDir) {
           return { outcome: 'failed', activeReleaseId: priorTarget.releaseId, lastError: transaction?.error || 'handoff-failed' };
         },
       });
+      if (result?.lastError === 'generation-stale') {
+        const observedGen = result?.state?.generation;
+        if (Number.isSafeInteger(observedGen) && observedGen >= currentGeneration && observedGen < Number.MAX_SAFE_INTEGER) {
+          currentGeneration = observedGen;
+        }
+      }
       const nextAt = result?.state?.nextCheckAt ? new Date(result.state.nextCheckAt).getTime() - Date.now() : 60 * 60_000;
       scheduleUpdate(Math.max(60_000, nextAt));
     })().catch(() => {

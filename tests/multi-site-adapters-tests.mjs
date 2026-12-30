@@ -1163,7 +1163,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
   }
 });
 
-test('Playwright popup.js v6.8.4: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
+test('Playwright popup.js v6.8.5: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
   const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
   const popupResources = new Set([
     'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
@@ -1244,7 +1244,7 @@ test('Playwright popup.js v6.8.4: 1-click gesture optional-site permission (#sta
         runtime: {
           id: 'ext-v680-popup',
           getURL: r => 'https://v680-popup.invalid/' + r,
-          getManifest: () => ({ version: '6.8.4' }),
+          getManifest: () => ({ version: '6.8.5' }),
           onMessage: { addListener() {} },
           async sendMessage(msg) {
             mock.events.push('MSG:' + msg.type);
@@ -1711,6 +1711,19 @@ test('Gemini Agent hidden-tab fullAutoApproval deadlock regression, safety holds
       assert.equal(chunkRes.diagnosticProgress.observations.batchSkipReason, 'block-root');
       assert.equal(chunkRes.diagnosticProgress.counters.batchedChunks, 0);
       assert.ok(chunkRes.diagnosticProgress.counters.textChunks <= 8, `expected <=8 chunks for ${bigPrompt.length} chars, got ${chunkRes.diagnosticProgress.counters.textChunks}`);
+
+      // 5) Real post-beforeinput exception (zero domWrites/modelWrites) MUST NOT be misclassified as blocked/composer-unavailable/prewrite-exception.
+      await page.evaluate(() => {
+        const ed = document.querySelector('.ql-editor');
+        ed.addEventListener('beforeinput', () => {
+          // Simulate a controlled-editor framework throwing after receiving beforeinput (before write() runs).
+          Object.defineProperty(ed, 'isConnected', { get() { throw new Error('SYNTHETIC_POST_BEFOREINPUT_FAULT'); }, configurable: true });
+        }, { once: true });
+      });
+      const biErrRes = await page.evaluate(pageAction, { ...baseArgs, prompt: 'Single', runId: 'gem-post-bi-err', resultToken: 'tok-post-bi-err', runDeadline: Date.now() + 8_000 });
+      assert.ok(['error', 'unknown'].includes(biErrRes.status), `post-beforeinput exception must stay error/unknown: ${JSON.stringify(biErrRes)}`);
+      assert.notEqual(biErrRes.diagnosticCode, 'composer-unavailable');
+      assert.equal(biErrRes.diagnosticProgress.counters.domWrites, 0);
     } finally { await ctx.close(); }
   } finally {
     await browser.close();

@@ -38,7 +38,7 @@ const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENCY_WAITERS = 64;
 const MAX_TOOL_LIST_PAGES = 10;
-const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.4' });
+const MCP_CLIENT_INFO = Object.freeze({ name: 'agent-continue-bridge', version: '6.8.5' });
 const DEFAULT_PROTOCOL_VERSION = '2025-11-25';
 const SSH_TUNNEL_ID_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 const SSH_HOST_RE = /^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -47,6 +47,9 @@ const MAX_SSH_TUNNELS = 8;
 const MAX_SSH_FORWARDS = 16;
 const TUNNEL_EXTERNAL_POLL_MS = 30_000;
 const TUNNEL_HEALTHY_RESET_MS = 60_000;
+const TUNNEL_FLAP_WINDOW_MS = 5 * 60_000;
+const TUNNEL_FLAP_THRESHOLD = 2;
+const TUNNEL_FLAP_FLOOR_ATTEMPT = 2;
 const MAX_SSH_STDERR_BYTES = 256;
 const MAX_SSH_STDERR_TAIL_CHARS = 4096;
 const MAX_HTTP_ERROR_BODY_BYTES = 8192;
@@ -1089,6 +1092,9 @@ export function createUpstreamMcpFederation({
       externalPollTimer: null,
       portsOpen: 0,
       lastError: null,
+      recentExitTimes: [],
+      flapCount: 0,
+      lastWarnAt: 0,
       stopping: false,
       inFlightStart: false,
     };
@@ -1148,17 +1154,30 @@ export function createUpstreamMcpFederation({
   function scheduleTunnelRetry(tState, reason) {
     if (!tunnelsStarted || !tState.config.enabled || tState.stopping) return;
     clearTunnelTimers(tState);
-    const attempt = Math.min(tState.restartAttempts, 8);
-    const delayMs = Math.min(tState.config.restartMaxMs, tState.config.restartMinMs * (2 ** attempt));
+    const ts = now();
+    const recent = (Array.isArray(tState.recentExitTimes) ? tState.recentExitTimes : [])
+      .filter(t => ts - t >= 0 && ts - t <= TUNNEL_FLAP_WINDOW_MS);
+    recent.push(ts);
+    tState.recentExitTimes = recent;
+    tState.flapCount = recent.length;
+    const isFlapping = tState.flapCount >= TUNNEL_FLAP_THRESHOLD;
+    const baseAttempt = Math.min(tState.restartAttempts, 8);
+    // Apply a gentle backoff floor when a tunnel repeatedly drops after staying up >=60s.
+    const flapFloor = isFlapping ? Math.min(TUNNEL_FLAP_FLOOR_ATTEMPT, tState.flapCount - 1) : 0;
+    const effectiveAttempt = Math.max(baseAttempt, flapFloor);
+    const delayMs = Math.min(tState.config.restartMaxMs, tState.config.restartMinMs * (2 ** effectiveAttempt));
     tState.restartAttempts = Math.min(tState.restartAttempts + 1, 8);
     tState.state = 'backing_off';
-    tState.nextRetryAt = now() + delayMs;
+    tState.nextRetryAt = ts + delayMs;
     tState.lastError = truncateUtf8Bytes(sanitizeAuditString(reason || 'tunnel_exited', MAX_SSH_STDERR_BYTES), MAX_SSH_STDERR_BYTES);
+    const shouldWarn = tState.restartAttempts === 1 && (tState.lastWarnAt === 0 || ts - tState.lastWarnAt >= TUNNEL_FLAP_WINDOW_MS);
+    if (shouldWarn) tState.lastWarnAt = ts;
+    const flapTag = isFlapping ? ` [flap ${tState.flapCount}/5m]` : '';
     eventLog?.record?.({
-      level: tState.restartAttempts === 1 ? 'warn' : 'info',
+      level: shouldWarn ? 'warn' : 'info',
       category: 'mcp',
       code: 'federation.tunnel_retry',
-      message: `SSH tunnel '${tState.id}' exited (${tState.lastError}); retrying in ${Math.round(delayMs / 1000)}s.`,
+      message: `SSH tunnel '${tState.id}' exited (${tState.lastError}); retrying in ${Math.round(delayMs / 1000)}s.${flapTag}`,
     });
     tState.retryTimer = setTimeout(() => {
       tState.retryTimer = null;
@@ -2263,6 +2282,9 @@ export function createUpstreamMcpFederation({
       }
       stopTunnelRuntime(tState);
       tState.restartAttempts = 0;
+      tState.recentExitTimes = [];
+      tState.flapCount = 0;
+      tState.lastWarnAt = 0;
       tState.lastError = null;
       await startTunnelSupervisor(tState, { force: true });
       const ready = await waitForTunnelPorts(tState, waitReadyMs);
@@ -2453,6 +2475,7 @@ export function createUpstreamMcpFederation({
         portsOpen: tState.portsOpen,
         portsTotal: tState.config.forwards.length,
         restartAttempts: tState.restartAttempts,
+        flapCount: tState.flapCount || 0,
         nextRetryInSec,
         lastError: tState.lastError,
         forwards: tState.config.forwards.map(f => ({ localPort: f.localPort, remoteHost: f.remoteHost, remotePort: f.remotePort })),

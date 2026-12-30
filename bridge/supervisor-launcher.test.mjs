@@ -9,7 +9,7 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { installLauncherShims, stageImmutableRelease, activateImmutableRelease } from './release-manager.mjs';
-import { replaceSupervisedBridge } from './bridge-launcher.mjs';
+import { replaceSupervisedBridge, resolveNextAutoUpdateGeneration } from './bridge-launcher.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const launcherSource = path.join(repoRoot, 'bridge', 'bridge-launcher.mjs');
@@ -268,4 +268,45 @@ test('OpenAI-mode handoff keeps candidate isolated until tunnel-ready and commit
   assert.equal(result.state, 'started');
   assert.equal(result.servingReleaseId, toId);
   assert.notEqual(result.child.pid, old.pid);
+});
+
+test('resolveNextAutoUpdateGeneration seeds from persisted state after restart and guards corrupt values', async t => {
+  const { runAutoUpdateCycle, writeAutoUpdateState } = await import('./auto-update.mjs');
+
+  assert.equal(resolveNextAutoUpdateGeneration(1, { generation: 7 }), 8);
+  assert.equal(resolveNextAutoUpdateGeneration(10, { generation: 7 }), 11);
+  assert.equal(resolveNextAutoUpdateGeneration(1, null), 2);
+  assert.equal(resolveNextAutoUpdateGeneration(1, { generation: -5 }), 2);
+  assert.equal(resolveNextAutoUpdateGeneration(1, { generation: 3.5 }), 2);
+  assert.equal(resolveNextAutoUpdateGeneration(1, { generation: '9' }), 2);
+  assert.equal(resolveNextAutoUpdateGeneration(1, { generation: Number.MAX_SAFE_INTEGER }), 2);
+  assert.equal(resolveNextAutoUpdateGeneration(-1, { generation: 4 }), 5);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-gen-seed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeAutoUpdateState(dir, {
+    schemaVersion: 1,
+    generation: 7,
+    lastCheckAt: '2026-12-29T00:00:00.000Z',
+    lastResult: 'up-to-date',
+    latestVersion: '6.8.4',
+    stagedReleaseId: null,
+    activeReleaseId: '6.8.4-aaaaaaaaaaaa',
+    lastError: null,
+    nextCheckAt: '2026-12-29T00:01:00.000Z',
+  });
+  const nextGen = resolveNextAutoUpdateGeneration(1, { generation: 7 });
+  const res = await runAutoUpdateCycle({
+    installDir: dir,
+    dataDir: dir,
+    currentReleaseId: '6.8.4-aaaaaaaaaaaa',
+    currentVersion: '6.8.4',
+    stateSchemaVersion: 1,
+    generation: nextGen,
+    now: () => new Date('2026-12-30T00:00:00.000Z'),
+    verifyStagedRelease: async () => ({ ok: false }),
+    readControl: () => ({ schemaVersion: 1, disabled: false, generation: 0 }),
+  });
+  assert.notEqual(res.lastError, 'generation-stale');
+  assert.equal(res.state.generation, 8);
 });

@@ -978,6 +978,8 @@ async function flushTelemetryIfDirty({ force = false } = {}) {
       patch[TELEMETRY_RUNTIME_STATE_KEY] = {
         lastPerfPullAt,
         lastIdleReloadAt: [...lastIdleReloadAt.entries()].slice(-64),
+        lastMemWarnAt: [...lastMemWarnAt.entries()].slice(-64),
+        lastReloadSkippedAt: [...lastReloadSkippedAt.entries()].slice(-64),
         tabHeapBreachStreaks: [...tabHeapBreachStreaks.entries()].slice(-64),
         tabDomBreachStreaks: [...tabDomBreachStreaks.entries()].slice(-64),
       };
@@ -1090,6 +1092,20 @@ async function hydrateTelemetryAndPolicy(bootReason = 'wake') {
         for (const pair of rt.lastIdleReloadAt.slice(-64)) {
           if (Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] >= 0) {
             lastIdleReloadAt.set(pair[0], pair[1]);
+          }
+        }
+      }
+      if (Array.isArray(rt.lastMemWarnAt)) {
+        for (const pair of rt.lastMemWarnAt.slice(-64)) {
+          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] >= 0) {
+            lastMemWarnAt.set(pair[0], pair[1]);
+          }
+        }
+      }
+      if (Array.isArray(rt.lastReloadSkippedAt)) {
+        for (const pair of rt.lastReloadSkippedAt.slice(-64)) {
+          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] >= 0) {
+            lastReloadSkippedAt.set(pair[0], pair[1]);
           }
         }
       }
@@ -2499,6 +2515,9 @@ async function setJob(job, taskId = null, options = {}) {
       [ACTIVE_DOM_INVOCATIONS_KEY]: nextInvocations,
       ...(savedJob.phase !== 'sending' && isMirror ? { [DOM_INVOCATION]: null } : {}),
     });
+    if (options?.skipLocalMirror === true && savedJob.enabled && savedJob.phase === 'sending') {
+      return;
+    }
     try {
       const localState = await chrome.storage.local.get([RESUME_TASKS_KEY, 'resumeJob']);
       const existingResume = normalizeTaskMap(localState?.[RESUME_TASKS_KEY], localState?.resumeJob || null, nextActiveId, MAX_PARALLEL_TASKS).tasks;
@@ -2621,7 +2640,7 @@ function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
   const surfaces = ['modal', 'inline-card', 'assistant-turn', 'page', 'composer'];
   const optionKinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other'];
-  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified'];
+  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified', 'prewrite-exception'];
   const requestTypes = ['none', 'tool-approval', 'takeover-handover', 'alternative-choice', 'fallback-tool', 'continue-investigation', 'continue-dev', 'test-fix-retry', 'release-decision', 'account-mismatch', 'ambiguous-decision', 'oauth-or-login', 'captcha-or-2fa'];
   const policyOutcomes = ['none', 'matched-click', 'blocked-policy-disabled', 'blocked-release-bundled', 'blocked-other-account', 'blocked-safety-guard', 'blocked-ambiguous', 'blocked-no-rule-match', 'still-blocked'];
   const detail = diagnostic && codes.includes(diagnostic.code)
@@ -4324,6 +4343,11 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
                 pending.resolve(neverEnteredPage ? { status: 'cancelled' } : { status: 'unknown', diagnosticCode: 'document-replaced' });
                 return;
               }
+              if (neverEnteredPage && typeof tab.url === 'string' && !tab.url) {
+                // Restored tab has not populated its URL yet; skip doomed executeScript errors.
+                consecutiveProbeErrors++;
+                return;
+              }
             }
           }
           // Diagnose replacement using the current top frame, read-only. Every
@@ -4410,7 +4434,11 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
           }
         } catch { if (!settled) consecutiveProbeErrors++; /* Reobserve the same invocation when the renderer is reachable. */ }
         finally {
-          admissionDelayMs = sawRunning ? Math.min(10_000, admissionDelayMs * 2) : 2000;
+          admissionDelayMs = sawRunning
+            ? Math.min(10_000, admissionDelayMs * 2)
+            : consecutiveProbeErrors > 0
+              ? Math.min(15_000, 2000 * (2 ** Math.min(consecutiveProbeErrors, 3)))
+              : 2000;
           if (!settled) recoveryTimer = setTimeout(recoverAdmission, admissionDelayMs);
         }
       };
@@ -4445,15 +4473,17 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
               // delayed renderer/result transport is not a send time limit.
               const nowWait = Date.now();
               const renewed = { ...current, runDeadline: nowWait + EXECUTION_MS };
+              let statusChanged = false;
               if (!waitingReported && (rejectedResult || missingResult || (nowWait - (current.lastRunAt || 0)) >= 60_000 || pending.leaseRenewals >= 2)) {
                 renewed.statusText = t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。');
+                statusChanged = true;
                 await recordActivityEvent('busy', t('仍在等待目标页面或发送回执；无固定等待时限，可随时暂停。'),
                   { code: rejectedResult ? 'execution-exception' : missingResult ? 'no-valid-result' : 'lease-waiting',
                     sequence: traceEpoch === diagnosticEpoch ? trace?.sequence : undefined,
                     durationMs: Math.max(0, nowWait - (current.lastRunAt || nowWait)), ...executionDiagnostic() });
                 waitingReported = true;
               }
-              await setJob(renewed, current.id);
+              await setJob(renewed, current.id, statusChanged ? undefined : { skipLocalMirror: true });
               pending.leaseRenewals++;
               return renewed;
             });
@@ -5140,7 +5170,7 @@ async function checkRun(runId, sender, renew = true) {
     }
     if ((renew || (pending && now >= job.runDeadline)) && job.runDeadline - now <= EXECUTION_MS / 2) {
       job.runDeadline = now + EXECUTION_MS;
-      await setJob(job, job.id);
+      await setJob(job, job.id, { skipLocalMirror: true });
       if (pending) pending.leaseRenewals++;
       deliveryCounter(pending, 'leaseRenewals');
     }

@@ -3126,7 +3126,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.8.4-aaaaaaaaaaaa',
+    releaseId: '6.8.5-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3155,17 +3155,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.8.4-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.8.5-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.8.4');
-    assert.equal(extStatus.version, '6.8.4');
+    assert.equal(apiStatus.version, '6.8.5');
+    assert.equal(extStatus.version, '6.8.5');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.8.4');
+    assert.equal(extStatus.layers.L2_device.version, '6.8.5');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3215,7 +3215,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
 
     // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.8.4'));
+    assert.ok(uiHtml.includes('V6.8.5'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.8.4 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.8.5 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3765,7 +3765,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.8.4'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.8.5'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4072,7 +4072,7 @@ test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.8.4-test';
+    const releaseId = '6.8.5-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
@@ -4797,4 +4797,29 @@ test('verifyMcpToolsHandshakeAsync keeps stdin open until tools/list replies and
   });
   assert.equal(spawnedWhilePaused, false);
   assert.equal(pausedRes.ok, false);
+});
+
+test('/ui includes compact EN/ZH opt-in Browser Resource Governor card with strict confirmation gating', async t => {
+  const dataDir = makeTempDir('ac-ui-bp-');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const bridge = createStreamableHttpBridge({ dataDir, port: 0 });
+  const started = await bridge.start();
+  t.after(async () => { if (bridge.server.listening) await bridge.stop(); });
+  const base = `http://127.0.0.1:${started.port}`;
+  const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
+
+  assert.equal(uiHtml.includes('innerHTML'), false);
+  assert.ok(uiHtml.includes('id="browserPolicyCard"'));
+  assert.ok(uiHtml.includes('id="bpPresetSelect"'));
+  assert.ok(uiHtml.includes('id="bpConfirmChk" type="checkbox"'));
+  assert.ok(uiHtml.includes('id="bpApplyBtn" class="primary" type="button" disabled'));
+  assert.ok(uiHtml.includes('id="bpRollbackBtn" class="ghost" type="button" disabled'));
+  assert.ok(uiHtml.includes('WkuPressureGuard:'));
+  assert.ok(uiHtml.includes('Process Lasso:'));
+  assert.ok(uiHtml.includes('浏览器资源治理（显式确认 · Opt-In）'));
+  assert.ok(uiHtml.includes('/api/browser-policy/plan'));
+  assert.ok(uiHtml.includes('/api/browser-policy/apply'));
+  assert.ok(uiHtml.includes('/api/browser-policy/rollback'));
+  assert.ok(uiHtml.includes('#bpPlanOut .step-item > div { min-width: 0; flex: 1 1 auto; }'));
+  assert.ok(uiHtml.includes('overflow-wrap: anywhere;'));
 });

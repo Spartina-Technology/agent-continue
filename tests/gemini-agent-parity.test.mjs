@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.4', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.5', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},
@@ -1582,7 +1582,7 @@ test('onRemoved during cold SW startup before session hydration releases persist
       onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
     },
     scripting: { async getRegisteredContentScripts() { return []; }, async registerContentScripts() {}, async unregisterContentScripts() {}, async executeScript() { return []; } },
-    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.4' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
+    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.5' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
     commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
   };
   await import(`${bgUrl}?gap-cold-remove=${++bgSeq}`);
@@ -1612,4 +1612,92 @@ test('popup formatDisplayTargetLabel strips invisible/NBSP characters from gener
   const fn = new Function('t', `${fbMatch[0]}\n${fmtMatch[0]}\nreturn formatDisplayTargetLabel;`)(s => s);
   assert.equal(fn('https://gemini.google.com/u/6/agent', '\u200eGoogle\u00a0Gemini\u200b'), 'Gemini Agent');
   assert.equal(fn('https://gemini.google.com/u/6/gem/g1', '\ufeffGemini'), 'Gemini Gem');
+});
+
+test('adapter.js converts zero-side-effect pre-write exception into retryable blocked composer-unavailable with prewrite-exception flag and avoids deep-DOM stack overflow', async () => {
+  const saved = {
+    window: globalThis.window,
+    document: globalThis.document,
+    location: globalThis.location,
+    Node: globalThis.Node,
+    chrome: globalThis.chrome,
+  };
+  try {
+    globalThis.location = { href: 'https://chatgpt.com/dots/abc' };
+    globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1, DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_CONTAINED_BY: 16 };
+    globalThis.window = { getSelection: () => null };
+    globalThis.chrome = {
+      runtime: {
+        id: 'ext-prewrite-test',
+        onMessage: { addListener() {}, removeListener() {} },
+        async sendMessage(msg) {
+          if (msg?.type === 'CHECK_RUN') return { ok: true, allowed: true, runDeadline: Date.now() + 20_000 };
+          return { ok: true };
+        },
+      },
+    };
+    globalThis.document = {
+      visibilityState: 'visible',
+      body: null,
+      documentElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { throw new Error('SYNTHETIC_PREWRITE_DOM_FAULT'); },
+    };
+
+    const res = await pageAction({
+      mode: 'send',
+      expectedUrl: 'https://chatgpt.com/dots/abc',
+      prompt: 'Safe check',
+      runId: 'prewrite-fault-1',
+      resultToken: 'tok-prewrite-1',
+      runDeadline: Date.now() + 20_000,
+      stopMarkers: [],
+      persistentDelivery: true,
+      unlimitedReadiness: true,
+    });
+    assert.equal(res.status, 'blocked', JSON.stringify(res));
+    assert.equal(res.retryable, true);
+    assert.equal(res.diagnosticCode, 'composer-unavailable');
+    assert.deepEqual(res.evidenceFlags, ['no-composer', 'prewrite-exception']);
+    assert.equal(res.diagnosticProgress.reason, 'composer-unavailable');
+    assert.equal(res.diagnosticProgress.counters.domWrites, 0);
+    assert.equal(res.diagnosticProgress.counters.dispatchAttempts, 0);
+
+    // Verify extractOptionText handles deeply nested DOM (5,000 levels) iteratively without RangeError.
+    const adapterSrc = readFile('adapter.js');
+    const extractFnMatch = adapterSrc.match(/function extractOptionText\([\s\S]*?\n  \}/);
+    assert.ok(extractFnMatch, 'extractOptionText must exist');
+    const extractFn = new Function('Node', `${extractFnMatch[0]}\nreturn extractOptionText;`)({ TEXT_NODE: 3, ELEMENT_NODE: 1 });
+    let leaf = { nodeType: 3, data: 'deep-ok' };
+    for (let i = 0; i < 5000; i++) {
+      leaf = {
+        nodeType: 1,
+        tagName: 'DIV',
+        childElementCount: i === 0 ? 0 : 1,
+        textContent: i === 0 ? 'deep-ok' : '',
+        childNodes: [leaf],
+        hasAttribute: () => false,
+        getAttribute: () => null,
+      };
+    }
+    assert.equal(extractFn(leaf, 100), 'deep-ok');
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.document = saved.document;
+    globalThis.location = saved.location;
+    globalThis.Node = saved.Node;
+    globalThis.chrome = saved.chrome;
+  }
+});
+
+test('adapter.js keeps post-side-effect exception fail-closed as status unknown (beforeinput and removeAttachments)', () => {
+  const adapterSrc = readFile('adapter.js');
+  // Confirm every pre-write DOM mutation site sets sideEffectOccurred = true and attachmentsRemoved === 0 is checked.
+  assert.match(adapterSrc, /sideEffectOccurred\s*=\s*true;\s*removals\.add\(button\);\s*button\.click\(\)/);
+  assert.match(adapterSrc, /sideEffectOccurred\s*=\s*true;\s*input\.value\s*=\s*'';\s*metrics\.counters\.attachmentsRemoved\+\+;/);
+  assert.match(adapterSrc, /const beforeInput = \(\) => \{\s*sideEffectOccurred\s*=\s*true;\s*return editor\.dispatchEvent\(/);
+  assert.match(adapterSrc, /metrics\.counters\.attachmentsRemoved\s*===\s*0/);
+  assert.equal(adapterSrc.includes('preWritePhase'), false, 'unused preWritePhase removed');
 });

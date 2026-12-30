@@ -1512,9 +1512,9 @@ test('POST /api/federation/probe enforces local token, proxy, origin, pause, ups
   assert.ok(logsJson.events.some(e => e.category === 'mcp' && e.code === 'federation.probe'));
   assert.ok(logsJson.audit.some(a => a.principal === 'local-ui' && a.tool === 'federation_probe' && a.outcome === 'ok'));
 
-  // Confirm upstream received clientInfo version 6.8.4
+  // Confirm upstream received clientInfo version 6.8.5
   const initReq = mockUpstream.requests.find(r => r.body?.method === 'initialize');
-  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.4');
+  assert.equal(initReq?.body?.params?.clientInfo?.version, '6.8.5');
 
   // 4b. Oversized probe body returns 413 payload_too_large (v6.1.0 M3)
   const bigRes = await fetch(`${base}/api/federation/probe`, {
@@ -2061,4 +2061,102 @@ test('a second session rejection reports its own HTTP status and stops', async t
       assert.deepEqual(attempts, ['s-1', 's-2']);
     });
   }
+});
+
+test('SSH tunnel supervisor deduplicates flapping retry warns and applies a gentle backoff floor', async t => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+
+  const dataDir = makeTempDir();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  writeUpstreamConfig(dataDir, {
+    sshTunnels: [{
+      id: 'cluster_flap',
+      enabled: true,
+      autoStart: true,
+      host: 'example-host',
+      forwards: [{ localPort: 18995, remoteHost: '127.0.0.1', remotePort: 8995 }],
+      restartMinMs: 2000,
+      restartMaxMs: 60000,
+    }],
+    upstreams: [],
+  });
+
+  let clock = 1_000_000;
+  let advanceOnProbe = false;
+  const events = [];
+  const children = [];
+  const fed = createUpstreamMcpFederation({
+    dataDir,
+    now: () => clock,
+    eventLog: { record: ev => events.push(ev) },
+    portProbeImpl: async () => {
+      if (advanceOnProbe) clock += 3000;
+      return false;
+    },
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.pid = 53000 + children.length;
+      child.killed = false;
+      child.stderr = new PassThrough();
+      child.kill = () => { child.killed = true; child.stderr.end(); child.emit('close', 0, 'SIGTERM'); };
+      children.push(child);
+      return child;
+    },
+  });
+
+  const wakeViaProbe = async () => {
+    advanceOnProbe = true;
+    try { await fed.probeUpstreams(); } finally { advanceOnProbe = false; }
+  };
+
+  const dropAfter = async (uptimeMs, msg) => {
+    const c = children.at(-1);
+    clock += uptimeMs;
+    c.stderr.write(msg);
+    c.stderr.end();
+    c.emit('close', 255, null);
+    await new Promise(r => setImmediate(r));
+  };
+
+  await fed.startTunnels();
+  // Drop 1: after 90s uptime -> restartAttempts resets, emits warn, retries in 2s
+  await dropAfter(90_000, 'client_loop: send disconnect: Connection reset');
+  let retryEvents = events.filter(e => e.code === 'federation.tunnel_retry');
+  assert.equal(retryEvents.length, 1);
+  assert.equal(retryEvents[0].level, 'warn');
+  assert.match(retryEvents[0].message, /retrying in 2s\./);
+  assert.equal(fed.getStatus().sshTunnels[0].flapCount, 1);
+
+  // Drop 2 (inside 5 min): wake tunnel immediately via probeUpstreams, 90s uptime, drop again -> info + 4s floor
+  await wakeViaProbe();
+  assert.equal(children.length, 2);
+  await dropAfter(90_000, 'Timeout, server 192.0.2.18 not responding.');
+  retryEvents = events.filter(e => e.code === 'federation.tunnel_retry');
+  assert.equal(retryEvents.length, 2);
+  assert.equal(retryEvents[1].level, 'info');
+  assert.match(retryEvents[1].message, /retrying in 4s\.\s+\[flap 2\/5m\]/);
+  assert.equal(fed.getStatus().sshTunnels[0].flapCount, 2);
+
+  // Drop 3 (inside 5 min): 90s uptime -> info + 8s floor
+  await wakeViaProbe();
+  assert.equal(children.length, 3);
+  await dropAfter(90_000, 'client_loop: send disconnect: Connection reset');
+  retryEvents = events.filter(e => e.code === 'federation.tunnel_retry');
+  assert.equal(retryEvents.length, 3);
+  assert.equal(retryEvents[2].level, 'info');
+  assert.match(retryEvents[2].message, /retrying in 8s\.\s+\[flap 3\/5m\]/);
+  assert.equal(fed.getStatus().sshTunnels[0].flapCount, 3);
+
+  // Drop 4 after >5 min quiet window -> emits warn again
+  clock += 6 * 60_000;
+  await wakeViaProbe();
+  assert.equal(children.length, 4);
+  await dropAfter(90_000, 'Timeout, server 192.0.2.18 not responding.');
+  retryEvents = events.filter(e => e.code === 'federation.tunnel_retry');
+  assert.equal(retryEvents.length, 4);
+  assert.equal(retryEvents[3].level, 'warn');
+  assert.equal(fed.getStatus().sshTunnels[0].flapCount, 1);
+
+  await fed.stopTunnels();
 });

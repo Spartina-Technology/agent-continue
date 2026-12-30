@@ -100,6 +100,7 @@ export async function pageAction(args) {
     return false;
   };
   if (cancellable) chrome.runtime.onMessage.addListener(cancel);
+  let sideEffectOccurred = false;
   const action = async () => {
   let submitted = false;
   let manualPending = false;
@@ -112,6 +113,7 @@ export async function pageAction(args) {
   const mutable = () => { if (manualPending) throw manualHandoff; };
   const write = (counter, callback) => {
     mutable();
+    sideEffectOccurred = true;
     const clock = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
     const start = clock();
     metrics.counters[counter]++;
@@ -924,26 +926,43 @@ export async function pageAction(args) {
   if (!samePage()) return result('blocked', '目标会话地址已改变，已停止发送。');
   if (args.mode !== 'verify-recovery' && !['ctrl-enter', 'button', 'auto'].includes(sendMethod)) return result('blocked', '发送方式无效，请重新选择。');
 
-  function extractOptionText(node, maxChars = 0) {
-    if (!node) return '';
-    if (node.nodeType === Node.TEXT_NODE) return node.data || '';
-    if (node.nodeType !== Node.ELEMENT_NODE) return '';
-    if (['SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON', 'POLYLINE', 'USE', 'IMG', 'SCRIPT', 'STYLE', 'NOSCRIPT'].includes(node.tagName)) return '';
-    if (node.hasAttribute('hidden') || node.getAttribute?.('aria-hidden') === 'true') return '';
-    if (node.childElementCount === 0) {
-      const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
-      return maxChars > 0 && txt.length > maxChars ? txt.slice(0, maxChars) : txt;
-    }
+  function extractOptionText(rootNode, maxChars = 0) {
+    if (!rootNode) return '';
+    const skipTags = new Set(['SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON', 'POLYLINE', 'USE', 'IMG', 'SCRIPT', 'STYLE', 'NOSCRIPT']);
     const parts = [];
     let collected = 0;
-    for (const child of node.childNodes) {
-      const remaining = maxChars > 0 ? Math.max(0, maxChars - collected) : 0;
-      if (maxChars > 0 && remaining === 0) break;
-      const piece = extractOptionText(child, remaining).trim();
-      if (piece) {
-        parts.push(piece);
-        collected += piece.length + 1;
+    const stack = [rootNode];
+    // Iterative traversal avoids stack overflows on deeply nested 70k-320k node DOMs.
+    while (stack.length > 0 && (maxChars <= 0 || collected < maxChars)) {
+      const node = stack.pop();
+      if (!node) continue;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const piece = String(node.data || '').replace(/\s+/g, ' ').trim();
+        if (piece) {
+          const remaining = maxChars > 0 ? Math.max(0, maxChars - collected) : piece.length;
+          if (maxChars > 0 && remaining === 0) break;
+          const clipped = maxChars > 0 && piece.length > remaining ? piece.slice(0, remaining) : piece;
+          parts.push(clipped);
+          collected += clipped.length + 1;
+        }
+        continue;
       }
+      if (node.nodeType !== Node.ELEMENT_NODE) continue;
+      if (skipTags.has(node.tagName)) continue;
+      if (node.hasAttribute('hidden') || node.getAttribute?.('aria-hidden') === 'true') continue;
+      if (node.childElementCount === 0) {
+        const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) {
+          const remaining = maxChars > 0 ? Math.max(0, maxChars - collected) : txt.length;
+          if (maxChars > 0 && remaining === 0) break;
+          const clipped = maxChars > 0 && txt.length > remaining ? txt.slice(0, remaining) : txt;
+          parts.push(clipped);
+          collected += clipped.length + 1;
+        }
+        continue;
+      }
+      const children = node.childNodes;
+      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim();
   }
@@ -1623,6 +1642,7 @@ export async function pageAction(args) {
 
   const clickTargetDom = el => {
     if (!el || !el.isConnected) return;
+    sideEffectOccurred = true;
     try { el.focus?.({ preventScroll: true }); } catch {}
     const mouseInit = { bubbles: true, composed: true, cancelable: true, view: window, button: 0, buttons: 1 };
     const pointerInit = { ...mouseInit, pointerId: 1, pointerType: 'mouse', isPrimary: true };
@@ -4342,12 +4362,13 @@ export async function pageAction(args) {
       for (const button of visibleMatches(removeAttachmentSelector, composer)) {
         mutable();
         if (!samePage() || revoked || !sameComposer()) return false;
-        if (enabled(button) && button.isConnected && composer.contains(button)) { removals.add(button); button.click(); }
+        if (enabled(button) && button.isConnected && composer.contains(button)) { sideEffectOccurred = true; removals.add(button); button.click(); }
       }
       for (const input of composer.querySelectorAll('input[type="file"]')) {
         mutable();
         if (!samePage() || revoked || !sameComposer()) return false;
         if (input.files?.length) {
+          sideEffectOccurred = true;
           input.value = '';
           metrics.counters.attachmentsRemoved++;
           input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -4609,9 +4630,12 @@ export async function pageAction(args) {
       }
     };
 
-    const beforeInput = () => editor.dispatchEvent(new InputEvent('beforeinput', {
-      bubbles: true, composed: true, cancelable: true, inputType, data: value || null
-    }));
+    const beforeInput = () => {
+      sideEffectOccurred = true;
+      return editor.dispatchEvent(new InputEvent('beforeinput', {
+        bubbles: true, composed: true, cancelable: true, inputType, data: value || null
+      }));
+    };
     const mayWrite = () => { mutable(); return sameComposer() && (!forceReplacement || (samePage() && withinDeadline() && !hasAttachment() && editable())); };
     const replaceAfter = replace => {
       if (beforeInput()) return replace();
@@ -5407,6 +5431,7 @@ export async function pageAction(args) {
     if (hasAttachment()) return protectedDraft('输入框有附件，本次不提交。');
     if (!samePage() || !withinDeadline() || !enabled(stops[0])) return result('cancelled', '打断许可已失效。');
 
+    sideEffectOccurred = true;
     stops[0].click();
     interrupted = true;
     const stopDeadline = Math.min(Date.now() + 3500, args.runDeadline);
@@ -6015,6 +6040,7 @@ export async function pageAction(args) {
       try {
         if (!btn.isConnected || !composer.contains(btn) || !enabled(btn)) return false;
         submitted = true;
+        sideEffectOccurred = true;
         progress('dispatch', 'dispatched');
         metrics.counters.dispatchAttempts++;
         try { btn.focus({ preventScroll: true }); } catch {}
@@ -6038,6 +6064,7 @@ export async function pageAction(args) {
         };
         const downEvent = new KeyboardEvent('keydown', keyOpts);
         submitted = true;
+        sideEffectOccurred = true;
         progress('dispatch', 'dispatched');
         metrics.counters.dispatchAttempts++;
         editor.dispatchEvent(downEvent);
@@ -6118,6 +6145,32 @@ export async function pageAction(args) {
     return value;
   } catch (error) {
     if (!invocation) throw error;
+    const isZeroSideEffectPreWrite = !sideEffectOccurred
+      && metrics.counters.domWrites === 0
+      && metrics.counters.modelWrites === 0
+      && metrics.counters.fillCalls === 0
+      && metrics.counters.attachmentsRemoved === 0
+      && metrics.counters.dispatchAttempts === 0
+      && metrics.counters.manualIntents === 0;
+    if (isZeroSideEffectPreWrite) {
+      metrics.reason = 'composer-unavailable';
+      const value = {
+        status: 'blocked',
+        retryable: true,
+        diagnosticCode: 'composer-unavailable',
+        surface: 'page',
+        evidenceFlags: [metrics.observations.composerPresent ? 'composer-present' : 'no-composer', 'prewrite-exception'],
+        message: '页面结构异常或尚未稳定，未写入或发送；稍后重试。',
+        diagnosticProgress: diagnosticProgress(),
+      };
+      invocation.result = value;
+      invocation.state = 'settled';
+      invocation.settledAt = Date.now();
+      delete invocation.metrics;
+      delete invocation.grantedDeadline;
+      completeInvocation(value);
+      return value;
+    }
     metrics.reason = 'unknown';
     const value = { status: 'unknown', message: '页面操作未完成，未记录页面内容。', diagnosticProgress: diagnosticProgress() };
     invocation.result = value;

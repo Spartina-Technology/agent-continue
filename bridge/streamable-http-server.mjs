@@ -53,7 +53,7 @@ import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 import { createBrowserResourceGovernor, createResourceCoordinator } from './continuity-diagnostics.mjs';
 
-const BRIDGE_VERSION = '6.8.4';
+const BRIDGE_VERSION = '6.8.5';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -3029,6 +3029,11 @@ export function createStreamableHttpBridge(options = {}) {
     .step-item:last-child { border-bottom: 0; }
     .step-title { font-weight: 600; color: var(--ink); }
     .step-detail { font-size: 12px; color: var(--secondary); margin-top: 2px; word-break: break-word; }
+    #bpPlanOut { max-height: 280px; overflow-y: auto; }
+    #bpPlanOut .step-item > div { min-width: 0; flex: 1 1 auto; }
+    #bpPlanOut .step-title, #bpPlanOut .step-detail { overflow-wrap: anywhere; word-break: break-word; }
+    #bpPlanOut .badge { flex-shrink: 0; }
+    #browserPolicyCard .doc-pill { max-width: 100%; overflow-wrap: anywhere; }
     .badge {
       flex: 0 0 auto;
       font-family: var(--font-mono);
@@ -3376,6 +3381,43 @@ export function createStreamableHttpBridge(options = {}) {
             <p class="kv" id="fleetSummary">--</p>
             <div id="fleetList" class="doctor-grid"></div>
           </div>
+          <div id="browserPolicyCard" class="subcard">
+            <div class="log-toolbar">
+              <h3 style="margin:0" data-i18n="bpTitle">Browser Resource Governor (Opt-In)</h3>
+              <button id="bpRefreshBtn" class="ghost" type="button" data-i18n="bpRefreshBtn">Refresh Policy</button>
+            </div>
+            <p class="cred-hint" data-i18n="bpHint">Read-only by default. Never modifies HKLM, prolasso.ini, or scheduled tasks; applying HKCU / Firefox user.js requires preview + explicit confirmation and saves a rollback snapshot.</p>
+            <div id="bpStatusPills" class="doctor-grid"></div>
+            <div class="field-grid" style="margin-top:10px">
+              <div class="field">
+                <label for="bpPresetSelect" data-i18n="bpPresetLbl">Preset</label>
+                <select id="bpPresetSelect">
+                  <option value="balanced">balanced (4096 MB)</option>
+                  <option value="unattended">unattended (3072 MB)</option>
+                  <option value="strict">strict (2048 MB)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="bpLimitMbInput" data-i18n="bpLimitLbl">Memory limit MB (optional)</label>
+                <input id="bpLimitMbInput" type="number" min="1024" max="16384" step="256" placeholder="Preset default">
+              </div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:8px;font-size:12px;color:var(--secondary)">
+              <label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input id="bpExcludeAiChk" type="checkbox"> <span data-i18n="bpExcludeAi">Exclude AI sites</span></label>
+              <label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input id="bpDisableHwAccelChk" type="checkbox"> <span data-i18n="bpDisableHw">Disable hardware accel</span></label>
+            </div>
+            <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:12px;color:var(--ink);cursor:pointer">
+              <input id="bpConfirmChk" type="checkbox" style="margin-top:2px">
+              <span data-i18n="bpConfirmLbl">I reviewed the preview diff and explicitly confirm writing HKCU / Firefox user.js (or rolling back the latest snapshot).</span>
+            </label>
+            <div class="cta-row" style="margin-top:10px">
+              <button id="bpPreviewBtn" type="button" data-i18n="bpPreviewBtn">Preview Diff</button>
+              <button id="bpApplyBtn" class="primary" type="button" disabled data-i18n="bpApplyBtn">Confirm &amp; Apply</button>
+              <button id="bpRollbackBtn" class="ghost" type="button" disabled data-i18n="bpRollbackBtn">Rollback Latest</button>
+            </div>
+            <p id="bpFeedback" class="kv" style="margin-top:8px"></p>
+            <div id="bpPlanOut" class="step-list" hidden></div>
+          </div>
           <div id="publicCard" class="subcard">
             <h3 id="publicTitleHeading" data-i18n="publicTitle">Multi-Assistant Public HTTPS Endpoint (Gemini / Claude / DeepSeek · Kimi · GLM · MiniMax)</h3>
             <p class="kv"><strong>Status:</strong> <span id="publicEndpointStatus">stopped</span> · <code><span id="publicMcpUrl">-</span></code></p>
@@ -3508,6 +3550,10 @@ export function createStreamableHttpBridge(options = {}) {
     let pinVisible = false;
     let pairCodeMode = 'single';
     let currentFleet = null;
+    let currentBrowserPolicy = null;
+    let bpPlanToken = '';
+    let bpLastWarnings = [];
+    let bpBusy = false;
     let userSelectedProvider = false;
     let userSelectedBackup = false;
     let uiTheme = 'light';
@@ -3570,6 +3616,18 @@ export function createStreamableHttpBridge(options = {}) {
         fleetTitle: '9 浏览器多账号扩展矩阵（Chrome / Edge / Firefox）',
         fleetRefreshBtn: '刷新矩阵',
         fleetHint: '本机 Bridge 已运行：其余浏览器无需再跑 Win+R 单行安装命令，加载扩展后点击上方“批量配对 9 浏览器 (5 分钟)”输入同一个 6 位码即可。',
+        bpTitle: '浏览器资源治理（显式确认 · Opt-In）',
+        bpRefreshBtn: '刷新策略',
+        bpHint: '默认只读。绝不静默修改 HKLM、prolasso.ini 或计划任务；写入 HKCU / Firefox user.js 必须先预览再勾选确认，并自动保存回滚快照。',
+        bpPresetLbl: '预设方案',
+        bpLimitLbl: '内存上限 MB（可选）',
+        bpExcludeAi: '排除 AI 站点',
+        bpDisableHw: '禁用硬件加速',
+        bpConfirmLbl: '我已核对预览差异，明确确认应用 HKCU / Firefox user.js 变更（或回滚最近快照）。',
+        bpPreviewBtn: '预览变更',
+        bpApplyBtn: '确认并应用',
+        bpRollbackBtn: '回滚最近快照',
+        bpLoading: '正在处理…',
         saveCredBtn: '保存密钥并配置隧道',
         advancedTitle: 'Doctor 诊断、多助手公网中继、日志与审计',
         docTitle: '官方 tunnel-client doctor 检查项',
@@ -3669,6 +3727,18 @@ export function createStreamableHttpBridge(options = {}) {
         fleetTitle: '9-Browser Multi-Account Extension Fleet (Chrome / Edge / Firefox)',
         fleetRefreshBtn: 'Refresh Fleet',
         fleetHint: 'Local Bridge is already running: other browsers do not need the Win+R installer again — load the extension and paste one batch pair code from above.',
+        bpTitle: 'Browser Resource Governor (Opt-In)',
+        bpRefreshBtn: 'Refresh Policy',
+        bpHint: 'Read-only by default. Never modifies HKLM, prolasso.ini, or scheduled tasks; applying HKCU / Firefox user.js requires preview + explicit confirmation and saves a rollback snapshot.',
+        bpPresetLbl: 'Preset',
+        bpLimitLbl: 'Memory limit MB (optional)',
+        bpExcludeAi: 'Exclude AI sites',
+        bpDisableHw: 'Disable hardware accel',
+        bpConfirmLbl: 'I reviewed the preview diff and explicitly confirm writing HKCU / Firefox user.js (or rolling back the latest snapshot).',
+        bpPreviewBtn: 'Preview Diff',
+        bpApplyBtn: 'Confirm & Apply',
+        bpRollbackBtn: 'Rollback Latest',
+        bpLoading: 'Working…',
         saveCredBtn: 'Save Key & Configure Tunnel',
         advancedTitle: 'Doctor Diagnostics, Multi-Assistant Relay, Logs & Audit',
         docTitle: 'Official tunnel-client doctor checks',
@@ -3763,6 +3833,7 @@ export function createStreamableHttpBridge(options = {}) {
       if (currentStatus) renderStatus(currentStatus);
       if (currentLogs) renderLogsSection(currentLogs);
       if (currentFleet) renderBrowserFleet(currentFleet);
+      if (currentBrowserPolicy) renderBrowserPolicy(currentBrowserPolicy);
     }
 
     function renderBrowserFleet(fleet) {
@@ -3909,6 +3980,139 @@ export function createStreamableHttpBridge(options = {}) {
         }
         if (r?.endpointOrigin) pill.title = String(r.endpointOrigin);
         outEl.append(pill);
+      }
+    }
+
+    function syncBpButtons() {
+      const confirmEl = document.getElementById('bpConfirmChk');
+      const applyBtn = document.getElementById('bpApplyBtn');
+      const rollbackBtn = document.getElementById('bpRollbackBtn');
+      const previewBtn = document.getElementById('bpPreviewBtn');
+      const paused = Boolean(currentStatus?.security?.paused);
+      const readOnly = currentStatus?.security?.fullAccess === false && currentStatus?.workspaceAccess?.mode === 'read-only';
+      const supported = currentBrowserPolicy?.supported === true;
+      const hasSnap = Array.isArray(currentBrowserPolicy?.snapshots) && currentBrowserPolicy.snapshots.length > 0;
+      const confirmed = Boolean(confirmEl && confirmEl.checked);
+      if (previewBtn) previewBtn.disabled = bpBusy || !supported || readOnly;
+      if (applyBtn) applyBtn.disabled = bpBusy || !supported || !bpPlanToken || !confirmed || paused || readOnly;
+      // Rollback stays available while paused as a safety escape hatch.
+      if (rollbackBtn) rollbackBtn.disabled = bpBusy || !supported || !hasSnap || !confirmed;
+    }
+
+    function renderBrowserPolicy(bp) {
+      const pillsEl = document.getElementById('bpStatusPills');
+      const fbEl = document.getElementById('bpFeedback');
+      if (!pillsEl || !bp) return;
+      const zh = lang === 'zh';
+      pillsEl.replaceChildren();
+      const addPill = (text, cls) => {
+        const s = document.createElement('span');
+        s.className = 'doc-pill' + (cls ? (' ' + cls) : '');
+        s.textContent = text;
+        pillsEl.append(s);
+      };
+      if (!bp.supported) {
+        addPill(zh ? '仅支持 Windows' : 'Windows only', '');
+        syncBpButtons();
+        return;
+      }
+      const edge = bp.hkcuSummary?.edge || {};
+      const chrome = bp.hkcuSummary?.chrome || {};
+      const edgeParts = [];
+      if (edge.SleepingTabsEnabled !== undefined) edgeParts.push('Sleep=' + edge.SleepingTabsEnabled + (edge.SleepingTabsTimeout !== undefined ? ('/' + edge.SleepingTabsTimeout + 's') : ''));
+      if (edge.StartupBoostEnabled !== undefined) edgeParts.push('Boost=' + edge.StartupBoostEnabled);
+      if (edge.BackgroundModeEnabled !== undefined) edgeParts.push('Bg=' + edge.BackgroundModeEnabled);
+      addPill('Edge: ' + (edgeParts.length ? edgeParts.join(' · ') : (zh ? '未设置 HKCU' : 'HKCU unset')), edgeParts.length ? 'doc-pass' : '');
+
+      const chParts = [];
+      if (chrome.HighEfficiencyModeEnabled !== undefined) chParts.push('MemSaver=' + chrome.HighEfficiencyModeEnabled);
+      if (chrome.BackgroundModeEnabled !== undefined) chParts.push('Bg=' + chrome.BackgroundModeEnabled);
+      addPill('Chrome: ' + (chParts.length ? chParts.join(' · ') : (zh ? '未设置 HKCU' : 'HKCU unset')), chParts.length ? 'doc-pass' : '');
+
+      const ff = Array.isArray(bp.firefoxProfiles) ? bp.firefoxProfiles : [];
+      const ffManaged = ff.filter(p => p && p.hasManagedBlock).length;
+      addPill('Firefox: ' + ffManaged + '/' + ff.length + (zh ? ' 已托管' : ' managed'), ffManaged > 0 ? 'doc-pass' : '');
+
+      const cf = bp.conflicts || {};
+      const hasConflict = Boolean(cf.smartTrimAggressive || cf.foregroundBoostRealtime || cf.dualOptimizerConflict || (Array.isArray(cf.items) && cf.items.length > 0));
+      if (!cf.prolassoIniFound) {
+        addPill('Process Lasso: ' + (zh ? '未检测到' : 'not found'), '');
+      } else if (hasConflict) {
+        const detail = Array.isArray(cf.items) && cf.items.length ? cf.items.map(i => String(i.code || i.key || 'conflict')).join(', ') : (zh ? '检测到冲突项' : 'conflict');
+        addPill('Process Lasso: ' + detail, 'doc-fail');
+      } else {
+        addPill('Process Lasso: ' + (zh ? '正常（无冲突）' : 'OK (no conflicts)'), 'doc-pass');
+      }
+
+      const wkuPreserved = bpLastWarnings.includes('wku_pressure_guard_preserved');
+      addPill('WkuPressureGuard: ' + (wkuPreserved ? (zh ? '已保留 (900s)' : 'Preserved (900s)') : (zh ? '预览时检测' : 'checked on preview')), wkuPreserved ? 'doc-pass' : '');
+
+      const snapCount = Array.isArray(bp.snapshots) ? bp.snapshots.length : 0;
+      const last = bp.lastApplied?.preset ? (' · ' + String(bp.lastApplied.preset)) : '';
+      addPill((zh ? '快照: ' : 'Snapshots: ') + snapCount + last, '');
+
+      const hklmCount = Array.isArray(bp.hklmShadows) ? bp.hklmShadows.length : 0;
+      if (hklmCount > 0) addPill('HKLM (RO): ' + hklmCount, '');
+      if (bp.regError && fbEl) {
+        const regMsg = (zh ? '注册表读取提示：' : 'Registry note: ') + String(bp.regError);
+        fbEl.dataset.regNote = regMsg;
+        fbEl.textContent = regMsg;
+      } else if (fbEl && fbEl.dataset.regNote && fbEl.textContent === fbEl.dataset.regNote) {
+        delete fbEl.dataset.regNote;
+        fbEl.textContent = '';
+      }
+      syncBpButtons();
+    }
+
+    function renderBpPlanOut(title, rows, badgeText, badgeCls) {
+      const outEl = document.getElementById('bpPlanOut');
+      if (!outEl) return;
+      outEl.replaceChildren();
+      if (!rows || rows.length === 0) {
+        outEl.hidden = true;
+        return;
+      }
+      outEl.hidden = false;
+      const head = document.createElement('div');
+      head.className = 'step-item';
+      const headLeft = document.createElement('div');
+      const ht = document.createElement('div');
+      ht.className = 'step-title';
+      ht.textContent = title;
+      headLeft.append(ht);
+      const hb = document.createElement('span');
+      hb.className = 'badge ' + (badgeCls || 'b-warn');
+      hb.textContent = badgeText;
+      head.append(headLeft, hb);
+      outEl.append(head);
+      for (const r of rows.slice(0, 40)) {
+        const item = document.createElement('div');
+        item.className = 'step-item';
+        const left = document.createElement('div');
+        const tt = document.createElement('div');
+        tt.className = 'step-title';
+        tt.textContent = r.title;
+        const dd = document.createElement('div');
+        dd.className = 'step-detail';
+        dd.textContent = r.detail;
+        left.append(tt, dd);
+        const bg = document.createElement('span');
+        bg.className = 'badge ' + (r.cls || 'b-pass');
+        bg.textContent = r.tag;
+        item.append(left, bg);
+        outEl.append(item);
+      }
+    }
+
+    async function refreshBrowserPolicy() {
+      try {
+        const bp = await api('GET', '/api/browser-policy');
+        currentBrowserPolicy = bp;
+        renderBrowserPolicy(bp);
+      } catch (err) {
+        const fbEl = document.getElementById('bpFeedback');
+        if (fbEl) fbEl.textContent = (lang === 'zh' ? '策略读取失败：' : 'Policy unavailable: ') + String(err?.message || 'error');
+        syncBpButtons();
       }
     }
 
@@ -4182,6 +4386,7 @@ export function createStreamableHttpBridge(options = {}) {
         list.replaceChildren();
         list.hidden = true;
       }
+      syncBpButtons();
       renderSetupNotice(status, lang === 'zh', document.getElementById('feedback'));
       const peTitleEl = document.getElementById('publicTitleHeading');
       if (peTitleEl) peTitleEl.textContent = t('publicTitle');
@@ -4463,6 +4668,109 @@ export function createStreamableHttpBridge(options = {}) {
         } finally {
           restartTunnelsBtn.disabled = false;
           restartTunnelsBtn.textContent = t('restartTunnelsBtn');
+        }
+      });
+    }
+    const bpRefreshBtn = document.getElementById('bpRefreshBtn');
+    const bpConfirmChk = document.getElementById('bpConfirmChk');
+    const bpPreviewBtn = document.getElementById('bpPreviewBtn');
+    const bpApplyBtn = document.getElementById('bpApplyBtn');
+    const bpRollbackBtn = document.getElementById('bpRollbackBtn');
+    const bpFeedback = document.getElementById('bpFeedback');
+    if (bpRefreshBtn) bpRefreshBtn.addEventListener('click', () => { void refreshBrowserPolicy(); });
+    if (bpConfirmChk) bpConfirmChk.addEventListener('change', () => { syncBpButtons(); });
+    for (const id of ['bpPresetSelect', 'bpLimitMbInput', 'bpExcludeAiChk', 'bpDisableHwAccelChk']) {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('change', () => {
+        bpPlanToken = '';
+        if (bpConfirmChk) bpConfirmChk.checked = false;
+        syncBpButtons();
+      });
+    }
+    if (bpPreviewBtn) {
+      bpPreviewBtn.addEventListener('click', async () => {
+        bpBusy = true;
+        bpPlanToken = '';
+        if (bpConfirmChk) bpConfirmChk.checked = false;
+        syncBpButtons();
+        if (bpFeedback) bpFeedback.textContent = t('bpLoading');
+        try {
+          const body = {
+            preset: document.getElementById('bpPresetSelect')?.value || 'balanced',
+            excludeAiSites: Boolean(document.getElementById('bpExcludeAiChk')?.checked),
+            disableHardwareAcceleration: Boolean(document.getElementById('bpDisableHwAccelChk')?.checked),
+          };
+          const limitRaw = (document.getElementById('bpLimitMbInput')?.value || '').trim();
+          if (limitRaw) body.limitMb = Number(limitRaw);
+          const plan = await api('POST', '/api/browser-policy/plan', body);
+          bpLastWarnings = Array.isArray(plan.warnings) ? plan.warnings.map(String) : [];
+          bpPlanToken = typeof plan.planToken === 'string' ? plan.planToken : '';
+          const changes = Array.isArray(plan.changes) ? plan.changes : [];
+          const rows = changes.map(c => ({
+            title: String((c.family || c.target || 'policy') + ' · ' + (c.key || c.profileId || '')),
+            detail: (c.before !== undefined ? String(JSON.stringify(c.before)) : 'unset') + ' -> ' + (c.after !== undefined ? String(JSON.stringify(c.after)) : ''),
+            tag: String(c.action || 'set'),
+            cls: 'b-warn',
+          }));
+          for (const w of bpLastWarnings) rows.push({ title: 'Warning', detail: w, tag: 'warn', cls: 'b-warn' });
+          renderBpPlanOut(
+            (lang === 'zh' ? '预览变更 (' : 'Preview Diff (') + String(plan.preset || '') + ')',
+            rows,
+            changes.length + (lang === 'zh' ? ' 项' : ' changes'),
+            changes.length > 0 ? 'b-warn' : 'b-pass',
+          );
+          if (bpFeedback) bpFeedback.textContent = changes.length === 0
+            ? (lang === 'zh' ? '当前已符合所选预设，无需写入。' : 'Already matches selected preset; no changes needed.')
+            : (lang === 'zh' ? '已生成单次预览令牌，请勾选确认框后再点击“确认并应用”。' : 'Preview ready. Check the confirmation box before clicking Confirm & Apply.');
+          if (currentBrowserPolicy) renderBrowserPolicy(currentBrowserPolicy);
+        } catch (err) {
+          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '预览失败：' : 'Preview error: ') + String(err?.message || 'error');
+        } finally {
+          bpBusy = false;
+          syncBpButtons();
+        }
+      });
+    }
+    if (bpApplyBtn) {
+      bpApplyBtn.addEventListener('click', async () => {
+        if (!bpPlanToken || !bpConfirmChk?.checked) return;
+        bpBusy = true;
+        const tok = bpPlanToken;
+        bpPlanToken = '';
+        bpConfirmChk.checked = false;
+        syncBpButtons();
+        if (bpFeedback) bpFeedback.textContent = t('bpLoading');
+        try {
+          const res = await api('POST', '/api/browser-policy/apply', { confirm: true, planToken: tok });
+          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '已应用策略：' : 'Policy applied: ') + String(res.preset || '') + (res.snapshotId ? (' · snapshot ' + res.snapshotId) : '');
+          renderBpPlanOut('', [], '', '');
+          await refreshBrowserPolicy();
+        } catch (err) {
+          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '应用失败：' : 'Apply error: ') + String(err?.message || 'error');
+        } finally {
+          bpBusy = false;
+          syncBpButtons();
+        }
+      });
+    }
+    if (bpRollbackBtn) {
+      bpRollbackBtn.addEventListener('click', async () => {
+        if (!bpConfirmChk?.checked) return;
+        bpBusy = true;
+        bpConfirmChk.checked = false;
+        bpPlanToken = '';
+        syncBpButtons();
+        if (bpFeedback) bpFeedback.textContent = t('bpLoading');
+        try {
+          const res = await api('POST', '/api/browser-policy/rollback', { confirm: true });
+          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '已回滚快照：' : 'Rolled back snapshot: ') + String(res.snapshotId || '');
+          renderBpPlanOut('', [], '', '');
+          await refreshBrowserPolicy();
+        } catch (err) {
+          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '回滚失败：' : 'Rollback error: ') + String(err?.message || 'error');
+        } finally {
+          bpBusy = false;
+          syncBpButtons();
         }
       });
     }
@@ -5046,6 +5354,7 @@ export function createStreamableHttpBridge(options = {}) {
       drawCapabilityCanvases();
       const initialStatus = refresh();
       void refreshBrowserFleet();
+      void refreshBrowserPolicy();
       setInterval(refresh, 5000);
       if (!openCheck && !reviewOnly) return;
       const alignRead = () => requestAnimationFrame(() => {
