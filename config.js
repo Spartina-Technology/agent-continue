@@ -5,7 +5,7 @@ const t = createTranslator(runtimeCatalog);
 
 // Stored records from 0.2.0 did not distinguish the old waiting default from a
 // deliberate choice. Versioned records preserve choices made after the change.
-export const BUNDLE_VERSION = '6.8.5';
+export const BUNDLE_VERSION = '6.8.6';
 export const DELIVERY_BEHAVIOR_VERSION = 1;
 export const DEFAULT_TAKEOVER_REPLY_ZH = '允许使用当前任务范围内已获授权的工具。请继续执行并验证结果。若需要新增权限、人工登录、双因素认证或高风险不可逆操作，请说明阻塞原因，先推进其他独立步骤。';
 export const DEFAULT_TAKEOVER_REPLY_EN = 'You may use tools already authorized for this task. Continue and verify the result. If new permissions, manual sign-in, multi-factor authentication or a high-risk irreversible action is required, report the blocker and continue independent steps.';

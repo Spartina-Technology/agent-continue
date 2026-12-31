@@ -49,7 +49,8 @@ const SURFACES = new Set(['modal', 'inline-card', 'assistant-turn', 'page', 'com
 const OPTION_KINDS = new Set(['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other']);
 const REQUEST_TYPES = new Set(DECISION_REQUEST_TYPES);
 const POLICY_OUTCOMES = new Set(DECISION_POLICY_OUTCOMES);
-const EVIDENCE_FLAGS = new Set(['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'multiple-composers', 'composer-present', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified', 'prewrite-exception']);
+const PREWRITE_EXCEPTION_KINDS = new Set(['prewrite-ReferenceError', 'prewrite-TypeError', 'prewrite-RangeError', 'prewrite-DOMException', 'prewrite-SyntaxError', 'prewrite-Error', 'prewrite-OtherError']);
+const EVIDENCE_FLAGS = new Set(['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'multiple-composers', 'composer-present', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified', 'prewrite-exception', 'prewrite-stage:boot', 'prewrite-stage:dot-paused', 'prewrite-stage:find-composer', 'prewrite-stage:no-composer-fallback', 'prewrite-stage:post-composer-guards', 'prewrite-stage:approval-scan', 'prewrite-stage:decision-scan', 'prewrite-stage:pre-send', 'prewrite-err:ReferenceError', 'prewrite-err:TypeError', 'prewrite-err:RangeError', 'prewrite-err:DOMException', 'prewrite-err:SyntaxError', 'prewrite-err:Error', 'prewrite-err:OtherError']);
 const BOUNDED_DIAG_COUNTS = ['sentCount', 'manualSentCount', 'unknownCount', 'consecutiveTakeoverReplies', 'suppressedCount', 'domWrites', 'textChunks'];
 const BOUNDED_DIAG_FLAGS = ['enabled', 'autoAllow', 'autoAllowPromptFallback', 'autoAuthorizeTakeover', 'fullAutoApproval', 'tabBound', 'composerPresent', 'manualReply'];
 
@@ -107,6 +108,8 @@ function sanitizeLogCollection(source, limit = LOG_LIMIT) {
       if (OPTION_KINDS.has(optionKind)) entry.diagnostic.optionKind = optionKind;
       if (REQUEST_TYPES.has(requestType)) entry.diagnostic.requestType = requestType;
       if (POLICY_OUTCOMES.has(policyOutcome)) entry.diagnostic.policyOutcome = policyOutcome;
+      const exceptionKind = own(detail, 'exceptionKind');
+      if (PREWRITE_EXCEPTION_KINDS.has(exceptionKind)) entry.diagnostic.exceptionKind = exceptionKind;
       if (typeof taskId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(taskId)) entry.diagnostic.taskId = taskId;
       if (typeof decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(decisionFingerprint)) entry.diagnostic.decisionFingerprint = decisionFingerprint;
       if (Number.isSafeInteger(optionCount) && optionCount >= 2 && optionCount <= 4) entry.diagnostic.optionCount = optionCount;
@@ -183,7 +186,7 @@ function sanitizeSummary(raw, includeTimestamps, origin) {
     countsByEvent: copyMap(own(raw, 'countsByEvent'), EVENTS),
     countsByCode: copyMap(own(raw, 'countsByCode'), DIAGNOSTICS),
     pauseByCode: copyMap(own(raw, 'pauseByCode'), DIAGNOSTICS),
-    exceptionByKind: copyMap(own(raw, 'exceptionByKind'), DIAGNOSTICS),
+    exceptionByKind: copyMap(own(raw, 'exceptionByKind'), new Set([...DIAGNOSTICS, ...PREWRITE_EXCEPTION_KINDS])),
   };
   if (validTime(firstAt) && validTime(lastAt) && lastAt >= firstAt) {
     summary.spanMs = lastAt - firstAt;

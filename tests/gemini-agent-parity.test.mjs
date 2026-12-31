@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.5', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.6', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},
@@ -1582,7 +1582,7 @@ test('onRemoved during cold SW startup before session hydration releases persist
       onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
     },
     scripting: { async getRegisteredContentScripts() { return []; }, async registerContentScripts() {}, async unregisterContentScripts() {}, async executeScript() { return []; } },
-    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.5' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
+    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.6' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
     commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
   };
   await import(`${bgUrl}?gap-cold-remove=${++bgSeq}`);
@@ -1660,7 +1660,9 @@ test('adapter.js converts zero-side-effect pre-write exception into retryable bl
     assert.equal(res.status, 'blocked', JSON.stringify(res));
     assert.equal(res.retryable, true);
     assert.equal(res.diagnosticCode, 'composer-unavailable');
-    assert.deepEqual(res.evidenceFlags, ['no-composer', 'prewrite-exception']);
+    assert.equal(res.exceptionKind, 'prewrite-Error');
+    assert.deepEqual(res.evidenceFlags, ['no-composer', 'prewrite-exception', 'prewrite-stage:boot', 'prewrite-err:Error']);
+    assert.equal(JSON.stringify(res).includes('SYNTHETIC_PREWRITE_DOM_FAULT'), false, 'raw error message must never leak');
     assert.equal(res.diagnosticProgress.reason, 'composer-unavailable');
     assert.equal(res.diagnosticProgress.counters.domWrites, 0);
     assert.equal(res.diagnosticProgress.counters.dispatchAttempts, 0);
@@ -1700,4 +1702,72 @@ test('adapter.js keeps post-side-effect exception fail-closed as status unknown 
   assert.match(adapterSrc, /const beforeInput = \(\) => \{\s*sideEffectOccurred\s*=\s*true;\s*return editor\.dispatchEvent\(/);
   assert.match(adapterSrc, /metrics\.counters\.attachmentsRemoved\s*===\s*0/);
   assert.equal(adapterSrc.includes('preWritePhase'), false, 'unused preWritePhase removed');
+});
+
+test('adapter.js declares approval and unclickable fallback helpers strictly before action boot / if (!initial) (TDZ guard)', () => {
+  const adapterSrc = readFile('adapter.js');
+  const firstIfNoInitial = adapterSrc.indexOf('  if (!initial) {');
+  const pausedResultIdx = adapterSrc.indexOf('  const pausedResult = ');
+  assert.ok(firstIfNoInitial > 0 && pausedResultIdx > 0 && pausedResultIdx < firstIfNoInitial);
+  for (const name of ['findApprovalPrompt', 'approvalCount', 'approvalWait', 'detectLang', 'tryBuildUnclickableRoutineFallback']) {
+    const declIdx = adapterSrc.indexOf(`  const ${name} = `);
+    assert.ok(declIdx > 0 && declIdx < pausedResultIdx, `${name} must be declared before pausedResult / if (!initial)`);
+  }
+});
+
+test('background.js records closed-set prewrite exceptionKind into activityStats.exceptionByKind and drops raw strings', async () => {
+  const { buildActivityExport } = await import('../activity-export.js');
+  const h = await createBgHarness({
+    tabs: [
+      { id: 1, url: 'https://chatgpt.com/dots/prewrite-stats', title: 'Your dot', active: true, discarded: false, frozen: false, audible: false, status: 'complete', windowId: 10, autoDiscardable: true },
+    ],
+    onExecuteScript: async details => {
+      if (details.func?.name === 'pageInvocationState') {
+        return [{ frameId: 0, documentId: 'doc-1', result: { state: 'absent' } }];
+      }
+      const args = details.args?.[0];
+      if (args?.mode === 'check') {
+        return [{ frameId: 0, documentId: 'doc-1', result: { status: 'ready', identity: 'acct~dot' } }];
+      }
+      return [{
+        frameId: 0,
+        documentId: 'doc-1',
+        result: {
+          status: 'blocked',
+          retryable: true,
+          diagnosticCode: 'composer-unavailable',
+          surface: 'page',
+          exceptionKind: 'prewrite-ReferenceError',
+          evidenceFlags: ['no-composer', 'prewrite-exception', 'prewrite-stage:no-composer-fallback', 'prewrite-err:ReferenceError', 'SECRET_LEAK'],
+          diagnosticProgress: { counters: { dispatchAttempts: 0, manualIntents: 0, domWrites: 0 } },
+        },
+      }];
+    },
+  });
+  const start = await h.message({
+    type: 'START',
+    tabId: 1,
+    targetUrl: 'https://chatgpt.com/dots/prewrite-stats',
+    config: { prompt: 'Check stats', intervalMinutes: 10, startImmediately: false, keepAwake: false, fullAutoApproval: true },
+  });
+  assert.equal(start.ok, true);
+  await h.message({ type: 'SEND_NOW' });
+  await waitUntil(() => (h.state.local.activityStats?.exceptionByKind?.['prewrite-ReferenceError'] || 0) === 1, 'exceptionByKind recorded');
+  const logEntry = (h.state.local.logs || []).findLast(e => e.diagnostic?.code === 'composer-unavailable');
+  assert.equal(logEntry.diagnostic.exceptionKind, 'prewrite-ReferenceError');
+  assert.deepEqual(logEntry.diagnostic.evidence, ['no-composer', 'prewrite-exception', 'prewrite-stage:no-composer-fallback', 'prewrite-err:ReferenceError']);
+  assert.equal(JSON.stringify(h.state.local).includes('SECRET_LEAK'), false);
+
+  const exported = buildActivityExport({
+    version: '6.8.6',
+    logs: h.state.local.logs,
+    activityStats: {
+      ...h.state.local.activityStats,
+      exceptionByKind: { ...h.state.local.activityStats.exceptionByKind, 'RAW_SECRET_NAME': 99 },
+    },
+    includeTimestamps: true,
+  });
+  assert.equal(exported.summary.exceptionByKind['prewrite-ReferenceError'], 1);
+  assert.equal(Object.hasOwn(exported.summary.exceptionByKind, 'RAW_SECRET_NAME'), false);
+  assert.deepEqual(exported.logs.findLast(e => e.diagnostic?.code === 'composer-unavailable').diagnostic.evidence, ['no-composer', 'prewrite-exception', 'prewrite-stage:no-composer-fallback', 'prewrite-err:ReferenceError']);
 });

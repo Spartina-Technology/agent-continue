@@ -53,7 +53,7 @@ import { parseTailscaleFunnelEnableUrl } from './public-endpoint.mjs';
 import { UPSTREAM_ID_RE, createUpstreamMcpFederation, parseFederatedToolName } from './upstream-mcp-federation.mjs';
 import { createBrowserResourceGovernor, createResourceCoordinator } from './continuity-diagnostics.mjs';
 
-const BRIDGE_VERSION = '6.8.5';
+const BRIDGE_VERSION = '6.8.6';
 const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_MCP_SESSIONS = 256;
 
@@ -3554,6 +3554,8 @@ export function createStreamableHttpBridge(options = {}) {
     let bpPlanToken = '';
     let bpLastWarnings = [];
     let bpBusy = false;
+    let lastBpPlan = null;
+    let lastBpFeedback = null;
     let userSelectedProvider = false;
     let userSelectedBackup = false;
     let uiTheme = 'light';
@@ -3621,6 +3623,7 @@ export function createStreamableHttpBridge(options = {}) {
         bpHint: '默认只读。绝不静默修改 HKLM、prolasso.ini 或计划任务；写入 HKCU / Firefox user.js 必须先预览再勾选确认，并自动保存回滚快照。',
         bpPresetLbl: '预设方案',
         bpLimitLbl: '内存上限 MB（可选）',
+        bpLimitPlaceholder: '预设默认值',
         bpExcludeAi: '排除 AI 站点',
         bpDisableHw: '禁用硬件加速',
         bpConfirmLbl: '我已核对预览差异，明确确认应用 HKCU / Firefox user.js 变更（或回滚最近快照）。',
@@ -3732,6 +3735,7 @@ export function createStreamableHttpBridge(options = {}) {
         bpHint: 'Read-only by default. Never modifies HKLM, prolasso.ini, or scheduled tasks; applying HKCU / Firefox user.js requires preview + explicit confirmation and saves a rollback snapshot.',
         bpPresetLbl: 'Preset',
         bpLimitLbl: 'Memory limit MB (optional)',
+        bpLimitPlaceholder: 'Preset default',
         bpExcludeAi: 'Exclude AI sites',
         bpDisableHw: 'Disable hardware accel',
         bpConfirmLbl: 'I reviewed the preview diff and explicitly confirm writing HKCU / Firefox user.js (or rolling back the latest snapshot).',
@@ -3833,7 +3837,11 @@ export function createStreamableHttpBridge(options = {}) {
       if (currentStatus) renderStatus(currentStatus);
       if (currentLogs) renderLogsSection(currentLogs);
       if (currentFleet) renderBrowserFleet(currentFleet);
+      const bpLimitEl = document.getElementById('bpLimitMbInput');
+      if (bpLimitEl) bpLimitEl.placeholder = t('bpLimitPlaceholder');
       if (currentBrowserPolicy) renderBrowserPolicy(currentBrowserPolicy);
+      if (lastBpPlan) renderCachedBpPlan();
+      if (lastBpFeedback) renderBpFeedback();
     }
 
     function renderBrowserFleet(fleet) {
@@ -4053,15 +4061,64 @@ export function createStreamableHttpBridge(options = {}) {
 
       const hklmCount = Array.isArray(bp.hklmShadows) ? bp.hklmShadows.length : 0;
       if (hklmCount > 0) addPill('HKLM (RO): ' + hklmCount, '');
-      if (bp.regError && fbEl) {
-        const regMsg = (zh ? '注册表读取提示：' : 'Registry note: ') + String(bp.regError);
-        fbEl.dataset.regNote = regMsg;
-        fbEl.textContent = regMsg;
-      } else if (fbEl && fbEl.dataset.regNote && fbEl.textContent === fbEl.dataset.regNote) {
-        delete fbEl.dataset.regNote;
-        fbEl.textContent = '';
+      if (bp.regError) {
+        setBpFeedbackState('reg_error', { detail: String(bp.regError) });
+      } else if (lastBpFeedback && lastBpFeedback.key === 'reg_error') {
+        setBpFeedbackState(null);
       }
       syncBpButtons();
+    }
+
+    function renderBpFeedback() {
+      const fbEl = document.getElementById('bpFeedback');
+      if (!fbEl) return;
+      if (!lastBpFeedback) {
+        fbEl.textContent = '';
+        return;
+      }
+      const zh = lang === 'zh';
+      const a = lastBpFeedback.args || {};
+      switch (lastBpFeedback.key) {
+        case 'loading': fbEl.textContent = t('bpLoading'); break;
+        case 'preview_empty': fbEl.textContent = zh ? '当前已符合所选预设，无需写入。' : 'Already matches selected preset; no changes needed.'; break;
+        case 'preview_ready': fbEl.textContent = zh ? '已生成单次预览令牌，请勾选确认框后再点击“确认并应用”。' : 'Preview ready. Check the confirmation box before clicking Confirm & Apply.'; break;
+        case 'preview_error': fbEl.textContent = (zh ? '预览失败：' : 'Preview error: ') + String(a.detail || 'error'); break;
+        case 'applied': fbEl.textContent = (zh ? '已应用策略：' : 'Policy applied: ') + String(a.preset || '') + (a.snapshotId ? (' · snapshot ' + String(a.snapshotId)) : ''); break;
+        case 'apply_error': fbEl.textContent = (zh ? '应用失败：' : 'Apply error: ') + String(a.detail || 'error'); break;
+        case 'rolled_back': fbEl.textContent = (zh ? '已回滚快照：' : 'Rolled back snapshot: ') + String(a.snapshotId || ''); break;
+        case 'rollback_error': fbEl.textContent = (zh ? '回滚失败：' : 'Rollback error: ') + String(a.detail || 'error'); break;
+        case 'policy_error': fbEl.textContent = (zh ? '策略读取失败：' : 'Policy unavailable: ') + String(a.detail || 'error'); break;
+        case 'reg_error': fbEl.textContent = (zh ? '注册表读取提示：' : 'Registry note: ') + String(a.detail || ''); break;
+        default: fbEl.textContent = ''; break;
+      }
+    }
+
+    function setBpFeedbackState(key, args = {}) {
+      lastBpFeedback = key ? { key, args } : null;
+      renderBpFeedback();
+    }
+
+    function renderCachedBpPlan() {
+      if (!lastBpPlan) {
+        renderBpPlanOut('', [], '', '');
+        return;
+      }
+      const zh = lang === 'zh';
+      const changes = Array.isArray(lastBpPlan.changes) ? lastBpPlan.changes : [];
+      const warnings = Array.isArray(lastBpPlan.warnings) ? lastBpPlan.warnings.map(String) : [];
+      const rows = changes.map(c => ({
+        title: String((c.family || c.target || 'policy') + ' · ' + (c.key || c.profileId || '')),
+        detail: (c.before !== undefined ? String(JSON.stringify(c.before)) : 'unset') + ' -> ' + (c.after !== undefined ? String(JSON.stringify(c.after)) : ''),
+        tag: String(c.action || 'set'),
+        cls: 'b-warn',
+      }));
+      for (const w of warnings) rows.push({ title: zh ? '警告' : 'Warning', detail: w, tag: 'warn', cls: 'b-warn' });
+      renderBpPlanOut(
+        (zh ? '预览变更 (' : 'Preview Diff (') + String(lastBpPlan.preset || '') + ')',
+        rows,
+        changes.length + (zh ? ' 项' : ' changes'),
+        changes.length > 0 ? 'b-warn' : 'b-pass',
+      );
     }
 
     function renderBpPlanOut(title, rows, badgeText, badgeCls) {
@@ -4110,8 +4167,7 @@ export function createStreamableHttpBridge(options = {}) {
         currentBrowserPolicy = bp;
         renderBrowserPolicy(bp);
       } catch (err) {
-        const fbEl = document.getElementById('bpFeedback');
-        if (fbEl) fbEl.textContent = (lang === 'zh' ? '策略读取失败：' : 'Policy unavailable: ') + String(err?.message || 'error');
+        setBpFeedbackState('policy_error', { detail: String(err?.message || 'error') });
         syncBpButtons();
       }
     }
@@ -4693,7 +4749,7 @@ export function createStreamableHttpBridge(options = {}) {
         bpPlanToken = '';
         if (bpConfirmChk) bpConfirmChk.checked = false;
         syncBpButtons();
-        if (bpFeedback) bpFeedback.textContent = t('bpLoading');
+        setBpFeedbackState('loading');
         try {
           const body = {
             preset: document.getElementById('bpPresetSelect')?.value || 'balanced',
@@ -4703,28 +4759,17 @@ export function createStreamableHttpBridge(options = {}) {
           const limitRaw = (document.getElementById('bpLimitMbInput')?.value || '').trim();
           if (limitRaw) body.limitMb = Number(limitRaw);
           const plan = await api('POST', '/api/browser-policy/plan', body);
+          const changes = Array.isArray(plan.changes) ? plan.changes : [];
           bpLastWarnings = Array.isArray(plan.warnings) ? plan.warnings.map(String) : [];
           bpPlanToken = typeof plan.planToken === 'string' ? plan.planToken : '';
-          const changes = Array.isArray(plan.changes) ? plan.changes : [];
-          const rows = changes.map(c => ({
-            title: String((c.family || c.target || 'policy') + ' · ' + (c.key || c.profileId || '')),
-            detail: (c.before !== undefined ? String(JSON.stringify(c.before)) : 'unset') + ' -> ' + (c.after !== undefined ? String(JSON.stringify(c.after)) : ''),
-            tag: String(c.action || 'set'),
-            cls: 'b-warn',
-          }));
-          for (const w of bpLastWarnings) rows.push({ title: 'Warning', detail: w, tag: 'warn', cls: 'b-warn' });
-          renderBpPlanOut(
-            (lang === 'zh' ? '预览变更 (' : 'Preview Diff (') + String(plan.preset || '') + ')',
-            rows,
-            changes.length + (lang === 'zh' ? ' 项' : ' changes'),
-            changes.length > 0 ? 'b-warn' : 'b-pass',
-          );
-          if (bpFeedback) bpFeedback.textContent = changes.length === 0
-            ? (lang === 'zh' ? '当前已符合所选预设，无需写入。' : 'Already matches selected preset; no changes needed.')
-            : (lang === 'zh' ? '已生成单次预览令牌，请勾选确认框后再点击“确认并应用”。' : 'Preview ready. Check the confirmation box before clicking Confirm & Apply.');
+          lastBpPlan = { preset: plan.preset || '', changes, warnings: bpLastWarnings };
+          renderCachedBpPlan();
+          setBpFeedbackState(changes.length === 0 ? 'preview_empty' : 'preview_ready');
           if (currentBrowserPolicy) renderBrowserPolicy(currentBrowserPolicy);
         } catch (err) {
-          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '预览失败：' : 'Preview error: ') + String(err?.message || 'error');
+          lastBpPlan = null;
+          renderCachedBpPlan();
+          setBpFeedbackState('preview_error', { detail: String(err?.message || 'error') });
         } finally {
           bpBusy = false;
           syncBpButtons();
@@ -4739,14 +4784,15 @@ export function createStreamableHttpBridge(options = {}) {
         bpPlanToken = '';
         bpConfirmChk.checked = false;
         syncBpButtons();
-        if (bpFeedback) bpFeedback.textContent = t('bpLoading');
+        setBpFeedbackState('loading');
         try {
           const res = await api('POST', '/api/browser-policy/apply', { confirm: true, planToken: tok });
-          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '已应用策略：' : 'Policy applied: ') + String(res.preset || '') + (res.snapshotId ? (' · snapshot ' + res.snapshotId) : '');
-          renderBpPlanOut('', [], '', '');
+          lastBpPlan = null;
+          renderCachedBpPlan();
+          setBpFeedbackState('applied', { preset: res.preset || '', snapshotId: res.snapshotId || '' });
           await refreshBrowserPolicy();
         } catch (err) {
-          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '应用失败：' : 'Apply error: ') + String(err?.message || 'error');
+          setBpFeedbackState('apply_error', { detail: String(err?.message || 'error') });
         } finally {
           bpBusy = false;
           syncBpButtons();
@@ -4760,14 +4806,15 @@ export function createStreamableHttpBridge(options = {}) {
         bpConfirmChk.checked = false;
         bpPlanToken = '';
         syncBpButtons();
-        if (bpFeedback) bpFeedback.textContent = t('bpLoading');
+        setBpFeedbackState('loading');
         try {
           const res = await api('POST', '/api/browser-policy/rollback', { confirm: true });
-          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '已回滚快照：' : 'Rolled back snapshot: ') + String(res.snapshotId || '');
-          renderBpPlanOut('', [], '', '');
+          lastBpPlan = null;
+          renderCachedBpPlan();
+          setBpFeedbackState('rolled_back', { snapshotId: res.snapshotId || '' });
           await refreshBrowserPolicy();
         } catch (err) {
-          if (bpFeedback) bpFeedback.textContent = (lang === 'zh' ? '回滚失败：' : 'Rollback error: ') + String(err?.message || 'error');
+          setBpFeedbackState('rollback_error', { detail: String(err?.message || 'error') });
         } finally {
           bpBusy = false;
           syncBpButtons();

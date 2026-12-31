@@ -2633,6 +2633,14 @@ async function logEvent(event, message, diagnostic = null, epoch = activityEpoch
   await write;
   if (epoch === activityEpoch) activityDiscardPrevious = false;
 }
+const PREWRITE_EXCEPTION_KINDS = new Set(['prewrite-ReferenceError', 'prewrite-TypeError', 'prewrite-RangeError', 'prewrite-DOMException', 'prewrite-SyntaxError', 'prewrite-Error', 'prewrite-OtherError']);
+const PREWRITE_EVIDENCE_FLAGS = [
+  'prewrite-exception',
+  'prewrite-stage:boot', 'prewrite-stage:dot-paused', 'prewrite-stage:find-composer', 'prewrite-stage:no-composer-fallback',
+  'prewrite-stage:post-composer-guards', 'prewrite-stage:approval-scan', 'prewrite-stage:decision-scan', 'prewrite-stage:pre-send',
+  'prewrite-err:ReferenceError', 'prewrite-err:TypeError', 'prewrite-err:RangeError', 'prewrite-err:DOMException',
+  'prewrite-err:SyntaxError', 'prewrite-err:Error', 'prewrite-err:OtherError',
+];
 function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.now()) {
   const codes = ['adapter-result', 'execution-exception', 'execution-timeout', 'no-valid-result', 'existing-draft', 'composer-changed', 'composer-unstable', 'composer-slow-write', 'chunk-unconfirmed', 'chunk-attachment', 'chunk-mismatch', 'timing-probe', 'send-not-ready', 'commit-not-dispatched', 'paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced', 'unconfirmed-retry', 'auto-allowed-prompt', 'auto-continued-generation', 'auto-retried-error', 'approval-required', 'approval-unclickable', 'approval-prompt-replied', 'oauth-required', 'captcha-required', 'takeover-needed', 'takeover-replied', 'pre-dispatch-storage', 'agent-paused', 'agent-busy', 'tab-frozen', 'tab-discarded', 'composer-unavailable', 'manual-pause', 'command-pause', 'user-clear-data', 'limit-reached', 'queue-complete', 'marker-reached', 'target-replaced', 'session-expired', 'activation-interrupted', 'pause-restored', 'alarm-unavailable', 'pause-unconfirmed', 'target-closed', 'target-changed', 'task-started', 'task-resumed', 'browser-session-restored', 'rebound-tab', 'worker-interrupted', 'reply-check-complete', 'unknown-modal', 'oauth-popup', 'native-bridge', 'bridge-healthy', 'bridge-degraded', 'bridge-unreachable', 'bridge-repaired', 'bridge-repair-failed', 'bridge-paused', 'decision-required', 'decision-policy-acted', 'decision-still-blocked', 'decision-blocked-safety', 'decision-detected', 'policy-matched', 'action-executed', 'decision-dismissed', 'agent-resumed', 'progress-observed', 'action-executed-but-still-blocked', 'hold-human-only', 'lease-waiting', 'wait-deadline-expired', 'wait-page-changed', 'wait-reply-invalid', 'memory-threshold-warn', 'memory-idle-reload', 'memory-reload-skipped', 'memory-safe-reload', 'telemetry-shed'];
   const targetKinds = ['dot', 'chatgpt', 'gemini', 'claude'];
@@ -2640,7 +2648,7 @@ function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.
   const triggers = ['user', 'command', 'alarm', 'startup', 'rebind', 'observer', 'round', 'initialize', 'tab-removed', 'tab-updated', 'clear-data', 'manual-send'];
   const surfaces = ['modal', 'inline-card', 'assistant-turn', 'page', 'composer'];
   const optionKinds = ['always-allow', 'allow-conversation', 'allow-once', 'allow', 'authorize', 'confirm', 'sign-in', 'close', 'give-control-back', 'return-control', 'done', 'other'];
-  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified', 'prewrite-exception'];
+  const evidenceFlags = ['role-dialog', 'role-alertdialog', 'aria-modal', 'html-dialog', 'sign-in-card', 'approval-card', 'oauth-text', 'auth-form', 'external-oauth-link', 'session-expired-title', 'captcha-widget', 'turnstile-iframe', 'recaptcha-iframe', 'hcaptcha-iframe', 'no-composer', 'composer-present', 'multiple-composers', 'assistant-busy', 'agent-paused', 'dot-paused-badge', 'takeover-phrase', '2fa-text', 'allow-options', 'close-button', 'inline-oauth', 'popup-oauth', 'suppressed-modal', 'continue-generating', 'generation-error-retry', 'decision-card', 'policy-matched', 'safety-guard', 'still-blocked', 'recovery-dismissed', 'recovery-streaming', 'recovery-progress', 'tool-question', 'auto-allow-off', 'non-routine', 'approval-settling', 'approval-repeated', 'unclickable-routine', 'approval-unclickable-sent', 'approval-handback', 'approval-wait-unspecified', ...PREWRITE_EVIDENCE_FLAGS];
   const requestTypes = ['none', 'tool-approval', 'takeover-handover', 'alternative-choice', 'fallback-tool', 'continue-investigation', 'continue-dev', 'test-fix-retry', 'release-decision', 'account-mismatch', 'ambiguous-decision', 'oauth-or-login', 'captcha-or-2fa'];
   const policyOutcomes = ['none', 'matched-click', 'blocked-policy-disabled', 'blocked-release-bundled', 'blocked-other-account', 'blocked-safety-guard', 'blocked-ambiguous', 'blocked-no-rule-match', 'still-blocked'];
   const detail = diagnostic && codes.includes(diagnostic.code)
@@ -2660,6 +2668,7 @@ function normalizeActivityLogEntry(event, message, diagnostic = null, at = Date.
     if (optionKinds.includes(diagnostic.optionKind)) detail.diagnostic.optionKind = diagnostic.optionKind;
     if (requestTypes.includes(diagnostic.requestType)) detail.diagnostic.requestType = diagnostic.requestType;
     if (policyOutcomes.includes(diagnostic.policyOutcome)) detail.diagnostic.policyOutcome = diagnostic.policyOutcome;
+    if (PREWRITE_EXCEPTION_KINDS.has(diagnostic.exceptionKind)) detail.diagnostic.exceptionKind = diagnostic.exceptionKind;
     if (typeof diagnostic.taskId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(diagnostic.taskId)) detail.diagnostic.taskId = diagnostic.taskId;
     if (typeof diagnostic.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(diagnostic.decisionFingerprint)) detail.diagnostic.decisionFingerprint = diagnostic.decisionFingerprint;
     if (Number.isSafeInteger(diagnostic.optionCount) && diagnostic.optionCount >= 2 && diagnostic.optionCount <= 4) detail.diagnostic.optionCount = diagnostic.optionCount;
@@ -2746,18 +2755,18 @@ async function persistIncidentLogAndStatsBatch(entries, epoch = activityEpoch, e
     for (const item of entries) {
       const { event, message, diagnostic, at } = item;
       if (event === 'timing-diagnostics') continue;
+      const normalized = normalizeActivityLogEntry(event, message, diagnostic, at);
+      const cleanDiag = normalized.diagnostic ?? null;
       processed++;
       const isIncident = !['sent', 'manual-sent'].includes(event)
         && !ROUTINE_INCIDENT_EVENT_SET.has(event)
-        && !(event === 'busy' && diagnostic?.code === 'lease-waiting')
-        && !(event === 'bridge-heal' && (diagnostic?.code === 'bridge-healthy' || diagnostic?.code === 'bridge-paused'));
+        && !(event === 'busy' && cleanDiag?.code === 'lease-waiting')
+        && !(event === 'bridge-heal' && (cleanDiag?.code === 'bridge-healthy' || cleanDiag?.code === 'bridge-paused'));
       if (isIncident) {
-        const cappedMsg = typeof message === 'string' && message.length > LOG_MESSAGE_MAX_CHARS
-          ? message.slice(0, LOG_MESSAGE_MAX_CHARS) : message;
-        addedIncidents.push({ at, event, message: cappedMsg, ...(diagnostic ? { diagnostic } : {}) });
+        addedIncidents.push(normalized);
       }
       countsByEvent[event] = (countsByEvent[event] || 0) + 1;
-      const code = typeof diagnostic?.code === 'string' ? diagnostic.code : null;
+      const code = typeof cleanDiag?.code === 'string' ? cleanDiag.code : null;
       if (code) {
         countsByCode[code] = (countsByCode[code] || 0) + 1;
         if (['paused', 'unconfirmed', 'blocked', 'interrupted', 'limit-reached', 'queue-complete', 'marker-reached', 'scheduler-error'].includes(event)) {
@@ -2765,6 +2774,8 @@ async function persistIncidentLogAndStatsBatch(entries, epoch = activityEpoch, e
         }
         if (event === 'exception-detected') {
           exceptionByKind[code] = (exceptionByKind[code] || 0) + 1;
+        } else if (PREWRITE_EXCEPTION_KINDS.has(cleanDiag?.exceptionKind)) {
+          exceptionByKind[cleanDiag.exceptionKind] = (exceptionByKind[cleanDiag.exceptionKind] || 0) + 1;
         }
       }
       firstEventAt = firstEventAt === null ? at : Math.min(firstEventAt, at);
@@ -4542,7 +4553,7 @@ async function executePage(args, tabId, deadline = Date.now() + EXECUTION_MS, tr
       || (value.status === 'unknown' && ['paste-unconfirmed', 'paste-attachment-unconfirmed', 'receipt-ambiguous', 'receipt-mismatch', 'receipt-timeout', 'document-replaced'].includes(value.diagnosticCode)) ? value.diagnosticCode : null;
     const dispatchAttempts = value.diagnosticProgress?.counters?.dispatchAttempts;
     terminalRetryable = !manualSubmission && value.retryable === true && ['blocked', 'draft', 'busy', 'error'].includes(value.status);
-    return { status: value.status, message: String(value.message || '').slice(0, 300), identity: typeof value.identity === 'string' ? value.identity.slice(0, 500) : null, assistantToken: typeof value.assistantToken === 'string' ? value.assistantToken.slice(0, 500) : null, assistantCount: Number(value.assistantCount) || 0, ...(typeof value.takeoverAssistantToken === 'string' ? { takeoverAssistantToken: value.takeoverAssistantToken.slice(0, 500) } : {}), ...(value.takeoverLanguage === 'zh_CN' || value.takeoverLanguage === 'en' ? { takeoverLanguage: value.takeoverLanguage } : {}), ...(typeof value.surface === 'string' ? { surface: value.surface } : {}), ...(typeof value.optionKind === 'string' ? { optionKind: value.optionKind } : {}), ...(Array.isArray(value.evidenceFlags) ? { evidenceFlags: value.evidenceFlags } : {}), ...(DECISION_REQUEST_TYPES.includes(value.requestType) ? { requestType: value.requestType } : {}), ...(DECISION_POLICY_OUTCOMES.includes(value.policyOutcome) ? { policyOutcome: value.policyOutcome } : {}), ...(typeof value.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(value.decisionFingerprint) ? { decisionFingerprint: value.decisionFingerprint } : {}), ...(Number.isSafeInteger(value.optionCount) && value.optionCount >= 2 && value.optionCount <= 4 ? { optionCount: value.optionCount } : {}), ...(Number.isSafeInteger(value.assistantTextLen) && value.assistantTextLen >= 0 ? { assistantTextLen: value.assistantTextLen } : {}), ...(typeof value.cardDismissed === 'boolean' ? { cardDismissed: value.cardDismissed } : {}), ...(typeof value.agentResumed === 'boolean' ? { agentResumed: value.agentResumed } : {}), ...(typeof value.progressObserved === 'boolean' ? { progressObserved: value.progressObserved } : {}), diagnosticCode, executionDiagnostic: executionDiagnostic(), manualSubmission,
+    return { status: value.status, message: String(value.message || '').slice(0, 300), identity: typeof value.identity === 'string' ? value.identity.slice(0, 500) : null, assistantToken: typeof value.assistantToken === 'string' ? value.assistantToken.slice(0, 500) : null, assistantCount: Number(value.assistantCount) || 0, ...(typeof value.takeoverAssistantToken === 'string' ? { takeoverAssistantToken: value.takeoverAssistantToken.slice(0, 500) } : {}), ...(value.takeoverLanguage === 'zh_CN' || value.takeoverLanguage === 'en' ? { takeoverLanguage: value.takeoverLanguage } : {}), ...(typeof value.surface === 'string' ? { surface: value.surface } : {}), ...(typeof value.optionKind === 'string' ? { optionKind: value.optionKind } : {}), ...(Array.isArray(value.evidenceFlags) ? { evidenceFlags: value.evidenceFlags } : {}), ...(PREWRITE_EXCEPTION_KINDS.has(value.exceptionKind) ? { exceptionKind: value.exceptionKind } : {}), ...(DECISION_REQUEST_TYPES.includes(value.requestType) ? { requestType: value.requestType } : {}), ...(DECISION_POLICY_OUTCOMES.includes(value.policyOutcome) ? { policyOutcome: value.policyOutcome } : {}), ...(typeof value.decisionFingerprint === 'string' && /^[0-9a-f]{8}$/.test(value.decisionFingerprint) ? { decisionFingerprint: value.decisionFingerprint } : {}), ...(Number.isSafeInteger(value.optionCount) && value.optionCount >= 2 && value.optionCount <= 4 ? { optionCount: value.optionCount } : {}), ...(Number.isSafeInteger(value.assistantTextLen) && value.assistantTextLen >= 0 ? { assistantTextLen: value.assistantTextLen } : {}), ...(typeof value.cardDismissed === 'boolean' ? { cardDismissed: value.cardDismissed } : {}), ...(typeof value.agentResumed === 'boolean' ? { agentResumed: value.agentResumed } : {}), ...(typeof value.progressObserved === 'boolean' ? { progressObserved: value.progressObserved } : {}), diagnosticCode, executionDiagnostic: executionDiagnostic(), manualSubmission,
       dispatched: pending?.dispatched === true || pending?.commitUncertain === true || Number.isSafeInteger(dispatchAttempts) && dispatchAttempts > 0,
       retryable: terminalRetryable };
   } catch (error) {
@@ -5737,6 +5748,7 @@ async function finishRoundLocked(snapshot, result, delivery = null) {
       ...(typeof result.decisionFingerprint === 'string' ? { decisionFingerprint: result.decisionFingerprint } : {}),
       ...(Number.isSafeInteger(result.optionCount) ? { optionCount: result.optionCount } : {}),
       ...(Array.isArray(result.evidenceFlags) && result.evidenceFlags.length ? { evidence: result.evidenceFlags } : {}),
+      ...(PREWRITE_EXCEPTION_KINDS.has(result.exceptionKind) ? { exceptionKind: result.exceptionKind } : {}),
       ...(code ? { code } : {}),
     });
     if (result.identity && !job.targetIdentity) job.targetIdentity = result.identity;
@@ -7139,12 +7151,24 @@ function pingDialogObserver(tabId, reset = false, expectedUrl = null) {
   try {
     Promise.resolve(chrome.tabs.sendMessage(tabId, { type: 'SCAN_DIALOG_CONTEXT', reset })).catch(() => {
       if (chrome.runtime?.onInstalled) {
-        instrumentedExecuteScript({ target: { tabId }, files: ['dialog-classifier.js', 'content.js'] })
-          .then(frames => {
-            if (typeof expectedUrl === 'string' && expectedUrl) recordVerifiedTopDocument(tabId, expectedUrl, frames);
-            return chrome.tabs.sendMessage(tabId, { type: 'SCAN_DIALOG_CONTEXT', reset });
-          })
-          .catch(() => undefined);
+        if (typeof expectedUrl === 'string' && expectedUrl && !/^https:\/\//i.test(expectedUrl)) return;
+        const injectObserver = () => {
+          instrumentedExecuteScript({ target: { tabId }, files: ['dialog-classifier.js', 'content.js'] })
+            .then(frames => {
+              if (typeof expectedUrl === 'string' && expectedUrl) recordVerifiedTopDocument(tabId, expectedUrl, frames);
+              return chrome.tabs.sendMessage(tabId, { type: 'SCAN_DIALOG_CONTEXT', reset });
+            })
+            .catch(() => undefined);
+        };
+        if (typeof chrome.tabs?.get === 'function') {
+          Promise.resolve(chrome.tabs.get(tabId)).then(tab => {
+            if (!tab || tab.discarded || tab.frozen) return;
+            if (typeof tab.url === 'string' && tab.url && !/^https:\/\//i.test(tab.url)) return;
+            injectObserver();
+          }).catch(() => undefined);
+        } else {
+          injectObserver();
+        }
       }
     });
   } catch {}

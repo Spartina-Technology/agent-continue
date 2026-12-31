@@ -3126,7 +3126,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.8.5-aaaaaaaaaaaa',
+    releaseId: '6.8.6-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3155,17 +3155,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.8.5-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.8.6-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.8.5');
-    assert.equal(extStatus.version, '6.8.5');
+    assert.equal(apiStatus.version, '6.8.6');
+    assert.equal(extStatus.version, '6.8.6');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.8.5');
+    assert.equal(extStatus.layers.L2_device.version, '6.8.6');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3215,7 +3215,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
 
     // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.8.5'));
+    assert.ok(uiHtml.includes('V6.8.6'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.8.5 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.8.6 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3765,7 +3765,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.8.5'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.8.6'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4072,7 +4072,7 @@ test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.8.5-test';
+    const releaseId = '6.8.6-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
@@ -4822,4 +4822,66 @@ test('/ui includes compact EN/ZH opt-in Browser Resource Governor card with stri
   assert.ok(uiHtml.includes('/api/browser-policy/rollback'));
   assert.ok(uiHtml.includes('#bpPlanOut .step-item > div { min-width: 0; flex: 1 1 auto; }'));
   assert.ok(uiHtml.includes('overflow-wrap: anywhere;'));
+  assert.ok(uiHtml.includes('bpLimitPlaceholder'));
+  assert.ok(uiHtml.includes('renderCachedBpPlan'));
+  assert.ok(uiHtml.includes('renderBpFeedback'));
+
+  // Behavioral VM check: toggling EN <-> ZH re-renders cached preview heading, feedback, and placeholder without calling /plan
+  const { runInNewContext } = await import('node:vm');
+  const makeEl = () => ({
+    textContent: '',
+    placeholder: '',
+    hidden: false,
+    children: [],
+    className: '',
+    append(...xs) { this.children.push(...xs); },
+    replaceChildren(...xs) { this.children = [...xs]; },
+    setAttribute() {},
+    getAttribute() { return null; },
+  });
+  const els = {
+    bpFeedback: makeEl(),
+    bpPlanOut: makeEl(),
+    bpLimitMbInput: makeEl(),
+    langToggle: makeEl(),
+    togglePinBtn: makeEl(),
+  };
+  const fnSlice = uiHtml.slice(uiHtml.indexOf('function renderBpFeedback('), uiHtml.indexOf('async function refreshBrowserPolicy('));
+  const outSlice = uiHtml.slice(uiHtml.indexOf('function renderBpPlanOut('), uiHtml.indexOf('async function refreshBrowserPolicy('));
+  void outSlice;
+  const ctx = {
+    lang: 'en',
+    t: k => ({ bpLimitPlaceholder: ctx.lang === 'zh' ? '预设默认值' : 'Preset default', bpLoading: ctx.lang === 'zh' ? '正在处理…' : 'Working…' })[k] || k,
+    lastBpPlan: { preset: 'balanced', changes: [{ family: 'edge', key: 'SleepingTabsTimeout', before: 900, after: 300, action: 'set' }], warnings: ['wku_pressure_guard_preserved'] },
+    lastBpFeedback: null,
+    document: {
+      getElementById: id => els[id] || null,
+      createElement: () => makeEl(),
+    },
+  };
+  runInNewContext(fnSlice, ctx);
+  ctx.setBpFeedbackState('preview_ready');
+  ctx.renderCachedBpPlan();
+  els.bpLimitMbInput.placeholder = ctx.t('bpLimitPlaceholder');
+  assert.match(els.bpFeedback.textContent, /^Preview ready\./);
+  assert.equal(els.bpPlanOut.children[0].children[0].children[0].textContent, 'Preview Diff (balanced)');
+  assert.equal(els.bpPlanOut.children[0].children[1].textContent, '1 changes');
+  assert.equal(els.bpPlanOut.children[2].children[0].children[0].textContent, 'Warning');
+  assert.equal(els.bpLimitMbInput.placeholder, 'Preset default');
+
+  ctx.lang = 'zh';
+  ctx.renderCachedBpPlan();
+  ctx.renderBpFeedback();
+  els.bpLimitMbInput.placeholder = ctx.t('bpLimitPlaceholder');
+  assert.match(els.bpFeedback.textContent, /^已生成单次预览令牌/);
+  assert.equal(els.bpPlanOut.children[0].children[0].children[0].textContent, '预览变更 (balanced)');
+  assert.equal(els.bpPlanOut.children[0].children[1].textContent, '1 项');
+  assert.equal(els.bpPlanOut.children[2].children[0].children[0].textContent, '警告');
+  assert.equal(els.bpLimitMbInput.placeholder, '预设默认值');
+
+  ctx.setBpFeedbackState('reg_error', { detail: 'read_denied' });
+  assert.equal(els.bpFeedback.textContent, '注册表读取提示：read_denied');
+  ctx.lang = 'en';
+  ctx.renderBpFeedback();
+  assert.equal(els.bpFeedback.textContent, 'Registry note: read_denied');
 });

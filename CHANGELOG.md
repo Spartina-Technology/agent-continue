@@ -1,5 +1,13 @@
 # Changelog
 
+## [6.8.6] - 2026-12-31
+
+### Fixed
+- **No-Composer TDZ `ReferenceError` Crash (`adapter.js`):** Hoisted `findApprovalPrompt`, `approvalCount`, `approvalWait`, `detectLang`, and `tryBuildUnclickableRoutineFallback` strictly above `pausedResult` and `if (!initial)`, eliminating the `ReferenceError` where full-auto tabs without a visible composer invoked `tryBuildUnclickableRoutineFallback` before its `const` declaration (ending recurring `prewrite-exception` retries and restoring no-composer unclickable-routine fallback).
+- **Zero-PII Pre-Write Exception Telemetry & `incidentLogs` Sanitization (`adapter.js`, `background.js`, `activity-export.js`):** Added closed-set `preWriteStage` and error-name allowlist telemetry (`prewrite-stage:*`, `prewrite-err:*`, `exceptionKind`, `summary.exceptionByKind`) without ever reading `error.message`, `error.stack`, or raw page text, and routed `persistIncidentLogAndStatsBatch` through `normalizeActivityLogEntry` so raw diagnostics never enter `incidentLogs`. All 7 `isZeroSideEffectPreWrite` guards and human-only holds stay fail-closed.
+- **`pingDialogObserver` Tab Eligibility Guard (`background.js`):** Skipped fallback injection on discarded, frozen, and non-`https://` tabs to avoid doomed `executeScript` errors.
+- **Live EN ↔ ZH Re-Render for `/ui` `#browserPolicyCard` (`bridge/streamable-http-server.mjs`):** Cached `lastBpPlan` and structured `lastBpFeedback` (`{ key, args }`) and localized `#bpLimitMbInput` placeholder (`bpLimitPlaceholder`) so toggling `#langToggle` updates the Preview Diff heading, badge count, warnings, placeholder, and feedback live with zero extra `/api/browser-policy/plan` calls. Preserves `requiresInstallerUpgrade: false`, `TOOLS.length === 26`, `25` `bridge/*.mjs` files, `host_permissions` strictly `["https://chatgpt.com/*"]`, and seamless `v6.8.5 → v6.8.6` auto-update.
+
 ## [6.8.5] - 2026-12-30
 
 ### Fixed

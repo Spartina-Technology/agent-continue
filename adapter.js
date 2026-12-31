@@ -101,6 +101,7 @@ export async function pageAction(args) {
   };
   if (cancellable) chrome.runtime.onMessage.addListener(cancel);
   let sideEffectOccurred = false;
+  let preWriteStage = 'boot';
   const action = async () => {
   let submitted = false;
   let manualPending = false;
@@ -2639,219 +2640,6 @@ export async function pageAction(args) {
     });
   };
 
-  const pausedResult = () => result('busy', 'Agent 处于暂停状态，等待继续或完成后发送。', 'agent-paused', { surface: 'page', evidenceFlags: ['dot-paused-badge'] });
-  const bootStyleCache = new WeakMap();
-  const bootScope = { styleCache: bootStyleCache, isInOverlay: currentOverlayScope(bootStyleCache) };
-  if (args.mode === 'verify-recovery') {
-    const candidate = findStructuredDecisionCandidate(bootScope);
-    const verifyFp = typeof args.verifyDecisionFingerprint === 'string' ? args.verifyDecisionFingerprint : '';
-    const cardDismissed = !candidate || (Boolean(verifyFp) && candidate.fingerprint !== verifyFp);
-    const streaming = hasVisibleMainMatch(busySelector, document, bootScope) || hasVisibleMainMatch(stopSelector, document, bootScope);
-    const agentResumed = Boolean(streaming && !isDotPaused(bootScope));
-    const snap = assistantState(bootScope);
-    const snapTurn = lastMessageNode('assistant', bootScope);
-    const snapBody = snapTurn?.querySelector?.('.message-body') || snapTurn;
-    const assistantTextLen = snapBody ? String(snapBody.textContent ?? '').trim().length : 0;
-    const prevToken = typeof args.prevAssistantToken === 'string' ? args.prevAssistantToken : null;
-    const prevLen = Number.isFinite(args.prevAssistantTextLen) ? args.prevAssistantTextLen : null;
-    const progressObserved = Boolean(
-      (prevToken && snap.assistantToken && snap.assistantToken !== prevToken)
-      || (prevLen !== null && assistantTextLen > prevLen)
-    );
-    return result('ready', '恢复状态检查完成。', 'recovery-probe', {
-      cardDismissed,
-      agentResumed,
-      progressObserved,
-      assistantToken: snap.assistantToken || null,
-      assistantTextLen,
-    });
-  }
-  const approvalRequiresRun = args.requireApprovalRun === true || (args.resultToken && (args.autoAllow === true || args.autoAuthorizeTakeover === true || args.decisionPolicy?.enabled === true || isFullAutoHost));
-  if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
-  if (isDotPaused(bootScope) && args.isTakeoverReply !== true) {
-    const handover = tryReturnBrowserControl(bootScope);
-    if (handover) return handover;
-    const takeover = checkTakeoverConversationPrompt(true);
-    if (takeover) return takeover;
-    metrics.observations.busy = true;
-    return pausedResult();
-  }
-  const initial = findComposer(bootStyleCache);
-  if (!initial) {
-    if (isFullAutoHost) {
-      if (detectCaptchaOr2FABlock(bootScope)) {
-        return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(bootScope), evidenceFlags: ['captcha-widget', 'no-composer'] });
-      }
-      if (detectAuthOrLoginBlock(bootStyleCache)) {
-        return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(bootStyleCache), evidenceFlags: ['oauth-text', 'no-composer'] });
-      }
-    }
-    if (args.autoAuthorizeTakeover === true) {
-      const handover = tryReturnBrowserControl(bootScope);
-      if (handover) return handover;
-      const takeover = checkTakeoverConversationPrompt(true);
-      if (takeover) return takeover;
-    }
-    if (args.autoAllow === true && detectAuthOrLoginBlock(bootStyleCache)) {
-      metrics.observations.busy = true;
-      return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'modal', evidenceFlags: ['oauth-text', 'no-composer'] });
-    }
-    if (hasVisibleMainMatch(busySelector, document, bootScope) || hasVisibleMainMatch(pauseSelector, document, bootScope)) {
-      metrics.observations.busy = true;
-      return result('busy', 'Agent 仍在运行，稍后再次检查。', 'agent-busy', { surface: 'page', evidenceFlags: ['assistant-busy'] });
-    }
-    const noComposerRecovery = checkAndHandleGenerationRecovery(bootScope);
-    if (noComposerRecovery) return noComposerRecovery;
-    if ((isChatGptHost || isGemini || isClaude) && args.isTakeoverReply !== true) {
-      const noComposerDecision = checkAndHandleStructuredDecision(bootScope);
-      if (noComposerDecision) return noComposerDecision;
-    }
-    if (isFullAutoHost) {
-      const noComposerUnclickable = tryBuildUnclickableRoutineFallback(bootScope, null);
-      if (noComposerUnclickable) return noComposerUnclickable;
-    }
-    const visibleEditorsCount = [...new Set(visibleMatches(editorSelector, document, bootStyleCache))].length;
-    if (isDot && args.mode === 'check' && args.autoAuthorizeTakeover !== true && visibleEditorsCount === 0 && identity(bootScope)) {
-      const handback = findBrowserHandback(bootScope);
-      // Old assistant text can describe verification that the user already completed.
-      if (handback && !detectAuthOrLoginBlock(bootStyleCache) && !hasLiveHandbackChallenge(bootStyleCache)) {
-        metrics.observations.busy = true;
-        return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface: 'page', optionKind: handback.optionKind, evidenceFlags: ['approval-card', 'approval-handback'] });
-      }
-    }
-    if (isGemini && visibleEditorsCount === 0 && document.querySelector?.('[data-testid="vega-monothread-onboarding"]')) {
-      return result('blocked', '请先在 Gemini Agent 页面点击 Continue 完成首次启用，待输入框出现后再绑定。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer', 'vega-onboarding'] });
-    }
-    return result('blocked', '未识别到唯一输入框。页面可能尚未加载、已退出登录，或界面结构已变化。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer'] });
-  }
-  {
-    const initial = editor;
-    void initial;
-  }
-  editor = initial.editor;
-  composer = initial.composer;
-  metrics.observations.composerPresent = true;
-  metrics.observations.hidden = document.visibilityState === 'hidden';
-  const sameComposer = () => {
-    const current = findComposer();
-    metrics.observations.composerPresent = !!current;
-    return current?.editor === editor && current.composer === composer;
-  };
-  if (isFullAutoHost && detectCaptchaOr2FABlock(bootScope)) {
-    return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(bootScope), evidenceFlags: ['captcha-widget', 'composer-present'] });
-  }
-  if ((args.autoAllow === true || isFullAutoHost) && detectAuthOrLoginBlock(bootStyleCache)) {
-    if (isFullAutoHost) {
-      return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(bootStyleCache), evidenceFlags: ['oauth-text', 'composer-present'] });
-    }
-    if (isDot && args.autoAuthorizeTakeover === true && detectSessionExpiredOrOffSite(bootStyleCache) !== 'session-expired') {
-      const handover = tryReturnBrowserControl(bootScope);
-      if (handover) return handover;
-      const takeover = checkTakeoverConversationPrompt(true);
-      if (takeover) return takeover;
-    }
-    metrics.observations.busy = true;
-    return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'modal', evidenceFlags: ['oauth-text', 'composer-present'] });
-  }
-  if (isDot && !identity(bootScope)) return result('blocked', '等待 dot 会话历史加载，暂时无法核对目标身份。');
-
-  // Guard drafts containing attachments/chips as well as plain text.
-  const removeAttachmentSelector = 'button[aria-label^="Remove file"], button[aria-label^="Remove attachment"], button[aria-label^="移除文件"], button[aria-label^="删除附件"], button[data-testid*="remove-file"], button[data-testid*="remove-attachment"], [data-file-id] button[aria-label="Remove"], [data-testid*="attachment"] button[aria-label="Remove"]';
-  const hasAttachment = () => {
-    if (!composer) return false;
-    const styleCache = new WeakMap();
-    const items = composer.querySelectorAll('[data-testid*="attachment"], [data-file-id], ' + removeAttachmentSelector);
-    for (let i = 0; i < items.length; i++) {
-      if (visible(items[i], styleCache)) return true;
-    }
-    return [...composer.querySelectorAll('input[type="file"]')].some(input => input.files?.length);
-  };
-  const prompt = String(args.prompt ?? '');
-  const normalizeLineEndings = value => value.replace(/\r\n?/g, '\n');
-
-  // Native contenteditable insertion represents line breaks as DIV/P blocks.
-  // innerText adds an extra newline for an empty final block. Reconstruct only
-  // these plain editing structures; never trim/collapse a human's whitespace.
-  const inlineFormatting = new Set(['A', 'B', 'CODE', 'DEL', 'EM', 'FONT', 'I', 'MARK', 'S', 'SMALL', 'STRONG', 'SUB', 'SUP', 'U']);
-  const markdownBlocks = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE']);
-  const decorativeNodes = new Set(['SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON', 'POLYLINE', 'USE', 'IMG', 'WBR', 'BUTTON', 'TIME', 'LABEL', 'ASIDE']);
-  const serializeDraft = (node, allowFormatting = false, root = editor) => {
-    if (node.nodeType === Node.TEXT_NODE) return node.data;
-    if (node.nodeType !== Node.ELEMENT_NODE) return '';
-    if (decorativeNodes.has(node.tagName)) return '';
-    if (node.getAttribute('contenteditable') === 'false') {
-      if (node === root) return null;
-      const text = node.textContent ?? '';
-      if (!text.trim()) return '';
-      return text;
-    }
-    if (node.tagName === 'BR') return '\n';
-    if (allowFormatting && node.tagName === 'HR') return '---';
-    if (node !== root && !['DIV', 'P', 'SPAN'].includes(node.tagName) && !(allowFormatting && (inlineFormatting.has(node.tagName) || markdownBlocks.has(node.tagName)))) return null;
-    const children = node.childNodes;
-    if (node === root && children.length === 1 && children[0].nodeName === 'BR') return '';
-    if (node !== root && (['DIV', 'P'].includes(node.tagName) || (allowFormatting && markdownBlocks.has(node.tagName)))) {
-      let brCount = 0;
-      let onlyPlaceholder = true;
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i];
-        if (child.nodeType === Node.TEXT_NODE) {
-          if (child.data.length > 0) { onlyPlaceholder = false; break; }
-          continue;
-        }
-        if (child.nodeType !== Node.ELEMENT_NODE) { onlyPlaceholder = false; break; }
-        if (child.tagName === 'BR' || child.nodeName === 'BR') {
-          if (++brCount > 1) { onlyPlaceholder = false; break; }
-          continue;
-        }
-        if (decorativeNodes.has(child.tagName)) continue;
-        if (child.getAttribute?.('contenteditable') === 'false' && !(child.textContent ?? '').trim()) continue;
-        onlyPlaceholder = false;
-        break;
-      }
-      if (onlyPlaceholder && brCount === 1) return '';
-    }
-    let value = '';
-    let previousBlock = false;
-    for (let index = 0; index < children.length; index++) {
-      const child = children[index];
-      const block = ['DIV', 'P'].includes(child.nodeName) || (allowFormatting && (child.nodeName === 'HR' || (markdownBlocks.has(child.nodeName) && !['UL', 'OL'].includes(child.nodeName))));
-      const part = serializeDraft(child, allowFormatting, root);
-      if (part === null) return null;
-      if (index > 0 && (block || previousBlock)) value += '\n';
-      value += part;
-      previousBlock = block;
-    }
-    return value;
-  };
-  const plainDraft = (node, allowFormatting = false, root = editor) => {
-    const clock = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const start = clock();
-    try { return serializeDraft(node, allowFormatting, root); }
-    finally {
-      const elapsed = Math.max(0, clock() - start);
-      metrics.timings.serializationMs += elapsed;
-      metrics.timings.maxSerializationMs = Math.max(metrics.timings.maxSerializationMs, elapsed);
-    }
-  };
-  // Rendered innerText may change when the same plain content is rewrapped
-  // by the page. Compare exact logical text, including whitespace. For rich
-  // content we cannot serialize, require the exact markup and visible text.
-  const snapshotDraft = () => {
-    if (editor instanceof HTMLTextAreaElement) return { plain: editor.value };
-    const plain = plainDraft(editor);
-    return plain === null ? { plain, markup: editor.innerHTML, rendered: textOf(editor) } : { plain };
-  };
-  const draftUnchanged = snapshot => {
-    if (!snapshot || !editor.isConnected || hasAttachment()) return false;
-    const current = snapshotDraft();
-    return current.plain === snapshot.plain && (current.plain !== null ||
-      (current.markup === snapshot.markup && current.rendered === snapshot.rendered));
-  };
-  const protectedDraft = message => result('draft', message, 'existing-draft');
-
-  const editable = () => !editor.disabled && !editor.readOnly && (editor.isContentEditable || editor instanceof HTMLTextAreaElement);
-
   const findApprovalPrompt = (externalScope = null) => {
     const selector = 'button, [role="button"], [role="option"], [role="radio"], [role="menuitem"], input[type="radio"], label, li, a, div, span';
     const excludedSelector = userExcludedSelector + ', pre, code, nav, header, aside, footer, [role="navigation"], [role="banner"], [data-testid*="sidebar"]';
@@ -3836,6 +3624,223 @@ export async function pageAction(args) {
     return null;
   };
 
+  const pausedResult = () => result('busy', 'Agent 处于暂停状态，等待继续或完成后发送。', 'agent-paused', { surface: 'page', evidenceFlags: ['dot-paused-badge'] });
+  const bootStyleCache = new WeakMap();
+  const bootScope = { styleCache: bootStyleCache, isInOverlay: currentOverlayScope(bootStyleCache) };
+  if (args.mode === 'verify-recovery') {
+    const candidate = findStructuredDecisionCandidate(bootScope);
+    const verifyFp = typeof args.verifyDecisionFingerprint === 'string' ? args.verifyDecisionFingerprint : '';
+    const cardDismissed = !candidate || (Boolean(verifyFp) && candidate.fingerprint !== verifyFp);
+    const streaming = hasVisibleMainMatch(busySelector, document, bootScope) || hasVisibleMainMatch(stopSelector, document, bootScope);
+    const agentResumed = Boolean(streaming && !isDotPaused(bootScope));
+    const snap = assistantState(bootScope);
+    const snapTurn = lastMessageNode('assistant', bootScope);
+    const snapBody = snapTurn?.querySelector?.('.message-body') || snapTurn;
+    const assistantTextLen = snapBody ? String(snapBody.textContent ?? '').trim().length : 0;
+    const prevToken = typeof args.prevAssistantToken === 'string' ? args.prevAssistantToken : null;
+    const prevLen = Number.isFinite(args.prevAssistantTextLen) ? args.prevAssistantTextLen : null;
+    const progressObserved = Boolean(
+      (prevToken && snap.assistantToken && snap.assistantToken !== prevToken)
+      || (prevLen !== null && assistantTextLen > prevLen)
+    );
+    return result('ready', '恢复状态检查完成。', 'recovery-probe', {
+      cardDismissed,
+      agentResumed,
+      progressObserved,
+      assistantToken: snap.assistantToken || null,
+      assistantTextLen,
+    });
+  }
+  const approvalRequiresRun = args.requireApprovalRun === true || (args.resultToken && (args.autoAllow === true || args.autoAuthorizeTakeover === true || args.decisionPolicy?.enabled === true || isFullAutoHost));
+  if (approvalRequiresRun && !await stillAllowed()) return result('cancelled', '本次执行已取消。');
+  preWriteStage = 'dot-paused';
+  if (isDotPaused(bootScope) && args.isTakeoverReply !== true) {
+    const handover = tryReturnBrowserControl(bootScope);
+    if (handover) return handover;
+    const takeover = checkTakeoverConversationPrompt(true);
+    if (takeover) return takeover;
+    metrics.observations.busy = true;
+    return pausedResult();
+  }
+  preWriteStage = 'find-composer';
+  const initial = findComposer(bootStyleCache);
+  if (!initial) {
+    preWriteStage = 'no-composer-fallback';
+    if (isFullAutoHost) {
+      if (detectCaptchaOr2FABlock(bootScope)) {
+        return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(bootScope), evidenceFlags: ['captcha-widget', 'no-composer'] });
+      }
+      if (detectAuthOrLoginBlock(bootStyleCache)) {
+        return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(bootStyleCache), evidenceFlags: ['oauth-text', 'no-composer'] });
+      }
+    }
+    if (args.autoAuthorizeTakeover === true) {
+      const handover = tryReturnBrowserControl(bootScope);
+      if (handover) return handover;
+      const takeover = checkTakeoverConversationPrompt(true);
+      if (takeover) return takeover;
+    }
+    if (args.autoAllow === true && detectAuthOrLoginBlock(bootStyleCache)) {
+      metrics.observations.busy = true;
+      return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'modal', evidenceFlags: ['oauth-text', 'no-composer'] });
+    }
+    if (hasVisibleMainMatch(busySelector, document, bootScope) || hasVisibleMainMatch(pauseSelector, document, bootScope)) {
+      metrics.observations.busy = true;
+      return result('busy', 'Agent 仍在运行，稍后再次检查。', 'agent-busy', { surface: 'page', evidenceFlags: ['assistant-busy'] });
+    }
+    const noComposerRecovery = checkAndHandleGenerationRecovery(bootScope);
+    if (noComposerRecovery) return noComposerRecovery;
+    if ((isChatGptHost || isGemini || isClaude) && args.isTakeoverReply !== true) {
+      const noComposerDecision = checkAndHandleStructuredDecision(bootScope);
+      if (noComposerDecision) return noComposerDecision;
+    }
+    if (isFullAutoHost) {
+      const noComposerUnclickable = tryBuildUnclickableRoutineFallback(bootScope, null);
+      if (noComposerUnclickable) return noComposerUnclickable;
+    }
+    const visibleEditorsCount = [...new Set(visibleMatches(editorSelector, document, bootStyleCache))].length;
+    if (isDot && args.mode === 'check' && args.autoAuthorizeTakeover !== true && visibleEditorsCount === 0 && identity(bootScope)) {
+      const handback = findBrowserHandback(bootScope);
+      // Old assistant text can describe verification that the user already completed.
+      if (handback && !detectAuthOrLoginBlock(bootStyleCache) && !hasLiveHandbackChallenge(bootStyleCache)) {
+        metrics.observations.busy = true;
+        return result('busy', '目标页面请求权限确认；请在页面中决定。', 'approval-required', { surface: 'page', optionKind: handback.optionKind, evidenceFlags: ['approval-card', 'approval-handback'] });
+      }
+    }
+    if (isGemini && visibleEditorsCount === 0 && document.querySelector?.('[data-testid="vega-monothread-onboarding"]')) {
+      return result('blocked', '请先在 Gemini Agent 页面点击 Continue 完成首次启用，待输入框出现后再绑定。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer', 'vega-onboarding'] });
+    }
+    return result('blocked', '未识别到唯一输入框。页面可能尚未加载、已退出登录，或界面结构已变化。', 'composer-unavailable', { surface: 'page', evidenceFlags: ['no-composer'] });
+  }
+  {
+    const initial = editor;
+    void initial;
+  }
+  preWriteStage = 'post-composer-guards';
+  editor = initial.editor;
+  composer = initial.composer;
+  metrics.observations.composerPresent = true;
+  metrics.observations.hidden = document.visibilityState === 'hidden';
+  const sameComposer = () => {
+    const current = findComposer();
+    metrics.observations.composerPresent = !!current;
+    return current?.editor === editor && current.composer === composer;
+  };
+  if (isFullAutoHost && detectCaptchaOr2FABlock(bootScope)) {
+    return humanOnlyHold('captcha-or-2fa', 'modal', 'captcha-widget', { fingerprintKey: detectHumanOnlyCaptchaKey(bootScope), evidenceFlags: ['captcha-widget', 'composer-present'] });
+  }
+  if ((args.autoAllow === true || isFullAutoHost) && detectAuthOrLoginBlock(bootStyleCache)) {
+    if (isFullAutoHost) {
+      return humanOnlyHold('oauth-or-login', 'modal', 'oauth-text', { fingerprintKey: detectHumanOnlyAuthKey(bootStyleCache), evidenceFlags: ['oauth-text', 'composer-present'] });
+    }
+    if (isDot && args.autoAuthorizeTakeover === true && detectSessionExpiredOrOffSite(bootStyleCache) !== 'session-expired') {
+      const handover = tryReturnBrowserControl(bootScope);
+      if (handover) return handover;
+      const takeover = checkTakeoverConversationPrompt(true);
+      if (takeover) return takeover;
+    }
+    metrics.observations.busy = true;
+    return result('blocked', '检测到需要手动登录或 OAuth 授权的弹窗，已暂停等待处理。', 'oauth-required', { surface: 'modal', evidenceFlags: ['oauth-text', 'composer-present'] });
+  }
+  if (isDot && !identity(bootScope)) return result('blocked', '等待 dot 会话历史加载，暂时无法核对目标身份。');
+
+  // Guard drafts containing attachments/chips as well as plain text.
+  const removeAttachmentSelector = 'button[aria-label^="Remove file"], button[aria-label^="Remove attachment"], button[aria-label^="移除文件"], button[aria-label^="删除附件"], button[data-testid*="remove-file"], button[data-testid*="remove-attachment"], [data-file-id] button[aria-label="Remove"], [data-testid*="attachment"] button[aria-label="Remove"]';
+  const hasAttachment = () => {
+    if (!composer) return false;
+    const styleCache = new WeakMap();
+    const items = composer.querySelectorAll('[data-testid*="attachment"], [data-file-id], ' + removeAttachmentSelector);
+    for (let i = 0; i < items.length; i++) {
+      if (visible(items[i], styleCache)) return true;
+    }
+    return [...composer.querySelectorAll('input[type="file"]')].some(input => input.files?.length);
+  };
+  const prompt = String(args.prompt ?? '');
+  const normalizeLineEndings = value => value.replace(/\r\n?/g, '\n');
+
+  // Native contenteditable insertion represents line breaks as DIV/P blocks.
+  // innerText adds an extra newline for an empty final block. Reconstruct only
+  // these plain editing structures; never trim/collapse a human's whitespace.
+  const inlineFormatting = new Set(['A', 'B', 'CODE', 'DEL', 'EM', 'FONT', 'I', 'MARK', 'S', 'SMALL', 'STRONG', 'SUB', 'SUP', 'U']);
+  const markdownBlocks = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE']);
+  const decorativeNodes = new Set(['SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON', 'POLYLINE', 'USE', 'IMG', 'WBR', 'BUTTON', 'TIME', 'LABEL', 'ASIDE']);
+  const serializeDraft = (node, allowFormatting = false, root = editor) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.data;
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    if (decorativeNodes.has(node.tagName)) return '';
+    if (node.getAttribute('contenteditable') === 'false') {
+      if (node === root) return null;
+      const text = node.textContent ?? '';
+      if (!text.trim()) return '';
+      return text;
+    }
+    if (node.tagName === 'BR') return '\n';
+    if (allowFormatting && node.tagName === 'HR') return '---';
+    if (node !== root && !['DIV', 'P', 'SPAN'].includes(node.tagName) && !(allowFormatting && (inlineFormatting.has(node.tagName) || markdownBlocks.has(node.tagName)))) return null;
+    const children = node.childNodes;
+    if (node === root && children.length === 1 && children[0].nodeName === 'BR') return '';
+    if (node !== root && (['DIV', 'P'].includes(node.tagName) || (allowFormatting && markdownBlocks.has(node.tagName)))) {
+      let brCount = 0;
+      let onlyPlaceholder = true;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (child.data.length > 0) { onlyPlaceholder = false; break; }
+          continue;
+        }
+        if (child.nodeType !== Node.ELEMENT_NODE) { onlyPlaceholder = false; break; }
+        if (child.tagName === 'BR' || child.nodeName === 'BR') {
+          if (++brCount > 1) { onlyPlaceholder = false; break; }
+          continue;
+        }
+        if (decorativeNodes.has(child.tagName)) continue;
+        if (child.getAttribute?.('contenteditable') === 'false' && !(child.textContent ?? '').trim()) continue;
+        onlyPlaceholder = false;
+        break;
+      }
+      if (onlyPlaceholder && brCount === 1) return '';
+    }
+    let value = '';
+    let previousBlock = false;
+    for (let index = 0; index < children.length; index++) {
+      const child = children[index];
+      const block = ['DIV', 'P'].includes(child.nodeName) || (allowFormatting && (child.nodeName === 'HR' || (markdownBlocks.has(child.nodeName) && !['UL', 'OL'].includes(child.nodeName))));
+      const part = serializeDraft(child, allowFormatting, root);
+      if (part === null) return null;
+      if (index > 0 && (block || previousBlock)) value += '\n';
+      value += part;
+      previousBlock = block;
+    }
+    return value;
+  };
+  const plainDraft = (node, allowFormatting = false, root = editor) => {
+    const clock = () => typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const start = clock();
+    try { return serializeDraft(node, allowFormatting, root); }
+    finally {
+      const elapsed = Math.max(0, clock() - start);
+      metrics.timings.serializationMs += elapsed;
+      metrics.timings.maxSerializationMs = Math.max(metrics.timings.maxSerializationMs, elapsed);
+    }
+  };
+  // Rendered innerText may change when the same plain content is rewrapped
+  // by the page. Compare exact logical text, including whitespace. For rich
+  // content we cannot serialize, require the exact markup and visible text.
+  const snapshotDraft = () => {
+    if (editor instanceof HTMLTextAreaElement) return { plain: editor.value };
+    const plain = plainDraft(editor);
+    return plain === null ? { plain, markup: editor.innerHTML, rendered: textOf(editor) } : { plain };
+  };
+  const draftUnchanged = snapshot => {
+    if (!snapshot || !editor.isConnected || hasAttachment()) return false;
+    const current = snapshotDraft();
+    return current.plain === snapshot.plain && (current.plain !== null ||
+      (current.markup === snapshot.markup && current.rendered === snapshot.rendered));
+  };
+  const protectedDraft = message => result('draft', message, 'existing-draft');
+
+  const editable = () => !editor.disabled && !editor.readOnly && (editor.isContentEditable || editor instanceof HTMLTextAreaElement);
+
   const checkAndHandleApprovalPrompt = async (externalScope = null) => {
     const scope = externalScope || (() => {
       const styleCache = new WeakMap();
@@ -4156,14 +4161,17 @@ export async function pageAction(args) {
     return result('busy', '已自动确认常规工具权限，继续等待运行。', 'auto-allowed-prompt', { surface, optionKind, ...approvalCount(found), evidenceFlags: ['approval-card', 'allow-options'] });
   };
 
+  preWriteStage = 'approval-scan';
   const initialApprovalOutcome = await checkAndHandleApprovalPrompt(bootScope);
   if (initialApprovalOutcome) return initialApprovalOutcome;
+  preWriteStage = 'decision-scan';
   const initialDecisionOutcome = checkAndHandleStructuredDecision(bootScope);
   if (initialDecisionOutcome) return initialDecisionOutcome;
   const initialTakeoverOutcome = checkTakeoverConversationPrompt(false, bootScope);
   if (initialTakeoverOutcome) return initialTakeoverOutcome;
   const initialGenerationRecovery = checkAndHandleGenerationRecovery(bootScope);
   if (initialGenerationRecovery) return initialGenerationRecovery;
+  preWriteStage = 'pre-send';
 
   if (busy(bootScope)) return isDotPaused(bootScope) ? pausedResult() : result('busy', 'Agent 仍在运行，稍后再次检查。', 'agent-busy');
   if (!editable() && !(forceInterrupt && visibleMatches(stopSelector, composer, bootScope.styleCache).length === 1)) {
@@ -6153,13 +6161,23 @@ export async function pageAction(args) {
       && metrics.counters.dispatchAttempts === 0
       && metrics.counters.manualIntents === 0;
     if (isZeroSideEffectPreWrite) {
+      const allowedStages = new Set(['boot', 'dot-paused', 'find-composer', 'no-composer-fallback', 'post-composer-guards', 'approval-scan', 'decision-scan', 'pre-send']);
+      const allowedErrKinds = new Set(['ReferenceError', 'TypeError', 'RangeError', 'DOMException', 'SyntaxError', 'Error']);
+      const safeStage = allowedStages.has(preWriteStage) ? preWriteStage : 'boot';
+      const errName = typeof error?.name === 'string' && allowedErrKinds.has(error.name) ? error.name : 'OtherError';
       metrics.reason = 'composer-unavailable';
       const value = {
         status: 'blocked',
         retryable: true,
         diagnosticCode: 'composer-unavailable',
         surface: 'page',
-        evidenceFlags: [metrics.observations.composerPresent ? 'composer-present' : 'no-composer', 'prewrite-exception'],
+        exceptionKind: `prewrite-${errName}`,
+        evidenceFlags: [
+          metrics.observations.composerPresent ? 'composer-present' : 'no-composer',
+          'prewrite-exception',
+          `prewrite-stage:${safeStage}`,
+          `prewrite-err:${errName}`,
+        ],
         message: '页面结构异常或尚未稳定，未写入或发送；稍后重试。',
         diagnosticProgress: diagnosticProgress(),
       };

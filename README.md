@@ -1,4 +1,4 @@
-# Agent Continue (`v6.8.5`)
+# Agent Continue (`v6.8.6`)
 
 <div align="center">
 
@@ -11,7 +11,7 @@
 <br/>
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
-[![Release version 6.8.5](https://img.shields.io/badge/Release_Version-v6.8.5-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Release version 6.8.6](https://img.shields.io/badge/Release_Version-v6.8.6-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 [![Chrome · Edge · Firefox](https://img.shields.io/badge/Browsers-Chrome_%C2%B7_Edge_%C2%B7_Firefox-002FA7?style=flat-square&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)
 [![MCP 2025-11-25](https://img.shields.io/badge/MCP-2025--11--25_Streamable_HTTP-0a0a0a?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md)
@@ -37,7 +37,7 @@
 [Choose a setup](https://spartina-technology.github.io/agent-continue/) · [Follow a failed request](https://1235357.github.io/projects/agent-continue.html)
 
 > [!NOTE]
-> **v6.8.5 verification boundary:** Local health (`/readyz -> 200`) and `POST /ext/self-test` confirm the Bridge daemon is running on your PC, not that a remote chat client can read your files. On `connect.html`, use **Verify client read** to write a one-time marker inside one authorized directory and confirm ChatGPT and Your Dot read it separately. See [`bridge/README.md#workspace-read-check`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check).
+> **v6.8.6 verification boundary:** Local health (`/readyz -> 200`) and `POST /ext/self-test` confirm the Bridge daemon is running on your PC, not that a remote chat client can read your files. On `connect.html`, use **Verify client read** to write a one-time marker inside one authorized directory and confirm ChatGPT and Your Dot read it separately. See [`bridge/README.md#workspace-read-check`](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check).
 
 ---
 
@@ -62,7 +62,7 @@ The first batch picks ChatGPT A, Gemini and Claude. ChatGPT B and Your Dot share
 A local `/readyz` reply and `POST /ext/self-test` cover the Bridge on the PC. To check the path from the chat, choose **Verify client read**. Give the client the temporary file path, then compare its reply with the local marker. Repeat with a fresh file for each client. [Read-check steps](https://github.com/Spartina-Technology/agent-continue/blob/main/bridge/README.md#workspace-read-check) · [L1–L6 diagnostics](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/TROUBLESHOOTING.md)
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.5 — End-to-End Architecture & Unified Security Gate" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.6 — End-to-End Architecture & Unified Security Gate" width="100%"/>
 </p>
 
 *Editable diagrams: [`agent-continue-architecture.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-architecture.drawio) · [`agent-continue-transport-recovery.drawio`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.drawio) ([`SVG`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-transport-recovery.svg)) · [`agent-continue-l1-l6-selftest.svg`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/figures/agent-continue-l1-l6-selftest.svg) · Engineering notes: [`docs/ENGINEERING-BLOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/docs/ENGINEERING-BLOG.md) · [`Interactive Web Edition`](https://1235357.github.io/agent-delivery-handbook/notes/agent-continue-blog.html) · [`L1–L6 Recovery Note`](https://1235357.github.io/agent-delivery-handbook/notes/blog-ac-03-l1-l6-recovery.html).*
@@ -89,10 +89,11 @@ node --test --test-name-pattern="a second session rejection" bridge/upstream-mcp
 
 </details>
 
-### Key `v6.6`–`v6.8.5` Runtime Additions (Full history in [`CHANGELOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/CHANGELOG.md))
+### Key `v6.6`–`v6.8.6` Runtime Additions (Full history in [`CHANGELOG.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/CHANGELOG.md))
 
 | Version | Shipped Mechanism |
 | :--- | :--- |
+| **`v6.8.6`** | **No-Composer TDZ Fix, Zero-PII Pre-Write Telemetry & Live `/ui` Locale Sync**: hoists `tryBuildUnclickableRoutineFallback` above `if (!initial)`, adds closed-set `prewrite-stage:*`/`prewrite-err:*`/`summary.exceptionByKind`, sanitizes `incidentLogs`, guards `pingDialogObserver`, and re-renders cached `#browserPolicyCard` previews live across EN ↔ ZH. |
 | **`v6.8.5`** | **Pre-Write `unknown` Guard, Log Hygiene & `/ui` Browser Policy Card**: converts `extractOptionText` to iterative, turns zero-side-effect pre-write exceptions into retryable `composer-unavailable`, skips blank-URL `recoverAdmission` probes with `2s→15s` backoff, persists `lastMemWarnAt` cooldowns, seeds `bridge-launcher` auto-update generation, dedups flapping SSH warns (`4s/8s` floor), and adds the opt-in EN/ZH `/ui` `#browserPolicyCard`. |
 | **`v6.8.4`** | **Approval Deadlock, `keepWarm` & Async MCP Handshake**: clears stale `lastTakeoverToken` on confirmed normal sends, unmasks `approval-unclickable-sent`, persists `activeKeepWarmTabs` in `storage.session`, adds `verifyMcpToolsHandshakeAsync` (fixes `failed=mcp`), captures sanitized SSH `stderr` (`<= 256 B`), and recovers strict HTTP `400` expired MCP sessions. |
 | **`v6.8.3`** | **Self-Healing SSH Tunnel Supervisor** (`bridge/upstream-mcp-federation.mjs`): launches loopback `-L 127.0.0.1:<port>:...` tunnels from `upstream-mcps.json` (`windowsHide: true`, argv-validated), adopts `external_listening` ports, reconnects with `2s → 60s` backoff, and resets upstream circuit breakers on connect. |
@@ -106,9 +107,9 @@ node --test --test-name-pattern="a second session rejection" bridge/upstream-mcp
 
 | Edition | Release Artifact | Best Fit |
 | :--- | :--- | :--- |
-| **Product A · CWS Pure / Firefox** | `agent-continue-6.8.5-cws-store.zip` / `agent-continue-6.8.5-firefox.zip` | Browser-only prompt scheduling (`0` `nativeMessaging`, install from [Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga) or [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)). |
+| **Product A · CWS Pure / Firefox** | `agent-continue-6.8.6-cws-store.zip` / `agent-continue-6.8.6-firefox.zip` | Browser-only prompt scheduling (`0` `nativeMessaging`, install from [Chrome Web Store](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga) or [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)). |
 | **Product B · Windows Bridge** | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | Reboot-persistent `26`-tool Windows + OpenSSH MCP daemon (`AtLogOn`/`AtStartup` Task Scheduler, System Tray Kill Switch). |
-| **GitHub Full Edition** | `agent-continue-6.8.5.zip` | Unpacked extension + local Bridge lifecycle pairing. |
+| **GitHub Full Edition** | `agent-continue-6.8.6.zip` | Unpacked extension + local Bridge lifecycle pairing. |
 
 ### One-Command Windows Bridge Install (No Git or Manual Node Setup Required)
 

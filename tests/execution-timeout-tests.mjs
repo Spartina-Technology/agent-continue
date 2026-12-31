@@ -25,6 +25,7 @@ function fixture() {
     pageAction() {}, translatePageResult: value => value,
     RESULT_STATUSES: new Set(['ready', 'sent', 'busy', 'draft', 'done', 'blocked', 'cancelled', 'unknown', 'error']),
     DECISION_REQUEST_TYPES: [], DECISION_POLICY_OUTCOMES: [],
+    PREWRITE_EXCEPTION_KINDS: new Set(),
     EXECUTION_MS: 20000, diagnosticEpoch: 0, token: () => null,
     pendingRunAllowed: () => true, deliveryCounter() {}, deliveryProgress() {},
     recordVerifiedTopDocument() {}, pageProgress() {}, revokedRuns: new Set(),

@@ -1163,7 +1163,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
   }
 });
 
-test('Playwright popup.js v6.8.5: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
+test('Playwright popup.js v6.8.6: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
   const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
   const popupResources = new Set([
     'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
@@ -1244,7 +1244,7 @@ test('Playwright popup.js v6.8.5: 1-click gesture optional-site permission (#sta
         runtime: {
           id: 'ext-v680-popup',
           getURL: r => 'https://v680-popup.invalid/' + r,
-          getManifest: () => ({ version: '6.8.5' }),
+          getManifest: () => ({ version: '6.8.6' }),
           onMessage: { addListener() {} },
           async sendMessage(msg) {
             mock.events.push('MSG:' + msg.type);
@@ -1724,6 +1724,74 @@ test('Gemini Agent hidden-tab fullAutoApproval deadlock regression, safety holds
       assert.ok(['error', 'unknown'].includes(biErrRes.status), `post-beforeinput exception must stay error/unknown: ${JSON.stringify(biErrRes)}`);
       assert.notEqual(biErrRes.diagnosticCode, 'composer-unavailable');
       assert.equal(biErrRes.diagnosticProgress.counters.domWrites, 0);
+    } finally { await ctx.close(); }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('Dot fullAutoApproval with no composer runs tryBuildUnclickableRoutineFallback cleanly without TDZ crash', async () => {
+  const browser = await playwright.chromium.launch({ headless: true });
+  try {
+    const ctx = await browser.newContext();
+    const page = await ctx.newPage();
+    try {
+      await page.addInitScript(() => {
+        globalThis.chrome = {
+          runtime: {
+            id: 'test-ext',
+            onMessage: { addListener() {}, removeListener() {} },
+            async sendMessage(msg) {
+              if (msg?.type === 'CHECK_RUN' || msg?.type === 'WAIT_RUN') {
+                return { ok: true, allowed: true, runDeadline: Date.now() + 20_000 };
+              }
+              return { ok: true };
+            },
+          },
+        };
+      });
+      await page.route('https://chatgpt.com/**', route => route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: `<!doctype html><html><body><main id="main">
+          <article class="message-row self" data-message-id="acct~dot~Msg~u1"><div class="message-body" data-message-id="acct~dot~Msg~u1">Continue</div></article>
+          <article class="message-row" data-message-id="acct~dot~Msg~a1"><div class="message-body" data-message-id="acct~dot~Msg~a1">Working with no composer visible.</div></article>
+        </main></body></html>`,
+      }));
+      await page.goto('https://chatgpt.com/dots/tdz-no-composer');
+      const baseArgs = {
+        mode: 'send',
+        expectedUrl: 'https://chatgpt.com/dots/tdz-no-composer',
+        prompt: 'Continue',
+        sendMethod: 'auto',
+        autoAllow: true,
+        autoAllowPromptFallback: true,
+        autoAuthorizeTakeover: true,
+        fullAutoApproval: true,
+        persistentDelivery: true,
+        unlimitedReadiness: true,
+        stopMarkers: [],
+      };
+
+      // (a) Plain no-composer Dot page returns ordinary composer-unavailable (NO prewrite-exception).
+      const plainRes = await page.evaluate(pageAction, { ...baseArgs, runId: 'dot-nocomp-1', resultToken: 'tok-nocomp-1', runDeadline: Date.now() + 10_000 });
+      assert.equal(plainRes.status, 'blocked', JSON.stringify(plainRes));
+      assert.equal(plainRes.diagnosticCode, 'composer-unavailable', JSON.stringify(plainRes));
+      assert.deepEqual(plainRes.evidenceFlags, ['no-composer'], JSON.stringify(plainRes));
+      assert.equal(plainRes.exceptionKind, undefined);
+
+      // (b) No-composer Dot page with an unclickable routine tool approval card returns approval-unclickable without throwing TDZ ReferenceError.
+      await page.evaluate(() => {
+        const main = document.getElementById('main');
+        const card = document.createElement('section');
+        card.innerHTML = '<p>Allow Dot to use tool search_docs?</p><button disabled>Always allow</button><button disabled>Deny</button>';
+        main.append(card);
+      });
+      const cardRes = await page.evaluate(pageAction, { ...baseArgs, runId: 'dot-nocomp-2', resultToken: 'tok-nocomp-2', runDeadline: Date.now() + 10_000 });
+      assert.equal(cardRes.status, 'blocked', JSON.stringify(cardRes));
+      assert.equal(cardRes.diagnosticCode, 'approval-unclickable', JSON.stringify(cardRes));
+      assert.deepEqual(cardRes.evidenceFlags, ['approval-card', 'unclickable-routine'], JSON.stringify(cardRes));
+      assert.ok(cardRes.takeoverAssistantToken?.startsWith('unclickable:'), JSON.stringify(cardRes));
     } finally { await ctx.close(); }
   } finally {
     await browser.close();
