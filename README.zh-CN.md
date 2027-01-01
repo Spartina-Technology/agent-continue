@@ -20,7 +20,7 @@
 
 [![GitHub Release](https://img.shields.io/github/v/release/Spartina-Technology/agent-continue?style=flat-square&logo=github&color=002FA7)](https://github.com/Spartina-Technology/agent-continue/releases/latest)
 
-[![Release version 6.8.6](https://img.shields.io/badge/Release_Version-v6.8.6-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
+[![Release version 6.8.7](https://img.shields.io/badge/Release_Version-v6.8.7-002FA7?style=flat-square)](https://github.com/Spartina-Technology/agent-continue/blob/main/manifest.json)
 
 [![Extension CI](https://img.shields.io/github/actions/workflow/status/Spartina-Technology/agent-continue/test.yml?branch=main&style=flat-square&logo=githubactions&label=CI&color=0a0a0a)](https://github.com/Spartina-Technology/agent-continue/actions/workflows/test.yml)
 
@@ -82,7 +82,7 @@
 
 > [!NOTE]
 
-> **v6.8.6 发布边界：** 源码树、`manifest.json`、包元数据与 v6 发布清单统一锁定为 `6.8.6`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示的是最新公开 Release。
+> **v6.8.7 发布边界：** 源码树、`manifest.json`、包元数据与 v6 发布清单统一锁定为 `6.8.7`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示的是最新公开 Release。
 
 >
 
@@ -133,11 +133,17 @@ node --test --test-name-pattern="a second session rejection" bridge/upstream-mcp
 
 </details>
 
+## v6.8.7 更新要点
+
+- **修复 GitHub Release 误传 `install-bridge.ps1` 资产（`v6.8.3`–`v6.8.7`）：** 此前发布误将 `bridge/Install-WindowsBridge.ps1`（`100,805 B`，解压包内完整安装器）作为 `install-bridge.ps1` 发布，导致 Win+R 通过 `iex` 执行时因 `$MyInvocation.MyCommand.Path` 为空而触发 `ParameterBindingValidationException`；`v6.8.7` 恢复发布真正的纯 ASCII 引导脚本 `bridge/install-bridge.ps1`（`13,336 B`）。
+- **`Install-WindowsBridge.ps1` 直连 `iex` 快速失败保护：** 当 `$MyInvocation.MyCommand.Path` 为空时直接抛出 `BRIDGE_DIRECT_IEX_UNSUPPORTED`，避免误导性参数绑定报错。
+- **防错位发布门禁与 PS 5.1 回归测试（`scripts/check_version_parity.py`、`.github/workflows/release.yml`、`bridge/bridge.test.mjs`）：** 新增 `--check-dist` 与 CI `cmp -s` 字节一致性校验，并补充真实 PowerShell 5.1 `iex` 回归测试（保持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、`25` 个 `bridge/*.mjs` 文件与 `host_permissions` 严格为 `["https://chatgpt.com/*"]`）。
+
 ## v6.8.6 更新要点
 
 - **无输入框 TDZ `ReferenceError` 修复（`adapter.js`）：** 将 `findApprovalPrompt`、`approvalCount`、`approvalWait`、`detectLang` 与 `tryBuildUnclickableRoutineFallback` 全部前置到 `pausedResult` 与 `if (!initial)` 之前，根治全自动标签页在无可见输入框时调用未初始化 `const` 引发的反复 `prewrite-exception` 重试，并恢复无输入框场景下的常规不可点击卡片兜底。
 - **零 PII 写前异常遥测与 `incidentLogs` 脱敏（`adapter.js`、`background.js`、`activity-export.js`）：** 新增严格闭合集合的 `preWriteStage` 与错误类型白名单遥测（`prewrite-stage:*`、`prewrite-err:*`、`exceptionKind`、`summary.exceptionByKind`，绝不读取 `error.message`、`error.stack` 或页面原文），并将 `persistIncidentLogAndStatsBatch` 经由 `normalizeActivityLogEntry` 写入，杜绝原始诊断对象进入 `incidentLogs`；保持全部 7 项 `isZeroSideEffectPreWrite` 守卫及人工专属拦截 fail-closed。
-- **`pingDialogObserver` 注入守卫与 `/ui` `#browserPolicyCard` 实时双语切换（`background.js`、`bridge/streamable-http-server.mjs`）：** 跳过已丢弃/冻结/非 `https://` 标签页的兜底注入；在 `/ui` 缓存 `lastBpPlan` 与结构化 `lastBpFeedback` 并本地化 `#bpLimitMbInput` 占位符，切换中英文时零额外 `/plan` 请求即可实时更新预览标题、数量徽章、警告与反馈。维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、`25` 个 `bridge/*.mjs` 文件、`host_permissions` 严格为 `["https://chatgpt.com/*"]` 与 `v6.8.6 → v6.8.6` 无缝自动更新。
+- **`pingDialogObserver` 注入守卫与 `/ui` `#browserPolicyCard` 实时双语切换（`background.js`、`bridge/streamable-http-server.mjs`）：** 跳过已丢弃/冻结/非 `https://` 标签页的兜底注入；在 `/ui` 缓存 `lastBpPlan` 与结构化 `lastBpFeedback` 并本地化 `#bpLimitMbInput` 占位符，切换中英文时零额外 `/plan` 请求即可实时更新预览标题、数量徽章、警告与反馈。维持 `TOOLS.length === 26`、`requiresInstallerUpgrade: false`、`25` 个 `bridge/*.mjs` 文件、`host_permissions` 严格为 `["https://chatgpt.com/*"]` 与 `v6.8.5 → v6.8.6` 无缝自动更新。
 
 ## v6.8.5 更新要点
 
@@ -202,7 +208,7 @@ node --test tests/task-pool-tests.mjs
 
 <p align="center">
 
-  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.6 — 全链路系统架构与统一安全决策树" width="100%"/>
+  <img src="https://raw.githubusercontent.com/Spartina-Technology/agent-continue/main/docs/figures/agent-continue-architecture.svg" alt="Agent Continue v6.8.7 — 全链路系统架构与统一安全决策树" width="100%"/>
 
 </p>
 
@@ -280,7 +286,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 | --- | :---: | :---: | :---: |
 
-| **交付产物** | `agent-continue-6.8.6-cws-store.zip` / `agent-continue-6.8.6-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.6.zip` |
+| **交付产物** | `agent-continue-6.8.7-cws-store.zip` / `agent-continue-6.8.7-firefox.zip` | `agent-continue-windows-bridge.zip` / `install-bridge.ps1` | `agent-continue-6.8.7.zip` |
 
 | **ChatGPT / Your Dot / 按需 Gemini & Claude 定时续发** | ✅ | — *(系统后台服务)* | ✅ |
 
@@ -328,7 +334,7 @@ Agent Continue 坚持基于**官方标准协议与轻量开源资产**构建—�
 
 ### 1. 安装定时续发扩展（Chrome / Edge / Firefox）
 
-- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。发布产物包括 `agent-continue-6.8.6.zip`、`agent-continue-6.8.6-firefox.zip`（Firefox 140.0+，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），以及 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`）；安装前需核对版本一致。
+- 直接前往 **[Chrome 应用商店](https://chromewebstore.google.com/detail/agent-continue-background/jgjoeiidbnpmgbbhhmphicehbcdgbhga)** 一键安装，或在 **[GitHub Releases](https://github.com/Spartina-Technology/agent-continue/releases/latest)** 核对已发布的版本。发布产物包括 `agent-continue-6.8.7.zip`、`agent-continue-6.8.7-firefox.zip`（Firefox 140.0+，见 [`LOAD-UNPACKED.md`](https://github.com/Spartina-Technology/agent-continue/blob/main/LOAD-UNPACKED.md)），以及 Windows 守护桥文件（`agent-continue-windows-bridge.zip`、`install-bridge.ps1`、`SHA256SUMS`）；安装前需核对版本一致。
 
 - 打开任意 `chatgpt.com` 对话或 Your Dot 标签页（或绑定 Google Gemini `/app/<id>`、`/agent`、`/gem/<id>` 及 Claude `/chat/<id>` / `/project/<id>/chat/<id>` 标签页并在点击手势内一键授权），输入提示词或导入本地文档，绑定目标即可后台运行；随时按 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd> 暂停。
 
@@ -670,7 +676,7 @@ Windows Bridge 运行受监督的自动更新运行时，且**默认开启**（�
 
 
 
-在受支持的 Dot、ChatGPT、Gemini 与 Claude 决策卡上，启用相应自动决策策略后，v6.8.6 按视觉从上到下顺序选择第一个通过安全判定的选项；并列时按从左到右与 DOM 顺序决胜。不再让“推荐”徽章优先于该顺序。自动点击成功后，调度器为每个决策指纹追加一条授权回复，并对同一未变化卡片的重复点击或回复去重。
+在受支持的 Dot、ChatGPT、Gemini 与 Claude 决策卡上，启用相应自动决策策略后，v6.8.7 按视觉从上到下顺序选择第一个通过安全判定的选项；并列时按从左到右与 DOM 顺序决胜。不再让“推荐”徽章优先于该顺序。自动点击成功后，调度器为每个决策指纹追加一条授权回复，并对同一未变化卡片的重复点击或回复去重。
 
 
 
@@ -754,7 +760,7 @@ python scripts/package.py --chatgpt-app-id <asdk_app_...> --output-dir <仓库�
 
 
 
-- **版本与发布边界**：v6.8.6 源码树、`manifest.json`、包元数据与发布清单统一锁定为 `6.8.6`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示最新公开 Release，不一定对应当前源码快照。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 8**。
+- **版本与发布边界**：v6.8.7 源码树、`manifest.json`、包元数据与发布清单统一锁定为 `6.8.7`。Chrome 应用商店审核与浏览器已安装版本属于独立通道，可能滞后；动态 GitHub Release 徽章展示最新公开 Release，不一定对应当前源码快照。已单独发布的 v2.2.1 仍仅含调度与历史 schema 3 诊断；当前版本使用 **schema 8**。
 
 - **诊断导出（`schema 8`）**：手动导出的诊断 JSON 不含提示词正文、聊天内容、本地路径、密钥或原始异常，默认仅含相对毫秒时间（仅支持页面提供默认关闭的精确时间选项）。`timing-probe` 诊断可保留 `kind`、`status`、`durationMs`、`firstMs`、`hidden`、`ok`、`allowed`。导出绝不自动上传。
 

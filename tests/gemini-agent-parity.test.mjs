@@ -191,7 +191,7 @@ async function createBgHarness(options = {}) {
     },
     runtime: {
       id: 'ext-gap-test',
-      getManifest: () => ({ version: '6.8.6', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
+      getManifest: () => ({ version: '6.8.7', optional_host_permissions: ['http://127.0.0.1:39140/*', 'https://gemini.google.com/*', 'https://claude.ai/*'] }),
       getPlatformInfo: async () => ({ os: 'win' }),
       getURL: p => 'chrome-extension://ext-gap-test/' + p,
       reload() {},
@@ -1582,7 +1582,7 @@ test('onRemoved during cold SW startup before session hydration releases persist
       onUpdated: { addListener: fn => listeners.onUpdated.push(fn) },
     },
     scripting: { async getRegisteredContentScripts() { return []; }, async registerContentScripts() {}, async unregisterContentScripts() {}, async executeScript() { return []; } },
-    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.6' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
+    runtime: { id: 'ext-gap-test', getManifest: () => ({ version: '6.8.7' }), getPlatformInfo: async () => ({ os: 'win' }), getURL: p => p, reload() {}, onMessage: { addListener: fn => listeners.onMessage.push(fn) }, onStartup: { addListener: fn => listeners.onStartup.push(fn) }, onInstalled: { addListener: fn => listeners.onInstalled.push(fn) }, async sendMessage() {} },
     commands: { onCommand: { addListener: fn => listeners.onCommand.push(fn) } },
   };
   await import(`${bgUrl}?gap-cold-remove=${++bgSeq}`);
@@ -1759,7 +1759,7 @@ test('background.js records closed-set prewrite exceptionKind into activityStats
   assert.equal(JSON.stringify(h.state.local).includes('SECRET_LEAK'), false);
 
   const exported = buildActivityExport({
-    version: '6.8.6',
+    version: '6.8.7',
     logs: h.state.local.logs,
     activityStats: {
       ...h.state.local.activityStats,

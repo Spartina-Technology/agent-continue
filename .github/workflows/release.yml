@@ -135,6 +135,8 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
+          cmp -s bridge/install-bridge.ps1 dist/install-bridge.ps1
+          python3 scripts/check_version_parity.py --expected "${RELEASE_VERSION}" --check-dist
           python3 - <<'PY'
           import os
           import zipfile

@@ -1163,7 +1163,7 @@ test('Playwright content.js observer: ordinary ChatGPT emits DECISION_CARD_OBSER
   }
 });
 
-test('Playwright popup.js v6.8.6: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
+test('Playwright popup.js v6.8.7: 1-click gesture optional-site permission (#start/#check/#resume/parallel), currentTarget home error, Gemini Agent label, and WkuPressureGuard warning', async () => {
   const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.TEST_CHROMIUM_PATH || undefined });
   const popupResources = new Set([
     'popup.html', 'popup.css', 'popup.js', 'config.js', 'file-import.js', 'bridge-origin.mjs',
@@ -1244,7 +1244,7 @@ test('Playwright popup.js v6.8.6: 1-click gesture optional-site permission (#sta
         runtime: {
           id: 'ext-v680-popup',
           getURL: r => 'https://v680-popup.invalid/' + r,
-          getManifest: () => ({ version: '6.8.6' }),
+          getManifest: () => ({ version: '6.8.7' }),
           onMessage: { addListener() {} },
           async sendMessage(msg) {
             mock.events.push('MSG:' + msg.type);

@@ -3126,7 +3126,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     port: 0,
     tunnelMode: 'cloudflare-worker',
     tunnelDetail: 'Worker relay disconnected',
-    releaseId: '6.8.6-aaaaaaaaaaaa',
+    releaseId: '6.8.7-aaaaaaaaaaaa',
     getStartupRegistrationVerified: () => true,
   });
 
@@ -3155,17 +3155,17 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
     };
 
     const apiStatus = await (await fetch(`${base}/api/status`, { headers: localHeaders })).json();
-    assert.equal(apiStatus.runningReleaseId, '6.8.6-aaaaaaaaaaaa');
+    assert.equal(apiStatus.runningReleaseId, '6.8.7-aaaaaaaaaaaa');
     const extStatus = await (await fetch(`${base}/ext/status`, { headers: extHeaders })).json();
     const extLogs = await (await fetch(`${base}/ext/logs?limit=25`, { headers: extHeaders })).json();
 
-    assert.equal(apiStatus.version, '6.8.6');
-    assert.equal(extStatus.version, '6.8.6');
+    assert.equal(apiStatus.version, '6.8.7');
+    assert.equal(extStatus.version, '6.8.7');
     assert.ok(apiStatus.layers && extStatus.layers && extLogs.layers);
 
     // L2..L6 canonical schema checks
     assert.equal(extStatus.layers.L2_device.state, 'ok');
-    assert.equal(extStatus.layers.L2_device.version, '6.8.6');
+    assert.equal(extStatus.layers.L2_device.version, '6.8.7');
     assert.equal(extStatus.layers.L2_device.port, started.port);
     assert.equal(extStatus.layers.L2_device.startupRegistrationVerified, true);
     assert.equal(extStatus.layers.L2_device.policyIntegrityOk, true);
@@ -3215,7 +3215,7 @@ test('Phase 8: canonical layers L2-L6 schema, /ext/* secret redaction, POST /api
 
     // /ui non-false-green guard and V6.1.0 markup
     const uiHtml = await (await fetch(`${base}/ui`, { headers: { Origin: base } })).text();
-    assert.ok(uiHtml.includes('V6.8.6'));
+    assert.ok(uiHtml.includes('V6.8.7'));
     assert.ok(uiHtml.includes('id="selfTestBtn"'));
     assert.ok(uiHtml.includes('id="toggleCuBtn"'));
     assert.ok(uiHtml.includes('l3.anyChannelReady'));
@@ -3755,7 +3755,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.ok(logs.events.some(e => e.code === 'mcp.initialize' && String(e.message || '').includes('oauth:ChatGPT')));
     assert.ok(logs.events.some(e => e.code === 'mcp.tools_list' && String(e.message || '').includes('served 26 tools')));
 
-    // 5. /ui dynamically renders WINDOWS · V6.8.6 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
+    // 5. /ui dynamically renders WINDOWS · V6.8.7 and zero-CF quick links, and /api/status exposes boolean detectedTransports without raw paths
     const stJson = await (await fetch(`${base}/api/status`, {
       headers: { 'X-Bridge-Local-Token': started.localControlToken },
     })).json();
@@ -3765,7 +3765,7 @@ test('Case-insensitive Bearer auth, RFC 8414 /mcp metadata, sanitized 401 reason
     assert.equal('path' in stJson.detectedTransports, false);
 
     const uiHtml = await (await fetch(`${base}/ui`)).text();
-    assert.ok(uiHtml.includes('WINDOWS · V6.8.6'));
+    assert.ok(uiHtml.includes('WINDOWS · V6.8.7'));
     assert.ok(!uiHtml.includes('WINDOWS · V5.12.2'));
     assert.ok(uiHtml.includes('https://tailscale.com/download/windows'));
     assert.ok(uiHtml.includes('https://deploy.workers.cloudflare.com/?url=https://github.com/Spartina-Technology/agent-continue-relay'));
@@ -4072,7 +4072,7 @@ test('v6.1.0 M4 & tray KeepAlive: launcher checks federation dir in readOnly mod
   const prevFedDir = process.env.AC_BRIDGE_FEDERATION_DATA_DIR;
   const prevPolicy = process.env.AC_BRIDGE_POLICY_FILE;
   try {
-    const releaseId = '6.8.6-test';
+    const releaseId = '6.8.7-test';
     const relRoot = path.join(tmpDir, 'releases', releaseId);
     const mcpDest = path.join(relRoot, 'native', 'desktop-commander', 'windows-full-mcp.mjs');
     const secDest = path.join(relRoot, 'bridge', 'mcp-security.mjs');
@@ -4884,4 +4884,119 @@ test('/ui includes compact EN/ZH opt-in Browser Resource Governor card with stri
   ctx.lang = 'en';
   ctx.renderBpFeedback();
   assert.equal(els.bpFeedback.textContent, 'Registry note: read_denied');
+});
+
+test('bootstrapper iex regression: install-bridge.ps1 runs via iex and Install-WindowsBridge.ps1 fails closed', async t => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const outerPath = path.join(repoRoot, 'bridge', 'install-bridge.ps1');
+  const innerPath = path.join(repoRoot, 'bridge', 'Install-WindowsBridge.ps1');
+  const outerText = fs.readFileSync(outerPath, 'utf8');
+  const innerText = fs.readFileSync(innerPath, 'utf8');
+
+  assert.ok(outerText.startsWith('<#'));
+  assert.ok(outerText.includes('Stage-BridgeGuardedBundle'));
+  assert.equal(/^[ \t]*# AgentContinue-BridgeBundle-Capability:/m.test(outerText), false);
+  assert.ok(innerText.startsWith('# AgentContinue-BridgeBundle-Capability:'));
+  assert.ok(innerText.includes('BRIDGE_DIRECT_IEX_UNSUPPORTED'));
+
+  if (process.platform !== 'win32') return;
+
+  const { default: http } = await import('node:http');
+  const { createHash } = await import('node:crypto');
+  const ps = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const tmpDir = makeTempDir('ac-iex-reg-');
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const zipSrcDir = path.join(tmpDir, 'zip-src');
+  const zipBridgeDir = path.join(zipSrcDir, 'bridge');
+  fs.mkdirSync(zipBridgeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(zipBridgeDir, 'Install-WindowsBridge.ps1'),
+    [
+      '# AgentContinue-BridgeBundle-Capability: runtime-identity-precopy-v2',
+      '# AgentContinue-Workspace-Policy: read-only-v1',
+      'param([string]$Mode,[string]$OpenAIProfile,[int]$Port,[string]$InstallDir,[switch]$NoOpenBrowser)',
+      "Write-Host 'STUB_BOOTSTRAP_IEX_OK'",
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const zipPath = path.join(tmpDir, 'agent-continue-windows-bridge.zip');
+  execFileSync(
+    ps,
+    [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('${zipSrcDir.replaceAll("'", "''")}', '${zipPath.replaceAll("'", "''")}')`,
+    ],
+    { encoding: 'utf8', timeout: 15000, windowsHide: true },
+  );
+  const zipBytes = fs.readFileSync(zipPath);
+  const zipSha = createHash('sha256').update(zipBytes).digest('hex');
+  const sumsBody = `${zipSha}  agent-continue-windows-bridge.zip\n`;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/SHA256SUMS') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=ascii' });
+      res.end(sumsBody);
+      return;
+    }
+    if (req.url === '/agent-continue-windows-bridge.zip') {
+      res.writeHead(200, { 'Content-Type': 'application/zip' });
+      res.end(zipBytes);
+      return;
+    }
+    res.writeHead(404);
+    res.end('not found');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(() => resolve())));
+  const { port } = server.address();
+
+  const isolatedLocal = path.join(tmpDir, 'local');
+  const isolatedTmp = path.join(tmpDir, 'tmp');
+  fs.mkdirSync(isolatedLocal, { recursive: true });
+  fs.mkdirSync(isolatedTmp, { recursive: true });
+  const baseEnv = {
+    ...process.env,
+    LOCALAPPDATA: isolatedLocal,
+    TEMP: isolatedTmp,
+    TMP: isolatedTmp,
+    AC_NONINTERACTIVE: '1',
+    AC_TEST_BASE_URL: `http://127.0.0.1:${port}`,
+    HTTP_PROXY: '',
+    http_proxy: '',
+    HTTPS_PROXY: '',
+    https_proxy: '',
+    NO_PROXY: '127.0.0.1,localhost',
+  };
+
+  // 1. Real bootstrapper invoked via `$s | Out-String | iex` succeeds against local AC_TEST_BASE_URL
+  const outerCmd = `$s = Get-Content -Raw -LiteralPath '${outerPath.replaceAll("'", "''")}'; $s | Out-String | iex`;
+  const { stdout: outerOut, stderr: outerErr } = await execFileAsync(
+    ps,
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', outerCmd],
+    { env: baseEnv, encoding: 'utf8', timeout: 30000, windowsHide: true },
+  );
+  const outerCombined = `${outerOut}\n${outerErr}`;
+  assert.match(outerCombined, /STUB_BOOTSTRAP_IEX_OK/);
+  assert.equal(/ParameterBindingValidationException|Cannot bind argument to parameter 'Path'|BRIDGE_DIRECT_IEX_UNSUPPORTED/i.test(outerCombined), false);
+
+  // 2. Full extracted-ZIP installer invoked directly via `iex` fails closed with BRIDGE_DIRECT_IEX_UNSUPPORTED
+  const innerCmd = `$s = Get-Content -Raw -LiteralPath '${innerPath.replaceAll("'", "''")}'; $s | Out-String | iex`;
+  let innerFailed = false;
+  let innerCombined = '';
+  try {
+    const res = await execFileAsync(
+      ps,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', innerCmd],
+      { env: baseEnv, encoding: 'utf8', timeout: 30000, windowsHide: true },
+    );
+    innerCombined = `${res.stdout}\n${res.stderr}`;
+  } catch (err) {
+    innerFailed = true;
+    innerCombined = `${err.stdout || ''}\n${err.stderr || ''}\n${err.message || ''}`;
+  }
+  assert.equal(innerFailed, true, 'Install-WindowsBridge.ps1 via direct iex must fail');
+  assert.match(innerCombined, /BRIDGE_DIRECT_IEX_UNSUPPORTED/);
+  assert.equal(/ParameterBindingValidationException|Cannot bind argument to parameter 'Path'/i.test(innerCombined), false);
 });

@@ -51,7 +51,44 @@ def check_flat_mcp(root: Path) -> list[str]:
     return []
 
 
-def check_parity(expected: str | None = None) -> list[str]:
+def check_dist_bootstrapper(root: Path) -> list[str]:
+    """Verify dist/install-bridge.ps1 is the pure-ASCII bootstrapper, not Install-WindowsBridge.ps1."""
+    dist_path = root / "dist/install-bridge.ps1"
+    src_path = root / "bridge/install-bridge.ps1"
+    inner_path = root / "bridge/Install-WindowsBridge.ps1"
+    errors: list[str] = []
+    if not dist_path.is_file():
+        return ["dist/install-bridge.ps1 is missing"]
+    try:
+        dist_bytes = dist_path.read_bytes()
+        src_bytes = src_path.read_bytes()
+        inner_bytes = inner_path.read_bytes()
+    except OSError as exc:
+        return [f"Failed reading bootstrapper files for --check-dist: {exc}"]
+    if dist_bytes == inner_bytes:
+        errors.append("dist/install-bridge.ps1 matches bridge/Install-WindowsBridge.ps1 (swapped installer asset)")
+    if dist_bytes != src_bytes:
+        errors.append(
+            f"dist/install-bridge.ps1 is not byte-equal to bridge/install-bridge.ps1 "
+            f"(dist={len(dist_bytes)} B, bridge={len(src_bytes)} B)"
+        )
+    if dist_bytes.startswith(b"\xef\xbb\xbf"):
+        errors.append("dist/install-bridge.ps1 must not contain a UTF-8 BOM")
+    non_ascii = [b for b in dist_bytes if b > 0x7F]
+    if non_ascii:
+        errors.append(f"dist/install-bridge.ps1 must be pure 7-bit ASCII (found {len(non_ascii)} non-ASCII bytes)")
+    if not dist_bytes.startswith(b"<#"):
+        errors.append("dist/install-bridge.ps1 must start with '<#'")
+    if b"Stage-BridgeGuardedBundle" not in dist_bytes:
+        errors.append("dist/install-bridge.ps1 is missing Stage-BridgeGuardedBundle")
+    if dist_bytes.lstrip().startswith(b"# AgentContinue-BridgeBundle-Capability:") or re.search(
+        rb"(?m)^[ \t]*# AgentContinue-BridgeBundle-Capability:", dist_bytes
+    ):
+        errors.append("dist/install-bridge.ps1 must not declare a '# AgentContinue-BridgeBundle-Capability:' header")
+    return errors
+
+
+def check_parity(expected: str | None = None, check_dist: bool = False) -> list[str]:
     """Return a list of parity errors; empty list means clean parity."""
     errors: list[str] = []
 
@@ -174,6 +211,8 @@ def check_parity(expected: str | None = None) -> list[str]:
             errors.append(f"{stale_path}: contains retired version references {stale_hits!r}")
 
     errors.extend(check_flat_mcp(ROOT))
+    if check_dist:
+        errors.extend(check_dist_bootstrapper(ROOT))
 
     _ = ver_re
     return errors
@@ -186,15 +225,21 @@ def main() -> int:
         default=os.environ.get("RELEASE_VERSION") or None,
         help="Expected release version (defaults to manifest.json version).",
     )
+    parser.add_argument(
+        "--check-dist",
+        action="store_true",
+        help="Also verify dist/install-bridge.ps1 is byte-equal to bridge/install-bridge.ps1 and not swapped.",
+    )
     args = parser.parse_args()
-    errors = check_parity(args.expected)
+    errors = check_parity(args.expected, check_dist=args.check_dist)
     if errors:
         print("VERSION PARITY CHECK FAILED:", file=sys.stderr)
         for item in errors:
             print(f" - {item}", file=sys.stderr)
         return 1
     target = args.expected or json.loads(read_text("manifest.json"))["version"]
-    print(f"VERSION PARITY PASS: v{target} across extension, bridge, native MCP SHA-256, docs, and diagrams.")
+    extra = ", dist/install-bridge.ps1" if args.check_dist else ""
+    print(f"VERSION PARITY PASS: v{target} across extension, bridge, native MCP SHA-256{extra}, docs, and diagrams.")
     return 0
 
 

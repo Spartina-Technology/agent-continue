@@ -1,5 +1,13 @@
 # Changelog
 
+## [6.8.7] - 2027-01-01
+
+### Fixed
+- **Swapped GitHub Release `install-bridge.ps1` Asset (`v6.8.3`–`v6.8.6`):** Releases `v6.8.3` through `v6.8.6` accidentally published `bridge/Install-WindowsBridge.ps1` (`100,805 B`, extracted-ZIP installer) as `install-bridge.ps1` instead of the `13,336 B` pure-ASCII `bridge/install-bridge.ps1` bootstrapper. When piped into `iex` via Win+R, `$MyInvocation.MyCommand.Path` was `$null`, throwing `ParameterBindingValidationException` at `Split-Path -Parent`. `v6.8.7` restores the true `bridge/install-bridge.ps1` bootstrapper asset.
+- **Fail-Closed Direct-`iex` Guard (`bridge/Install-WindowsBridge.ps1`):** Throws `BRIDGE_DIRECT_IEX_UNSUPPORTED` when `Install-WindowsBridge.ps1` is evaluated with an empty `$MyInvocation.MyCommand.Path` instead of failing with an opaque `ParameterBindingValidationException`.
+- **Anti-Swap Release Gate (`scripts/check_version_parity.py`, `.github/workflows/release.yml`):** Added `--check-dist` to `check_version_parity.py` (and wired `cmp -s` + `--check-dist` into `release.yml`) verifying `dist/install-bridge.ps1` is byte-equal to `bridge/install-bridge.ps1`, not `bridge/Install-WindowsBridge.ps1`, has no UTF-8 BOM, is pure 7-bit ASCII, contains `Stage-BridgeGuardedBundle`, and does not contain `# AgentContinue-BridgeBundle-Capability:`.
+- **PowerShell 5.1 `iex` Regression Tests (`bridge/bridge.test.mjs`):** Verifies `bridge/install-bridge.ps1` succeeds via `$s | Out-String | iex` against a local `AC_TEST_BASE_URL` stub bundle and `bridge/Install-WindowsBridge.ps1` fails closed with `BRIDGE_DIRECT_IEX_UNSUPPORTED`. Preserves `requiresInstallerUpgrade: false`, `TOOLS.length === 26`, `25` `bridge/*.mjs` files, `host_permissions` strictly `["https://chatgpt.com/*"]`, and `connect.js` `buildCmdInstallerScript` compatibility.
+
 ## [6.8.6] - 2026-12-31
 
 ### Fixed

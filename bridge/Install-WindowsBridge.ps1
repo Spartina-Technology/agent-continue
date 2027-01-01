@@ -511,6 +511,9 @@ function Assert-BridgePayloadUpdateAllowed([ref]$StartupSnapshot) {
   }
 }
 
+if ([string]::IsNullOrWhiteSpace($MyInvocation.MyCommand.Path)) {
+  throw 'BRIDGE_DIRECT_IEX_UNSUPPORTED: Install-WindowsBridge.ps1 must run from an extracted ZIP file on disk, not via Invoke-Expression (iex). Use the install-bridge.ps1 bootstrapper.'
+}
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent $scriptRoot
 $effectiveMode = if ($Mode -eq 'auto') { 'openai' } else { $Mode }
@@ -1146,7 +1149,7 @@ function Publish-BridgeImmutableRelease {
     [Parameter(Mandatory = $true)][string]$SourceBridgeDir,
     [Parameter(Mandatory = $true)][string]$SourceMcpPath,
     [Parameter(Mandatory = $true)][string[]]$BridgeFiles,
-    [string]$Version = '6.8.6',
+    [string]$Version = '6.8.7',
     [string]$ReleaseId = '',
     [string]$BundleSha256 = '',
     [scriptblock]$ObserveDaemon = $null,
@@ -1516,7 +1519,7 @@ if (-not (Test-Path -LiteralPath $mcpSrc)) {
   throw "Required Windows MCP runtime missing: $mcpSrc"
 }
 
-$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.8.6' -ObserveDaemon {
+$publishedRelease = Publish-BridgeImmutableRelease -TargetInstallDir $InstallDir -SourceBridgeDir $scriptRoot -SourceMcpPath $mcpSrc -BridgeFiles $bridgeFiles -Version '6.8.7' -ObserveDaemon {
   Get-BridgeDaemonObservation -DataDir $InstallDir -RequestedPort $Port
 }
 Write-BridgeInstallLog "Published immutable release $($publishedRelease.ReleaseId) (reused=$($publishedRelease.Reused), prev=$($publishedRelease.PreviousReleaseId)) and updated current-release.json atomically."
